@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ntpath
 import os
 from pathlib import Path
+import posixpath
 from typing import Callable
 
 from src.node_storage.node_config_service import read_node_config_optional
+from src.remote_workspace.routing import remote_workspace_enabled
 from .contracts import HarnessContext
 from .provider_binding import ProviderBinding
 from .session_state import resolve_state_directory
@@ -62,6 +65,9 @@ class CliRunRequest:
     node_instance_id: str = ""
     approval_mode: str = "interactive"
     input_envelope: dict | None = None
+    remote_enabled: bool = False
+    remote_worker_id: str = ""
+    remote_working_path: str = ""
 
     @property
     def provider_label(self) -> str:
@@ -123,6 +129,9 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
     if not isinstance(native_model_raw, str):
         raise ValueError("Harness native_model must be a string.")
     native_model = native_model_raw.strip()
+    remote_enabled = remote_workspace_enabled(values.get("remote_enabled", False))
+    if remote_enabled and harness_id != "acp_agent":
+        raise ValueError(f"Harness {harness_id} does not support remote device execution; use Agent or ACP Agent instead.")
 
     binding: ProviderBinding | None = None
     reasoning_effort = ""
@@ -140,6 +149,8 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
     instruction = values.get("instruction", "")
     if not isinstance(raw_cwd, str) or not isinstance(instruction, str):
         raise ValueError("Harness working_path and instruction must be strings.")
+    remote_worker_id = str(values.get("remote_worker_id") or "").strip() if remote_enabled else ""
+    remote_working_path = ""
     node_root = Path(context.config_path).resolve().parent if context.config_path else Path(context.node_directory).resolve()
     harness_dir = Path(context.node_directory).resolve() / ".harness" / harness_id
     workspace_harness_dir = node_root / ".harness" / harness_id
@@ -150,7 +161,18 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         acp_config = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
         harness_dir /= acp_config[0]
         workspace_harness_dir /= acp_config[0]
-    if raw_cwd.strip():
+    if remote_enabled:
+        if not remote_worker_id:
+            raise ValueError("ACP remote execution is enabled but no remote device is bound.")
+        remote_working_path = raw_cwd.strip()
+        if not remote_working_path or not (ntpath.isabs(remote_working_path) or posixpath.isabs(remote_working_path)):
+            raise ValueError(f"ACP remote working_path must be an absolute path on the remote device: {remote_working_path}")
+        # Run the local ACP CLI inside an empty isolated placeholder directory;
+        # all real file/shell work targets the remote device via MCP & host RPC.
+        sandbox = workspace_harness_dir / "remote_workspace"
+        sandbox.mkdir(parents=True, exist_ok=True)
+        cwd = str(sandbox.resolve())
+    elif raw_cwd.strip():
         cwd = os.path.abspath(os.path.expanduser(raw_cwd))
         if not os.path.isdir(cwd):
             raise ValueError(f"Harness working_path does not exist: {cwd}")
@@ -165,6 +187,8 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         if binding is not None
         else ["native", native_model, cwd, instruction]
     )
+    if remote_enabled:
+        previous_binding = [*previous_binding, "remote", remote_worker_id, remote_working_path]
     state_dir = resolve_state_directory(harness_dir, previous_binding=previous_binding)
     graph_id = str(values.get("graph_id") or "default").strip() or "default"
     node_instance_id = str(values.get("node_instance_id") or values.get("node_id") or harness_id).strip()
@@ -189,4 +213,7 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         approval_mode=values.get('approval_mode', 'interactive') if harness_id == 'acp_agent' else 'interactive',
         node_instance_id=node_instance_id,
         input_envelope=input_envelope,
+        remote_enabled=remote_enabled,
+        remote_worker_id=remote_worker_id,
+        remote_working_path=remote_working_path,
     )

@@ -9,6 +9,16 @@ class Node(HarnessNode):
     name = 'ACP Agent'
     description = 'Send tasks to a local ACP agent using its native login and session settings.'
     live_user_input = True
+    common_config_defaults = {
+        **HarnessNode.common_config_defaults,
+        'remote_enabled': BaseNode.common_config_defaults['remote_enabled'],
+        'remote_worker_id': BaseNode.common_config_defaults['remote_worker_id'],
+    }
+    common_config_schema = {
+        **HarnessNode.common_config_schema,
+        'remote_enabled': BaseNode.common_config_schema['remote_enabled'],
+        'remote_worker_id': BaseNode.common_config_schema['remote_worker_id'],
+    }
     config_defaults = {
         'acp_config': DEFAULT_CONFIG,
         'approval_mode': 'interactive',

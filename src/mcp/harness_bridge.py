@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -11,6 +12,7 @@ from src.mcp.bridge_endpoint import resolve_local_mcp_endpoint
 from src.mcp.caller_context_headers import encode_caller_header_value
 
 AGENTPARK_MCP_SERVER_NAME = "agentpark"
+REMOTE_WORKSPACE_MCP_SERVER_NAME = "remote_workspace"
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
 
@@ -34,6 +36,43 @@ def build_acp_agentpark_mcp_server(
         "args": ["-m", "src.mcp.stdio_bridge"],
         "env": env,
     }
+
+
+def build_acp_remote_workspace_mcp_server(
+    worker_id: str,
+    working_path: str,
+    *,
+    server_port: int | str | None = None,
+) -> dict[str, Any]:
+    """Build an ACP v1 `McpServerStdio` entry exposing the node's bound remote workspace."""
+    port = str(server_port or os.environ.get("AGENTPARK_SERVER_PORT") or "8766").strip() or "8766"
+    env = [
+        {"name": "AGENTPARK_SERVER_PORT", "value": port},
+        {"name": "AGENTPARK_REMOTE_WORKER_ID", "value": str(worker_id or "").strip()},
+        {"name": "AGENTPARK_REMOTE_WORKING_PATH", "value": str(working_path or "").strip()},
+        {"name": "PYTHONPATH", "value": _PROJECT_ROOT},
+    ]
+    return {
+        "name": REMOTE_WORKSPACE_MCP_SERVER_NAME,
+        "command": sys.executable,
+        "args": ["-m", "src.remote_workspace.mcp_stdio_server"],
+        "env": env,
+    }
+
+
+def build_acp_mcp_servers(request: Any) -> list[dict[str, Any]]:
+    """Return all ACP MCP server definitions required by one CliRunRequest."""
+    servers: list[dict[str, Any]] = []
+    if getattr(request, "connect_agentpark_mcp", False):
+        servers.append(build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id))
+    if getattr(request, "remote_enabled", False):
+        servers.append(
+            build_acp_remote_workspace_mcp_server(
+                request.remote_worker_id,
+                request.remote_working_path,
+            )
+        )
+    return servers
 
 
 def _build_remote_mcp_entry(graph_id: str, node_id: str, *, server_url: str | None = None) -> dict[str, Any]:

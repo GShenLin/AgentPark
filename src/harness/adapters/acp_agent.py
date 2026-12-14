@@ -1,7 +1,8 @@
 """Run a registered native ACP target; never route its calls through a provider."""
+from dataclasses import replace
 import json
 
-from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
+from src.mcp.harness_bridge import build_acp_agentpark_mcp_server, build_acp_remote_workspace_mcp_server
 
 from ..acp_client import AcpClient
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
@@ -9,6 +10,7 @@ from ..acp_events import AcpEvents
 from ..acp_host import AcpHostCapabilities
 from ..acp_permission import NodePermission
 from ..acp_question import NodeQuestion
+from ..acp_remote_host import RemoteAcpHostCapabilities, build_remote_acp_directive, inspect_remote_acp_workspace
 from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pending_tools
 from ..acp_targets import TARGETS
 from ..acp_turn import run_acp_turn
@@ -35,6 +37,7 @@ class Adapter(ResidentCliAdapter):
         self.prompt_capabilities = {}
         self.steering_supported = False
         self.state_dir = None
+        self.remote_directive = ''
 
     def open(self, request, argv, env, options, events):
         target_id, selections = options
@@ -46,7 +49,22 @@ class Adapter(ResidentCliAdapter):
             artifacts_dir=request.state_dir / 'artifacts',
             on_state_update=lambda kind, update: startup_updates.append((kind, update)),
         )
-        self.host = AcpHostCapabilities(request.cwd, cancel_source=request.cancel_source)
+        if getattr(request, 'remote_enabled', False):
+            inspection = inspect_remote_acp_workspace(
+                request.remote_worker_id,
+                request.remote_working_path,
+                cancel_source=request.cancel_source,
+            )
+            self.remote_directive = build_remote_acp_directive(request.remote_working_path, inspection)
+            self.host = RemoteAcpHostCapabilities(
+                request.remote_worker_id,
+                request.remote_working_path,
+                cancel_source=request.cancel_source,
+                remote_platform=inspection.platform if inspection is not None else '',
+            )
+        else:
+            self.remote_directive = ''
+            self.host = AcpHostCapabilities(request.cwd, cancel_source=request.cancel_source)
         self.client = client = AcpClient(
             argv, cwd=request.cwd, env=env,
             cancel_source=request.cancel_source, on_update=parser.handle,
@@ -57,11 +75,13 @@ class Adapter(ResidentCliAdapter):
         self.steering_supported = supports_steering(init_info)
         self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
         state = request.state_dir / 'session.json'
-        mcp_servers = (
-            [build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id)]
-            if getattr(request, 'connect_agentpark_mcp', False)
-            else []
-        )
+        mcp_servers = []
+        if getattr(request, 'connect_agentpark_mcp', False):
+            mcp_servers.append(build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id))
+        if getattr(request, 'remote_enabled', False):
+            mcp_servers.append(
+                build_acp_remote_workspace_mcp_server(request.remote_worker_id, request.remote_working_path)
+            )
         params = {'cwd': request.cwd, 'mcpServers': mcp_servers}
         if state.exists():
             record = json.loads(state.read_text(encoding='utf-8'))
@@ -143,15 +163,19 @@ class Adapter(ResidentCliAdapter):
     def turn(self, text, request, events):
         if self.host is not None:
             self.host.cancel_source = request.cancel_source
-        permission = NodePermission(request, events, self.client.is_alive)
-        if request.approval_mode == 'yolo':
+        effective_request = request
+        if self.remote_directive:
+            combined = f'{self.remote_directive}\n\n{request.instruction}' if request.instruction else self.remote_directive
+            effective_request = replace(request, instruction=combined)
+        permission = NodePermission(effective_request, events, self.client.is_alive)
+        if effective_request.approval_mode == 'yolo':
             permission = lambda call, interrupted, _offered=None: None if interrupted() else 'allow_once'
-        question = NodeQuestion(request, events, self.client.is_alive)
+        question = NodeQuestion(effective_request, events, self.client.is_alive)
         return run_acp_turn(
             self.client,
             self.session_id,
             text,
-            request,
+            effective_request,
             events,
             on_permission=permission,
             on_question=question,

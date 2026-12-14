@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
+from src.mcp.harness_bridge import build_acp_mcp_servers
 from src.message_protocol import normalize_envelope
+from src.remote_workspace.routing import remote_workspace_enabled
 from .acp_client import AcpClient
 from .acp_content import acp_content_to_output
 from .acp_controls import initialize
@@ -24,10 +25,17 @@ class AcpSessionUnsupportedError(ValueError):
 
 
 def resolve_acp_working_directory(config_path: str, config: dict) -> str:
-    """Resolve the active workspace directory for an ACP node (custom or shared default)."""
+    """Resolve the active workspace directory for an ACP node (custom, remote placeholder, or default)."""
     raw_cwd = config.get("working_path", "")
     if not isinstance(raw_cwd, str):
         raise ValueError("Harness working_path must be a string.")
+    if remote_workspace_enabled(config.get("remote_enabled", False)):
+        raw_acp_config = config.get("acp_config")
+        target_id, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+        node_root = Path(config_path).resolve().parent
+        sandbox = node_root / ".harness" / "acp_agent" / target_id / "remote_workspace"
+        sandbox.mkdir(parents=True, exist_ok=True)
+        return str(sandbox.resolve())
     if raw_cwd.strip():
         cwd = os.path.abspath(os.path.expanduser(raw_cwd))
         if not os.path.isdir(cwd):
@@ -63,9 +71,7 @@ def _open_short_lived_client(req: Any, *, on_update) -> AcpClient:
 
 
 def _mcp_servers_for(req: Any) -> list[dict]:
-    if getattr(req, "connect_agentpark_mcp", False):
-        return [build_acp_agentpark_mcp_server(req.graph_id, req.node_instance_id)]
-    return []
+    return build_acp_mcp_servers(req)
 
 
 def fork_acp_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:

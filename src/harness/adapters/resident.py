@@ -45,6 +45,9 @@ class ResidentCliAdapter:
             request.instruction,
             request.reasoning_effort,
             request.permission_mode,
+            request.remote_enabled,
+            request.remote_worker_id,
+            request.remote_working_path,
             tuple(argv),
             options,
         )

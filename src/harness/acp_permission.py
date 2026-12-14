@@ -100,9 +100,14 @@ class NodePermission:
                 'default': default_id,
                 'options': [{'value': o['optionId'], 'label': _option_label(o), 'disabled': False} for o in options],
             }]
+        workspace_label = (
+            f'{req.remote_working_path}（远程：{req.remote_worker_id}）'
+            if getattr(req, 'remote_enabled', False)
+            else req.cwd
+        )
         schema = {'kind': 'acp_permission', 'title': 'ACP 工具审批', 'fields': fields,
                   'confirm_label': '确认授权', 'cancel_label': '拒绝',
-                  'description': f'目标：{req.acp_config[0]}\n工作目录：{req.cwd}\n'
+                  'description': f'目标：{req.acp_config[0]}\n工作目录：{workspace_label}\n'
                                  f'本次工具请求：\n{json.dumps(details, ensure_ascii=False, indent=2)}'}
         item = create_node_interaction(schema=schema, timeout_sec=self.timeout, graph_id=req.graph_id,
                                        node_id=req.node_instance_id, node_name=req.node_instance_id)
