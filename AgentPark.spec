@@ -1,29 +1,41 @@
 # -*- mode: python ; coding: utf-8 -*-
 import sys
-from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-hiddenimports = ['tickflow']
+hiddenimports = []
 hiddenimports += collect_submodules('src')
 hiddenimports += collect_submodules('nodes')
 hiddenimports += collect_submodules('functions')
 hiddenimports += collect_submodules('fastapi')
 hiddenimports += collect_submodules('uvicorn')
-computer_datas, computer_binaries = copy_metadata('tickflow'), []
+computer_datas, computer_binaries = [], []
 if sys.platform == 'win32':
-    for package in ('windows_capture', 'comtypes'):
-        package_datas, package_binaries, package_imports = collect_all(package)
-        computer_datas += package_datas
-        computer_binaries += package_binaries
-        hiddenimports += package_imports
+    package_datas, package_binaries, package_imports = collect_all('comtypes')
+    computer_datas += package_datas
+    computer_binaries += package_binaries
+    hiddenimports += package_imports
 
 # Knowledge indexing uses LanceDB/Arrow, PDFium and the Chinese tokenizer at
 # runtime. These packages contain dynamically loaded native/data files which
 # ordinary import analysis does not reliably discover in a frozen executable.
-for package in ('lancedb', 'pyarrow', 'pypdfium2', 'jieba', 'claude_agent_sdk'):
+for package in ('lancedb', 'pyarrow', 'pypdfium2'):
     package_datas, package_binaries, package_imports = collect_all(package)
     computer_datas += package_datas
     computer_binaries += package_binaries
     hiddenimports += package_imports
+
+# Only collect jieba's core tokenizer & dict.txt (HMM=False never uses lac_small/posseg/analyse).
+_jieba_excluded = ('lac_small', 'posseg', 'analyse')
+jieba_datas, jieba_binaries, jieba_imports = collect_all('jieba')
+computer_datas += [
+    entry for entry in jieba_datas
+    if not any(part in entry[1].replace('\\', '/').split('/') for part in _jieba_excluded)
+]
+computer_binaries += jieba_binaries
+hiddenimports += [
+    mod for mod in jieba_imports
+    if not any(mod == f'jieba.{part}' or mod.startswith(f'jieba.{part}.') for part in _jieba_excluded)
+]
 
 
 a = Analysis(
@@ -35,7 +47,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['flask', 'pywinauto', 'win32ui'],
+    excludes=['flask', 'pywinauto', 'win32ui', 'cv2', 'claude_agent_sdk', 'jieba.lac_small', 'jieba.posseg', 'jieba.analyse'],
     noarchive=False,
     optimize=0,
 )

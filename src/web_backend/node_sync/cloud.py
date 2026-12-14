@@ -35,10 +35,15 @@ class CloudDevices:
         # browser peer IDs change on reconnect and are not durable user IDs.
         return "cloud-administrator" if is_cloud_board_administrator(request) else "local"
 
-    def origin(self):
-        url = urlsplit(self.core.peer_api.service.store.settings.signaling_url)
+    def origin(self, *, required: bool = True):
+        peer_api = getattr(self.core, "peer_api", None)
+        service = getattr(peer_api, "service", None) if peer_api is not None else None
+        signaling_url = getattr(getattr(getattr(service, "store", None), "settings", None), "signaling_url", "")
+        url = urlsplit(signaling_url)
         if not url.netloc:
-            raise SyncConflict("请先在设备互联中填写云端授权服务器。")
+            if required:
+                raise SyncConflict("请先在设备互联中填写云端授权服务器。")
+            return ""
         return ("https" if url.scheme == "wss" else "http") + "://" + url.netloc
 
     @staticmethod
@@ -66,7 +71,7 @@ class CloudDevices:
         owner = self.owner(request)
         with self.lock:
             client = self.sessions.get(owner)
-            return {"connected": client is not None, "origin": client.origin if client else self.origin()}
+            return {"connected": client is not None, "origin": client.origin if client else self.origin(required=False)}
 
     def login(self, request, password):
         owner, origin = self.owner(request), self.origin()

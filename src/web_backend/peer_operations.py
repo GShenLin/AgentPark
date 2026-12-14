@@ -35,9 +35,12 @@ class PeerOperations:
         if grant.read_only and call.operation not in {"graphs", "nodes", "conversation"}:
             raise PermissionError("This device is read-only.")
         principal = PeerPrincipal if grant.read_only else BoundDeviceOwner
-        request = Request({"type": "http", "method": "POST", "path": "/peer", "headers": [],
+        request = Request({"type": "http", "scheme": "http", "method": "POST", "path": "/peer",
+                           "query_string": b"", "headers": [], "server": ("peer", 0),
                            "client": ("peer:" + grant.peer_id, 0),
                            "state": {"peer_principal": principal(grant.peer_id, grant.name)}})
+        if call.operation == "node_sync":
+            return self._execute_node_sync(grant, call, request)
         if call.operation == "graphs":
             payload = self.core.graph_api.list_graphs(request)
             return {"graphs": [{"id": g["id"], "name": g["name"]} for g in payload["graphs"]
@@ -81,4 +84,45 @@ class PeerOperations:
             )
             return {"queued": True, "completed": False, "message_id": call.message_id,
                     "duplicate": result["duplicate"], "pending_count": result["pending_count"], "source": source}
-        return self.journal.accept(dedup, call.model_dump(exclude={"chat", "billing_month", "billing_day"}), enqueue)
+        return self.journal.accept(dedup, call.model_dump(exclude={"chat", "billing_month", "billing_day", "sync"}), enqueue)
+
+    def _execute_node_sync(self, grant: PeerGrant, call: PeerCall, request: Request) -> dict:
+        if call.sync is None:
+            raise ValueError("A sync operation is required.")
+        sync_service = getattr(self.core, "node_sync_service", None)
+        if sync_service is None:
+            raise RuntimeError("Memory synchronization is not enabled on this device.")
+        operation = call.sync.operation
+        payload = call.sync.payload
+        if grant.graph_ids:
+            self._enforce_sync_graph_scope(set(grant.graph_ids), operation, payload, sync_service)
+        result = sync_service.protocol(operation, payload, request)
+        if grant.graph_ids and operation == "catalog" and not payload:
+            allowed = set(grant.graph_ids)
+            result = {**result, "graphs": [g for g in result.get("graphs", []) if g.get("id") in allowed]}
+        return result
+
+    @staticmethod
+    def _enforce_sync_graph_scope(allowed: set[str], operation: str, payload: dict, sync_service) -> None:
+        if operation == "catalog":
+            if payload and payload.get("graph_id") not in allowed:
+                raise PermissionError("Graph is not shared with this device.")
+        elif operation == "create-graph":
+            if payload.get("id") not in allowed:
+                raise PermissionError("Graph is not shared with this device.")
+        elif operation == "export":
+            if payload.get("graph_id") not in allowed:
+                raise PermissionError("Graph is not shared with this device.")
+        elif operation == "prepare":
+            target = payload.get("target")
+            if not isinstance(target, dict) or target.get("graph_id") not in allowed:
+                raise PermissionError("Graph is not shared with this device.")
+        elif operation == "apply":
+            ticket = payload.get("ticket")
+            if isinstance(ticket, str) and ticket.isalnum() and len(ticket) == 32:
+                from .node_sync.blobs import read_json
+                staged = read_json(sync_service.root / "imports" / (ticket + ".json"))
+                if staged is not None:
+                    target_graph = (staged.get("request") or {}).get("target", {}).get("graph_id")
+                    if target_graph not in allowed:
+                        raise PermissionError("Graph is not shared with this device.")

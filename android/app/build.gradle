@@ -49,7 +49,6 @@ chaquopy {
         version '3.12'
         pip {
             options '--extra-index-url', 'https://pypi.flet.dev/'
-            install 'packaging>=24.0'
             install 'pydantic>=2.9.0,<=2.14.3'
             install 'fastapi>=0.110.0'
             install 'uvicorn>=0.27.0'

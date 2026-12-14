@@ -122,10 +122,15 @@ class PeerChannel:
         future = asyncio.get_running_loop().create_future()
         self.pending[request_id] = future
         try:
-            optional_fields = ("chat", "chat_transfer", "chat_read_receipt", "chat_recall", "billing_month", "billing_day")
+            optional_fields = ("chat", "chat_transfer", "chat_read_receipt", "chat_recall", "billing_month", "billing_day", "sync")
             exclude = {"call": {name for name in optional_fields if getattr(call, name) is None}}
             await self.send(WireRequest(request_id=request_id, call=call).model_dump(exclude=exclude))
-            timeout = call.remote.timeout_seconds + 10 if call.operation == "remote_workspace" and call.remote else 45
+            if call.operation == "remote_workspace" and call.remote:
+                timeout = call.remote.timeout_seconds + 10
+            elif call.operation == "node_sync":
+                timeout = 180
+            else:
+                timeout = 45
             response = await asyncio.wait_for(future, timeout)
             if not response.ok:
                 raise RuntimeError(response.error or "Peer rejected the operation.")

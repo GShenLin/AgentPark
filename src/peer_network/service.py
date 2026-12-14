@@ -92,6 +92,7 @@ class PeerNetworkService:
     async def stop(self) -> None:
         await self._stop_coordinator()
         await self.lan.stop()
+        await self.remote.close_lan()
         await self.egress.stop()
         await self.connections.close()
 
@@ -143,6 +144,7 @@ class PeerNetworkService:
             devices.pop(peer, None)
             self.store.replace_peers(grants, devices)
             await self.lan.cancel(peer)
+            self.remote.discard_lan_host(peer)
             self.egress.close_peer(peer)
             async with self.connections.serialized(peer):
                 await self.connections.remove(peer)

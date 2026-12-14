@@ -9,6 +9,7 @@ from .cloud import CloudLogin
 def register_node_sync_routes(app, core, *, service=None):
     router = APIRouter(prefix="/api/node-sync", tags=["node-sync"])
     service = service or SyncService(core)
+    core.node_sync_service = service
     jobs = SyncJobs(service)
 
     def invoke(operation):

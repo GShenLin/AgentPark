@@ -148,6 +148,13 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
         result["executable_path"] = argv[-1]
         version = _probe_version(argv)
         result.update(status="ready", version=version[:300])
+        if harness_id == "claude":
+            from .claude_sdk import is_sdk_available
+            if not is_sdk_available(install_root(harness_id)):
+                result.update(
+                    status="error",
+                    error="Claude Agent SDK is not installed. Click Install in Settings -> Harness to install it.",
+                )
         update_root = install_root(harness_id)
         try:
             installation = upgrade_installation(harness_id, update_root)
@@ -263,13 +270,24 @@ def _mutate_installation(harness_id: str, action: str) -> str:
         if CodexSessionManager._instance is not None:
             CodexSessionManager._instance.close_all()
     if harness_id == "claude":
-        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
-        if ClaudeSessionManager._instance is not None:
+        try:
+            from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+        except ModuleNotFoundError:
+            ClaudeSessionManager = None
+        if ClaudeSessionManager is not None and ClaudeSessionManager._instance is not None:
             ClaudeSessionManager._instance.close_all()
             ClaudeSessionManager._instance = None
     if action == "uninstall" and not (root / "node_modules" / spec.package / "package.json").exists():
         raise ValueError("Only installations owned by AgentPark can be uninstalled here.")
-    return _run_npm_mutation(harness_id, installation, action, target)
+    output = _run_npm_mutation(harness_id, installation, action, target)
+    if harness_id == "claude":
+        from .claude_sdk import install_sdk, uninstall_sdk
+        if action in {"install", "upgrade"}:
+            sdk_output = install_sdk(root)
+            output = f"{output}\n{sdk_output}".strip()
+        elif action == "uninstall":
+            uninstall_sdk(root)
+    return output
 
 
 def _run_npm_mutation(harness_id: str, installation: NpmInstallation, action: str, target: str,

@@ -3,6 +3,10 @@ import json
 from pathlib import Path
 import zoneinfo
 
+import pytest
+
+pytest.importorskip("tickflow")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = ROOT / "plugins"

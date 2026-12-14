@@ -117,6 +117,7 @@ class LanPairing:
         row = self.rows.get(peer)
         if row:
             self.save(row.model_copy(update={"state": "declined"}))
+        self.service.remote.discard_lan_host(peer)
 
     async def invite(self, device, name):
         row = self.rows.get(device.peer_id)

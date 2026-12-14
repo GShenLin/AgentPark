@@ -86,16 +86,23 @@ def _clear_managed_session(node: Path, config: dict) -> list[str]:
         manager = CodexSessionManager.instance()
         filename = THREAD_STATE_FILENAME
     elif node_type == "claude_node":
-        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+        from src.harness.claude_sdk import ensure_sdk_on_path
         from nodes.claude_node.runtime.session_state import SESSION_STATE_FILENAME, session_runtime_key
-        manager = ClaudeSessionManager.instance()
+        ensure_sdk_on_path()
+        try:
+            from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+        except ModuleNotFoundError:
+            manager = None
+        else:
+            manager = ClaudeSessionManager.instance()
         filename = SESSION_STATE_FILENAME
     else:
         return []
     state = node / filename
     _require_owned_path(state, node)
-    manager.close_session(session_runtime_key(config.get("graph_id", "default"),
-                                              config.get("node_id", node.name), str(state)))
+    if manager is not None:
+        manager.close_session(session_runtime_key(config.get("graph_id", "default"),
+                                                  config.get("node_id", node.name), str(state)))
     if state.exists():
         state.unlink()
         return [str(state)]

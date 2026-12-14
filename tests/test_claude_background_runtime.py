@@ -6,6 +6,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from src.harness.claude_sdk import ensure_sdk_on_path
+
+ensure_sdk_on_path()
+pytest.importorskip("claude_agent_sdk")
 from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge
 from src.harness.contracts import HarnessContext
 from src.harness.registry import create_adapter

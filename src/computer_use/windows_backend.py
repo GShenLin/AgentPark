@@ -31,7 +31,7 @@ def _process_started_instant(value, field):
 
 
 class WindowsBackend:
-    """Windows HWND identity, WGC observations, UIA controls and native input."""
+    """Windows HWND identity, PrintWindow capture, UIA controls and native input."""
 
     def __init__(self):
         if os.name != 'nt':

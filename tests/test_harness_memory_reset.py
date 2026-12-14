@@ -69,6 +69,10 @@ def test_clear_memory_endpoint_clears_native_state_and_keeps_work(harness):
 
 @pytest.mark.parametrize("node_type", ["codex", "claude"])
 def test_persistent_runtime_is_closed_and_resume_selection_removed(tmp_path, monkeypatch, node_type):
+    if node_type == "claude":
+        from src.harness.claude_sdk import ensure_sdk_on_path
+        ensure_sdk_on_path()
+        pytest.importorskip("claude_agent_sdk")
     from importlib import import_module
     module = import_module(f"nodes.{node_type}_node.runtime.session_manager")
     manager_class = getattr(module, "CodexSessionManager" if node_type == "codex" else "ClaudeSessionManager")
@@ -79,6 +83,17 @@ def test_persistent_runtime_is_closed_and_resume_selection_removed(tmp_path, mon
     assert clear_harness_memory(str(tmp_path), {"type_id": node_type + "_node",
         "node_id": "node", "graph_id": "graph"}) == (str(state),)
     assert len(closed) == 1 and os.path.normcase(str(state)) in closed[0]
+    assert not state.exists()
+
+
+def test_claude_memory_reset_clears_state_when_sdk_is_absent(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr("src.harness.claude_sdk.ensure_sdk_on_path", lambda *a, **kw: False)
+    monkeypatch.setitem(sys.modules, "nodes.claude_node.runtime.session_manager", None)
+    state = tmp_path / "claude_session.json"
+    state.write_text("old selection", encoding="utf-8")
+    assert clear_harness_memory(str(tmp_path), {"type_id": "claude_node",
+        "node_id": "node", "graph_id": "graph"}) == (str(state),)
     assert not state.exists()
 
 

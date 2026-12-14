@@ -8,15 +8,44 @@ from src.tool.tool_stats_store import ToolCallStatsRecorder
 
 from nodes.claude_node.config import load_claude_node_run_request
 from nodes.claude_node.runtime.contracts import ClaudeSessionSpec
-from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge
-from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
 from nodes.claude_node.runtime.session_state import SESSION_STATE_FILENAME
 from nodes.claude_node.runtime.session_state import session_runtime_key
+from src.harness.claude_sdk import ensure_sdk_on_path
 
 from src.harness.contracts import HarnessContext, HarnessResult
 from src.harness.provider_binding import ProviderBinding
 from src.harness.install_manager import resolve_command
 from src.harness.assistant_messages import persisting_event_handler
+
+ClaudeLiveBridge = None
+ClaudeSessionManager = None
+if ensure_sdk_on_path():
+    try:
+        from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge
+        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+    except ModuleNotFoundError:
+        ClaudeLiveBridge = None
+        ClaudeSessionManager = None
+
+
+def _require_runtime():
+    global ClaudeLiveBridge, ClaudeSessionManager
+    if ClaudeLiveBridge is not None and ClaudeSessionManager is not None:
+        return ClaudeLiveBridge, ClaudeSessionManager
+    ensure_sdk_on_path()
+    try:
+        from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge as bridge_cls
+        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager as manager_cls
+    except ModuleNotFoundError as exc:
+        if exc.name == "claude_agent_sdk" or (exc.name or "").startswith("claude_agent_sdk."):
+            raise RuntimeError(
+                "Claude Agent SDK is not installed. Install Claude Code in Settings -> Harness."
+            ) from exc
+        raise
+    ClaudeLiveBridge = bridge_cls
+    ClaudeSessionManager = manager_cls
+    return ClaudeLiveBridge, ClaudeSessionManager
+
 
 class Adapter:
     def __init__(self):
@@ -24,9 +53,10 @@ class Adapter:
         self.manager = None
 
     def prepare(self, context):
+        _, session_manager_cls = _require_runtime()
         request, spec = self._spec(context)
         self.session_key = spec.session_key
-        self.manager = ClaudeSessionManager.instance()
+        self.manager = session_manager_cls.instance()
         self.manager.prepare(spec)
         return request
 
@@ -64,6 +94,7 @@ class Adapter:
         )
 
     def run(self, text: str, context: HarnessContext) -> HarnessResult:
+        bridge_cls, session_manager_cls = _require_runtime()
         ctx = context.values
         request, spec = self._spec(context)
         self.session_key = spec.session_key
@@ -74,12 +105,12 @@ class Adapter:
             graph_id=request.graph_id,
             node_id=request.node_id,
         )
-        bridge = ClaudeLiveBridge(
+        bridge = bridge_cls(
             persisting_event_handler(context, stream_callback(ctx)),
             tool_event_callback=tool_stats.handle,
             provider_id=request.provider_id,
         )
-        self.manager = ClaudeSessionManager.instance()
+        self.manager = session_manager_cls.instance()
         final_text = self.manager.run_turn(
             spec,
             text,

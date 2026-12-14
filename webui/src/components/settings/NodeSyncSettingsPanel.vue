@@ -7,11 +7,14 @@ import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 import AccessUsernameDialog from '../AccessUsernameDialog.vue'
 import { getAccessUsername, setAccessUsername } from '../../accessIdentity'
-import { nodeSyncClient, sameSyncSelection, syncRemoteLabel, needsSyncUsername, type SyncRemote, type SyncJob, type SyncOption, type SyncSelection } from '../../nodeSyncApi'
+import { isInterconnectedRemote, nodeSyncClient, sameSyncSelection, syncRemoteLabel, needsSyncUsername, type SyncRemote, type SyncJob, type SyncOption, type SyncSelection } from '../../nodeSyncApi'
 import SyncCloudConnection from './SyncCloudConnection.vue'
 
 const api = nodeSyncClient()
 const remotes = ref<SyncRemote[]>([])
+const localRemotes = computed(() => remotes.value.filter(r => r.kind === 'local'))
+const interconnectedRemotes = computed(() => remotes.value.filter(isInterconnectedRemote))
+const manualRemotes = computed(() => remotes.value.filter(r => r.kind === 'lan'))
 const createSide = (label: string) => ({ label, remote_id: '', graph_id: '', node_id: '',
   graphs: [] as SyncOption[], nodes: [] as SyncOption[], loading: false, revision: 0 })
 const sides = reactive([createSide('来源'), createSide('目标')])
@@ -148,7 +151,7 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
   <section class="node-sync-panel">
     <AccessUsernameDialog v-if="identitySide !== null" @submit="submitIdentity" />
     <p>{{ t('settingsDetail.memorySyncSummary') }}</p>
-    <SyncCloudConnection :api="api" :disabled="disabled" @refresh="refreshRemotes" />
+    <SyncCloudConnection :api="api" :disabled="disabled" :remotes="remotes" @refresh="refreshRemotes" />
     <div class="node-sync-sides">
       <section v-for="(side, index) in sides" :key="side.label" class="node-sync-side">
         <h3>{{ side.label }}{{ index === 0 ? ' →' : '' }}</h3>
@@ -156,7 +159,13 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
           <FormSelect v-model="side.remote_id" :aria-label="side.label + t('settingsContent.sync.remote')" :disabled="disabled || side.loading" @change="loadGraphs(index)">
             <option disabled value="">{{ t('settingsContent.sync.selectRemote') }}</option>
             <option v-if="side.remote_id && !remotes.some(r => r.id === side.remote_id)" :value="side.remote_id" disabled>{{ t('settingsContent.sync.remoteOffline') }}</option>
-            <option v-for="remote in remotes" :key="remote.id" :value="remote.id" :disabled="!remote.available">{{ syncRemoteLabel(remote) }}</option>
+            <option v-for="remote in localRemotes" :key="remote.id" :value="remote.id" :disabled="!remote.available">{{ syncRemoteLabel(remote) }}</option>
+            <optgroup v-if="interconnectedRemotes.length" :label="t('settingsContent.sync.interconnectedDevices')">
+              <option v-for="remote in interconnectedRemotes" :key="remote.id" :value="remote.id" :disabled="!remote.available">{{ syncRemoteLabel(remote) }}</option>
+            </optgroup>
+            <optgroup v-if="manualRemotes.length" :label="t('settingsContent.sync.manualRemotes')">
+              <option v-for="remote in manualRemotes" :key="remote.id" :value="remote.id" :disabled="!remote.available">{{ syncRemoteLabel(remote) }}</option>
+            </optgroup>
           </FormSelect>
         </label>
         <label>{{ t('nodeUi.graph') }}

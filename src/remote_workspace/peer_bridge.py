@@ -44,9 +44,10 @@ class RemotePeerBridge:
 
     def workers(self) -> list[dict]:
         service = self.peer_api._service
-        if service is None or service.socket is None:
+        if service is None or service.event_loop is None or not service.event_loop.is_running():
             return []
         async def snapshot(remote):
+            await remote.refresh_lan_hosts(timeout=2.0)
             return remote.workers()
         return self._run(snapshot, 5)
 

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from typing_extensions import TypedDict
+from typing import TypedDict
 
 from .antigravity_environment import configure_native_environment
 from .install_manager import command_argv, runtime_lease

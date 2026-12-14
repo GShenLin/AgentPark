@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 from src.runtime_supervision import runtime_supervisor
 
 from .channel import PeerChannel
-from .contracts import BILLING_CHANNEL, BILLING_OPERATIONS, BILLING_TASK_CHANNEL, PeerCall, Signal
+from .contracts import (
+    BILLING_CHANNEL, BILLING_OPERATIONS, BILLING_TASK_CHANNEL, REMOTE_DIRECTORY_CHANNEL, PeerCall, Signal,
+)
 from .identity import SIGNAL_TTL_SECONDS, verify_signal
 from .portal_ice import PORTAL_SIGNAL, PortalIceCandidate, PortalIceOrder, apply_candidate
 from .connection_cleanup import ConnectionCleanup
@@ -29,6 +31,8 @@ class Link:
     lan: bool = False
     billing_inbound: dict[str, PeerChannel] = field(default_factory=dict)
     billing_outbound: dict[str, PeerChannel] = field(default_factory=dict)
+    remote_directory_inbound: PeerChannel | None = None
+    remote_directory_outbound: PeerChannel | None = None
 
 
 class PeerConnections:
@@ -74,6 +78,12 @@ class PeerConnections:
             link.channel.close()
         for billing in (*link.billing_inbound.values(), *link.billing_outbound.values()):
             billing.close()
+        for directory_channel in (link.remote_directory_inbound, link.remote_directory_outbound):
+            if directory_channel:
+                directory_channel.close()
+        remote = getattr(self.service, "remote", None)
+        if remote is not None:
+            remote.on_link_closed(peer, link)
         self.changed.set()
 
         await self.cleanup.close(peer, link)
@@ -115,6 +125,9 @@ class PeerConnections:
                 if channel.label in BILLING_OPERATIONS:
                     self.bind_billing(peer, link, channel)
                     return
+                if channel.label == REMOTE_DIRECTORY_CHANNEL:
+                    self.service.remote.bind_lan_directory(peer, link, channel)
+                    return
             if channel.label != "agentpark.v1" or link.channel is not None or not channel.ordered:
                 channel.close()
                 return
@@ -148,11 +161,13 @@ class PeerConnections:
                 raise PermissionError("设备尚未互联。")
             if call.operation in BILLING_OPERATIONS.values():
                 raise PermissionError("Peer billing requires the dedicated billing channel.")
+            if call.operation == "remote_directory":
+                raise PermissionError("Remote directory requires the dedicated remote directory channel.")
             grant = self.service.workspace_grant(peer)
-            if grant is not None and grant.read_only and call.operation in {"remote_workspace", "device_chat"}:
+            if grant is not None and grant.read_only and call.operation in {"remote_workspace", "device_chat", "node_sync"}:
                 raise PermissionError("This device is read-only.")
             if call.operation == "remote_workspace":
-                return await self.service.remote.accept(peer, call)
+                return await self.service.remote.accept(peer, call, link=link)
             if call.operation == "device_chat":
                 if not self.service.chat:
                     raise PermissionError("Device chat is not enabled on this endpoint.")
@@ -166,8 +181,16 @@ class PeerConnections:
                 raise PermissionError("Peer authorization has been revoked.")
             return await self.service.dispatch(grant, call)
         link.channel = PeerChannel(channel, dispatch)
-        channel.on("open", self.changed.set)
+
+        def on_open() -> None:
+            self.changed.set()
+            if link.lan and not link.portal and self.links.get(peer) is link:
+                self.service.remote.schedule_lan_refresh(peer, link)
+
+        channel.on("open", on_open)
         channel.on("close", self.changed.set)
+        if channel.readyState == "open":
+            on_open()
         self.changed.set()
 
     def allows_billing_transport(self, peer: str, link: Link) -> bool:

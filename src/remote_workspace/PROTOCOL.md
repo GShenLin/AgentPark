@@ -72,8 +72,13 @@ connection's identity and broadcasts:
 Directory worker IDs exposed by a runtime are `peer:HOST_ID:WORKER_ID`, preserving
 host ownership even when two different hosts use the same local worker ID. All
 participating devices admitted by the same center may use the published remote
-execution capabilities. This does not grant ordinary Board access or Agent
-collaboration privileges; those still require their own per-call grants.
+execution capabilities. Paired LAN devices exchange the same `RemoteDescriptor`
+list over a dedicated ordered WebRTC data channel (`agentpark.remote.directory.v1`)
+on their authenticated LAN connection and expose the same `peer:HOST_ID:WORKER_ID`
+identities (`connection_kind: "lan"`) without requiring a coordinator connection.
+This does not grant ordinary Board access or Agent collaboration privileges; those
+still require their own per-call grants, and `read_only` grants still block
+`remote_workspace` execution.
 
 Task traffic uses the existing authenticated WebRTC data channel with STUN/TURN.
 The coordinator only carries discovery and signaling, not workspace file content.

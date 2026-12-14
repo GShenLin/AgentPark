@@ -20,6 +20,9 @@ def driver(kind, callback):
             bridge.handle({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": str(index), "text": text}}})
         return send, bridge.emit_done
     if kind == "claude":
+        from src.harness.claude_sdk import ensure_sdk_on_path
+        ensure_sdk_on_path()
+        pytest.importorskip("claude_agent_sdk")
         from claude_agent_sdk import AssistantMessage, TextBlock
         from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge
         bridge = ClaudeLiveBridge(callback)

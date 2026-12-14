@@ -114,38 +114,30 @@ def test_remote_inspection_waits_without_resubmitting_or_switching_early(tmp_pat
 
 def test_native_capture_reports_without_stopping_capture(monkeypatch):
     from src.computer_use import windows_capture as capture_module
-    events = {}
-    stopped = []
-    reports = []
-    class Control:
-        def stop(self):
-            stopped.append(True)
-        def is_finished(self):
-            return bool(stopped)
-    class Capture:
-        def __init__(self, **kwargs):
-            pass
-        def event(self, callback):
-            events[callback.__name__] = callback
-        def start_free_threaded(self):
-            return Control()
-    class Done:
-        def wait(self, seconds):
-            if reports:
-                assert stopped == []
-                events["on_closed"]()
-                return True
-            return False
-        def set(self):
-            pass
-    monkeypatch.setitem(sys.modules, "windows_capture", SimpleNamespace(WindowsCapture=Capture))
-    monkeypatch.setattr(capture_module, "threading", SimpleNamespace(Event=Done))
-    monkeypatch.setattr(capture_module, "time", SimpleNamespace(monotonic=iter([0, 9]).__next__))
-    monkeypatch.setattr(capture_module, "report_tool_progress", lambda progress, **kwargs: reports.append(progress))
     from src.computer_use.contracts import ComputerUseError
+
+    reports = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_capture(hwnd):
+        started.set()
+        release.wait(timeout=5)
+        raise ComputerUseError("Window closed before a frame was captured.")
+
+    def fake_report(progress, **kwargs):
+        reports.append(progress)
+        release.set()
+
+    timestamps = iter([0.0, 9.0, 9.0])
+    monkeypatch.setattr(capture_module, "_capture_hwnd_sync", slow_capture)
+    monkeypatch.setattr(capture_module.time, "monotonic", lambda: next(timestamps, 9.0))
+    monkeypatch.setattr(capture_module, "report_tool_progress", fake_report)
+
     with pytest.raises(ComputerUseError, match="Window closed"):
-        capture_module.capture_window(123, None)
-    assert reports[0]["state"] == "waiting_for_window_frame" and stopped == [True]
+        capture_module.capture_window(123, None, timeout=8)
+    assert started.is_set()
+    assert reports[0]["state"] == "waiting_for_window_frame"
 
 
 def test_uia_worker_preserves_task_context_for_progress_and_cancellation():

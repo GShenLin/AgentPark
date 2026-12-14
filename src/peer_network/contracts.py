@@ -12,9 +12,11 @@ from .device_chat_contracts import ChatPacket, ChatReadReceipt, ChatRecall, Chat
 
 
 DeviceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+SyncOperation = Literal["catalog", "create-graph", "export", "blob-status", "blob-read", "blob-write", "prepare", "apply"]
 BILLING_CHANNEL = "agentpark.billing.v1"
 BILLING_TASK_CHANNEL = "agentpark.billing.tasks.v1"
 BILLING_OPERATIONS = {BILLING_CHANNEL: "billing_month", BILLING_TASK_CHANNEL: "billing_day"}
+REMOTE_DIRECTORY_CHANNEL = "agentpark.remote.directory.v1"
 
 
 def default_device_name() -> str:
@@ -116,8 +118,13 @@ class WorkspacePortalTicket(PortalTicket):
     workspace_grant: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
+class SyncCall(Contract):
+    operation: SyncOperation
+    payload: dict = Field(default_factory=dict)
+
+
 class PeerCall(Contract):
-    operation: Literal["graphs", "nodes", "conversation", "message", "control", "agent_message", "board_http", "remote_workspace", "device_chat", "billing_month", "billing_day"]
+    operation: Literal["graphs", "nodes", "conversation", "message", "control", "agent_message", "board_http", "remote_workspace", "remote_directory", "device_chat", "billing_month", "billing_day", "node_sync"]
     billing_month: str | None = Field(default=None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
     billing_day: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
     chat: ChatPacket | None = None
@@ -126,6 +133,7 @@ class PeerCall(Contract):
     chat_recall: ChatRecall | None = None
     remote: RemoteRequest | None = None
     http: BoardHttpRequest | None = None
+    sync: SyncCall | None = None
     graph_id: str = Field(default="", max_length=150)
     node_id: str = Field(default="", max_length=150)
     text: str = Field(default="", max_length=32000)

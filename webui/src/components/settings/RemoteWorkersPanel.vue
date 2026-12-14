@@ -35,7 +35,7 @@ onUnmounted(() => { disposed = true })
     <p v-if="!workers.length && !error" class="remote-empty" role="status">{{ loading ? t('settingsContent.peer.workersLoading') : t('settingsContent.peer.workersEmpty') }}</p>
     <article v-for="worker in workers" :key="worker.worker_id">
       <strong>{{ worker.display_name }}</strong> · {{ worker.online ? t('mobile.computerOnline') : t('mobile.computerOffline') }}
-      <p>{{ worker.connection_kind === 'direct' ? t('settingsContent.peer.workerRegistered') : t('settingsContent.peer.workerDiscovered') }} · {{ worker.host_kind }}</p>
+      <p>{{ worker.connection_kind === 'direct' ? t('settingsContent.peer.workerRegistered') : worker.connection_kind === 'lan' ? t('settingsContent.peer.workerLan') : t('settingsContent.peer.workerDiscovered') }} · {{ worker.host_kind }}</p>
       <p>{{ t('settingsContent.peer.defaultDirectory') }}{{ worker.workspace_path }}</p>
       <details><summary>{{ t('settingsContent.peer.deviceInfo') }}</summary><code>{{ worker.worker_id }}</code><p>{{ worker.capabilities.join('、') }}</p></details>
     </article>

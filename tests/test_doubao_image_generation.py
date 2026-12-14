@@ -53,7 +53,8 @@ def test_reference_image_bytes_validate_format_dimensions_and_declared_mime():
 
 
 def test_reference_image_bytes_support_documented_heic_input():
-    from pillow_heif import from_pillow
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from_pillow = pillow_heif.from_pillow
 
     output = BytesIO()
     from_pillow(Image.new("RGB", (16, 16), (20, 40, 60))).save(output)

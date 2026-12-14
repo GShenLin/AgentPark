@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from .blobs import read_json, write_json
 from .contracts import SyncRequest, SyncConflict
 from .cloud import CloudDevices
+from .peers import PeerSyncDevices
 
 
 class SyncJobs:
@@ -20,14 +21,29 @@ class SyncJobs:
         self.running: set[str] = set()
         self.lock = threading.Lock()
         self.cloud = CloudDevices(service.core)
+        self.peers = PeerSyncDevices(service.core)
 
     def remotes(self, request):
         remotes = [{**r, "kind": "local" if r["id"] == "default" else "lan",
                     "address": f"{r['host']}:{r['port']}", "available": True, "state": ""}
                    for r in self.service.core.remote_api.list_remotes(request)["remotes"]]
-        return {"remotes": remotes + self.cloud.remotes(request)}
+        peer_remotes = self.peers.remotes(request)
+        cloud_remotes = self.cloud.remotes(request)
+        cloud_available = {r["id"].rsplit(":", 1)[-1] for r in cloud_remotes if r.get("available")}
+        filtered_peers = [
+            r for r in peer_remotes
+            if r.get("available") or r["id"].removeprefix("peer:") not in cloud_available
+        ]
+        seen_peers = {r["id"].removeprefix("peer:") for r in filtered_peers}
+        filtered_cloud = [
+            r for r in cloud_remotes
+            if r["id"].rsplit(":", 1)[-1] not in seen_peers
+        ]
+        return {"remotes": remotes + filtered_peers + filtered_cloud}
 
     def call(self, remote_id, operation, payload, request):
+        if remote_id.startswith("peer:"):
+            return self.peers.call(remote_id, operation, payload, request)
         if remote_id.startswith("cloud:"):
             return self.cloud.call(remote_id, operation, payload, request)
         remotes = self.service.core.remote_api.list_remotes(request)["remotes"]
@@ -75,6 +91,8 @@ class SyncJobs:
     def require_owner(self, job, request):
         if "cloud_owner" in job and job["cloud_owner"] != self.cloud.owner(request):
             raise HTTPException(403, "该同步任务属于另一个云端管理员会话。请重新预览当前选择。")
+        if job.get("peer_access"):
+            self.peers.require_access(request)
 
     def create(self, payload: SyncRequest, request):
         job = {"id": uuid.uuid4().hex, "selection": payload.model_dump(), "state": "preparing",
@@ -82,6 +100,9 @@ class SyncJobs:
         if any(e.remote_id.startswith("cloud:") for e in (payload.source, payload.target)):
             job["cloud_owner"] = self.cloud.owner(request)
             self.cloud.get(request)
+        if any(e.remote_id.startswith("peer:") for e in (payload.source, payload.target)):
+            self.peers.require_access(request)
+            job["peer_access"] = True
         write_json(self.path(job["id"]), job)
         self.launch(job["id"], "preview", request)
         return self.get(job["id"], request)

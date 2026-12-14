@@ -3,14 +3,73 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tomllib
 
-from packaging.specifiers import SpecifierSet
-from packaging.version import Version
-
 from .process import run_process
+
+_SPECIFIER_RE = re.compile(r"^\s*(===|==|!=|<=|>=|~=|<|>)\s*([0-9]+(?:\.[0-9]+)*(?:\.\*)?)\s*$")
+_VERSION_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)*)(?:(?:a|b|rc|dev|post|\.dev|\.post)[0-9]*|\+.*)?\s*$")
+
+
+def _parse_release(raw: str) -> tuple[int, ...]:
+    match = _VERSION_RE.match(raw)
+    if not match:
+        raise ValueError(f"Unsupported Python version string: {raw!r}")
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _pad(left: tuple[int, ...], right: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    size = max(len(left), len(right))
+    return left + (0,) * (size - len(left)), right + (0,) * (size - len(right))
+
+
+def _version_matches(version_str: str, requirement: str) -> bool:
+    actual = _parse_release(version_str)
+    clauses = [clause.strip() for clause in requirement.split(",") if clause.strip()]
+    if not clauses:
+        raise ValueError(f"Empty Python version specifier: {requirement!r}")
+    for clause in clauses:
+        match = _SPECIFIER_RE.match(clause)
+        if not match:
+            raise ValueError(f"Unsupported requires-python clause: {clause!r}")
+        op, raw_target = match.groups()
+        if raw_target.endswith(".*"):
+            prefix = tuple(int(part) for part in raw_target[:-2].split("."))
+            same_prefix = _pad(actual[: len(prefix)], prefix)[0] == prefix
+            if op == "==":
+                ok = same_prefix
+            elif op == "!=":
+                ok = not same_prefix
+            else:
+                raise ValueError(f"Wildcard is only valid with == or !=: {clause!r}")
+        else:
+            target = tuple(int(part) for part in raw_target.split("."))
+            lhs, rhs = _pad(actual, target)
+            if op == ">=":
+                ok = lhs >= rhs
+            elif op == "<=":
+                ok = lhs <= rhs
+            elif op == ">":
+                ok = lhs > rhs
+            elif op == "<":
+                ok = lhs < rhs
+            elif op in ("==", "==="):
+                ok = lhs == rhs
+            elif op == "!=":
+                ok = lhs != rhs
+            elif op == "~=":
+                if len(target) < 2:
+                    raise ValueError(f"Compatible release (~=) requires major.minor: {clause!r}")
+                upper = target[:-2] + (target[-2] + 1,)
+                ok = lhs >= rhs and _pad(actual, upper)[0] < _pad(actual, upper)[1]
+            else:
+                raise ValueError(f"Unsupported operator in requires-python: {clause!r}")
+        if not ok:
+            return False
+    return True
 
 
 def is_android() -> bool:
@@ -28,7 +87,7 @@ def compatible_python(python: Path, source: Path, requirement: str) -> str:
     for interpreter in candidates:
         version = run_process([interpreter, "-c", "import platform; print(platform.python_version())"],
                               cwd=str(source), timeout=20).strip()
-        if Version(version) in SpecifierSet(requirement):
+        if _version_matches(version, requirement):
             return interpreter
         versions.append(version)
     raise ValueError(f"Hermes requires Python {requirement}, but Android/Termux Python is {', '.join(versions)}. "

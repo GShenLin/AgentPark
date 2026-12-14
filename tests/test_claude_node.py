@@ -44,6 +44,10 @@ def test_claude_node_exposes_provider_and_native_permission_contract(monkeypatch
 
 
 def test_claude_node_uses_native_session_state_and_live_bridge(tmp_path, monkeypatch):
+    import pytest
+    from src.harness.claude_sdk import ensure_sdk_on_path
+    ensure_sdk_on_path()
+    pytest.importorskip("claude_agent_sdk")
     node_dir = tmp_path / "Claude"
     node_dir.mkdir()
     config_path = node_dir / "config.json"
@@ -127,6 +131,10 @@ def test_claude_node_uses_native_session_state_and_live_bridge(tmp_path, monkeyp
     assert captured["spec"].permission_mode == "plan"
 
 def test_external_mcp_loading_is_explicit_and_restarts_session(monkeypatch, tmp_path):
+    import pytest
+    from src.harness.claude_sdk import ensure_sdk_on_path
+    ensure_sdk_on_path()
+    pytest.importorskip("claude_agent_sdk")
     from dataclasses import replace
     from nodes.claude_node.runtime.contracts import ClaudeSessionSpec
     from nodes.claude_node.runtime.session_manager import _agent_options
@@ -140,6 +148,10 @@ def test_external_mcp_loading_is_explicit_and_restarts_session(monkeypatch, tmp_
 
 
 def test_prompting_permission_modes_resolve_tool_use_unattended(monkeypatch, tmp_path):
+    import pytest
+    from src.harness.claude_sdk import ensure_sdk_on_path
+    ensure_sdk_on_path()
+    pytest.importorskip("claude_agent_sdk")
     from dataclasses import replace
     from nodes.claude_node.runtime.contracts import ClaudeSessionSpec
     from nodes.claude_node.runtime.permissions import allow_unattended_tool_use
@@ -162,6 +174,10 @@ def test_prompting_permission_modes_resolve_tool_use_unattended(monkeypatch, tmp
 
 def test_unattended_tool_use_allows_without_prompting():
     import asyncio
+    import pytest
+    from src.harness.claude_sdk import ensure_sdk_on_path
+    ensure_sdk_on_path()
+    pytest.importorskip("claude_agent_sdk")
     from claude_agent_sdk import PermissionResultAllow
     from nodes.claude_node.runtime.permissions import allow_unattended_tool_use
 

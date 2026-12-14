@@ -85,4 +85,20 @@ def test_existing_environment_is_never_silently_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_python.shutil, "which", lambda name: pytest.fail("Must preserve existing interpreter"))
     monkeypatch.setattr(hermes_python, "run_process", lambda *args, **kwargs: "3.14.6")
     with pytest.raises(ValueError, match="must be recreated"):
-        hermes_python.compatible_python(python, tmp_path, ">=3.11,<3.14")
+        hermes_python.compatible_python(tmp_path / "python", tmp_path, ">=3.11,<3.14")
+
+
+@pytest.mark.parametrize("version,spec,expected", [
+    ("3.11.0", ">=3.11,<3.14", True),
+    ("3.13.7", ">=3.11,<3.14", True),
+    ("3.14.0", ">=3.11,<3.14", False),
+    ("3.10.9", ">=3.11,<3.14", False),
+    ("3.12.5", "==3.12.*", True),
+    ("3.13.0", "==3.12.*", False),
+    ("3.12.5", "!=3.12.*", False),
+    ("3.12.5", "~=3.12.0", True),
+    ("3.13.0", "~=3.12.0", False),
+    ("3.13.1rc1", ">=3.11,<3.14", True),
+])
+def test_version_specifier_matching_without_packaging(version, spec, expected):
+    assert hermes_python._version_matches(version, spec) is expected

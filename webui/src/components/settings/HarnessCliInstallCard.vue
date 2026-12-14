@@ -49,7 +49,7 @@ const emit = defineEmits<{
     <div class="harness-actions">
       <ActionButton compact :disabled="busy" @click="emit('action', 'check')">{{ t('harness.check') }}</ActionButton>
       <ActionButton v-if="item.update_status === 'available' && item.status === 'ready'" compact variant="primary" :disabled="busy || !item.can_upgrade" @click="emit('action', 'upgrade')">{{ t('harness.upgrade') }}</ActionButton>
-      <ActionButton v-else-if="item.source !== 'external'" compact :variant="item.source === 'managed' ? 'default' : 'primary'" :disabled="busy" @click="emit('action', 'install')">{{ item.source === 'managed' ? t('harness.reinstall') : t('harness.install') }}</ActionButton>
+      <ActionButton v-else-if="item.source !== 'external' || item.status !== 'ready'" compact :variant="item.source === 'managed' ? 'default' : 'primary'" :disabled="busy" @click="emit('action', 'install')">{{ item.source === 'managed' ? t('harness.reinstall') : t('harness.install') }}</ActionButton>
       <ActionButton compact :disabled="busy || !item.can_uninstall" @click="emit('action', 'uninstall')">{{ t('harness.uninstall') }}</ActionButton>
     </div>
     <details v-if="job?.output"><summary>{{ t('harness.output') }}</summary><pre>{{ job.output }}</pre></details>

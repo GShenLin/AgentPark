@@ -3,6 +3,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
+
+from src.harness.claude_sdk import ensure_sdk_on_path
+
+ensure_sdk_on_path()
+pytest.importorskip("claude_agent_sdk")
 from claude_agent_sdk import ResultMessage, SystemMessage
 
 from nodes.claude_node.runtime.active_turn import run_active_turn

@@ -88,6 +88,7 @@ class BackendCore:
         self.cron_service = CronService(self)
         self.graph_api = GraphApiDomain(self, self.graph_runtime)
         self.profile_api = ProfileApi(self)
+        self.node_sync_service = None
         self.provider_auth_api = ProviderAuthApiDomain(self)
         self.mobile_api = MobileApiDomain(self, self.graph_runtime)
         self.remote_api = RemoteApiDomain(self)

@@ -4,6 +4,12 @@ import json
 import urllib.request
 from types import SimpleNamespace
 
+import pytest
+
+from src.harness.claude_sdk import ensure_sdk_on_path
+
+ensure_sdk_on_path()
+pytest.importorskip("claude_agent_sdk")
 from claude_agent_sdk import AssistantMessage
 from claude_agent_sdk import StreamEvent
 from claude_agent_sdk import TextBlock

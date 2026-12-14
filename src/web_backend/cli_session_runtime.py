@@ -6,10 +6,13 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
+from src.harness.claude_sdk import ensure_sdk_on_path
+
+ensure_sdk_on_path()
 try:
     from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
 except ModuleNotFoundError:
-    ClaudeSessionManager = None  # Optional desktop harness SDK (unavailable on Android).
+    ClaudeSessionManager = None  # Installed on demand with the Claude Code harness.
 
 from nodes.claude_node.runtime.session_projection import project_session_records
 from nodes.claude_node.runtime.session_state import SESSION_STATE_FILENAME
@@ -40,10 +43,13 @@ from .shared import _read_json_dict
 def _claude_session_manager():
     if ClaudeSessionManager is not None:
         return ClaudeSessionManager
+    ensure_sdk_on_path()
     try:
         from nodes.claude_node.runtime.session_manager import ClaudeSessionManager as manager
     except ModuleNotFoundError as exc:
-        raise RuntimeError(f"Claude Code session runtime is unavailable on this platform: {exc}") from exc
+        raise RuntimeError(
+            "Claude Agent SDK is not installed. Install Claude Code in Settings -> Harness."
+        ) from exc
     return manager
 
 

@@ -69,7 +69,7 @@ onMounted(load)
           <button v-for="worker in workers" :key="worker.worker_id" type="button" class="remote-option"
             :aria-pressed="selected === worker.worker_id" :disabled="!worker.online || unavailable" @click="choose(worker)">
             <strong>{{ worker.display_name }}</strong>
-            <span>{{ worker.online ? t('nodeUi.online') : t('nodeUi.offline') }} · {{ worker.host_kind === 'runtime' ? t('nodeUi.runtime') : t('nodeUi.remoteWorker') }} · {{ worker.connection_kind === 'direct' ? t('nodeUi.currentAgentPark') : t('nodeUi.authDevice') }}</span>
+            <span>{{ worker.online ? t('nodeUi.online') : t('nodeUi.offline') }} · {{ worker.host_kind === 'runtime' ? t('nodeUi.runtime') : t('nodeUi.remoteWorker') }} · {{ worker.connection_kind === 'direct' ? t('nodeUi.currentAgentPark') : worker.connection_kind === 'lan' ? t('nodeUi.lanDevice') : t('nodeUi.authDevice') }}</span>
             <span>{{ worker.workspace_path }}</span>
           </button>
         </div>

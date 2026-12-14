@@ -1,16 +1,28 @@
 import { getActiveApiBase, requestApiJson } from './api'
 
 export interface SyncRemote {
-  id: string; name: string; kind: 'local' | 'lan' | 'cloud'
+  id: string; name: string; kind: 'local' | 'lan' | 'cloud' | 'peer'
+  connection_kind?: 'lan' | 'cloud'
   address: string; available: boolean; state: string
 }
 export interface SyncCloudStatus { connected: boolean; origin: string }
+export function isInterconnectedRemote(remote: SyncRemote) {
+  return remote.kind === 'peer' || remote.kind === 'cloud'
+}
 export function syncRemoteLabel(remote: SyncRemote) {
-  return remote.kind === 'cloud' ? `${remote.name} · 远程设备 · ${remote.state}`
-    : `${remote.name} · ${remote.kind === 'local' ? '本机' : '手动远端'} · ${remote.address}`
+  if (remote.kind === 'peer') {
+    const transport = remote.connection_kind === 'lan'
+      ? (remote.address ? `局域网互联 · ${remote.address}` : '局域网互联')
+      : '远程互联'
+    return `${remote.name} · ${transport} · ${remote.state}`
+  }
+  if (remote.kind === 'cloud') {
+    return `${remote.name} · 远程设备 · ${remote.state}`
+  }
+  return `${remote.name} · ${remote.kind === 'local' ? '本机' : '手动远端'} · ${remote.address}`
 }
 export function needsSyncUsername(remote: string) {
-  return remote !== 'default' && !remote.startsWith('cloud:')
+  return remote !== 'default' && !remote.startsWith('cloud:') && !remote.startsWith('peer:')
 }
 
 export interface SyncSelection { remote_id: string; graph_id: string; node_id: string | null }
