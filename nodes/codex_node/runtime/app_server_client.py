@@ -8,15 +8,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .executable import resolve_executable
+from src.harness.codex_executable import resolve_executable
 from .server_process import ServerProcess
-
-from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import raise_if_cancel_requested
-
+from .active_turn import run_active_turn
 
 class CodexAppServerError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, rpc_error: dict | None = None):
+        super().__init__(message)
+        self.rpc_error = rpc_error
 
 
 class CodexAppServerClient:
@@ -85,7 +84,8 @@ class CodexAppServerClient:
         if not isinstance(response, dict):
             raise CodexAppServerError(f"Codex app-server returned an invalid response for {method!r}.")
         if "error" in response:
-            raise CodexAppServerError(f"Codex app-server {method!r} failed: {response['error']}")
+            raise CodexAppServerError(f"Codex app-server {method!r} failed: {response['error']}",
+                                      rpc_error=response["error"])
         result = response.get("result")
         if not isinstance(result, dict):
             raise CodexAppServerError(f"Codex app-server {method!r} response has no result object.")
@@ -135,6 +135,19 @@ class CodexAppServerClient:
         thread_id = str(thread.get("id") or "").strip() if isinstance(thread, dict) else ""
         if not thread_id:
             raise CodexAppServerError("Codex app-server did not return a thread id.")
+        return thread_id
+
+    def fork_thread(self, source_id: str) -> str:
+        if not source_id:
+            raise ValueError("Codex source thread id is required.")
+        result = self.request("thread/fork", {
+            "threadId": source_id, "ephemeral": False, "excludeTurns": True,
+            "sandbox": "read-only", "approvalPolicy": "never",
+        })
+        thread = result.get("thread")
+        thread_id = thread.get("id") if isinstance(thread, dict) else None
+        if not isinstance(thread_id, str) or not thread_id.strip() or thread_id == source_id:
+            raise CodexAppServerError("Codex app-server did not return a new forked thread id.")
         return thread_id
 
     def list_threads(self) -> list[dict[str, Any]]:
@@ -189,63 +202,10 @@ class CodexAppServerClient:
         *,
         event_handler: Callable[[dict[str, Any]], None] | None = None,
         cancel_source: object = None,
+        consume_user_inputs=None,
     ) -> str:
-        result = self.request(
-            "turn/start",
-            {"threadId": thread_id, "input": [{"type": "text", "text": text}]},
-            timeout=30.0,
-        )
-        turn = result.get("turn")
-        turn_id = str(turn.get("id") or "").strip() if isinstance(turn, dict) else ""
-        if not turn_id:
-            raise CodexAppServerError("Codex app-server did not return a turn id.")
-        final_text = ""
-        interrupted = False
-        while True:
-            try:
-                raise_if_cancel_requested(cancel_source)
-            except CancellationRequested:
-                if not interrupted:
-                    self.request(
-                        "turn/interrupt",
-                        {"threadId": thread_id, "turnId": turn_id},
-                        timeout=10.0,
-                    )
-                    interrupted = True
-            self._raise_if_exited()
-            try:
-                event = self._notifications.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            if not isinstance(event, dict):
-                continue
-            params = event.get("params")
-            if isinstance(params, dict):
-                event_thread_id, event_turn_id = _notification_identity(params)
-                if event_thread_id and event_thread_id != thread_id:
-                    continue
-                if event_turn_id and event_turn_id != turn_id:
-                    continue
-            if callable(event_handler):
-                event_handler(event)
-            method = str(event.get("method") or "")
-            if method == "item/agentMessage/delta" and isinstance(params, dict):
-                final_text += str(params.get("delta") or "")
-            elif method == "item/completed" and isinstance(params, dict):
-                item = params.get("item")
-                if isinstance(item, dict) and str(item.get("type") or "") == "agentMessage":
-                    final_text = str(item.get("text") or final_text)
-            elif method == "turn/completed" and isinstance(params, dict):
-                completed_turn = params.get("turn")
-                status = str(completed_turn.get("status") or "") if isinstance(completed_turn, dict) else ""
-                if status == "failed":
-                    error = completed_turn.get("error") if isinstance(completed_turn, dict) else None
-                    raise CodexAppServerError(f"Codex turn failed: {error}")
-                if interrupted or status == "interrupted":
-                    raise CancellationRequested("Codex turn cancelled.")
-                if status != "completed":
-                    raise CodexAppServerError(f"Codex turn completed with unsupported status: {status or '<empty>'}")
-                return final_text
+        return run_active_turn(self, thread_id, text, error_type=CodexAppServerError,
+            event_handler=event_handler, cancel_source=cancel_source, consume_user_inputs=consume_user_inputs)
 
     def is_alive(self) -> bool:
         return not self._closed and self._proc.poll() is None
@@ -370,16 +330,6 @@ class CodexAppServerClient:
     def _stderr_summary(self) -> str:
         text = " | ".join(self._stderr_lines[-5:])
         return f"stderr: {text}" if text else "stderr is empty."
-
-
-def _notification_identity(params: dict[str, Any]) -> tuple[str, str]:
-    thread_id = str(params.get("threadId") or "")
-    turn_id = str(params.get("turnId") or "")
-    turn = params.get("turn")
-    if isinstance(turn, dict):
-        turn_id = turn_id or str(turn.get("id") or "")
-        thread_id = thread_id or str(turn.get("threadId") or "")
-    return thread_id, turn_id
 
 
 __all__ = ["CodexAppServerClient", "CodexAppServerError"]

@@ -1,4 +1,4 @@
-from src.providers.agent_environment_context import build_agent_environment_context
+from src.runtime_context.agent_environment_context import build_agent_environment_context
 from src.providers.responses_runtime_loop import send_via_responses
 from src.providers.responses_runtime_methods import ResponsesRuntimeMethods
 from src.providers.tool_feedback import ToolFeedbackMixin

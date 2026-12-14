@@ -1,5 +1,7 @@
 # G grouping must not start agents — 2026-09-27
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[协作组指南](agent-groups-guide.md)。其他记录见[历史索引](history/README.md)。
+
 Root cause: event persistence defaulted to notifying every member. Creating a group and dissolving a group therefore generated durable outbox deliveries; the delivery service enqueued them as group_notice work. Dissolution cancelled older pending notices, then created another notification for former members. Repeated G presses thus produced repeated independent executions, not duplicate key handling.
 
 Changes:
@@ -16,4 +18,4 @@ Validation:
 - Installed Chrome: 20 actual marquee-selection / G create / G dissolve cycles. Database: 20 group_created + 20 group_dissolved audit records, 0 delivery rows. Runtime: 0 active nodes, 0 ready pending items. Browser errors: 0.
 - Local graph stores upgraded to v2 with 0 pending creation/dissolution/membership notices.
 - Test graph removed through the normal API. Evidence is in .runtime/group-toggle/.
-- Canonical restart worker 38712 built and started PID 44100, instance 8cc7b97a6d184a2a9ced73ca1936560d. No active node work at restart.
+- Canonical restart worker 38712 built and started PID 44100, instance example-id. No active node work at restart.

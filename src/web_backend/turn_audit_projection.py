@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .turn_audit_reader import extract_artifact_paths, read_tool_artifacts
+from src.node_storage.turn_audit_reader import extract_artifact_paths, read_tool_artifacts
+from src.node_storage.turn_model_usage import model_rounds, model_token_usage
+from src.node_storage.turn_audit_time import audit_timestamp_key, normalize_audit_timestamp
 
 
 def project_turn_detail(
@@ -16,9 +18,10 @@ def project_turn_detail(
     )
     local_tools = _local_tool_calls(turn, tool_messages, tool_stats)
     server_tools = _server_tool_calls(turn)
-    model_rounds = _model_rounds(turn)
+    rounds = model_rounds(turn.records, turn.provider_id)
     return {
-        "model_rounds": model_rounds,
+        "model_rounds": rounds,
+        "token_usage": model_token_usage(rounds),
         "tool_calls": local_tools,
         "server_tool_calls": server_tools,
         "file_changes": _collect_file_changes(local_tools),
@@ -31,7 +34,7 @@ def project_turn_detail(
             ],
             local_tools,
             server_tools,
-            model_rounds,
+            rounds,
         ),
     }
 
@@ -69,10 +72,10 @@ def _local_tool_calls(
             },
         )
         if record.get("event") == "tool_call_start":
-            call["started_at"] = str(event.get("event_time") or record.get("ts") or "")
+            call["started_at"] = normalize_audit_timestamp(str(event.get("event_time") or record.get("ts") or ""))
             call["arguments"] = event.get("arguments")
         else:
-            call["completed_at"] = str(event.get("event_time") or record.get("ts") or "")
+            call["completed_at"] = normalize_audit_timestamp(str(event.get("event_time") or record.get("ts") or ""))
             call["status"] = str(event.get("status") or "completed")
             call["duration_ms"] = event.get("duration_ms")
             call["result_preview"] = str(event.get("result_preview") or "")
@@ -92,8 +95,8 @@ def _local_tool_calls(
         artifact_paths = extract_artifact_paths(
             [call["arguments"], call["result"], call["result_preview"], part]
         )
-        call["artifacts"] = read_tool_artifacts(turn.node_dir, artifact_paths)
-    return sorted(calls.values(), key=lambda item: str(item.get("started_at") or ""))
+        call["artifacts"] = read_tool_artifacts(turn.conversation_dir, artifact_paths)
+    return sorted(calls.values(), key=lambda item: audit_timestamp_key(item["started_at"] or item["completed_at"]))
 
 
 def _server_tool_calls(turn: Any) -> list[dict[str, Any]]:
@@ -113,7 +116,7 @@ def _server_tool_calls(turn: Any) -> list[dict[str, Any]]:
                 "call_id": call_id,
                 "name": str(event.get("tool_type") or "server_tool"),
                 "provider": str(event.get("provider") or ""),
-                "started_at": str(record.get("ts") or ""),
+                "started_at": normalize_audit_timestamp(str(record.get("ts") or "")),
                 "completed_at": "",
                 "status": "in_progress",
                 "action": None,
@@ -123,51 +126,12 @@ def _server_tool_calls(turn: Any) -> list[dict[str, Any]]:
         status = str(event.get("status") or "in_progress")
         call["status"] = status
         if status in {"completed", "failed", "error", "cancelled", "timeout"}:
-            call["completed_at"] = str(record.get("ts") or "")
+            call["completed_at"] = normalize_audit_timestamp(str(record.get("ts") or ""))
         if event.get("action") is not None:
             call["action"] = event.get("action")
         if isinstance(event.get("sources"), list):
             call["sources"] = event["sources"]
-    return sorted(calls.values(), key=lambda item: str(item.get("started_at") or ""))
-
-
-def _model_rounds(turn: Any) -> list[dict[str, Any]]:
-    rounds: dict[int, dict[str, Any]] = {}
-    for record in turn.records:
-        event = record.get("runtime_event")
-        if not isinstance(event, dict) or event.get("type") != "runtime_notice":
-            continue
-        stage = str(event.get("stage") or "")
-        if stage not in {"provider_request_summary", "provider_request_completed"}:
-            continue
-        payload = (
-            record.get("provider_request_summary")
-            if stage == "provider_request_summary"
-            else record.get("provider_request_completion")
-        )
-        if not isinstance(payload, dict):
-            payload = _notice_payload(event)
-        request_index = _int_or_none(payload.get("request_index"))
-        if request_index is None:
-            continue
-        item = rounds.setdefault(
-            request_index,
-            {
-                "request_index": request_index,
-                "started_at": "",
-                "completed_at": "",
-                "provider": str(event.get("provider") or turn.provider_id),
-                "request": None,
-                "response": None,
-            },
-        )
-        if stage == "provider_request_summary":
-            item["started_at"] = str(record.get("ts") or "")
-            item["request"] = payload
-        else:
-            item["completed_at"] = str(record.get("ts") or "")
-            item["response"] = payload
-    return [rounds[key] for key in sorted(rounds)]
+    return sorted(calls.values(), key=lambda item: audit_timestamp_key(item["started_at"] or item["completed_at"]))
 
 
 def _build_timeline(
@@ -241,7 +205,10 @@ def _build_timeline(
                 },
             }
         )
-    timeline.sort(key=lambda item: (str(item.get("at") or ""), str(item.get("id") or "")))
+    for entry in timeline:
+        entry["at"] = normalize_audit_timestamp(str(entry.get("at") or ""))
+    boundary_order = {"run_start": 0, "run_end": 2}
+    timeline.sort(key=lambda item: (audit_timestamp_key(item["at"]), boundary_order.get(item["kind"], 1)))
     return timeline
 
 
@@ -311,21 +278,6 @@ def _message_text(message: dict[str, Any]) -> str:
     ).strip()
 
 
-def _notice_payload(event: dict[str, Any]) -> dict[str, Any]:
-    import json
-
-    value = event.get("message_artifact", event.get("message"))
-    if isinstance(value, dict):
-        return value
-    if not isinstance(value, str):
-        return {}
-    try:
-        payload = json.loads(value)
-    except json.JSONDecodeError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _model_round_summary(item: dict[str, Any]) -> str:
     request = item.get("request") if isinstance(item.get("request"), dict) else {}
     response = item.get("response") if isinstance(item.get("response"), dict) else {}
@@ -352,15 +304,6 @@ def _duration_text(value: int | None) -> str:
     if value is None:
         return ""
     return f"{value / 1000:.1f}s"
-
-
-def _int_or_none(value: object) -> int | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 __all__ = ["project_turn_detail"]

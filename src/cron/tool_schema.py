@@ -6,6 +6,9 @@ from .schedule import CreateJob, DeleteJob, UpdateJob
 
 def _inline_schema(model):
     schema = model.model_json_schema()
+    # Workspace selection and uploads are owner-facing settings.
+    schema["properties"].pop("attachments", None)
+    schema["properties"].pop("workspace", None)
     definitions = schema.pop("$defs", {})
 
     def expand(value):
@@ -26,8 +29,8 @@ def declaration(name, description, schema):
 
 cron_create_declaration = declaration("cron_create",
     "Schedule a future wakeup of THIS AgentPark node. Same name and specification is idempotent. "
-    "Supports at (ISO8601 with offset), every (seconds >=60), cron (five fields plus IANA timezone). "
-    "Requires a running backend to deliver; persisted across restarts. No new node or graph link required.",
+    "Supports at (ISO8601 with offset), every (seconds >=60, repeat defaults to true), cron (five fields plus IANA timezone). "
+    "Each run starts a new conversation. Requires a running backend to deliver; persisted across restarts.",
     _inline_schema(CreateJob))
 cron_list_declaration = declaration("cron_list",
     "List this node's schedules and last 30 runs, including pending/running/failed status and errors. "

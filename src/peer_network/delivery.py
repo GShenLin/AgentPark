@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from src.sqlite_runtime import connect_sqlite
+
 from .identity import canonical
 
 
@@ -20,7 +22,7 @@ class DeliveryJournal:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
+        db = connect_sqlite(self.path, timeout=10.0)
         try:
             with db:
                 yield db

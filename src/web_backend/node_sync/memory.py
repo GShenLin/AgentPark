@@ -11,8 +11,8 @@ from src.file_transaction import run_with_interprocess_lock
 from .blobs import BlobStore, digest, encode, file_digest, read_json, write_json
 from .contracts import Entry, Node, Record, SyncConflict
 from .journal import commit
-from ..node_memory_paths import iter_archive_date_dirs
-from ..node_memory_markdown import render_memory_markdown_entry
+from src.node_storage.node_memory_paths import iter_archive_date_dirs
+from src.node_storage.node_memory_markdown import render_memory_markdown_entry
 
 ROLES = {"user", "human", "assistant", "agent"}
 

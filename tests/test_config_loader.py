@@ -605,7 +605,16 @@ def test_openai_codex_auth_does_not_require_api_key(monkeypatch, tmp_path):
     assert "apiKey" not in provider
 
 
-def test_openai_api_key_responses_provider_accepts_fast_mode(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("tier_config", "expected"),
+    [
+        ({"fastMode": True}, "fast"),
+        ({"serviceTier": "fast"}, "fast"),
+        ({"fastMode": True, "serviceTier": "auto"}, "auto"),
+        ({"fastMode": True, "serviceTier": "ultrafast"}, "ultrafast"),
+    ],
+)
+def test_openai_api_key_responses_provider_loads_service_tier(monkeypatch, tmp_path, tier_config, expected):
     config_path = tmp_path / "modelProvider.json"
     config_path.write_text(
         json.dumps({
@@ -614,7 +623,7 @@ def test_openai_api_key_responses_provider_accepts_fast_mode(monkeypatch, tmp_pa
                     "type": "openai",
                     "apiKey": "test-key",
                     "model": "gpt-test",
-                    "fastMode": True,
+                    **tier_config,
                     **_responses_contract(),
                     "responsesReplayReasoningItems": False,
                 }
@@ -628,7 +637,8 @@ def test_openai_api_key_responses_provider_accepts_fast_mode(monkeypatch, tmp_pa
     provider = ConfigLoader().get_provider_config("compatible")
 
     assert provider["authMode"] == "api_key"
-    assert provider["fastMode"] is True
+    assert provider["serviceTier"] == expected
+    assert "fastMode" not in provider
 
 
 @pytest.mark.parametrize("value", ["true", 1, None])
@@ -655,7 +665,8 @@ def test_provider_rejects_non_boolean_fast_mode(monkeypatch, tmp_path, value):
         ConfigLoader().get_provider_config("bad")
 
 
-def test_provider_rejects_fast_mode_for_chat_completions(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tier_config", [{"fastMode": True}, {"serviceTier": "ultrafast"}])
+def test_provider_rejects_service_tier_for_chat_completions(monkeypatch, tmp_path, tier_config):
     config_path = tmp_path / "modelProvider.json"
     config_path.write_text(
         json.dumps({
@@ -664,7 +675,7 @@ def test_provider_rejects_fast_mode_for_chat_completions(monkeypatch, tmp_path):
                     "type": "openai",
                     "apiKey": "test-key",
                     "responsesApi": False,
-                    "fastMode": True,
+                    **tier_config,
                 }
             }
         }),
@@ -675,6 +686,16 @@ def test_provider_rejects_fast_mode_for_chat_completions(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match="only with type 'openai' and responsesApi=true"):
         ConfigLoader().get_provider_config("bad")
+
+
+@pytest.mark.parametrize("value", ["priority", "unknown", True, None, []])
+def test_provider_rejects_invalid_service_tier(value):
+    with pytest.raises(ValueError, match="invalid serviceTier"):
+        ConfigLoader()._validate_provider_config(
+            "bad",
+            {"type": "openai", "serviceTier": value, **_responses_contract(), "responsesReplayReasoningItems": False},
+            require_api_key=False,
+        )
 
 
 def test_openai_codex_auth_allows_chat_completions_configuration(monkeypatch, tmp_path):
@@ -788,7 +809,8 @@ def test_doubao_provider_rejects_reasoning_effort_snake_case(monkeypatch, tmp_pa
         ConfigLoader().get_provider_config("demo")
 
 
-def test_get_config_rejects_invalid_provider_timeout(monkeypatch, tmp_path):
+@pytest.mark.parametrize("timeout_field", ["timeoutMs", "firstByteTimeoutMs"])
+def test_get_config_rejects_invalid_provider_timeout(monkeypatch, tmp_path, timeout_field):
     config_path = tmp_path / "modelProvider.json"
     config_path.write_text(
         json.dumps(
@@ -797,7 +819,7 @@ def test_get_config_rejects_invalid_provider_timeout(monkeypatch, tmp_path):
                     "demo": {
                         "type": "doubao",
                         "apiKey": "inline-secret",
-                        "timeoutMs": 0,
+                        timeout_field: 0,
                     }
                 }
             },
@@ -809,7 +831,7 @@ def test_get_config_rejects_invalid_provider_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENTPARK_CONFIG_PATH", str(config_path))
     _reset_loader_singleton()
 
-    with pytest.raises(ValueError, match="Provider 'demo' has invalid timeoutMs"):
+    with pytest.raises(ValueError, match=f"Provider 'demo' has invalid {timeout_field}"):
         ConfigLoader().get_config()
 
 
@@ -1134,7 +1156,7 @@ def test_stream_enabled_rejects_non_boolean(monkeypatch, tmp_path):
         "toolResultSubmissionMaxChars",
     ],
 )
-def test_responses_api_provider_requires_explicit_hardening_fields(
+def test_responses_api_provider_does_not_require_workspace_owned_compaction_fields(
     monkeypatch,
     tmp_path,
     missing_key,
@@ -1164,8 +1186,8 @@ def test_responses_api_provider_requires_explicit_hardening_fields(
     monkeypatch.setenv("AGENTPARK_CONFIG_PATH", str(config_path))
     _reset_loader_singleton()
 
-    with pytest.raises(ValueError, match=missing_key):
-        ConfigLoader().get_all_providers()
+    providers = ConfigLoader().get_all_providers()
+    assert missing_key not in providers["openai"]
 
 
 def test_openai_responses_api_provider_requires_reasoning_replay_contract(monkeypatch, tmp_path):

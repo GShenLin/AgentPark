@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import ActionButton from '../ActionButton.vue'
 import FormSelect from '../FormSelect.vue'
@@ -145,77 +147,77 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
 <template>
   <section class="node-sync-panel">
     <AccessUsernameDialog v-if="identitySide !== null" @submit="submitIdentity" />
-    <p>在两个节点之间增量同步对话；两边都不选节点时，同步整个 Graph 的结构和所有节点的对话。</p>
+    <p>{{ t('settingsDetail.memorySyncSummary') }}</p>
     <SyncCloudConnection :api="api" :disabled="disabled" @refresh="refreshRemotes" />
     <div class="node-sync-sides">
       <section v-for="(side, index) in sides" :key="side.label" class="node-sync-side">
         <h3>{{ side.label }}{{ index === 0 ? ' →' : '' }}</h3>
-        <label>远端
-          <FormSelect v-model="side.remote_id" :aria-label="side.label + '远端'" :disabled="disabled || side.loading" @change="loadGraphs(index)">
-            <option disabled value="">选择远端</option>
-            <option v-if="side.remote_id && !remotes.some(r => r.id === side.remote_id)" :value="side.remote_id" disabled>上次选择的设备未连接 · 请登录或刷新列表</option>
+        <label>{{ t('settingsContent.sync.remote') }}
+          <FormSelect v-model="side.remote_id" :aria-label="side.label + t('settingsContent.sync.remote')" :disabled="disabled || side.loading" @change="loadGraphs(index)">
+            <option disabled value="">{{ t('settingsContent.sync.selectRemote') }}</option>
+            <option v-if="side.remote_id && !remotes.some(r => r.id === side.remote_id)" :value="side.remote_id" disabled>{{ t('settingsContent.sync.remoteOffline') }}</option>
             <option v-for="remote in remotes" :key="remote.id" :value="remote.id" :disabled="!remote.available">{{ syncRemoteLabel(remote) }}</option>
           </FormSelect>
         </label>
-        <label>Graph
-          <FormSelect v-model="side.graph_id" :aria-label="side.label + 'Graph'" :disabled="disabled || side.loading || !side.remote_id" @change="loadNodes(index)">
-            <option disabled value="">选择 Graph</option>
+        <label>{{ t('nodeUi.graph') }}
+          <FormSelect v-model="side.graph_id" :aria-label="side.label + ' · ' + t('nodeUi.graph')" :disabled="disabled || side.loading || !side.remote_id" @change="loadNodes(index)">
+            <option disabled value="">{{ t('settingsDetail.selectSyncProject') }}</option>
             <option v-for="graph in side.graphs" :key="graph.id" :value="graph.id">{{ graph.name }}</option>
           </FormSelect>
         </label>
-        <label>节点
-          <FormSelect v-model="side.node_id" :aria-label="side.label + '节点'" :disabled="disabled || side.loading || !side.graph_id">
-            <option value="">不选节点 · 整个 Graph</option>
+        <label>{{ t('settingsContent.peer.agent') }}
+          <FormSelect v-model="side.node_id" :aria-label="side.label + t('settingsContent.peer.agent')" :disabled="disabled || side.loading || !side.graph_id">
+            <option value="">{{ t('settingsDetail.wholeSyncProject') }}</option>
             <option v-for="node in side.nodes" :key="node.id" :value="node.id">{{ node.name }}</option>
           </FormSelect>
         </label>
-        <small v-if="side.loading">正在加载…</small>
-        <ActionButton v-if="index === 1" compact :disabled="disabled || !side.remote_id" @click="showCreate = !showCreate">新建目标 Graph</ActionButton>
+        <small v-if="side.loading">{{ t('common.loading') }}</small>
+        <ActionButton v-if="index === 1" compact :disabled="disabled || !side.remote_id" @click="showCreate = !showCreate">{{ t('settingsDetail.createSyncProject') }}</ActionButton>
         <form v-if="index === 1 && showCreate" class="node-sync-create" @submit.prevent="createGraph">
-          <FormTextInput v-model="newGraphId" required pattern="[A-Za-z0-9_-]+" placeholder="Graph ID（英文、数字、横线）" aria-label="新 Graph ID" :disabled="disabled" />
-          <FormTextInput v-model="newGraphName" placeholder="显示名称（可选）" aria-label="新 Graph 名称" :disabled="disabled" />
-          <ActionButton type="submit" :disabled="disabled || !newGraphId.trim()">创建并选择</ActionButton>
+          <FormTextInput v-model="newGraphId" required pattern="[A-Za-z0-9_-]+" :placeholder="t('settingsDetail.syncProjectIdFormat')" :aria-label="t('settingsDetail.newProjectId')" :disabled="disabled" />
+          <FormTextInput v-model="newGraphName" :placeholder="t('settingsContent.sync.displayLabel')" :aria-label="t('settingsDetail.newProjectName')" :disabled="disabled" />
+          <ActionButton type="submit" :disabled="disabled || !newGraphId.trim()">{{ t('settingsContent.sync.createAndSelect') }}</ActionButton>
         </form>
       </section>
     </div>
-    <p v-if="!!sides[0]!.node_id !== !!sides[1]!.node_id" role="alert">请两边都选择具体节点，或两边都选择“整个 Graph”。</p>
+    <p v-if="!!sides[0]!.node_id !== !!sides[1]!.node_id" role="alert">{{ t('settingsDetail.memorySyncSelection') }}</p>
     <div class="node-sync-notes">
-      <p>只同步用户消息、最终回答及其附件，包含 Archive；不传输 Process。保留目标已有对话，不同步删除，不触发 Agent 工作。</p>
-      <p v-if="wholeGraph">整图模式按节点 ID 对应，同步配置、位置、连线和分组。已有同名配置以来源为准；保留目标额外节点。工作路径原样复制，模型账号、插件安装、任务队列和组内动态不复制。</p>
-      <p>两端需要更新到支持同步的版本。目标有正在执行或排队的任务时会停止提交，空闲后可重试；关闭设置页不影响已开始的后台任务。</p>
+      <p>{{ t('settingsContent.sync.messagesHelp') }}</p>
+      <p v-if="wholeGraph">{{ t('settingsContent.sync.projectHelp') }}</p>
+      <p>{{ t('settingsContent.sync.compatibilityHelp') }}</p>
     </div>
     <div class="node-sync-actions">
-      <ActionButton :disabled="disabled || !valid" @click="preview">预览同步</ActionButton>
-      <ActionButton variant="primary" :disabled="disabled || !canCommit" @click="start('commit')">开始同步</ActionButton>
-      <ActionButton v-if="job && ['failed', 'interrupted'].includes(job.state)" :disabled="disabled || !matching" @click="start(job.action || 'preview')">继续上次任务</ActionButton>
+      <ActionButton :disabled="disabled || !valid" @click="preview">{{ t('settingsContent.sync.preview') }}</ActionButton>
+      <ActionButton variant="primary" :disabled="disabled || !canCommit" @click="start('commit')">{{ t('settingsContent.sync.start') }}</ActionButton>
+      <ActionButton v-if="job && ['failed', 'interrupted'].includes(job.state)" :disabled="disabled || !matching" @click="start(job.action || 'preview')">{{ t('settingsContent.sync.resume') }}</ActionButton>
     </div>
-    <p v-if="error" class="node-sync-error" role="alert">{{ error }}</p>
+    <p v-if="error" class="node-sync-error" role="alert">{{ appErrorMessage(error) }}</p>
     <section v-if="job" class="node-sync-result" aria-live="polite">
       <h3>{{ job.phase }}</h3>
-      <p v-if="job.action === 'commit' && job.result">已提交 {{ job.completed_nodes }} / {{ job.result.nodes }} 个节点。</p>
-      <p v-if="!matching">以下结果属于上次选择。当前选择需要重新预览。</p>
-      <p v-if="job.error" class="node-sync-error" role="alert">{{ job.error }}</p>
+      <p v-if="job.action === 'commit' && job.result">{{ t('settingsContent.sync.committed') }} {{ job.completed_nodes }} / {{ job.result.nodes }} {{ t('settingsContent.sync.agentUnit') }}</p>
+      <p v-if="!matching">{{ t('settingsContent.sync.stalePreview') }}</p>
+      <p v-if="job.error" class="node-sync-error" role="alert">{{ appErrorMessage(job.error) }}</p>
       <template v-if="job.result">
         <dl>
-          <div><dt>节点</dt><dd>{{ job.result.nodes }}</dd></div>
-          <div><dt>新增消息</dt><dd>{{ job.result.added }}</dd></div>
-          <div><dt>更新消息</dt><dd>{{ job.result.updated }}</dd></div>
-          <div><dt>无需更新</dt><dd>{{ job.result.unchanged }}</dd></div>
-          <div><dt>消息清单</dt><dd>{{ bytes(job.result.message_bytes) }}</dd></div>
-          <div><dt>附件</dt><dd>{{ job.result.attachments }} 个 · {{ bytes(job.result.attachment_bytes) }}</dd></div>
-          <div><dt>结构配置变更</dt><dd>{{ job.result.structure_files }}</dd></div>
-          <div><dt>分组变更</dt><dd>{{ job.result.groups_changed }}</dd></div>
+          <div><dt>{{ t('settingsContent.peer.agent') }}</dt><dd>{{ job.result.nodes }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.newMessages') }}</dt><dd>{{ job.result.added }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.updatedMessages') }}</dt><dd>{{ job.result.updated }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.unchanged') }}</dt><dd>{{ job.result.unchanged }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.manifest') }}</dt><dd>{{ bytes(job.result.message_bytes) }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.attachments') }}</dt><dd>{{ job.result.attachments }} 个 · {{ bytes(job.result.attachment_bytes) }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.structure') }}</dt><dd>{{ job.result.structure_files }}</dd></div>
+          <div><dt>{{ t('settingsContent.sync.groups') }}</dt><dd>{{ job.result.groups_changed }}</dd></div>
         </dl>
-        <details v-if="job.result.structure_changes.length" open><summary>将应用的结构变更</summary><ul><li v-for="item in job.result.structure_changes" :key="item">{{ item }}</li></ul></details>
-        <div v-if="job.result.conflicts.length" class="node-sync-error"><strong>存在冲突，尚未提交</strong><ul><li v-for="item in job.result.conflicts" :key="item">{{ item }}</li></ul></div>
-        <details v-if="job.result.warnings.length"><summary>同步说明（{{ job.result.warnings.length }}）</summary><ul><li v-for="(item, i) in job.result.warnings" :key="i">{{ item }}</li></ul></details>
+        <details v-if="job.result.structure_changes.length" open><summary>{{ t('settingsContent.sync.pendingStructure') }}</summary><ul><li v-for="item in job.result.structure_changes" :key="item">{{ item }}</li></ul></details>
+        <div v-if="job.result.conflicts.length" class="node-sync-error"><strong>{{ t('settingsContent.sync.conflicts') }}</strong><ul><li v-for="item in job.result.conflicts" :key="item">{{ item }}</li></ul></div>
+        <details v-if="job.result.warnings.length"><summary>{{ t('settingsContent.sync.note') }}{{ job.result.warnings.length }}）</summary><ul><li v-for="(item, i) in job.result.warnings" :key="i">{{ item }}</li></ul></details>
       </template>
     </section>
   </section>
 </template>
 
 <style scoped>
-.node-sync-panel { padding: 20px; overflow: auto; min-height: 0; line-height: 1.65; }
+.node-sync-panel { min-width: 0; line-height: 1.65; }
 .node-sync-panel p { margin: 0 0 14px; }
 .node-sync-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 20px 0; }
 .node-sync-side, .node-sync-result { border: 1px solid var(--ui-control-border); border-radius: 12px; padding: 20px; min-width: 0; }
@@ -229,5 +231,5 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
 .node-sync-result dt { font-size: 12px; opacity: .75; }
 .node-sync-result dd { margin: 4px 0 0; font-weight: 600; }
 .node-sync-result details { overflow-wrap: anywhere; }
-@media (max-width: 800px) { .node-sync-sides { grid-template-columns: 1fr; } .node-sync-panel { padding: 12px; } .node-sync-result dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .node-sync-sides { grid-template-columns: 1fr; } .node-sync-result dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

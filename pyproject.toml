@@ -10,7 +10,8 @@ dependencies = [
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.27.0",
     "python-multipart>=0.0.9",
-    "pywinauto>=0.6.9,<0.7; sys_platform == 'win32'",
+    "comtypes>=1.4.16,<2; sys_platform == 'win32'",
+    "pywin32>=312; sys_platform == 'win32'",
     "windows-capture>=2.0.1,<3; sys_platform == 'win32'",
     "Pillow>=11.1.0",
     "pillow-heif>=0.18.0",
@@ -45,4 +46,5 @@ where = ["."]
 namespaces = false
 
 [project.optional-dependencies]
+windows-package = ["pyinstaller>=6.10,<7", "psutil>=6"]
 test = ["pytest>=8", "psutil>=6"]

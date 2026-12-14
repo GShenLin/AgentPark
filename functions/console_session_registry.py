@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import threading
 
 from functions.console_session_process import ConsoleSession
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
 
 _BIND_LOCK = threading.Lock()

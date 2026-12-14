@@ -7,7 +7,7 @@ from src.cli_commands.companion_prompt import PromptCompanionTerminal
 from src.cli_commands.companion_prompt_input import CompanionPromptInputBridge
 from src.cli_commands.companion_prompt_turns import PromptTurnCoordinator
 from src.message_protocol import envelope_text
-from src.web_backend.state_store import (
+from src.node_storage.state_store import (
     _consume_node_mid_turn_user_inputs,
     _read_json_dict,
     _write_json_dict,

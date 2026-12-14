@@ -6,8 +6,9 @@ import hashlib
 from fastapi import Request
 
 from src.peer_network.contracts import PeerCall, PeerGrant
-from src.peer_network.principal import PeerPrincipal
+from src.peer_network.principal import BoundDeviceOwner, PeerPrincipal
 from src.peer_network.delivery import DeliveryJournal
+from src.public_gateway.billing_devices import load_device_billing
 
 
 class PeerOperations:
@@ -23,18 +24,25 @@ class PeerOperations:
     def execute(self, grant: PeerGrant, call: PeerCall) -> dict:
         if call.operation == "board_http":
             raise PermissionError("Board transport requires a cloud browser session.")
-        permission = {"graphs": "view", "nodes": "view", "conversation": "view",
-                      "message": "control", "control": "control", "agent_message": "collaborate"}[call.operation]
-        if not getattr(grant, permission):
-            raise PermissionError(f"Device is not authorized for {permission} operations.")
+        if call.operation in ("billing_month", "billing_day"):
+            if not grant.share_billing:
+                raise PermissionError("This device has not shared billing with the requesting peer.")
+            detailed = call.operation == "billing_day"
+            period = call.billing_day if detailed else call.billing_month
+            if period is None:
+                raise ValueError("A billing period is required.")
+            return load_device_billing(self.core.public_gateway_api.service.usage_store, period, detailed=detailed).model_dump(exclude_unset=True)
+        if grant.read_only and call.operation not in {"graphs", "nodes", "conversation"}:
+            raise PermissionError("This device is read-only.")
+        principal = PeerPrincipal if grant.read_only else BoundDeviceOwner
         request = Request({"type": "http", "method": "POST", "path": "/peer", "headers": [],
                            "client": ("peer:" + grant.peer_id, 0),
-                           "state": {"peer_principal": PeerPrincipal(grant.peer_id, grant.name)}})
+                           "state": {"peer_principal": principal(grant.peer_id, grant.name)}})
         if call.operation == "graphs":
             payload = self.core.graph_api.list_graphs(request)
             return {"graphs": [{"id": g["id"], "name": g["name"]} for g in payload["graphs"]
-                               if g["id"] in grant.graph_ids]}
-        if not call.graph_id or call.graph_id not in grant.graph_ids:
+                               if not grant.graph_ids or g["id"] in grant.graph_ids]}
+        if not call.graph_id or (grant.graph_ids and call.graph_id not in grant.graph_ids):
             raise PermissionError("Graph is not shared with this device.")
         self.core.graph_api.require_graph_visible(call.graph_id, request)
         if call.operation == "nodes":
@@ -73,4 +81,4 @@ class PeerOperations:
             )
             return {"queued": True, "completed": False, "message_id": call.message_id,
                     "duplicate": result["duplicate"], "pending_count": result["pending_count"], "source": source}
-        return self.journal.accept(dedup, call.model_dump(), enqueue)
+        return self.journal.accept(dedup, call.model_dump(exclude={"chat", "billing_month", "billing_day"}), enqueue)

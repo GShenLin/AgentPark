@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { computed, onMounted, ref } from 'vue'
 import { addApiKeyAlias, getApiKeyAliases } from '../../settingsApi'
 import ActionButton from '../ActionButton.vue'
@@ -83,7 +85,7 @@ onMounted(() => {
 
 <template>
   <div class="api-key-alias-field">
-    <span>API Key Name</span>
+    <span>{{ t('settingsDetail.keyName') }}</span>
     <div class="api-key-alias-picker">
       <FormSelect
         class="api-key-alias-select"
@@ -91,18 +93,18 @@ onMounted(() => {
         :disabled="loading"
         @change="emit('update:modelValue', $event)"
       >
-        <option value="">{{ loading ? 'Loading…' : (options.length ? 'Unset' : 'No API keys') }}</option>
+        <option value="">{{ t(loading ? 'common.loading' : options.length ? 'settingsDetail.unset' : 'settingsDetail.noApiKeys') }}</option>
         <option v-for="option in options" :key="option" :value="option">
-          {{ option }}{{ option === modelValue && !names.includes(option) ? ' (missing)' : '' }}
+          {{ option }}{{ option === modelValue && !names.includes(option) ? t('settingsContent.diagnostics.missing') : '' }}
         </option>
       </FormSelect>
-      <ActionButton :disabled="loading || saving" @click="openAddForm">Add</ActionButton>
+      <ActionButton :disabled="loading || saving" @click="openAddForm">{{ t('common.add') }}</ActionButton>
     </div>
 
     <div v-if="adding" class="api-key-alias-add-form">
       <FormTextInput
         v-model="name"
-        placeholder="Name"
+        :placeholder="t('settingsDetail.name')"
         autocomplete="off"
         spellcheck="false"
         @keydown.enter.prevent="saveAlias"
@@ -110,20 +112,20 @@ onMounted(() => {
       <FormTextInput
         v-model="apiKey"
         type="password"
-        placeholder="API Key"
+        :placeholder="t('settingsDetail.keyValue')"
         autocomplete="new-password"
         @keydown.enter.prevent="saveAlias"
       />
       <div class="api-key-alias-actions">
         <ActionButton variant="primary" :disabled="saving" @click="saveAlias">
-          {{ saving ? 'Saving…' : 'Save' }}
+          {{ t(saving ? 'common.saving' : 'common.save') }}
         </ActionButton>
-        <ActionButton :disabled="saving" @click="closeAddForm">Cancel</ActionButton>
+        <ActionButton :disabled="saving" @click="closeAddForm">{{ t('common.cancel') }}</ActionButton>
       </div>
     </div>
 
-    <small v-if="error" class="api-key-alias-error">{{ error }}</small>
-    <small v-else>References a key name stored in .auth/api-keys/aliases.json.</small>
+    <small v-if="error" class="api-key-alias-error">{{ appErrorMessage(error) }}</small>
+    <small v-else>{{ t('settingsDetail.keyAliasHint') }}</small>
   </div>
 </template>
 
@@ -133,7 +135,7 @@ onMounted(() => {
   min-width: 0;
   flex-direction: column;
   gap: 5px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--settings-ink, var(--text-primary));
   font-size: 12px;
 }
 
@@ -155,7 +157,7 @@ onMounted(() => {
   padding: 8px;
   border: 1px solid rgba(148, 163, 184, 0.24);
   border-radius: 8px;
-  background: rgba(2, 6, 23, 0.5);
+  background: var(--ui-control-background, var(--bg-primary));
 }
 
 .api-key-alias-actions {
@@ -166,11 +168,11 @@ onMounted(() => {
 }
 
 small {
-  color: rgba(148, 163, 184, 0.92);
+  color: var(--settings-muted, var(--text-secondary));
 }
 
 .api-key-alias-error {
-  color: rgba(254, 202, 202, 0.96);
+  color: var(--accent-red);
   overflow-wrap: anywhere;
 }
 

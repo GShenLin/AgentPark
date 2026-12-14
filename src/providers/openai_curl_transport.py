@@ -3,6 +3,7 @@ import json
 from src.providers.curl_transport import CurlResponse, CurlTransportError
 from src.providers.curl_transport import CurlHttpTransport
 from src.providers.openai_transport_errors import OpenAIHttpError, OpenAITransportError
+from src.providers.openai_retry_policy import OpenAITransportTimeouts
 
 
 class OpenAICurlTransport(CurlHttpTransport):
@@ -28,6 +29,7 @@ class OpenAICurlTransport(CurlHttpTransport):
             raise OpenAIHttpError(
                 response.status_code,
                 response.body,
+                headers=response.headers,
                 retry_scope="request",
             )
         try:
@@ -40,6 +42,9 @@ class OpenAICurlTransport(CurlHttpTransport):
         lines = self._curl_post_sse_raw_lines(
             url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout_sec,
             marker="__OPENAI_HTTP_CODE__:",
+            first_byte_timeout_sec=OpenAITransportTimeouts.from_config(
+                getattr(self, "config", {}) or {},
+            ).first_byte_seconds,
         )
         try:
             for item in lines:
@@ -54,6 +59,7 @@ class OpenAICurlTransport(CurlHttpTransport):
                         raise OpenAIHttpError(
                             item.status_code,
                             item.body,
+                            headers=item.headers,
                             retry_scope="request" if not stream_started else "stream",
                         )
                     continue

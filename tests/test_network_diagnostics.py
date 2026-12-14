@@ -22,8 +22,8 @@ def test_network_diagnostics_records_api_requests(monkeypatch, tmp_path):
     response = client.get(
         "/api/nodes?source=mobile",
         headers={
-            "Origin": "http://10.231.113.79:8788",
-            "Referer": "http://10.231.113.79:8788/mobile",
+            "Origin": "http://10.0.0.79:8788",
+            "Referer": "http://10.0.0.79:8788/mobile",
             "User-Agent": "AgentPark mobile test",
         },
     )
@@ -36,8 +36,8 @@ def test_network_diagnostics_records_api_requests(monkeypatch, tmp_path):
     assert record["path"] == "/api/nodes"
     assert record["query"] == "source=mobile"
     assert record["status"] == 200
-    assert record["origin"] == "http://10.231.113.79:8788"
-    assert record["referer"] == "http://10.231.113.79:8788/mobile"
+    assert record["origin"] == "http://10.0.0.79:8788"
+    assert record["referer"] == "http://10.0.0.79:8788/mobile"
     assert record["user_agent"] == "AgentPark mobile test"
     assert record["duration_ms"] >= 0
 

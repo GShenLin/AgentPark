@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from scripts.migrate_node_ui_to_grid import migrate_memories_root
-from src.web_backend.graph_grid_layout import grid_rectangle_cells, node_grid_span
+from src.node_storage.graph_grid_layout import grid_rectangle_cells, node_grid_span
 
 
 def _write_json(path: Path, payload: dict) -> None:

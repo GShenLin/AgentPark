@@ -49,6 +49,14 @@ class RemotePeers:
         # operations still resolve their explicit grants on every call.
         return bool(self.hosts[peer].remote_workers or self.provider())
 
+    def runtime_device(self, peer: str) -> str | None:
+        host = self.hosts.get(peer)
+        if host is None:
+            return None
+        return next((worker.display_name for worker in host.remote_workers
+                     if worker.host_kind == "runtime" and worker.worker_id == f"runtime:{peer}"
+                     and worker.online), None)
+
     def workers(self) -> list[dict]:
         return [{**worker.model_dump(), "worker_id": f"peer:{host.peer_id}:{worker.worker_id}",
                  "connection_kind": "coordinator", "host_peer_id": host.peer_id}

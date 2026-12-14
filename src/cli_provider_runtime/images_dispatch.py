@@ -61,9 +61,7 @@ def _validate_reference(item: object) -> None:
 
 def _open_images(config: dict[str, Any], payload: dict[str, Any], endpoint: str, *, force_refresh: bool):
     credentials = resolve_provider_request_credentials(config, force_refresh=force_refresh)
-    # Generation is not idempotent. Do not inherit the chat transport's automatic
-    # retries after a timeout or server error, which could generate duplicate images.
-    policy = resolve_upstream_request_policy({**config, "maxRetries": 0})
+    policy = resolve_upstream_request_policy(config)
     try:
         return open_json_request(
             url=f"{credentials.base_url.rstrip('/')}/{endpoint}",

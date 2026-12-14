@@ -1,16 +1,8 @@
 export const DEFAULT_GRID_CELL_WIDTH = 300
 export const DEFAULT_GRID_CELL_HEIGHT = 320
-export const MIN_GRID_CELL_WIDTH = 230
-export const MIN_GRID_CELL_HEIGHT = 250
-export const MAX_GRID_CELL_SIZE = 2000
 export const DEFAULT_GRID_COLUMNS = 4
 export const DEFAULT_NODE_WIDTH = 230
 export const DEFAULT_NODE_HEIGHT = 250
-export const MIN_NODE_WIDTH = 50
-export const MIN_NODE_HEIGHT = 50
-export const MAX_NODE_WIDTH = 720
-export const MAX_NODE_HEIGHT = 760
-export const MIN_NODE_RENDER_SIZE = 1
 
 export type BoardGridSettings = { cellWidth: number; cellHeight: number }
 export type BoardLayoutDefaults = BoardGridSettings & { nodeWidth: number; nodeHeight: number }
@@ -20,11 +12,17 @@ export type NodeGridUi = NodeGridPosition & { width?: number; height?: number }
 export function normalizeBoardLayoutDefaults(value: unknown): BoardLayoutDefaults {
   const root = isRecord(value) ? value : {}
   const settings = isRecord(root.boardLayout) ? root.boardLayout : root
+  const {
+    gridCellWidth = DEFAULT_GRID_CELL_WIDTH,
+    gridCellHeight = DEFAULT_GRID_CELL_HEIGHT,
+    nodeWidth = DEFAULT_NODE_WIDTH,
+    nodeHeight = DEFAULT_NODE_HEIGHT,
+  } = settings
   return {
-    cellWidth: boundedInteger(settings.gridCellWidth, DEFAULT_GRID_CELL_WIDTH, MIN_GRID_CELL_WIDTH, MAX_GRID_CELL_SIZE),
-    cellHeight: boundedInteger(settings.gridCellHeight, DEFAULT_GRID_CELL_HEIGHT, MIN_GRID_CELL_HEIGHT, MAX_GRID_CELL_SIZE),
-    nodeWidth: boundedInteger(settings.nodeWidth, DEFAULT_NODE_WIDTH, MIN_NODE_WIDTH, MAX_NODE_WIDTH),
-    nodeHeight: boundedInteger(settings.nodeHeight, DEFAULT_NODE_HEIGHT, MIN_NODE_HEIGHT, MAX_NODE_HEIGHT),
+    cellWidth: positiveBoardDimension(gridCellWidth, 'boardLayout.gridCellWidth'),
+    cellHeight: positiveBoardDimension(gridCellHeight, 'boardLayout.gridCellHeight'),
+    nodeWidth: positiveBoardDimension(nodeWidth, 'boardLayout.nodeWidth'),
+    nodeHeight: positiveBoardDimension(nodeHeight, 'boardLayout.nodeHeight'),
   }
 }
 
@@ -35,17 +33,18 @@ export function boardGridSettingsFromDefaults(defaults: BoardLayoutDefaults): Bo
 export function normalizeBoardGridSettings(layout: unknown): BoardGridSettings {
   const value = isRecord(layout) ? layout : {}
   const grid = isRecord(value.grid) ? value.grid : {}
+  const { cell_width = DEFAULT_GRID_CELL_WIDTH, cell_height = DEFAULT_GRID_CELL_HEIGHT } = grid
   return {
-    cellWidth: boundedInteger(grid.cell_width, DEFAULT_GRID_CELL_WIDTH, MIN_GRID_CELL_WIDTH, MAX_GRID_CELL_SIZE),
-    cellHeight: boundedInteger(grid.cell_height, DEFAULT_GRID_CELL_HEIGHT, MIN_GRID_CELL_HEIGHT, MAX_GRID_CELL_SIZE),
+    cellWidth: positiveBoardDimension(cell_width, 'layout.grid.cell_width'),
+    cellHeight: positiveBoardDimension(cell_height, 'layout.grid.cell_height'),
   }
 }
 
 export function serializeBoardGridSettings(settings: BoardGridSettings) {
   return {
     grid: {
-      cell_width: boundedInteger(settings.cellWidth, DEFAULT_GRID_CELL_WIDTH, MIN_GRID_CELL_WIDTH, MAX_GRID_CELL_SIZE),
-      cell_height: boundedInteger(settings.cellHeight, DEFAULT_GRID_CELL_HEIGHT, MIN_GRID_CELL_HEIGHT, MAX_GRID_CELL_SIZE),
+      cell_width: positiveBoardDimension(settings.cellWidth, 'layout.grid.cell_width'),
+      cell_height: positiveBoardDimension(settings.cellHeight, 'layout.grid.cell_height'),
     },
   }
 }
@@ -55,8 +54,8 @@ export function sanitizeNodeGridUi(value: unknown): NodeGridUi {
   if (!Object.prototype.hasOwnProperty.call(value, 'grid_x') || !Object.prototype.hasOwnProperty.call(value, 'grid_y')) {
     throw new Error('Node ui.grid_x and ui.grid_y are required.')
   }
-  const width = value.width == null ? undefined : boundedInteger(value.width, MIN_NODE_RENDER_SIZE, MIN_NODE_RENDER_SIZE, MAX_GRID_CELL_SIZE)
-  const height = value.height == null ? undefined : boundedInteger(value.height, MIN_NODE_RENDER_SIZE, MIN_NODE_RENDER_SIZE, MAX_GRID_CELL_SIZE)
+  const width = value.width == null ? undefined : positiveBoardDimension(value.width, 'ui.width')
+  const height = value.height == null ? undefined : positiveBoardDimension(value.height, 'ui.height')
   return {
     grid_x: nonNegativeInteger(value.grid_x, 'ui.grid_x'),
     grid_y: nonNegativeInteger(value.grid_y, 'ui.grid_y'),
@@ -223,10 +222,11 @@ function heapPop<T extends { score: number; x: number; y: number }>(heap: T[]): 
   return first
 }
 
-function boundedInteger(value: unknown, fallback: number, minimum: number, maximum: number) {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.max(minimum, Math.min(maximum, Math.round(parsed)))
+function positiveBoardDimension(value: unknown, field: string) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${field} must be a positive safe integer.`)
+  }
+  return value
 }
 
 function nonNegativeInteger(value: unknown, field: string) {

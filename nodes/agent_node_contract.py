@@ -52,7 +52,7 @@ AGENT_CONFIG_SCHEMA = {
     "mcp_servers": {"type": "multiselect", "label": "mcp_servers", "options": []},
     "skills": {"type": "multiselect", "label": "skills", "options": []},
     "knowledge_ids": {"type": "multiselect", "label": "Knowledge", "options": [],
-                      "description": "选择此节点可访问的知识库；选中后自动启用 Knowledge 技能，清空后关闭。仅列出设置中允许 Agent 访问的知识库。"},
+                      "description": "选择此智能体额外使用的知识库，与 Graph 和所属 Group 的勾选合并去重。有效选择非空时自动启用 Knowledge；清空此处不会取消上层继承，下次执行生效。"},
     "web_search": {"type": "text", "label": "web_search"},
     "thinking": {"type": "text", "label": "thinking"},
     "reasoning_effort": {

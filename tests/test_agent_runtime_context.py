@@ -2,9 +2,9 @@ from types import SimpleNamespace
 
 
 def test_agent_runtime_context_bind_and_read(tmp_path):
-    from src.providers.agent_runtime_context import AgentRuntimeContext
-    from src.providers.agent_runtime_context import bind_agent_runtime_context
-    from src.providers.agent_runtime_context import get_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import AgentRuntimeContext
+    from src.runtime_context.agent_runtime_context import bind_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
     calls = []
     active_calls = {}
@@ -63,7 +63,7 @@ def test_agent_runtime_context_bind_and_read(tmp_path):
 
 
 def test_agent_runtime_context_reads_bound_attributes(tmp_path):
-    from src.providers.agent_runtime_context import get_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
     agent = SimpleNamespace(
         _agentpark_graph_id="graph-1",

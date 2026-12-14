@@ -1,21 +1,24 @@
 import json
 import os
+from pathlib import Path
+from src.knowledge.ownership import ensure_node
+from src.local_model_bindings import project_creation_fields
 
-from . import runtime_paths, state_store
+from src.node_storage import runtime_paths, state_store
 from .service_host import HostBoundService
-from .node_config_service import node_config_service, read_node_config_strict, write_node_config
-from .node_state_machine import parse_node_state
+from src.node_storage.node_config_service import node_config_service, read_node_config_strict, write_node_config
+from src.node_storage.node_state_machine import parse_node_state
 from .shared import (
     _recover_node_config_startup_state,
     _write_json_dict,
     normalize_envelope,
 )
 from .route_parser import NodeRouteParser
-from .node_memory_store import append_node_memory_entry
-from .node_memory_store import append_node_tool_call_entry
-from .node_execution_context import resolve_node_storage_paths
-from .node_memory_store import ensure_node_memory_files
-from .node_config_errors import NodeConfigReadError, NodeConfigWriteError
+from src.node_storage.node_memory_store import append_node_memory_entry
+from src.node_storage.node_memory_store import append_node_tool_call_entry
+from src.node_storage.node_execution_context import resolve_node_storage_paths
+from src.node_storage.node_memory_store import ensure_node_memory_files
+from src.node_storage.node_config_errors import NodeConfigReadError, NodeConfigWriteError
 from .node_metadata_reader import load_node_instance
 from .node_metadata_reader import read_node_ports
 from .node_metadata_reader import run_node_on_create
@@ -256,12 +259,15 @@ class GraphNodeStore(HostBoundService):
         existing_input_num = NodeRouteParser.parse_port_count(existing.get("input_num"), default=1)
         existing_output_num = NodeRouteParser.parse_port_count(existing.get("output_num"), default=1)
         payload = dict(existing)
+        if not existing and type_id == "agent_node":
+            payload.update(project_creation_fields())
         payload.pop("schema", None)
         payload.update(
             {
                 "node_id": str(node_id),
                 "type_id": str(type_id),
-                "name": str(node_id),
+                "DisplayName": name.strip() if isinstance(name, str) and name.strip()
+                else existing.get("DisplayName", str(node_id)),
                 "graph_id": graph_id,
                 "state": parse_node_state(existing_state),
                 "input_num": existing_input_num,
@@ -276,6 +282,7 @@ class GraphNodeStore(HostBoundService):
             payload["ui"] = existing_ui
         try:
             write_node_config(config_path, payload)
+            ensure_node(Path(runtime_paths._get_runtime_root()), Path(config_path).parent, payload['DisplayName'])
             return config_path
         except Exception as exc:
             raise NodeConfigWriteError(
@@ -315,7 +322,7 @@ class GraphNodeStore(HostBoundService):
             node=node,
         )
 
-    def _recover_node_runtime_state_on_startup(self) -> dict:
+    def _recover_node_runtime_state_on_startup(self, *, wake_pending: bool = True) -> dict:
         graphs_dir = runtime_paths._get_graphs_dir()
         summary = {"graphs_woken": 0, "nodes_reset_to_idle": 0, "inflight_requeued": 0}
         if not graphs_dir or not os.path.isdir(graphs_dir):
@@ -374,8 +381,11 @@ class GraphNodeStore(HostBoundService):
                     pending_count=pending_count,
                 )
 
-        for graph_id in graphs_to_wake:
-            self._ensure_graph_runner(graph_id)
-            self._wake_graph_runner(graph_id)
-        summary["graphs_woken"] = len(graphs_to_wake)
+        if wake_pending:
+            for graph_id in graphs_to_wake:
+                self._ensure_graph_runner(graph_id)
+                self._wake_graph_runner(graph_id)
+            summary["graphs_woken"] = len(graphs_to_wake)
+        else:
+            summary["pending_graph_ids"] = sorted(graphs_to_wake)
         return summary

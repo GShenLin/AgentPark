@@ -74,7 +74,6 @@
 #app .chat-appearance .panel-title { font-weight: 600; }
 #app .chat-appearance .panel-meta { max-width: 360px; font-family: var(--chat-font); }
 #app .chat-appearance .toggle-item { color: var(--chat-muted); font-size: 12px; }
-#app .chat-appearance button { font-family: var(--chat-font); }
 #app .chat-appearance button:hover { transform: none; box-shadow: none; }
 #app .chat-appearance .message-feed {
   font-family: var(--chat-font);
@@ -82,7 +81,7 @@
   gap: 32px;
   color: var(--chat-ink);
 }
-#app .chat-appearance .message-feed > *, .chat-appearance .chat-feed > *,
+#app .chat-appearance .message-feed > *, .mobile-shell.chat-appearance .session-feed > *,
 #app .chat-appearance .group-board-content {
   width: 100%;
   max-width: 800px;
@@ -104,7 +103,7 @@
 }
 #app .chat-appearance .input-section .expandable-textarea__input {
   min-height: 56px;
-  padding: 6px 36px 6px 4px;
+  padding: 6px 4px;
   border-color: transparent;
   border-radius: 8px;
   line-height: 1.65;
@@ -121,10 +120,8 @@
 #app .mobile-shell.chat-appearance { background: #fff; }
 #app .chat-appearance .mobile-header { background: #fff; border-color: var(--chat-line); padding-inline: 12px; }
 #app .chat-appearance .header-title { font-weight: 600; }
-#app .chat-appearance .chat-feed { padding: 16px 4px 24px; gap: 28px; }
-#app .chat-appearance .composer { background: #fff; padding: 12px; border: 1px solid var(--chat-line); border-radius: 22px; box-shadow: 0 2px 12px #00000008; }
-#app .chat-appearance .composer textarea { background: #fff; color: var(--chat-ink); border-color: transparent; font-family: var(--chat-font); font-size: 16px; line-height: 1.6; }
-#app .chat-appearance .composer .goal-toggle-btn { background: #fff; color: #525252; border-color: #e5e5e5; }
+#app .mobile-shell.chat-appearance .session-feed { padding: 12px 4px 20px; }
+#app .chat-appearance .mobile-composer-bar .goal-toggle-btn:not(.active) { background: #fff; color: #525252; border-color: #e5e5e5; }
 #app .chat-appearance .empty-chat, .chat-appearance .loading-line { color: var(--chat-muted); background: #fff; border-color: var(--chat-line); box-shadow: none; }
 #app .chat-appearance ::-webkit-scrollbar-thumb { background: #cdcdcd; }
 #app .chat-appearance ::selection { color: #171717; background: #dbeafe; }
@@ -135,3 +132,5 @@
   #app .chat-appearance .conversation-composer-dock { padding: 8px 12px 12px; }
   #app .chat-appearance .composer-tools { gap: 6px; }
 }
+
+#app .mobile-shell.chat-appearance .node-input-dock { padding: 4px 0 6px; }

@@ -5,7 +5,7 @@ defineOptions({ inheritAttrs: false })
 
 withDefaults(defineProps<{
   modelValue: string | number
-  type?: 'text' | 'number' | 'password' | 'date' | 'search' | 'email' | 'url' | 'tel'
+  type?: 'text' | 'number' | 'password' | 'date' | 'month' | 'time' | 'datetime-local' | 'search' | 'email' | 'url' | 'tel'
   disabled?: boolean
   readonly?: boolean
   compact?: boolean
@@ -72,6 +72,7 @@ defineExpose({ focus, select, blur, input: inputRef })
   color: var(--form-control-text, var(--ui-control-text, inherit));
   background: var(--form-control-background, var(--ui-control-background, rgba(15, 23, 42, 0.66)));
   font: inherit;
+  font-size: var(--form-control-font-size, inherit);
 }
 
 .form-text-input:focus {
@@ -82,7 +83,7 @@ defineExpose({ focus, select, blur, input: inputRef })
 .form-text-input.compact {
   min-height: 32px;
   padding: 6px 9px;
-  font-size: 12px;
+  font-size: var(--form-control-font-size, 12px);
 }
 
 .form-text-input:disabled,

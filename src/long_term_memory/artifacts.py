@@ -13,7 +13,7 @@ def prune_generations(root: Path, keep: str | None) -> None:
     for folder in base.iterdir():
         if folder.name == keep:
             continue
-        if not re.fullmatch(r"[a-f0-9]{64}-[a-f0-9]{32}", folder.name):
+        if not re.fullmatch(r"(?:[a-f0-9]{64}-)?[a-f0-9]{32}", folder.name):
             raise ValueError("unexpected entry in generated memory artifacts")
         if folder.is_symlink() or not folder.resolve().is_relative_to(base.resolve()):
             raise ValueError("memory artifact escapes its generation directory")

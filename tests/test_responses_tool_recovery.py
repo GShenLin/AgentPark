@@ -95,6 +95,48 @@ def test_failure_before_dispatch_can_retry_original_request():
     assert len([e for e in agent.events if e.get("stage") == "openai_responses_request_retry"]) == 1
 
 
+@pytest.mark.parametrize("cancel_during_wait", [False, True])
+def test_overload_after_tool_preserves_output_before_wait_with_zero_budget(monkeypatch, cancel_during_wait):
+    agent = _openai_agent()
+    agent.cancel_event = threading.Event()
+    calls, payloads, delays = [], [], []
+    agent.tools.function_map["write_file"] = lambda: calls.append(1) or "saved-once"
+    overload = {"type": "response.failed", "response": {"error": {
+        "code": "server_is_overloaded", "message": "busy"}}}
+
+    def stream(**kwargs):
+        payloads.append(kwargs["payload_json"])
+        if len(payloads) == 1:
+            yield json.dumps(call_event())
+            yield json.dumps(overload)
+            return
+        outputs = [i for i in json.loads(payloads[-1])["input"] if i.get("type") == "function_call_output"]
+        assert [(x["call_id"], x["output"]) for x in outputs] == [("write-1", "saved-once")]
+        yield json.dumps(overload if len(payloads) == 2 else completed_event())
+
+    def wait(delay, _cancel):
+        delays.append(delay)
+        assert [m["content"] for m in agent.messages if m["role"] == "tool"] == ["saved-once"]
+        if cancel_during_wait:
+            agent.cancel_event.set()
+
+    monkeypatch.setattr("src.providers.model_recovery.sleep_with_cancel", wait)
+    agent._curl_post_sse_data_lines = stream
+    if cancel_during_wait:
+        with pytest.raises(CancellationRequested):
+            run(agent)
+        assert len(payloads) == 1
+        assert delays == [5]
+        assert not notices(agent, "provider_request_completed")
+    else:
+        assert run(agent) == "done"
+        assert len(payloads) == 3 and payloads[1] == payloads[2]
+        assert delays == [5, 5]
+        assert len(notices(agent, "provider_request_completed")) == 1
+    assert calls == [1]
+    assert notices(agent, "openai_responses_tool_recovery_ready")[0]["max_recoveries"] is None
+
+
 def test_recovery_waits_for_running_tool_and_does_not_dispatch_partial_call():
     agent = _openai_agent()
     agent.config.update(maxRetries=1, toolContextCompactionEnabled=False)
@@ -201,6 +243,33 @@ def test_text_without_completed_event_is_not_success():
     with pytest.raises(RuntimeError, match="without a valid response.completed"):
         run(agent)
     assert not notices(agent, "provider_request_completed")
+
+
+def test_model_recovery_discards_failed_partial_text_before_empty_response(monkeypatch):
+    agent = _openai_agent()
+    attempts, live = [], []
+
+    def stream(**kwargs):
+        attempts.append(json.loads(kwargs["payload_json"]))
+        if len(attempts) == 1:
+            yield json.dumps({"type": "response.output_text.delta", "delta": "discarded"})
+            yield json.dumps({"type": "response.failed", "response": {"error": {"status_code": 503}}})
+        elif len(attempts) == 2:
+            yield json.dumps({"type": "response.completed", "response": {"output": []}})
+        else:
+            yield json.dumps(completed_event("finished"))
+
+    monkeypatch.setattr("src.providers.model_recovery.sleep_with_cancel", lambda delay, _: None)
+    agent._curl_post_sse_data_lines = stream
+    result = agent._send_via_responses(
+        messages=[{"role": "user", "content": "continue"}], active_tools=[], run_tools=True,
+        reasoning_effort="", stream_handler=lambda delta, full: live.append(full),
+    )
+    assert result == "finished"
+    assert live == ["discarded", "", "finished"]
+    assert len(attempts) == 3 and attempts[0] == attempts[1]
+    assert "EmptyMessage" in str(attempts[2]["input"])
+    assert all(m.get("content") != "discarded" for m in agent.messages)
 
 
 def test_recovery_budget_is_shared_across_failed_logical_requests():

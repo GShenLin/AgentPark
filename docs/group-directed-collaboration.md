@@ -37,65 +37,7 @@ No natural-language classifier or silent message-dropping heuristic is involved.
   selected member; a shared update produced zero deliveries; explicit broadcast
   reached both members. The mobile composer was exercised at 393 px. Fixture was
   deleted through the application API. No page errors.
-- Public cloud mobile route to the real BBQ team: recipient selection and silent
+- Public cloud mobile route to the real SampleGame team: recipient selection and silent
   update controls verified, without sending work. Frontend artifact hashes were
   verified during cloud deployment; backup is
   `/opt/agentpark-coordinator/backups/webui-20260928T085054Z`.
-
-## Real BBQ development exercise
-
-The user authorized real tasks and observation. Five bounded tasks were assigned
-to existing agents in `bbq-unreal-team`, group
-`0fa25d70f6104a1eb8d6dcf54b4ea5ec`, starting after event 137:
-
-```mermaid
-flowchart LR
-  UI[UI: HUD evidence checker] --> UIT[UI: boundary tests]
-  C[Character: character evidence checker] --> A[Animation: independent contract tests]
-  UIT --> G[Gameplay: aggregate checks and report]
-  A --> G
-  A -. actionable defect .-> C
-```
-
-The initial five task creations produced two deliveries, to UI and Character,
-and those two members started concurrently. Animation and Gameplay waited for
-their own dependencies; PCG and VFX received no notices from this exercise.
-
-Animation independently found a real defect: `[null]` reference-pose entries
-could be treated as valid character evidence. Event 150 sent the reproduction
-directly to Character. Character reopened its task, fixed validation and reported
-18 passing character tests (including Animation's eight tests). Event 154 handed
-the fix directly back to Animation. UI's completed branch did not restart.
-Gameplay received its automatic readiness notification at event 156, after both
-the UI tests and Animation's revalidation completed.
-
-All five tasks completed. A separate external run in a normal Windows terminal
-found one additional encoding defect: the HUD test requested UTF-8 subprocess
-decoding without fixing the child's output encoding. A user-authorized direct
-request to UI (event 159) produced a localized fix: launch that child with
-`-X utf8`, retaining strict decoding and the original failure assertions. UI
-published its evidence as a silent update (event 160), with zero recipients.
-The external full suite then passed all 27 tests in the default Windows
-environment. Gameplay's aggregate report completed with `errors=[]` and
-`status=blocked`: missing real HUD/MetaHuman acceptance evidence remains visible.
-
-The same-owner successor exercise also exposed an unnecessary follow-up wake
-when an agent finished both tasks in its original turn. The final implementation
-adds persisted action identities, execution-time stale-notice cancellation and
-the version-4 upgrade above. Those cases pass focused regression tests; the final
-service deployment takes place after all productive runs finish.
-
-Final deployment completed with zero active nodes in the restart checkpoint.
-The running store reports version 4, the BBQ outbox has zero pending deliveries,
-and local/cloud frontend assets match (`index-B0ZJYKY7.js`,
-`index-DpLFSqyf.css`). The exercise persisted 5 completed tasks and 9 directed
-delivery records including repair exchanges and the external UI follow-up; none
-targeted PCG or VFX, and no delivery error was recorded. Ordinary task progress
-and the final shared update created no whole-team notifications. These counts
-describe delivery records, not token consumption or model-turn counts.
-
-Evidence files are under `.runtime/group-routing-live/`; browser evidence is in
-`.runtime/group-routing-ui-result.json`; regression results are in
-`.runtime/group-routing-tests.xml`. Actual checkers and tests are under
-`C:/Project/BBQ/scripts/Collaboration`. This exercise validates collaboration and
-offline evidence handling, not Unreal gameplay, visuals or MetaHuman acceptance.

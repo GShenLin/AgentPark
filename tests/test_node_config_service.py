@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from src.web_backend.node_config_errors import NodeConfigFormatError, NodeConfigWriteError
-from src.web_backend.node_config_service import NODE_CONFIG_SCHEMA_VERSION, node_config_service
-from src.web_backend.runtime_state_memory_store import RuntimeStateContractError
-from src.web_backend.state_store import _read_json_dict
+from src.node_storage.node_config_errors import NodeConfigFormatError, NodeConfigWriteError
+from src.node_storage.node_config_service import NODE_CONFIG_SCHEMA_VERSION, node_config_service
+from src.node_storage.runtime_state_memory_store import RuntimeStateContractError
+from src.node_storage.state_store import _read_json_dict
 
 
 def test_read_strict_rejects_corrupt_json(tmp_path):
@@ -76,6 +76,7 @@ def test_write_retries_transient_replace_failure(monkeypatch, tmp_path):
     assert attempts["count"] == 3
     assert json.loads(config_path.read_text(encoding="utf-8")) == {
         "node_id": "n1",
+        "DisplayName": "n1",
         "schemaVersion": NODE_CONFIG_SCHEMA_VERSION,
     }
     assert not config_path.with_name("runtime_state.json").exists()
@@ -142,6 +143,7 @@ def test_apply_webui_payload_clears_named_fields(tmp_path):
     assert "goal_state" not in result.after
     assert json.loads(config_path.read_text(encoding="utf-8")) == {
         "node_id": "n1",
+        "DisplayName": "n1",
         "type_id": "agent_node",
         "schemaVersion": NODE_CONFIG_SCHEMA_VERSION,
     }
@@ -268,3 +270,26 @@ def test_patch_persistent_fields_rejects_runtime_fields(tmp_path):
 
     with pytest.raises(NodeConfigWriteError, match="cannot contain runtime fields: pending"):
         node_config_service.patch_persistent_fields(str(config_path), {"pending": []})
+
+
+def test_display_name_migration_preserves_legacy_label_and_persists_new_contract(tmp_path):
+    config_path = tmp_path / "node" / "config.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps({"node_id": "folder", "name": "Old display"}), encoding="utf-8")
+    config = node_config_service.read_persistent_strict(str(config_path))
+    assert config["node_id"] == "folder"
+    assert config["DisplayName"] == "Old display"
+    assert "name" not in config
+    node_config_service.patch_persistent_fields(str(config_path), {"DisplayName": "New / label?"})
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["node_id"] == "folder"
+    assert saved["DisplayName"] == "New / label?"
+    assert "name" not in saved
+
+
+@pytest.mark.parametrize("value", [None, 42, "", "   "])
+def test_invalid_display_name_is_a_config_error(tmp_path, value):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"node_id": "folder", "DisplayName": value}), encoding="utf-8")
+    with pytest.raises(NodeConfigFormatError, match="DisplayName"):
+        node_config_service.read_persistent_strict(str(config_path))

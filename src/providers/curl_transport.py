@@ -1,3 +1,4 @@
+import base64
 import os
 import subprocess
 import tempfile
@@ -8,16 +9,22 @@ from urllib.parse import urlparse
 from typing import Iterable
 import asyncio
 from pathlib import Path
-from .curl_types import CurlResponse, CurlTransportError, CurlHttpError
+from .curl_types import CurlResponse, CurlTransportError, CurlHttpError, CurlTransportTimeout, curl_exit_error
+from .network_recovery import reconnect_request
 from .curl_stream import CurlStreamMixin
+from .curl_tunnel import CurlTunnelMixin
+from .curl_proxy import CurlProxyPolicy
+from .platform_http_backend import get_platform_http_backend, register_platform_http_backend
 
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 
 
-class CurlHttpTransport(CurlStreamMixin):
+class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
+    provider_id: str = ""
+
     def execute_cli(self, arguments, *, report_seconds=15, cancel_event=None):
         """Run an explicitly requested curl CLI operation with soft reporting waits."""
-        from src.tool.tool_tasks import report_tool_progress
+        from src.tool_contracts import report_tool_progress
         command = [self._curl_executable(), *arguments]
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -41,7 +48,6 @@ class CurlHttpTransport(CurlStreamMixin):
                 proc.kill()
                 proc.communicate()
 
-    _WINDOWS_PROXY_CACHE: str | None = None
     _GENERIC_HTTP_MARKER = "__AGENTPARK_HTTP_CODE__:"
 
     @staticmethod
@@ -69,12 +75,15 @@ class CurlHttpTransport(CurlStreamMixin):
             selected.append(cookie)
         return "; ".join(f"{c.name}={c.value}" for c in sorted(selected, key=lambda c: -len(c.path)))
 
+    @reconnect_request
     def request(self, *, url: str, method: str = "GET", headers: dict | None = None,
                 body: bytes | None = None, timeout_sec: float = 60,
                 connect_timeout: float = 15, follow_redirects: bool = True,
                 trust_env: bool = True, cookie_file: str | None = None,
                 max_response_bytes: int | None = None, cancel_event=None,
-                revocation_best_effort: bool = False) -> CurlResponse:
+                revocation_best_effort: bool = False, ca_file: str | None = None,
+                pinned_spki_sha256: bytes | None = None,
+                output_file: Path | None = None) -> CurlResponse:
         """One binary-safe HTTP exchange; HTTP status is returned, never retried."""
         if urlparse(url).scheme not in {"http", "https"}:
             raise ValueError("curl transport only accepts HTTP/HTTPS URLs")
@@ -82,27 +91,71 @@ class CurlHttpTransport(CurlStreamMixin):
             raise ValueError("Invalid HTTP method")
         if body is not None and not isinstance(body, bytes):
             raise TypeError("HTTP body must be bytes")
+        if pinned_spki_sha256 is not None:
+            if not isinstance(pinned_spki_sha256, bytes) or len(pinned_spki_sha256) != 32:
+                raise ValueError("Expected a SHA-256 public key digest")
+            if urlparse(url).scheme != "https" or follow_redirects or ca_file is not None:
+                raise ValueError("Pinned TLS requires HTTPS without redirects or a CA override")
+        if ca_file is not None:
+            if urlparse(url).scheme != "https":
+                raise ValueError("A CA file requires an HTTPS URL")
+            if not Path(ca_file).is_file():
+                raise FileNotFoundError(ca_file)
         timeout_sec = max(.001, float(timeout_sec))
+        backend = get_platform_http_backend()
+        if backend is not None:
+            from src.egress_contracts import take_curl_egress_args
+            egress_args = take_curl_egress_args(url)
+            if egress_args is None:
+                with self._provider_pressure_slot():
+                    return backend.request(
+                        url=url,
+                        method=method.upper(),
+                        headers=headers,
+                        body=body,
+                        timeout_sec=timeout_sec,
+                        connect_timeout=min(connect_timeout, timeout_sec),
+                        follow_redirects=follow_redirects,
+                        trust_env=trust_env,
+                        cookie_file=cookie_file,
+                        max_response_bytes=max_response_bytes,
+                        cancel_event=cancel_event,
+                        cancel_source=self._cancel_source(),
+                        ca_file=ca_file,
+                        pinned_spki_sha256=pinned_spki_sha256,
+                        output_file=output_file,
+                    )
         with tempfile.TemporaryDirectory(prefix="agentpark-curl-") as folder:
             root = Path(folder)
             output, response_headers = root / "body", root / "headers"
-            header_lines = []
-            for name, value in (headers or {}).items():
-                if any(c in str(name) + str(value) for c in "\r\n\x00"):
-                    raise ValueError("Invalid HTTP header")
-                header_lines.append(f"{name}: {value}")
-            (root / "request-headers").write_text("\n".join(header_lines), encoding="utf-8")
             cmd = [self._curl_executable(), "--disable", "--silent", "--show-error",
                    "--globoff", "--proto", "=http,https", "--proto-redir", "=http,https",
                    "--max-time", str(timeout_sec), "--connect-timeout", str(min(connect_timeout, timeout_sec)),
                    "--output", str(output), "--dump-header", str(response_headers),
-                   "--write-out", "%{http_code}", "--header", "@" + str(root / "request-headers")]
-            if follow_redirects:
+                   "--write-out", "%{http_code} %{size_request} %{num_redirects} %{time_connect}"]
+            if headers:
+                header_lines = []
+                for name, value in headers.items():
+                    if any(c in str(name) + str(value) for c in "\r\n\x00"):
+                        raise ValueError("Invalid HTTP header")
+                    header_lines.append(f"{name}: {value}")
+                (root / "request-headers").write_text("\n".join(header_lines), encoding="utf-8")
+                cmd += ["--header", "@" + str(root / "request-headers")]
+            from src.egress_contracts import take_curl_egress_args
+            egress_args = take_curl_egress_args(url)
+            if follow_redirects and egress_args is None:
                 cmd += ["--location", "--max-redirs", "10"]
+            if ca_file is not None:
+                cmd += ["--cacert", str(Path(ca_file).resolve())]
+            if pinned_spki_sha256 is not None:
+                pin = base64.b64encode(pinned_spki_sha256).decode("ascii")
+                cmd += ["--insecure", "--pinnedpubkey", "sha256//" + pin]
             if revocation_best_effort and os.name == "nt":
                 # Private CAs may publish no CRL. Still verify chain, name and known revocations.
                 cmd += ["--ssl-revoke-best-effort"]
-            if not trust_env or self._url_is_loopback(url):
+            if egress_args is not None:
+                cmd += egress_args
+            elif not trust_env or self._url_is_loopback(url):
                 cmd += ["--noproxy", "*"]
             else:
                 cmd += self._curl_proxy_args(url)
@@ -130,20 +183,31 @@ class CurlHttpTransport(CurlStreamMixin):
                         raise_if_cancel_requested(cancel_event)
                         raise_if_cancel_requested(self._cancel_source())
                         if time.monotonic() >= deadline:
-                            raise CurlTransportError("curl request timed out")
+                            raise CurlTransportTimeout("curl request timed out", phase="request")
                         try:
                             stdout, stderr = proc.communicate(timeout=.05)
                             break
                         except subprocess.TimeoutExpired:
                             continue
+                metrics = stdout.decode("ascii").split()
                 if proc.returncode:
-                    raise CurlTransportError(stderr.decode("utf-8", errors="replace").strip()
-                                             or f"curl exit code: {proc.returncode}")
+                    size = redirects = connect_seconds = None
+                    if len(metrics) == 4:
+                        size, redirects, connect_seconds = int(metrics[1]), int(metrics[2]), float(metrics[3])
+                    raise curl_exit_error(proc.returncode, stderr.decode("utf-8", errors="replace").strip(),
+                                          request_bytes=size, redirects=redirects, connect_seconds=connect_seconds)
+                status = self._parse_curl_status(metrics[0] if metrics else "")
+                if output_file is not None and status == 200:
+                    # Callers own the staging path. It may live on a different drive.
+                    import shutil
+                    if max_response_bytes is not None and output.stat().st_size > max_response_bytes:
+                        raise CurlTransportError("HTTP response exceeds size limit")
+                    shutil.copyfile(output, output_file)
+                    return CurlResponse("", status, self._read_response_headers(str(response_headers)))
                 data = output.read_bytes()
                 if max_response_bytes is not None and len(data) > max_response_bytes:
                     raise CurlTransportError("HTTP response exceeds size limit")
-                return CurlResponse(data.decode("utf-8", errors="replace"),
-                                    self._parse_curl_status(stdout.decode("ascii")),
+                return CurlResponse(data.decode("utf-8", errors="replace"), status,
                                     self._read_response_headers(str(response_headers)), data)
             except OSError as exc:
                 raise CurlTransportError(str(exc)) from exc
@@ -190,6 +254,7 @@ class CurlHttpTransport(CurlStreamMixin):
         headers: dict,
         payload_json: str,
         timeout_sec: float,
+        first_byte_timeout_sec: float | None = None,
     ) -> Iterable[CurlResponse | str]:
         return self._curl_post_sse_raw_lines(
             url=url,
@@ -197,86 +262,31 @@ class CurlHttpTransport(CurlStreamMixin):
             payload_json=payload_json,
             timeout_sec=timeout_sec,
             marker=self._GENERIC_HTTP_MARKER,
+            first_byte_timeout_sec=first_byte_timeout_sec,
         )
 
     @staticmethod
     def _curl_executable() -> str:
+        configured = str(os.environ.get("AGENTPARK_CURL_EXECUTABLE") or "").strip()
+        if configured:
+            return configured
         return "curl.exe" if os.name == "nt" else "curl"
 
-    @classmethod
-    def _curl_proxy_args(cls, url: str) -> list[str]:
-        if cls._url_is_loopback(url):
-            return ["--noproxy", "*"]
-        proxy_url = cls._fallback_proxy_url()
-        return ["--proxy", proxy_url] if proxy_url else []
-
     @staticmethod
-    def _url_is_loopback(url: str) -> bool:
-        try:
-            host = (urlparse(str(url or "")).hostname or "").strip().lower()
-        except Exception:
-            host = ""
-        if not host:
-            return False
-        return host == "localhost" or host == "::1" or host.startswith("127.")
-
-    @classmethod
-    def _fallback_proxy_url(cls) -> str:
-        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
-            value = str(os.environ.get(name) or "").strip()
-            if value:
-                return ""
-        if os.name != "nt":
-            return ""
-        if cls._WINDOWS_PROXY_CACHE is not None:
-            return cls._WINDOWS_PROXY_CACHE
-        cls._WINDOWS_PROXY_CACHE = cls._read_windows_user_proxy()
-        return cls._WINDOWS_PROXY_CACHE
-
-    @staticmethod
-    def _read_windows_user_proxy() -> str:
-        try:
-            import winreg
-
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
-                proxy_enabled = int(winreg.QueryValueEx(key, "ProxyEnable")[0] or 0)
-                if not proxy_enabled:
-                    return ""
-                raw_proxy = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "").strip()
-        except Exception:
-            return ""
-        return CurlHttpTransport._normalize_windows_proxy(raw_proxy)
-
-    @staticmethod
-    def _normalize_windows_proxy(raw_proxy: str) -> str:
-        text = str(raw_proxy or "").strip()
-        if not text:
-            return ""
-        selected = ""
-        if ";" in text or "=" in text:
-            parts = [part.strip() for part in text.split(";") if part.strip()]
-            parsed: dict[str, str] = {}
-            for part in parts:
-                if "=" not in part:
-                    continue
-                key, value = part.split("=", 1)
-                parsed[key.strip().lower()] = value.strip()
-            selected = parsed.get("https") or parsed.get("http") or parsed.get("socks") or ""
-        else:
-            selected = text
-        if not selected:
-            return ""
-        if "://" not in selected:
-            selected = f"http://{selected}"
-        return selected
+    def register_platform_backend(backend) -> None:
+        register_platform_http_backend(backend)
 
     def _cancel_source(self):
         return getattr(self, "cancel_event", None) or getattr(self, "cancel_check", None)
 
     @contextmanager
     def _provider_pressure_slot(self):
-        from src.providers.provider_pressure import acquire_provider_pressure
-        with acquire_provider_pressure(self, cancel_source=self._cancel_source()):
+        from src.providers.provider_pressure import get_provider_pressure_manager, provider_id_for
+        provider_id = provider_id_for(self)
+        if provider_id == "<unknown>":
+            yield
+            return
+        with get_provider_pressure_manager().acquire(provider_id, cancel_source=self._cancel_source()):
             yield
 
     def _curl_get_bytes_raw(self, *, url: str, timeout_sec: float) -> bytes:
@@ -340,6 +350,8 @@ class CurlHttpTransport(CurlStreamMixin):
     @classmethod
     def _build_curl_post_command(cls, *, url, headers, payload_path, timeout_val, connect_timeout,
                                 marker, no_buffer, write_out: str | None = None):
+        from src.egress_contracts import take_curl_egress_args
+        egress_args = take_curl_egress_args(url)
         cmd = [
             cls._curl_executable(),
             "--disable",
@@ -348,14 +360,16 @@ class CurlHttpTransport(CurlStreamMixin):
             "--globoff",
             "--proto", "=http,https",
             "--proto-redir", "=http,https",
-            "--location",
             "--connect-timeout",
             str(connect_timeout),
             "-X",
             "POST",
             str(url),
         ]
-        cmd.extend(cls._curl_proxy_args(str(url)))
+        if egress_args is None:
+            cmd.extend(["--location", *cls._curl_proxy_args(str(url))])
+        else:
+            cmd.extend(egress_args)
         if no_buffer:
             cmd.append("--no-buffer")
         if timeout_val is not None:

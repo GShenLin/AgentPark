@@ -24,6 +24,7 @@ const activeSession = computed(() => (
 ))
 
 const currentLabel = computed(() => {
+  if (props.loading && !props.activeSessionId && !props.isNewSession && !props.sessions.length) return 'Loading…'
   if (props.isNewSession) return 'New Session'
   if (!activeSession.value) return `Current Session · ${props.activeSessionId.slice(0, 8)}`
   return `Current Session · ${activeSession.value.title || 'Session'}`
@@ -128,8 +129,8 @@ watch(
 .cli-session-picker {
   position: relative;
   z-index: 8;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-  background: rgba(2, 6, 23, 0.36);
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-secondary);
 }
 
 .cli-session-current {
@@ -152,6 +153,15 @@ watch(
   opacity: 0.7;
 }
 
+.cli-session-current:focus {
+  outline: none;
+}
+
+.cli-session-current:focus-visible {
+  outline: 2px solid var(--ui-control-focus, var(--text-accent));
+  outline-offset: -2px;
+}
+
 .cli-session-current-copy {
   min-width: 0;
   display: grid;
@@ -166,14 +176,14 @@ watch(
 }
 
 .cli-session-kicker {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .cli-session-chevron {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 20px;
   transform: rotate(90deg);
   transition: transform 0.16s ease;
@@ -193,9 +203,9 @@ watch(
   padding: 8px;
   display: grid;
   gap: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border: 1px solid var(--border-light);
   border-radius: 10px;
-  background: rgba(8, 15, 29, 0.98);
+  background: var(--bg-primary);
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
 }
 
@@ -204,12 +214,12 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: rgba(203, 213, 225, 0.88);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
 .cli-session-menu-head button {
-  color: #93c5fd;
+  color: var(--text-accent);
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -221,20 +231,20 @@ watch(
   gap: 4px;
   color: inherit;
   text-align: left;
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  border: 1px solid var(--border-light);
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.72);
+  background: var(--bg-secondary);
   cursor: pointer;
 }
 
 .cli-session-item:hover:not(:disabled) {
   border-color: rgba(96, 165, 250, 0.55);
-  background: rgba(30, 41, 59, 0.92);
+  background: var(--bg-secondary);
 }
 
 .cli-session-item.active {
   border-color: rgba(96, 165, 250, 0.62);
-  background: rgba(30, 64, 175, 0.2);
+  background: var(--bg-active);
 }
 
 .cli-session-item:disabled {
@@ -258,7 +268,7 @@ watch(
 .cli-session-item-preview,
 .cli-session-item-meta,
 .cli-session-empty {
-  color: rgba(148, 163, 184, 0.88);
+  color: var(--text-secondary);
   font-size: 10px;
 }
 
@@ -270,9 +280,9 @@ watch(
 
 .cli-session-badge {
   padding: 1px 5px;
-  color: #bfdbfe;
+  color: var(--text-accent);
   border-radius: 999px;
-  background: rgba(37, 99, 235, 0.34);
+  background: var(--bg-active);
   font-size: 9px;
 }
 

@@ -168,7 +168,8 @@ def build_agent_output_message(response: object) -> dict:
             parts.append({"type": "structured", "data": structured})
 
         if not parts:
-            parts.append({"type": "text", "text": json.dumps(response, ensure_ascii=False)})
+            # Keep a persisted assistant boundary for the final metadata sidecar.
+            return build_text_envelope("", role="assistant")
         return normalize_envelope({"role": "assistant", "parts": parts}, default_role="assistant")
 
     text = "" if response is None else str(response)

@@ -66,5 +66,7 @@ class VectorIndex:
 
 # Android has no LanceDB/PyArrow distribution. Select its storage explicitly;
 # dependency errors on other platforms must still surface.
-if sys.platform == "android":
+from src.runtime_environment import is_android_runtime
+
+if is_android_runtime():
     from .vectors_sqlite import SQLiteVectorIndex as VectorIndex

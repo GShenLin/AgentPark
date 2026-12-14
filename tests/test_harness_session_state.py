@@ -59,3 +59,57 @@ def test_invalid_or_missing_selected_state_is_not_replaced(tmp_path, state):
     with pytest.raises(ValueError):
         resolve_state_directory(tmp_path, previous_binding=["p", "m", str(tmp_path), ""])
     assert pointer.read_text(encoding="utf-8") == original
+
+
+def test_concurrent_resolve_state_directory_never_fails_with_lock_violation(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from src.harness.file_lock import file_lease
+
+    root = tmp_path / "acp-session"
+    binding = ["native", "", str(tmp_path), ""]
+
+    # First-time concurrent initialization across 12 threads must elect one directory cleanly.
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        first_results = list(pool.map(lambda _: resolve_state_directory(root, previous_binding=binding), range(12)))
+    assert len(set(first_results)) == 1
+    expected = first_results[0]
+
+    # Concurrent shared reads after initialization must all succeed without contention errors.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        read_results = list(pool.map(lambda _: resolve_state_directory(root, previous_binding=binding), range(64)))
+    assert set(read_results) == {expected}
+
+    # A brief exclusive lock (e.g. concurrent reset/init) is waited out cleanly instead of failing immediately.
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def hold_briefly():
+        with file_lease(root / ".session-state.lock", exclusive=True, timeout=1.0):
+            acquired.set()
+            release.wait(1.0)
+
+    holder = threading.Thread(target=hold_briefly)
+    holder.start()
+    assert acquired.wait(1.0)
+    threading.Timer(0.05, release.set).start()
+    started = time.monotonic()
+    resolved = resolve_state_directory(root, previous_binding=binding)
+    elapsed = time.monotonic() - started
+    holder.join(2.0)
+    assert resolved == expected
+    assert elapsed < 1.0
+
+
+def test_file_lease_timeout_waits_and_fails_when_exhausted(tmp_path):
+    import time
+    from src.harness.file_lock import file_lease
+
+    lock = tmp_path / "busy.lock"
+    with file_lease(lock, exclusive=True):
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="busy"):
+            with file_lease(lock, exclusive=True, timeout=0.04):
+                pytest.fail("lock must time out while exclusively held")
+        assert time.monotonic() - started >= 0.03

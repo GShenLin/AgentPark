@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from src.agent_profile_inference import resolve_agent_profile_inference
 from src.providers.agent_invocation import send_agent
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.runtime_cancellation import raise_if_cancel_requested
 
 PROMPT = """Compress conversation history into a continuation checkpoint for the same node.
@@ -34,7 +34,8 @@ class ConversationModel:
             bind_agent_runtime_context(agent, AgentRuntimeContext(
                 graph_id=self.graph_id, node_id=self.node_id, node_type_id="conversation_compaction",
                 task_id="context:compact", responses_instruction=profile.instructions(PROMPT),
-                provider_request_tracker=self.tracker_factory(profile.model_id) if self.tracker_factory else None,
+                provider_request_tracker=self.tracker_factory(profile.model_id, getattr(agent, "config", None))
+                if self.tracker_factory else None,
             ))
             agent.Message("user", payload, persist=False)
             response = send_agent(agent)

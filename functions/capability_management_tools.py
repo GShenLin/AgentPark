@@ -4,7 +4,7 @@ from src.capabilities.registry import CapabilityRegistry
 from src.capabilities.discovery_cache import invalidate_discovery_cache
 from src.mcp.tool_list_cache import invalidate_mcp_tool_list_cache
 from src.tool.tool_json_response import tool_json_error, tool_json_payload
-from src.web_backend.node_config_service import node_config_service
+from src.node_storage.node_config_service import node_config_service
 
 
 _FIELD_BY_KIND = {

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from src.name_lists import path_reference_key
+from src.skills.builtins import DEFAULT_AGENT_SKILLS
 
 
 def skill_references(workspace: Path, memories: Path) -> dict[str, list[str]]:
@@ -13,6 +14,9 @@ def skill_references(workspace: Path, memories: Path) -> dict[str, list[str]]:
                  *sorted((workspace / "graph").glob("*.json")),
                  *sorted(memories.glob("*/*/config.json"))]
     references: dict[str, list[str]] = {}
+    for name in DEFAULT_AGENT_SKILLS:
+        if (workspace / ".agents" / "skills" / name / "SKILL.md").is_file():
+            references[name] = ["AgentPark 全局默认"]
 
     def visit(value: object, location: str) -> None:
         if isinstance(value, list):

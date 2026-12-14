@@ -1,4 +1,4 @@
-import { computed, readonly, ref } from 'vue'
+import { readonly, ref } from 'vue'
 import enUS from './locales/en-US'
 import zhCN from './locales/zh-CN'
 import type { LocaleDefinition, MessageParameters, SupportedLocale } from './types'
@@ -20,7 +20,7 @@ function detectInitialLocale(): SupportedLocale {
   } catch {
     // Browser privacy settings may make localStorage unavailable.
   }
-  return window.navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
+  return window.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
 }
 
 const activeLocale = ref<SupportedLocale>(detectInitialLocale())
@@ -53,12 +53,6 @@ export function setLocale(locale: SupportedLocale) {
   }
 }
 
-export function cycleLocale() {
-  const index = localeDefinitions.findIndex((definition) => definition.code === activeLocale.value)
-  const next = localeDefinitions[(index + 1) % localeDefinitions.length] ?? enUS
-  setLocale(next.code)
-}
-
 export function initializeI18n() {
   applyDocumentLanguage(activeLocale.value)
   if (typeof window === 'undefined') return () => undefined
@@ -73,18 +67,10 @@ export function initializeI18n() {
 }
 
 export function useI18n() {
-  const currentLocale = computed(() => definitionByCode.get(activeLocale.value) || enUS)
-  const nextLocale = computed(() => {
-    const index = localeDefinitions.findIndex((definition) => definition.code === activeLocale.value)
-    return localeDefinitions[(index + 1) % localeDefinitions.length] ?? enUS
-  })
   return {
     locale: readonly(activeLocale),
-    currentLocale,
-    nextLocale,
     localeDefinitions,
     setLocale,
-    cycleLocale,
     t,
   }
 }

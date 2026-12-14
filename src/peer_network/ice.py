@@ -67,10 +67,15 @@ class TurnIssuer:
             raise ValueError("AGENTPARK_TURN_URLS must be a JSON array of TURN URLs.")
         return cls(tuple(urls), os.environ.get("AGENTPARK_TURN_SECRET", ""))
 
-    def issue(self, principal: str, *, expires_at: int | None = None) -> IceLease:
+    def issue(self, principal: str, *, expires_at: int | None = None,
+              lifetime_seconds: int = CREDENTIAL_SECONDS) -> IceLease:
         if not re.fullmatch(r"[0-9a-f]{64}", principal):
             raise ValueError("TURN credentials require an authenticated peer identity.")
-        expiry = min(int(time.time()) + CREDENTIAL_SECONDS, expires_at) if expires_at else int(time.time()) + CREDENTIAL_SECONDS
+        if lifetime_seconds <= 0:
+            raise ValueError("TURN credential lifetime must be positive.")
+        expiry = int(time.time()) + lifetime_seconds
+        if expires_at is not None:
+            expiry = min(expiry, expires_at)
         servers = []
         if self.urls:
             username = f"{expiry}:{principal}"

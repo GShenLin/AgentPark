@@ -22,7 +22,8 @@ export function useDialogLifecycle(element: Ref<HTMLElement | null>, open: Ref<b
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || !isTop(dialog!)) return
       if (event.key === 'Escape') {
-        event.preventDefault(); event.stopImmediatePropagation(); close()
+        event.preventDefault(); event.stopImmediatePropagation()
+        if (!event.repeat) close()
       } else if (event.key === 'Tab') {
         const candidates = Array.from(dialog!.querySelectorAll<HTMLElement>(selector)).filter(el => el.getClientRects().length)
         const first = candidates[0], last = candidates[candidates.length - 1]

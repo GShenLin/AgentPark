@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .node_memory_store import wait_for_node_memory_idle
+from src.node_storage.node_memory_store import wait_for_node_memory_idle
 from .shared import _mark_node_delete_requested
 
 

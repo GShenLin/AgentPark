@@ -21,7 +21,7 @@
 }
 ```
 
-`providers` 下面的每个 key 是 Provider ID。节点、Agent、测试和 WebUI 选择模型时使用的是这个 ID，而不是 `model` 字段。
+`providers` 下面的每个 key 是 Provider ID。智能体、测试和 WebUI 选择模型时使用的是这个 ID，而不是 `model` 字段。
 
 ## 基础字段
 
@@ -119,7 +119,7 @@ Provider 请求时使用的模型名。
 用途：
 
 - chat / responses / image / video 等 runtime 会把它作为请求模型。
-- 对于部分生成类 Provider，节点输入可能覆盖模型；没有覆盖时使用这里的值。
+- 对于部分生成类 Provider，智能体输入可能覆盖模型；没有覆盖时使用这里的值。
 
 要求：
 
@@ -130,18 +130,18 @@ Provider 请求时使用的模型名。
 
 图片附件属于 `chat` 的多模态输入能力，不单独划分聊天模式。需要生成图片时使用 `image_generation`。
 
-Provider 支持的能力列表。WebUI 和专用节点用它筛选可选 Provider。
+Provider 支持的能力列表。WebUI 和专用智能体用它筛选可选 Provider。
 
 当前常用取值：
 
 - `chat`: 普通文本对话。
-- `image_generation`: 图片生成节点可选。
-- `image_matting`: 单图抠图节点可选。
-- `vision_understand`: 视觉理解节点可选。
-- `video_generation`: 视频生成节点可选。
-- `video_change_person`: 换人视频节点可选。
-- `model_generation`: 3D 模型生成节点可选。
-- `model_texture_generation`: 3D 模型贴图生成节点可选。
+- `image_generation`: 图片生成智能体可选。
+- `image_matting`: 单图抠图智能体可选。
+- `vision_understand`: 视觉理解智能体可选。
+- `video_generation`: 视频生成智能体可选。
+- `video_change_person`: 换人视频智能体可选。
+- `model_generation`: 3D 模型生成智能体可选。
+- `model_texture_generation`: 3D 模型贴图生成智能体可选。
 
 要求：
 
@@ -157,7 +157,7 @@ HTTP 传输超时时间，单位毫秒。
 
 - `openai` / `doubao` / `gemini` / `zhipu` / `hyper3d` 的 HTTP transport 都会读取它。
 - 非流式 HTTP 请求将其作为单次请求总超时。
-- SSE 流式请求将其作为空闲超时；每收到一行流数据都会重新计时，持续活跃的流不受请求总时长限制。
+- 通用 SSE 流式请求将其作为空闲超时；持续收到流数据时重新计时。OpenAI Responses 使用独立的 `streamIdleTimeoutMs`（默认 `300000`）控制流中空闲等待。
 - `alpha_matting` 的健康检查与抠图请求都会读取它。
 - 部分长任务还有独立的轮询总等待时间，例如 Hyper3D 的 `maxWaitSec`。
 
@@ -171,14 +171,28 @@ HTTP 传输超时时间，单位毫秒。
 - 当前 Provider 统一使用 `120000`。
 - 不要把 `timeoutMs` 当成长任务总等待时间；轮询类任务应配置对应的 `maxWaitSec`。
 
+### `firstByteTimeoutMs`
+
+可选的 HTTP SSE 首批响应数据等待期限，单位毫秒，必须为正整数。
+OpenAI Responses 与 CLI/公共网关的 SSE 请求均支持；未配置时保留原有空闲超时行为。
+计时从 curl 进程启动后开始，不包含 Provider 并发排队时间；首次收到响应正文数据后，
+切换回原有流中空闲超时，不限制整个回答的持续时间。首包或空闲超时发生时，若尚未向
+客户端输出内容且没有开始执行工具，会尝试备用出口；备用出口也超时则继续尝试下一设备。
+此配置不控制非流式 HTTP 总超时或 WebSocket 接收超时。
+
+本机 `default/Agent` 的 DaBaoJi 日志在 2026-11-30 有 35 次状态明确为 HTTP 200 的
+正常请求，首批响应数据平均等待 `6.0242605` 秒（中位数 `5.8269` 秒、P95 `10.6288` 秒）。
+按平均值的两倍并向上取整到 10 毫秒，本机该 Provider 设置 `firstByteTimeoutMs: 12050`。
+503、连接失败和缺少明确 HTTP 状态的记录均不计入此基线。
+
 ### `streamEnabled`
 
-该 Provider 的节点执行是否请求 SSE 流式响应。
+该 Provider 的智能体执行是否请求 SSE 流式响应。
 
 用途：
 
 - `nodes/agent_node.py` 构造 `stream_runtime.send(...)` 请求时会读取它，作为传给 `agent.Send(..., stream=...)` 的值。
-- 关闭后该 Provider 的节点执行会走非流式请求；`stream_handler` 回调仍会在响应到达后一次性收到完整文本（而不是逐个 delta）。
+- 关闭后该 Provider 的智能体执行会走非流式请求；`stream_handler` 回调仍会在响应到达后一次性收到完整文本（而不是逐个 delta）。
 
 要求：
 
@@ -217,25 +231,15 @@ HTTP 传输超时时间，单位毫秒。
 - `modelProvider.json` only accepts `reasoningEffort`; `reasoning_effort` is rejected.
 - Krill 相关问题排查时，`reasoningEffort` 是重点字段之一，不要把它隐藏到默认值里。
 
-### `fastMode`
+### `serviceTier`
 
-是否为 OpenAI Responses 兼容请求启用快速服务层。
+设置 OpenAI Responses 请求的服务层级。仅适用于 `type: "openai"` 且 `responsesApi: true` 的 Provider。
 
-取值：
+- `"auto"` 或省略该字段时，请求省略 `service_tier`，由上游决定实际层级。
+- `"fast"` 发送 `service_tier: "priority"`，即 Fast 的协议别名。
+- `"ultrafast"` 发送 `service_tier: "ultrafast"`。
 
-- `true`: 请求体发送 `service_tier: "priority"`。
-- `false` 或缺失：不发送 `service_tier`，由 Provider 使用默认服务层。
-
-要求：
-
-- 必须是布尔值。
-- `true` 只允许用于 `type: "openai"` 且 `responsesApi: true` 的 Provider。
-- 不限制 `authMode`；Codex OAuth 与明确支持 priority tier 的 API Key 兼容 Provider 都可配置。
-
-注意：
-
-- Codex 配置中的 legacy tier 名称是 `fast`，当前协议请求值是 `priority`；`fastMode` 会直接映射为后者。
-- Provider 接受请求但在响应中返回 `service_tier: "default"`，表示 Provider 没有确认本次请求实际使用 priority tier，不能仅凭 HTTP 200 判断加速已经生效。
+已有的 `fastMode: true` 会按 `"fast"` 读取。如果同时填写两项，以 `serviceTier` 为准。实际使用的层级以响应中的 `service_tier` 为准。
 
 ### Responses continuation
 
@@ -273,33 +277,9 @@ OpenAI Responses 工具调用后的逻辑上下文延续固定采用显式回放
 - 缺失或非布尔值会报错。
 - `modelProvider.json` only accepts `responsesReplayReasoningItems`; `responses_replay_reasoning_items` is rejected.
 
-### `toolResultSubmissionMaxChars`
+### 压缩与工具结果长度配置
 
-工具结果提交给 Responses 模型前的硬上限。
-
-要求：
-
-- 必填于 `responsesApi: true` Provider。
-- 必须是大于 0 的整数。
-- 超限工具结果会被替换为结构化压缩结果；原始结果只应作为运行时 artifact 保留。
-
-### `toolContextCompactionEnabled`
-
-是否启用工具上下文压缩门。
-
-要求：
-
-- 必填于 `responsesApi: true` Provider。
-- 必须是布尔值。
-
-### `toolContextCompactionEveryToolCalls`
-
-每累计多少次工具调用后尝试压缩工具上下文。
-
-要求：
-
-- 必填于 `responsesApi: true` Provider。
-- 必须是大于等于 0 的整数；`0` 关闭按工具调用次数触发的阈值。
+压缩参数统一保存在 `config/config.json` 的 `conversationContext`，在系统设置 → 上下文压缩中编辑，支持默认配置和按完整模型 ID 匹配的专用配置。`modelProvider.json` 不再保存工具压缩、整会话压缩、模型窗口或工具结果长度参数。结构、校验和旧配置迁移见 [上下文压缩配置](../docs/context-compaction.md)。
 
 ### `responsesApi`
 
@@ -326,86 +306,9 @@ Rules:
 - 设置页新启用 Responses API 时默认写入 `false`，需要 WebSocket 的 Provider 必须显式开启。
 - WebSocket 握手返回 404、405 或 426 时，当前 Provider 会在本次会话内自动降级为 HTTP SSE。
 
-## 工具上下文压缩字段
+## 会话持久化
 
-工具上下文压缩由 Provider 运行时的 checkpoint gate 管理。达到明确阈值后，运行时会暂时只向模型提供 `compact_tool_context`；模型通过该工具提交结构化 continuation checkpoint，运行时再把符合条件的已完成工具调用历史替换为可校验的摘要，并恢复普通工具。
-
-当前这组字段已经从全局 `config/config.json` 移到每个 Provider 上。运行时只读取 Provider 配置，不再读取全局默认。
-
-### `toolContextCompactionEnabled`
-
-是否启用运行时内部的工具上下文压缩。
-
-取值：
-
-- `true`: 启用。达到任一已配置阈值后，进入只提供 `compact_tool_context` 的 checkpoint；压缩成功后安装 replacement history 并恢复普通工具。
-- `false`: 关闭。运行时保留完整工具调用历史。
-
-要求：
-
-- 必须是布尔值。
-- 可省略；未配置时默认为 `false`，不启用工具上下文压缩。
-
-### `toolContextCompactionEveryToolCalls`
-
-触发内部 replacement history 的普通工具执行次数阈值。
-
-取值：
-
-- 非负整数。
-- `10` 表示累计 10 次普通工具执行后触发一次内部压缩。
-- `0` 表示关闭按普通工具执行次数触发；其他已配置的 token 阈值仍可独立触发。
-
-要求：
-
-- 当 `toolContextCompactionEnabled` 为 `true` 时必填。
-- 必须能转换为大于等于 0 的整数。
-- 当前也建议在 `toolContextCompactionEnabled: false` 的 Provider 上显式写出，便于以后打开时知道预期阈值。
-
-不计入阈值的内部工具：
-
-- `add_node_memory_note`
-- `compact_tool_context`
-
-### `toolContextCompactionReplacementMaxChars`
-
-单次结构化 replacement history 的最大字符数。缺省值为 `50000`，显式配置时必须是大于等于 `4000` 的整数。超出预算的明细会按契约降为带摘要哈希的元数据，运行时不会把非结构化截断文本伪装成完整结果。
-
-### `modelContextWindowTokens` / `toolContextCompactionContextPercent`
-
-按当前请求输入占模型上下文窗口的比例触发压缩。两个字段必须成对使用：上下文窗口必须是正整数，比例必须是 `1` 到 `100` 的整数，同时 `toolContextCompactionCurrentInputTokens` 必须为 `0`。例如 `1000000` 与 `80` 会在最新请求输入达到约 800,000 token 时触发。
-
-## 会话持久化与整会话压缩字段
-
-这组字段管理 Agent harness 自己的可恢复执行状态，不改变 Provider 的 API 类型，也不会把 Responses 请求退回 Chat Completions。
-
-运行时在节点目录写入 append-only `agent_steps.jsonl`。每次模型请求形成一个独立 step；Provider 请求、重试、工具开始、工具结束、最终回答和整会话压缩 checkpoint 都形成带序号的持久化事件。若进程在有副作用的工具开始后、结果持久化前退出，下一次启动会持久化并注入一组配对的历史 tool call 与 `TOOL_OUTCOME_UNKNOWN` tool result，要求模型先核验外部状态，不能直接重放有副作用的工具。
-
-### `agentStepLedgerEnabled`
-
-- 必须是布尔值；缺省为 `false`。
-- `true` 启用持久化 step ledger。
-- 工具执行遵守 write-ahead 语义：`tool_call_started` 必须落盘成功后才进入工具主体；落盘失败会明确中止，不会以未记录状态继续执行。
-
-### `sessionContextCompactionEnabled`
-
-- 必须是布尔值；缺省为 `false`。
-- `true` 启用 provider request 前的整会话 checkpoint gate。
-- 启用时必须配置正整数 `modelContextWindowTokens`。
-
-整会话压缩与 `compact_tool_context` 不同：后者只替换已完成的工具调用历史；前者会选择会话中最旧的完整前缀，临时只提供 `compact_session_context`，让模型提交严格结构化 checkpoint，再保留最近对话继续执行。原始消息和 ledger 不会被删除，checkpoint 还会在新 Agent 实例恢复时注入上下文。
-
-### `sessionContextCompactionThresholdPercent`
-
-整会话压缩的上下文压力阈值，必须是 `1` 到 `100` 的整数，缺省为 `80`。运行时优先使用完整 Provider 请求 envelope 的 token 估算，确保 instructions、tools 和历史输入都计入判断。
-
-### `sessionContextCompactionRetainPercent`
-
-压缩后希望保留的最近会话比例，必须是 `1` 到 `100` 的整数，缺省为 `16`。运行时始终保留最新用户消息，并调整边界以避免切断 assistant tool call 与对应 tool result。
-
-### `sessionContextCompactionMaxAttempts`
-
-结构化 checkpoint 的最大提交次数，必须是 `1` 到 `5` 的整数，缺省为 `3`。模型提交不符合严格 schema 的结果时，运行时会把确切工具错误带入同一个压缩 gate 继续重试；达到上限仍失败则明确终止，不会放宽 schema 或跳过压缩。
+`agentStepLedgerEnabled` 必须为布尔值，默认 false，仍在供应商配置中控制持久化执行审计。工具开始与结束遵守 write-ahead 语义，落盘失败会明确中止。整会话压缩等内容策略已统一移入系统设置，见 [上下文压缩配置](../docs/context-compaction.md)。
 
 ## DeepSeek 字段与运行时合同
 
@@ -415,9 +318,9 @@ Rules:
 
 - `thinking: "enabled"` 与 `reasoningEffort: "high"`。DeepSeek 只接受 `enabled` / `disabled`，启用时 reasoning effort 只接受 `high` / `max`。
 - `maxTokens: 256000`。Chat 路径映射为 `max_tokens`，Responses 路径映射为 `max_output_tokens`。
-- `modelContextWindowTokens: 1000000` 与 `toolContextCompactionContextPercent: 80`。按上下文压力触发，不再额外按固定工具调用次数触发。
-- `agentStepLedgerEnabled: true`。Provider 请求和工具副作用边界会写入节点级持久化 ledger，重启后可识别结果未知的工具调用。
-- `sessionContextCompactionEnabled: true`、`sessionContextCompactionThresholdPercent: 80`、`sessionContextCompactionRetainPercent: 16` 与 `sessionContextCompactionMaxAttempts: 3`。达到阈值时仍沿用 Responses 主路径，先完成整会话 checkpoint，再继续正常请求。
+- 模型窗口及工具压缩阈值由上下文压缩的模型 ID 策略配置，不能写入供应商。
+- `agentStepLedgerEnabled: true`。Provider 请求和工具副作用边界会写入智能体级持久化 ledger，重启后可识别结果未知的工具调用。
+- 整会话压缩由上下文压缩的模型 ID 策略控制；运行时仍使用 Responses 主路径。
 - `responsesReplayReasoningItems: false`。Responses 历史不回放提供方 reasoning item；Chat 工具调用轮次仍会按 DeepSeek 协议回传 `reasoning_content`。
 
 Chat 兼容路径还执行以下严格协议规则：纯工具调用 assistant 消息的 `content` 固定序列化为 `""`，不会发送 `null`；SSE 必须以 `[DONE]` 结束；畸形 JSON、截断流和空响应分别以稳定的 `MALFORMED_RESPONSE`、`STREAM_CLOSED`、`EMPTY_RESPONSE` code 失败。HTTP 与传输失败也会分类为 `AUTH`、`QUOTA`、`RATE_LIMIT`、`CONTEXT_WINDOW_EXCEEDED`、`INVALID_REQUEST`、`SERVER` 或 `TRANSPORT`，不会静默降级。
@@ -561,7 +464,7 @@ Zhipu chat 请求的最大输出 token 数。
 
 ## Alpha Matting 字段
 
-`type: "alpha_matting"` 使用专用 Image Matting 节点，要求：
+`type: "alpha_matting"` 使用专用 Image Matting 智能体，要求：
 
 - `supportmode` 必须严格等于 `["image_matting"]`。
 - `model` 必须与 `/health` 返回的 `model_id` 一致。

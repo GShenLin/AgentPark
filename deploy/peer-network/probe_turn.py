@@ -15,6 +15,7 @@ from pathlib import Path
 import ssl
 import sys
 import uuid
+import time
 from contextlib import nullcontext
 from unittest.mock import patch
 
@@ -26,9 +27,10 @@ from websockets.asyncio.client import connect
 
 from src.providers.curl_transport import CurlHttpTransport
 from src.peer_network.channel import PeerChannel
-from src.peer_network.contracts import BoardHttpRequest, PeerCall, Signal
+from src.peer_network.contracts import BoardHttpRequest, PeerCall
 from src.peer_network.ice import IceLease
 from src.peer_network.identity import DeviceIdentity, verify_signal
+from src.peer_network.portal_ice import DEVICE_SIGNAL, PortalFailure
 
 
 class PortalProbe:
@@ -47,6 +49,7 @@ class PortalProbe:
         return response.json() if response.content else None
 
     async def board(self, device: dict, transport: str | None = None) -> dict:
+        started = time.perf_counter()
         identity = DeviceIdentity(Ed25519PrivateKey.generate())
         cookie = CurlHttpTransport.cookie_header(self.cookie_file, self.origin + "/portal/connect")
         async with connect(self.origin.replace("https://", "wss://") + "/portal/connect",
@@ -80,17 +83,23 @@ class PortalProbe:
                     if transport:
                         assert ice.local_candidates and all(c.type == "relay" for c in ice.local_candidates), "No TURN allocation obtained."
                     session = uuid.uuid4().hex
+                    offered = time.perf_counter()
                     await ws.send(json.dumps(identity.signal("offer", device["peer_id"], session, pc.localDescription.sdp)))
                     packet = json.loads(await ws.recv())
+                    answered = time.perf_counter()
                     assert packet["kind"] == "signal", "Coordinator rejected the Board offer."
-                    answer = Signal.model_validate(packet["signal"])
+                    answer = DEVICE_SIGNAL.validate_python(packet["signal"])
                     assert verify_signal(answer, identity.peer_id) == device["peer_id"] and answer.session_id == session
+                    if isinstance(answer, PortalFailure):
+                        raise ConnectionError(f"Device Board negotiation failed: {answer.code}")
+                    assert answer.kind == 'answer'
                     sdp = answer.sdp
                     if transport:
                         sdp = "\r\n".join(line for line in sdp.splitlines() if not line.startswith("a=candidate:") or " typ relay " in line) + "\r\n"
                         assert " typ relay " in sdp, "The target device has no TURN candidate."
                     await pc.setRemoteDescription(RTCSessionDescription(type="answer", sdp=sdp))
                     await rpc.ready.wait()
+                    connected = time.perf_counter()
                     pairs = list(ice._nominated.values())
                     assert pairs
                     relayed = any(p.local_candidate.type == "relay" or p.remote_candidate.type == "relay" for p in pairs)
@@ -106,6 +115,10 @@ class PortalProbe:
                             assert json.loads(body)["is_developer"] is True
                     return {"requested": transport or "automatic", "selected": "relay" if relayed else "direct",
                             "local_candidate": pairs[0].local_candidate.type, "remote_candidate": pairs[0].remote_candidate.type,
+                            "timing_ms": {"client_preparation": round((offered - started) * 1000),
+                                          "device_answer": round((answered - offered) * 1000),
+                                          "data_channel": round((connected - answered) * 1000),
+                                          "connected_total": round((connected - started) * 1000)},
                             "board_http_bytes": results, "administrator_access": True}
             finally:
                 rpc.close()
@@ -122,7 +135,7 @@ def main():
     args = parser.parse_args()
     probe = PortalProbe(args.portal_url, getpass.getpass("Portal administrator password: "))
     try:
-        devices = probe.request("/portal/api/devices")["devices"]
+        devices = probe.request("/portal/api/admin/devices")["devices"]
         matches = [device for device in devices if device["name"] == args.device_name]
         if len(matches) != 1:
             raise ValueError("Expected exactly one online device with this name.")

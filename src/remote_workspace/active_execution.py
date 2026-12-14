@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import os
 import threading
 
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from .device_state import device_state
 
 _lock = threading.RLock()
@@ -40,5 +40,5 @@ def active_execution_context(directory: str):
         state = device_state(agent)
         with state.lock:
             if state.switching:
-                raise RuntimeError('节点正在切换执行设备，请稍后重新开启共享。')
+                raise RuntimeError('智能体正在切换执行设备，请稍后重新开启共享。')
             return get_agent_runtime_context(agent)

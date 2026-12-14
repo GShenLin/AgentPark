@@ -3,7 +3,11 @@ import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { useGlobalState } from '../../composables/useGlobalState'
 import { AgentBoardKey } from './context'
 import NodeConfigSection from './NodeConfigSection.vue'
+import DialogCloseButton from '../DialogCloseButton.vue'
 import { t } from '../../i18n'
+
+defineProps<{ closable?: boolean }>()
+defineEmits<{ close: [] }>()
 
 const injected = inject(AgentBoardKey, null)
 if (!injected) {
@@ -107,6 +111,7 @@ function showEditorError(message: string) {
         <div class="config-title">{{ selectedNode.name }}</div>
         <div class="config-sub">{{ selectedNode.typeId }} / {{ selectedNode.id }}</div>
       </div>
+      <DialogCloseButton v-if="closable" :aria-label="t('common.close')" @click="$emit('close')" />
     </div>
 
     <NodeConfigSection

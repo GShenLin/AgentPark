@@ -1,5 +1,7 @@
 # AgentNode R30 冻结基线
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[当前架构](architecture/agentpark-architecture-overview.md)。其他记录见[历史索引](history/README.md)。
+
 日期：2026-07-25
 
 ## 决策
@@ -43,7 +45,7 @@ Token、交互次数、失败率和正确性。
 ## 保留范围
 
 这不是把整个仓库回退到 2026-07-24 的时间快照。R30 当时没有独立 Git commit，且后续
-提交混合了 Codex/Claude 节点、UI 和其他无关产品改动。本次只恢复有 R30 实测线协议证据
+提交混合了 Codex/Claude 智能体、UI 和其他无关产品改动。本次只恢复有 R30 实测线协议证据
 的 AgentNode 默认行为，并保留无关产品代码。
 
 回退前工作区已保存在 Git stash：

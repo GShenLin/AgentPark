@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-07-30",
+  "samples": [
+    {
+      "id": "inventory-new-game-vs-save",
+      "category": "cross-module-state-transition",
+      "source_session_id": "sample-a1ee6496c6d1",
+      "source_turn_id": "sample-4b32bce36a2c",
+      "workspace": ".",
+      "prompt_file": "prompts/inventory-new-game-vs-save.md",
+      "acceptance_file": null,
+      "codex_duration_ms": 386205,
+      "codex_outcome": "partial",
+      "notes": "First turn compiled but its persistence test failed; later follow-up turns completed the lifecycle fix."
+    },
+    {
+      "id": "remote-worker-protocol-diagnosis",
+      "category": "diagnosis-with-runtime-evidence",
+      "source_session_id": "sample-1d4e66b008c4",
+      "source_turn_id": "sample-a9da2ab88eb6",
+      "workspace": ".",
+      "prompt_file": "prompts/remote-worker-protocol-diagnosis.md",
+      "acceptance_file": null,
+      "codex_duration_ms": 106996,
+      "codex_outcome": "completed",
+      "notes": "Correctly distinguished the secondary 404 from the v1/v2 registration protocol failure."
+    },
+    {
+      "id": "unified-error-toast",
+      "category": "desktop-mobile-ui",
+      "source_session_id": "sample-f53ada45966f",
+      "source_turn_id": "sample-ee8ea10d1207",
+      "workspace": ".",
+      "prompt_file": "prompts/unified-error-toast.md",
+      "acceptance_file": "acceptance/unified-error-toast.md",
+      "codex_duration_ms": 686193,
+      "codex_outcome": "completed",
+      "notes": "Included shared component work, type/build checks, and desktop/mobile browser verification."
+    },
+    {
+      "id": "ue-metadata-packaging",
+      "category": "compiler-configuration-drift",
+      "source_session_id": "sample-1ec8326b60aa",
+      "source_turn_id": "sample-8e48338a36d5",
+      "workspace": ".",
+      "prompt_file": "prompts/ue-metadata-packaging.md",
+      "acceptance_file": null,
+      "codex_duration_ms": 179738,
+      "codex_outcome": "completed",
+      "notes": "Found WITH_METADATA drift across editor and packaging targets and fixed all same-root occurrences."
+    },
+    {
+      "id": "memories-local-cache",
+      "category": "configuration-ownership-migration",
+      "source_session_id": "sample-80af26a8185e",
+      "source_turn_id": "sample-009bb409e03a",
+      "workspace": ".",
+      "prompt_file": "prompts/memories-local-cache.md",
+      "acceptance_file": "acceptance/memories-local-cache.md",
+      "codex_duration_ms": 152963,
+      "codex_outcome": "interrupted",
+      "notes": "Useful negative sample: broad implementation changes were made but no final verification result was delivered."
+    }
+  ]
+}

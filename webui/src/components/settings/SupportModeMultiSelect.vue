@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../../i18n'
 import FormCheckbox from '../FormCheckbox.vue'
 
 const props = defineProps<{
@@ -9,18 +10,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:selectedValues': [value: string[]]
 }>()
-
-const modeLabels: Record<string, string> = {
-  chat: 'chat',
-  image_generation: 'image_generation',
-  image_matting: 'image_matting',
-  vision_understand: 'vision_understand',
-  video_generation: 'video_generation',
-  video_change_person: 'video_change_person',
-  model_generation: 'model_generation',
-  model_texture_generation: 'model_texture_generation',
-  audio_generation: 'AudioGenerate',
-}
 
 const options = computed(() => {
   const defaults = [
@@ -39,10 +28,12 @@ const options = computed(() => {
 
 function labelForMode(mode: string) {
   const value = String(mode || '').trim()
-  return modeLabels[value] || value
+  const key = `nodeCatalog.mode.${value}`
+  const label = t(key)
+  return label === key ? value : label
 }
 
-const summary = computed(() => props.selectedValues.map(labelForMode).join(', ') || 'Select support modes')
+const summary = computed(() => props.selectedValues.map(labelForMode).join(', ') || t('provider.selectSupportModes'))
 
 function toggle(value: string) {
   const item = String(value || '').trim()
@@ -82,8 +73,8 @@ function toggle(value: string) {
   border: 1px solid rgba(148, 163, 184, 0.24);
   border-radius: 8px;
   padding: 8px 9px;
-  color: rgba(226, 232, 240, 0.96);
-  background: rgba(2, 6, 23, 0.5);
+  color: var(--settings-ink, var(--text-primary));
+  background: var(--ui-control-background, var(--bg-primary));
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -104,7 +95,7 @@ function toggle(value: string) {
   border: 1px solid rgba(148, 163, 184, 0.24);
   border-radius: 8px;
   padding: 8px;
-  background: rgba(2, 6, 23, 0.98);
+  background: var(--ui-control-background, var(--bg-primary));
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
 }
 
@@ -115,7 +106,7 @@ function toggle(value: string) {
   justify-content: flex-start;
   gap: 8px;
   padding: 5px 4px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--settings-ink, var(--text-primary));
   font-size: 12px;
 }
 

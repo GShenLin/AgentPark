@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+from src.providers.model_recovery import ModelRecovery
 from src.providers.responses_stream_events import ResponsesStreamEvent
 
 
@@ -18,9 +19,10 @@ class ResponsesToolExecutionObserver(Protocol):
 class ResponsesToolsInterrupted(RuntimeError):
     """A failed response, never a successful/synthetic provider response."""
 
-    def __init__(self, error: Exception, *, retryable: bool) -> None:
+    def __init__(self, error: Exception, *, retryable: bool, recovery: ModelRecovery | None = None) -> None:
         self.error = error
         self.retryable = retryable
+        self.recovery = recovery
         super().__init__(f"Response stream failed after tools were dispatched; original request replay blocked: {error}")
 
 

@@ -8,8 +8,8 @@ from typing import Any
 
 from src.analysis_verification_runner import load_analysis_verification
 from src.file_transaction import atomic_write_text
-from src.task_direction_completion import TaskDirectionCompletion
-from src.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_completion import TaskDirectionCompletion
+from src.task_direction.task_direction_store import TaskDirectionStore
 
 
 ANALYSIS_REPORT_SCHEMA_VERSION = 1

@@ -1,29 +1,29 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, watch } from 'vue'
 import { useNodeVoiceCall } from '../composables/useNodeVoiceCall'
 import type { ConferenceAudio } from './ConferenceAudio'
 import { useVoiceDesktopTools } from './useVoiceDesktopTools'
 import { useWorkspaceVoice } from './workspaceVoice'
 
-const props = defineProps<{ participantId: number; nodeId: string; graphId: string; audio: ConferenceAudio; running: boolean; canRetry: boolean }>()
+const props = defineProps<{ participantId: number; nodeId: string; graphId: string; conversationId?: string; audio: ConferenceAudio; running: boolean; canRetry: boolean }>()
 const emit = defineEmits<{ state: [id: number, active: boolean, connected: boolean]; record: [id: number, pending: boolean]; retry: [] }>()
-const quiet = ref(false)
 const workspace = useWorkspaceVoice()
 const voice = useNodeVoiceCall({ readComposer: target => workspace.composers.read(target),
   annotateScreen: drawing => desktop.draw(drawing),
   captureScreen: (id, display) => desktop.capture(id, display),
   editComposer: (target, edit) => workspace.composers.edit(target, edit), media: {
   acquire: async () => props.audio.input(props.nodeId),
-  receive: stream => { props.audio.receive(props.nodeId, stream); props.audio.mutePlayback(props.nodeId, quiet.value) },
+  receive: stream => props.audio.receive(props.nodeId, stream),
+  setPlaybackMuted: (renderer, muted) => props.audio.setPlaybackMuted(props.nodeId, renderer, muted),
+  microphoneDiagnostic: () => props.audio.microphoneDiagnostic(),
   release: () => props.audio.leave(props.nodeId),
 } })
 const desktop = useVoiceDesktopTools(voice.desktopSession, voice.connected)
-function togglePlayback() { quiet.value = !quiet.value; props.audio.mutePlayback(props.nodeId, quiet.value) }
 watch([voice.active, voice.connected], () => emit('state', props.participantId, voice.active.value, voice.connected.value))
 watch([voice.recordSaving, voice.recordError], () => emit('record', props.participantId, voice.recordSaving.value || !!voice.recordError.value), { flush: 'sync' })
 watch(() => props.running, running => { if (!running) voice.hangup() })
 onMounted(async () => {
-  if (props.running) await voice.start(props.nodeId, props.graphId)
+  if (props.running) await voice.start(props.nodeId, props.graphId, props.conversationId)
   emit('state', props.participantId, voice.active.value, voice.connected.value)
 })
 </script>
@@ -44,12 +44,12 @@ onMounted(async () => {
     <p v-if="desktop.error.value" role="alert">{{ desktop.error.value }}</p>
     <button v-if="voice.connected.value && desktop.drawn.value" type="button" @click="desktop.clear">清除标注</button>
     <div v-if="voice.active.value" class="actions">
-      <button type="button" :aria-pressed="quiet" @click="togglePlayback">{{ quiet ? '恢复收听' : '不收听此节点' }}</button>
+      <button type="button" :aria-pressed="voice.playbackMuted.value" @click="voice.togglePlayback">{{ voice.playbackMuted.value ? '恢复收听' : '不收听此智能体' }}</button>
       <button type="button" @click="voice.hangup">挂断 {{ nodeId }}</button>
     </div>
     <div v-else-if="canRetry" class="actions">
       <button type="button" :disabled="voice.recordSaving.value || !!voice.recordError.value" @click="emit('retry')">重新呼叫 {{ nodeId }}</button>
-      <small>设备连接恢复后可重新呼叫，其他节点继续通话。</small>
+      <small>设备连接恢复后可重新呼叫，其他智能体继续通话。</small>
     </div>
   </article>
 </template>

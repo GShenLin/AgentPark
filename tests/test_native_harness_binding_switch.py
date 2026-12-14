@@ -87,7 +87,7 @@ def test_claude_binding_switches_resume_same_session(tmp_path):
         async def query(self, text):
             pass
 
-        async def receive_response(self):
+        async def receive_messages(self):
             yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
                                 num_turns=1, session_id=self.options.resume or self.options.session_id, result="ok")
 

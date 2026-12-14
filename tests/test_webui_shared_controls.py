@@ -55,7 +55,7 @@ def test_provider_select_reveals_configured_descriptions_on_hover_and_focus():
 def test_common_destructive_and_close_actions_are_reused_in_core_surfaces():
     destructive_surfaces = (
         "webui/src/components/FileExplorer.vue",
-        "webui/src/components/GraphBrowserPanel.vue",
+        "webui/src/components/MemoryContentView.vue",
         "webui/src/components/agent-board/NodeCardItem.vue",
         "webui/src/components/agent-board/NodeRuntimeEventsSection.vue",
         "webui/src/mobile/MobileWorkspace.vue",
@@ -75,7 +75,7 @@ def test_common_destructive_and_close_actions_are_reused_in_core_surfaces():
 
 
 def test_graph_panel_actions_use_one_compact_height():
-    source = _read("webui/src/components/GraphBrowserPanel.vue")
+    source = _read("webui/src/components/MemoryContentView.vue")
 
     assert '<DangerButton\n          compact\n          :disabled="!selectedGraphProfileId"' in source
     assert '<DangerButton\n                  compact\n                  :disabled="graphMemoryClearingId === graph.id"' in source
@@ -109,6 +109,8 @@ def test_major_dialogs_share_surface_tokens():
 
     for path in dialog_surfaces:
         source = _read(path)
+        if path.endswith("WebFolderPickerDialog.vue"):
+            source += _read("webui/src/components/folder-picker/folderPicker.css")
         assert "var(--ui-dialog-backdrop)" in source, path
         assert "var(--ui-dialog-background)" in source, path
         assert "var(--ui-dialog-border)" in source, path
@@ -125,13 +127,11 @@ def test_node_rename_is_started_from_the_context_menu_not_title_double_click():
     assert "renamingNodeId: Ref<string | null>" in context
 
 
-def test_escape_navigates_settings_without_closing_a_child_dialog():
+def test_escape_closes_the_floating_memory_overlay_without_closing_a_child_dialog():
     workspace = _read("webui/src/DesktopWorkspace.vue")
 
     assert "event.key === 'Escape'" in workspace
-    assert "hasBlockingDialogForWorkspaceEscape()" in workspace
-    assert "resolveWorkspaceEscapeAction(event" in workspace
-    assert "escapeAction === 'settings-back'" in workspace
-    assert "settingsPageRef.value?.requestBack()" in workspace
-    policy = _read("webui/src/workspaceKeyboard.ts")
-    assert "event.defaultPrevented || state.hasBlockingDialog" in policy
+    assert "isMemoryFloating.value" in workspace
+    assert "!hasOpenDialogAboveMemory()" in workspace
+    assert "void closeMemoryOverlay()" in workspace
+    assert ':data-memory-overlay="isMemoryFloating ? \'true\' : undefined"' in workspace

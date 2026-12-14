@@ -13,6 +13,11 @@ def get_functions_dir() -> str:
     candidate = os.path.join(runtime_root, "functions")
     if os.path.isdir(candidate):
         return candidate
+    resource_root = str(os.environ.get("AGENTPARK_RESOURCE_ROOT") or "").strip()
+    if resource_root:
+        candidate = os.path.join(os.path.abspath(resource_root), "functions")
+        if os.path.isdir(candidate):
+            return candidate
     meipass = getattr(sys, "_MEIPASS", None)
     if isinstance(meipass, str) and meipass:
         candidate = os.path.join(meipass, "functions")

@@ -6,20 +6,18 @@ import json
 
 from pydantic import Field
 
-from .contracts import Contract, Identifier
+from .contracts import Contract, GroupNotFound, GroupPermissionError, Identifier
 from .repository import GroupRepository, timestamp
 from .task_notifications import ready
 
 
 class DeliveryReference(Contract):
-    """Pending event anchors identify a wakeup, not a frozen notification payload.
-
-    The consumer snapshots up to 100 pending events in the anchors' access context
-    when execution starts. Consumed anchors resolve empty, so a stale queue item
-    cannot consume a later, unrelated batch.
-    """
+    """A task delivery references one event; a chat delivery anchors a message batch."""
     group_id: Identifier
-    event_seqs: list[int] = Field(min_length=1, max_length=100)
+    event_seqs: list[int] = Field(min_length=1, max_length=1)
+
+
+TASK_EVENTS = ('task_created', 'task_updated', 'task_ready')
 
 
 class GroupDelivery:
@@ -27,15 +25,11 @@ class GroupDelivery:
         self.repo = repository
 
     def batches(self, limit: int = 500):
-        batches = {}
-        for item in self.repo.pending_deliveries(limit):
-            key = (item["group_id"], item["node_id"], item["payload"]["_access_role"])
-            # New events must not change the idempotency key while this recipient
-            # is waiting or working. The oldest pending event anchors one wakeup.
-            batches.setdefault(key, [item["seq"]])
-        return [{"node_id": node, "access_role": role,
-                 "reference": DeliveryReference(group_id=group, event_seqs=seqs)}
-                for (group, node, role), seqs in batches.items()]
+        return [{"node_id": item["node_id"], "access_role": item["payload"]["_access_role"],
+                 "task_title": item["payload"]["task"]["title"] if item["kind"] in TASK_EVENTS else None,
+                 "chat_title": item["chat_title"],
+                 "reference": DeliveryReference(group_id=item["group_id"], event_seqs=[item["seq"]])}
+                for item in self.repo.pending_deliveries(limit, dispatchable=True)]
 
     @staticmethod
     def request_id(node_id: str, reference: DeliveryReference) -> str:
@@ -45,35 +39,36 @@ class GroupDelivery:
     def resolve(self, node_id: str, reference: DeliveryReference) -> list[dict]:
         """Revalidate at execution time; stale queued references reveal no content."""
         with self.repo.transaction() as db:
-            placeholders = ','.join('?' for _ in reference.event_seqs)
-            anchors = db.execute(f"""SELECT e.payload FROM events e JOIN deliveries d ON e.seq=d.event_seq
-                WHERE e.group_id=? AND d.node_id=? AND d.state='pending'
-                AND e.seq IN ({placeholders})""",
-                (reference.group_id, node_id, *reference.event_seqs)).fetchall()
-            if not anchors:
+            anchor = db.execute("""SELECT e.* FROM events e JOIN deliveries d ON e.seq=d.event_seq
+                WHERE e.group_id=? AND d.node_id=? AND d.state='pending' AND e.seq=?""",
+                (reference.group_id, node_id, reference.event_seqs[0])).fetchone()
+            if anchor is None:
                 return []
-            roles = {json.loads(row['payload'])['_access_role'] for row in anchors}
-            if len(roles) != 1:
-                raise ValueError('group notification anchors must share an access context')
-            rows = db.execute("""SELECT e.*,d.state FROM events e JOIN deliveries d ON e.seq=d.event_seq
-                WHERE e.group_id=? AND d.node_id=? AND d.state='pending'
-                AND json_extract(e.payload, '$._access_role')=? ORDER BY e.seq LIMIT 100""",
-                (reference.group_id, node_id, roles.pop())).fetchall()
-            current = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
-            group = self.repo.read(db, reference.group_id) if current and current[0] == reference.group_id else None
+            try:
+                group = self.repo.read(db, reference.group_id, node_id)
+            except (GroupNotFound, GroupPermissionError):
+                db.execute("UPDATE deliveries SET state='cancelled' WHERE event_seq=? AND node_id=?",
+                           (anchor['seq'], node_id))
+                return []
+            rows = [anchor]
+            if group.kind == 'board' and anchor['kind'] == 'message':
+                role = json.loads(anchor['payload'])['_access_role']
+                rows = db.execute("""SELECT e.* FROM events e JOIN deliveries d ON e.seq=d.event_seq
+                    WHERE e.group_id=? AND d.node_id=? AND d.state='pending' AND e.kind='message'
+                    AND json_extract(e.payload, '$._access_role')=? ORDER BY e.seq LIMIT 100""",
+                    (reference.group_id, node_id, role)).fetchall()
             resolved = []
             for row in rows:
-                if current is None or current[0] != reference.group_id:
-                    db.execute("UPDATE deliveries SET state='cancelled' WHERE event_seq=? AND node_id=?",
-                               (row["seq"], node_id))
-                    continue
                 event = dict(row)
-                event.pop("state")
                 event["payload"] = json.loads(event["payload"])
-                if event['kind'] in ('task_created', 'task_updated'):
-                    task_ids = event['payload']['action_tasks'][node_id]
-                    if not any(t.id in task_ids and t.owner_id == node_id and ready(group, t)
-                               for t in group.tasks):
+                if event['kind'] in TASK_EVENTS:
+                    task_id = event['payload']['task']['id']
+                    task = next((t for t in group.tasks if t.id == task_id), None)
+                    superseded = db.execute("""SELECT 1 FROM events e JOIN deliveries d ON e.seq=d.event_seq
+                        WHERE e.group_id=? AND d.node_id=? AND d.state='pending' AND e.seq>?
+                        AND json_extract(e.payload,'$.task.id')=? LIMIT 1""",
+                        (reference.group_id, node_id, event['seq'], task_id)).fetchone()
+                    if superseded or task is None or task.owner_id != node_id or not ready(group, task):
                         db.execute("UPDATE deliveries SET state='cancelled' WHERE event_seq=? AND node_id=?",
                                    (event['seq'], node_id))
                         continue
@@ -99,7 +94,7 @@ class GroupDelivery:
         # provider failures remain visible; do not silently replay costly writes.
         with self.repo.transaction() as db:
             user_events = [e for e in events if e['actor_id'] is None and (
-                e['kind'] == 'message' or (e['kind'] in ('task_created', 'task_updated')
+                e['kind'] == 'message' or (e['kind'] in TASK_EVENTS
                 and node_id in e['payload']['action_tasks']))
                 and db.execute("SELECT 1 FROM deliveries WHERE event_seq=? AND node_id=? AND state='pending'",
                                (e['seq'], node_id)).fetchone()]
@@ -108,9 +103,11 @@ class GroupDelivery:
                                for task_id in e['payload']['action_tasks'][node_id]})
             if reply and error is None and user_seqs:
                 group_id = events[0]['group_id']
-                current = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
-                if current and current[0] == group_id:
-                    group = self.repo.read(db, group_id)
+                try:
+                    group = self.repo.read(db, group_id, node_id)
+                except (GroupNotFound, GroupPermissionError):
+                    group = None  # The conversation or membership can end while the node runs.
+                if group is not None:
                     self.repo.event(db, group, 'reply', node_id,
                         {'text': reply, 'request_seqs': user_seqs, 'task_ids': task_ids}, recipients=[])
             db.executemany("""UPDATE deliveries SET state='delivered', attempts=attempts+1,last_error=?

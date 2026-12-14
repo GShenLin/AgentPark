@@ -1,0 +1,17 @@
+:root {
+  --desktop-form-dialog-width: min(780px, calc(100vw - 48px));
+  --desktop-form-dialog-height: min(640px, calc(100dvh - 56px));
+  --desktop-form-dialog-max-height: calc(100dvh - 56px);
+}
+
+.dialog-resize-handle { display: none; }
+[data-dialog-positioned] { position: fixed; box-sizing: border-box; }
+@media (min-width: 761px) {
+  [data-flexible-dialog] > header,
+  [data-flexible-dialog] [data-dialog-drag] { cursor: move; touch-action: none; }
+  .dialog-resize-handle {
+    display: block; position: absolute; z-index: 5; inset: auto 3px 3px auto;
+    width: 20px; height: 20px; cursor: nwse-resize; color: var(--text-secondary); touch-action: none;
+    background: linear-gradient(135deg, transparent 55%, currentColor 55% 61%, transparent 61% 75%, currentColor 75% 81%, transparent 81%) center / 12px 12px no-repeat;
+  }
+}

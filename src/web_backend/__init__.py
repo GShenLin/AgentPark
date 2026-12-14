@@ -1,8 +1,6 @@
 from fastapi import FastAPI
 
-from . import runtime_paths
-
-
+from src.node_storage import runtime_paths
 def create_app(tool_names: list[str] | None = None, *, server_port: int | None = None) -> FastAPI:
     from .facade import WebBackendFacade
 

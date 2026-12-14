@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from src.web_backend import state_store
+from src.node_storage import state_store
 from src.web_backend.graph_runner_runtime import _GraphRunnerWakeSignal
 from src.web_backend.graph_runner_state import GraphExecutor, GraphRunnerState
 

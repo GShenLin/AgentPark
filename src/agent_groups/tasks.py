@@ -4,7 +4,7 @@ import uuid
 
 from .contracts import CreateTask, GroupConflict, GroupPermissionError, GroupTask, UpdateTask
 from .repository import GroupRepository, timestamp
-from .task_notifications import task_actions
+from .task_notifications import newly_ready_dependents, task_actions
 
 
 def validate_task(group, task: GroupTask):
@@ -50,6 +50,8 @@ class GroupTasks:
         task = GroupTask(id=uuid.uuid4().hex, **command.model_dump(), created_at=now, updated_at=now)
         with self.repo.transaction() as db:
             group = self.repo.read(db, group_id, actor_id)
+            if group.kind != "board":
+                raise GroupConflict("tasks require a board group")
             validate_task(group, task)
             group.tasks.append(task)
             self.repo.save(db, group)
@@ -89,4 +91,9 @@ class GroupTasks:
             self.repo.event(db, group, "task_updated", actor_id,
                             {"task": candidate.model_dump(), "action_tasks": actions},
                             recipients=list(actions), notify_actor=True)
+            for dependent in newly_ready_dependents(group, candidate, current):
+                self.repo.event(db, group, "task_ready", actor_id, {
+                    "task": dependent.model_dump(), "action_tasks": {dependent.owner_id: [dependent.id]},
+                    "dependency_id": candidate.id,
+                }, recipients=[dependent.owner_id], notify_actor=True)
             return candidate

@@ -1,40 +1,59 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { t } from '../../i18n'
+import { appErrorMessage } from '../../appErrorMessage'
+import { onUnmounted, ref } from 'vue'
 import { listRemoteWorkers, type RegisteredRemoteWorker } from '../../remoteWorkerApi'
+import { useVisibleInterval } from '../../utils/visibleInterval'
+import ActionButton from '../ActionButton.vue'
 
 const workers = ref<RegisteredRemoteWorker[]>([])
 const error = ref('')
-let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
-let loading = false
+const loading = ref(false)
 async function load() {
-  if (loading) return
-  loading = true
+  if (loading.value) return
+  loading.value = true
   try {
     const result = await listRemoteWorkers()
     if (!disposed) { workers.value = result; error.value = '' }
   } catch (cause) { if (!disposed) error.value = String(cause) }
-  finally { loading = false }
+  finally { loading.value = false }
 }
-onMounted(() => { void load(); timer = setInterval(load, 5000) })
-onUnmounted(() => { disposed = true; clearInterval(timer) })
+useVisibleInterval(() => { void load() }, 5000, { immediate: true })
+onUnmounted(() => { disposed = true })
 </script>
 <template>
   <section class="remote-workers">
-    <header><h4>远程执行设备</h4><button @click="load">刷新</button></header>
-    <p>已通过同一鉴权中心审核的在线 AgentPark 和 Remote 都可作为执行设备。节点右键 → LinkToRemote 即可选择。</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="!workers.length && !error">暂无登记的远程执行设备。</p>
+    <header>
+      <div>
+        <h4>{{ t('settingsContent.peer.remoteWorkers') }}</h4>
+        <p class="remote-hint">{{ t('settingsContent.peer.remoteWorkersHelp') }}</p>
+      </div>
+      <ActionButton compact :disabled="loading" @click="load">{{ t('common.refresh') }}</ActionButton>
+    </header>
+    <p v-if="error" class="remote-hint" role="alert">{{ appErrorMessage(error) }}</p>
+    <p v-if="!workers.length && !error" class="remote-empty" role="status">{{ loading ? t('settingsContent.peer.workersLoading') : t('settingsContent.peer.workersEmpty') }}</p>
     <article v-for="worker in workers" :key="worker.worker_id">
-      <strong>{{ worker.display_name }}</strong> · {{ worker.online ? '在线' : '离线' }}
-      <p>{{ worker.connection_kind === 'direct' ? '登记在当前 AgentPark' : '通过鉴权中心发现' }} · {{ worker.host_kind }}</p>
-      <p>默认工作目录：{{ worker.workspace_path }}</p>
-      <details><summary>设备信息</summary><code>{{ worker.worker_id }}</code><p>{{ worker.capabilities.join('、') }}</p></details>
+      <strong>{{ worker.display_name }}</strong> · {{ worker.online ? t('mobile.computerOnline') : t('mobile.computerOffline') }}
+      <p>{{ worker.connection_kind === 'direct' ? t('settingsContent.peer.workerRegistered') : t('settingsContent.peer.workerDiscovered') }} · {{ worker.host_kind }}</p>
+      <p>{{ t('settingsContent.peer.defaultDirectory') }}{{ worker.workspace_path }}</p>
+      <details><summary>{{ t('settingsContent.peer.deviceInfo') }}</summary><code>{{ worker.worker_id }}</code><p>{{ worker.capabilities.join('、') }}</p></details>
     </article>
   </section>
 </template>
 <style scoped>
-.remote-workers { display: grid; gap: 12px; } header { display: flex; justify-content: space-between; align-items: center; }
-h4, p { margin: 0; } article { border: 1px solid #8886; border-radius: 8px; padding: 14px; }
-article p { margin: 8px 0; } code { overflow-wrap: anywhere; } [role=alert] { color: #e56b6b; }
+.remote-workers {
+  display: grid; gap: 10px; padding: 12px 16px; border: 1px solid var(--settings-line, var(--border-subtle));
+  border-radius: 12px; background: var(--bg-primary);
+}
+header { display: flex; gap: 12px; justify-content: space-between; align-items: start; }
+header button { flex-shrink: 0; }
+h4, p { margin: 0; }
+.remote-hint, .remote-empty { color: var(--settings-muted, var(--text-secondary)); font-size: 13px; line-height: 1.55; }
+.remote-hint { margin-top: 4px; }
+.remote-empty, article { border-top: 1px solid var(--settings-line, var(--border-subtle)); padding-top: 10px; }
+article { overflow-wrap: anywhere; }
+article p { margin: 6px 0; font-size: 13px; }
+code { overflow-wrap: anywhere; }
+[role=alert] { color: var(--ui-danger-text, var(--accent-red)); }
 </style>

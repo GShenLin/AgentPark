@@ -8,25 +8,25 @@ import threading
 from .document_types import DocumentError, TABLE_EXTENSIONS
 from .parser import passages
 from .workbook_reader import open_workbook
+from .source_paths import document_path
 
 
 @contextmanager
 def checked_source(store, config, document_id):
     with store.connect() as db:
-        row = db.execute("SELECT id,path,size,mtime_ns,state,active_revision,revision FROM documents WHERE id=?",
+        row = db.execute("SELECT * FROM documents WHERE id=?",
                          (document_id,)).fetchone()
     if row is None:
         raise KeyError("文档不存在，请重新列出或检索知识库")
-    root = Path(config.folder).resolve(strict=True)
-    path = (root / row["path"]).resolve(strict=True)
-    if not path.is_relative_to(root) or not path.is_file():
-        raise DocumentError("文档路径超出知识库目录或不是文件")
+    path = document_path(store, config, row)
     before = path.stat()
     if before.st_size > config.max_file_mb * 1024 * 1024:
         raise DocumentError("源文件超过知识库文件大小限制")
     if (before.st_size, before.st_mtime_ns) != (row["size"], row["mtime_ns"]):
         raise DocumentError("源文件已变化，请增量扫描后再读取或计算，避免与索引混用")
     yield path, {"document_id": document_id, "path": row["path"], "document_state": row["state"],
+                 "source_kind": row["source_kind"], "source_id": row["source_id"], "title": row["title"],
+                 "provenance": json.loads(row['provenance']),
                  "source_mtime_ns": before.st_mtime_ns, "source_size": before.st_size,
                  "index_current": row["state"] == "ready" and row["active_revision"] == row["revision"]}
     after = path.stat()

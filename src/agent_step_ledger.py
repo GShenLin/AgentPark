@@ -179,7 +179,7 @@ class AgentStepLedgerMixin:
         return ledger
 
     def _agent_step_ledger_path(self) -> str:
-        from src.providers.agent_runtime_context import get_agent_runtime_context
+        from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
         runtime_context = get_agent_runtime_context(self)
         root = str(runtime_context.node_directory or "").strip()
@@ -258,7 +258,7 @@ class AgentStepLedgerMixin:
         *,
         stage: str,
         attempt: int,
-        max_retries: int,
+        max_retries: int | None,
         error: object,
     ) -> None:
         ledger = self._agent_step_ledger()
@@ -271,7 +271,7 @@ class AgentStepLedgerMixin:
             request_id=str(getattr(self, "_agentpark_current_request_id", "") or ""),
             stage=str(stage or "provider_retry"),
             attempt=int(attempt),
-            max_retries=int(max_retries),
+            max_retries=max_retries,
             error=str(error or ""),
         )
 

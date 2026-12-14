@@ -11,7 +11,7 @@ import uuid
 
 from PIL import Image
 
-from src.provider_auth import resolve_provider_request_credentials
+from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.image_generation_input import latest_image_generation_input
 from src.runtime_cancellation import raise_if_cancel_requested
 

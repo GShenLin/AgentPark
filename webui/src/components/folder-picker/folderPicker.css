@@ -1,0 +1,190 @@
+.folder-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 12100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--ui-dialog-backdrop);
+}
+
+.folder-picker-dialog {
+  width: min(560px, 100%);
+  max-height: min(76vh, 680px);
+  max-height: min(76dvh, 680px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ui-dialog-border);
+  border-radius: var(--ui-dialog-radius);
+  background: var(--ui-dialog-background);
+  color: var(--ui-dialog-text);
+  box-shadow: var(--ui-dialog-shadow);
+}
+
+.folder-picker-dialog:focus { outline: none; }
+
+/* Avoid Android Chrome dropping composited button layers while this list scrolls. */
+.folder-picker-dialog button {
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  transform: none;
+  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.folder-picker-dialog button:hover,
+.folder-picker-dialog button:active {
+  box-shadow: none;
+  transform: none;
+}
+
+.folder-picker-head,
+.folder-picker-toolbar,
+.folder-picker-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.folder-picker-head {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.folder-picker-heading {
+  min-width: 0;
+}
+
+.folder-picker-title {
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.folder-picker-current {
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-picker-toolbar {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-light);
+}
+.folder-picker-create { flex: 0 0 auto; display: grid; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #8893; }
+.folder-picker-create label { font-size: 13px; }
+.folder-picker-create-row { display: flex; gap: 8px; }
+.folder-picker-create-row input { flex: 1; width: 0; min-width: 0; padding: 8px; background: transparent; color: inherit; border: 1px solid #8898; border-radius: 6px; }
+.folder-picker-create-error { color: var(--accent-red, #df5555); font-size: 12px; overflow-wrap: anywhere; }
+.folder-picker-toolbar input { min-width: 0; flex: 1; padding: 8px; background: transparent; color: inherit; border: 1px solid #8898; border-radius: 6px; }
+.folder-picker-roots { flex-wrap: wrap; }
+
+.folder-picker-body {
+  flex: 1 1 auto;
+  min-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+}
+
+.folder-picker-directory {
+  width: 100%;
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-picker-directory:hover,
+.folder-picker-directory:active {
+  border-color: var(--border-medium);
+  background: var(--bg-hover);
+}
+
+.folder-picker-icon {
+  color: var(--text-secondary);
+  font-size: 15px;
+}
+
+.folder-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-picker-enter {
+  color: var(--text-secondary);
+  font-size: 22px;
+}
+
+.folder-picker-status {
+  min-height: 160px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.folder-picker-status.error {
+  flex-direction: column;
+  color: var(--ui-danger-text);
+}
+
+.folder-picker-actions {
+  justify-content: flex-end;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-light);
+}
+
+@media (max-width: 640px) {
+  .folder-picker-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .folder-picker-dialog {
+    width: 100%;
+    height: min(82vh, 720px);
+    height: min(82dvh, 720px);
+    max-height: none;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 14px 14px 0 0;
+  }
+
+  .folder-picker-body {
+    min-height: 0;
+  }
+
+  .folder-picker-directory {
+    flex: 0 0 auto;
+  }
+}

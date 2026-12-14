@@ -1,0 +1,130 @@
+/* Match the conversation's local palette to Obsidian Gold. */
+html[data-theme-preset='noir-gold'] #app .chat-appearance {
+  color-scheme: dark;
+  --chat-ink: var(--text-primary);
+  --chat-muted: var(--text-tertiary);
+  --chat-line: var(--border-light);
+  --chat-soft: var(--bg-tertiary);
+  --chat-link: var(--text-accent);
+  --theme-panel-memory-panel-background-color: var(--bg-primary);
+  --theme-panel-memory-panel-header-background: var(--bg-secondary);
+  --theme-panel-memory-panel-button-background: var(--chat-soft);
+  --theme-panel-memory-panel-button-text: var(--text-secondary);
+  --theme-panel-memory-panel-button-border: var(--chat-line);
+  --theme-panel-memory-panel-button-active-background: var(--bg-active);
+  --theme-panel-memory-panel-button-active-text: var(--chat-link);
+  --theme-panel-memory-panel-button-active-border: var(--ui-selection-active-border);
+  --theme-panel-node-side-editor-background-color: var(--bg-primary);
+  --theme-panel-node-side-editor-input-background: var(--bg-secondary);
+  --theme-panel-node-side-editor-input-border: var(--chat-line);
+  --theme-panel-node-side-editor-input-focus-border: var(--accent-blue);
+  --theme-panel-node-side-editor-button-background: var(--chat-soft);
+  --theme-panel-node-side-editor-button-text: var(--text-secondary);
+  --theme-panel-node-side-editor-button-border: var(--chat-line);
+  --ui-button-background: var(--chat-soft);
+  --ui-button-text: var(--text-secondary);
+  --ui-button-border: var(--chat-line);
+  --ui-button-hover-background: var(--bg-hover);
+  --ui-button-hover-border: var(--border-medium);
+  --ui-primary-background: var(--accent-blue);
+  --ui-primary-text: #251c0f;
+  --ui-primary-border: var(--text-accent);
+  --ui-primary-hover-background: #f5dca7;
+  --ui-danger-background: #492d2d;
+  --ui-danger-text: var(--accent-red);
+  --ui-danger-border: #8d5953;
+  --ui-danger-hover-background: #643933;
+  --ui-danger-hover-border: #ac6d64;
+  --ui-control-background: var(--bg-secondary);
+  --ui-control-border: var(--chat-line);
+  --ui-control-focus: var(--accent-blue);
+}
+
+html[data-theme-preset='noir-gold'] #app .chat-appearance:is(.mobile-shell, .session-feed),
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.conversation-composer-dock, .editor-wrapper, .empty-chat, .loading-line) {
+  background: var(--bg-primary);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.sessions-toolbar, .mobile-header) {
+  background: var(--bg-secondary);
+  border-color: var(--chat-line);
+}
+
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.mobile-memory-card-head, .mobile-memory-card-head span:last-child, .message-actions button) {
+  color: var(--chat-muted);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance .turn-message.role-user .feed-message-content {
+  background: var(--chat-soft);
+  border: 1px solid var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance .message-actions button:hover {
+  color: var(--chat-link);
+  background: var(--bg-hover);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance .message-actions button.danger-button:hover {
+  color: var(--ui-danger-text);
+  background: var(--ui-danger-hover-background);
+}
+
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.progress-group, .progress-group .progress-group-head, .metadata-disclosure, .metadata-disclosure .metadata-disclosure-head, .progress-message, .turn-pending, .feed-tool-call, .response-metadata, .insight-card, .live-message, .mobile-live-message, .live-section, .mobile-live-section, .live-activity-block) {
+  background: var(--bg-secondary);
+  color: var(--chat-ink);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.progress-group-head:hover, .metadata-disclosure-head:hover, .feed-tool-details[open] > summary, .response-category[open] > summary, .response-raw[open] > summary, .insight-section[open] > summary) {
+  background: var(--bg-hover);
+  color: var(--chat-link);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.progress-group-count, .progress-group-time, .progress-group-caret, .metadata-disclosure-caret, .metadata-disclosure-head > span:last-child, .progress-message-head, .feed-tool-name, .feed-tool-status, .feed-tool-meta, .feed-tool-preview, .response-usage, .response-metadata-head, .response-metadata-head span, .card-head, .card-head span, .card-meta, .file-snippet, .response-source small, .feed-tool-details summary, .response-raw summary, .feed-resource-uri) {
+  color: var(--chat-muted);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.feed-resource-link, .response-source, .cli-session-picker, .cli-session-current, .cli-session-menu, .cli-session-item) {
+  background: var(--chat-soft);
+  color: var(--chat-link);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.response-category summary, .insight-section summary, .inline-details summary, .feed-tool-sources a, .inline-details.warning summary, .feed-tool-diagnostic) { color: var(--chat-link); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.cli-session-kicker, .cli-session-chevron, .cli-session-menu-head, .cli-session-item-preview, .cli-session-item-meta, .cli-session-empty) { color: var(--chat-muted); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.cli-session-badge, .cli-session-item.active, .cli-session-item:hover:not(:disabled)) {
+  background: var(--bg-active);
+  color: var(--chat-link);
+  border-color: var(--ui-selection-active-border);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance .live-activity-error { color: var(--accent-red); }
+
+html[data-theme-preset='noir-gold'] #app .chat-appearance .feed-text.markdown-part :is(h1, h2, h3, h4, th) { color: var(--chat-ink); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance .feed-text.markdown-part :is(th, td, blockquote) { border-color: var(--chat-line); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance .feed-text.markdown-part blockquote { color: var(--chat-muted); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance .feed-text.markdown-part a { text-decoration-color: currentColor; }
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.feed-structured, .feed-tool-arguments, .feed-tool-details pre, .response-raw pre, .inline-details pre, .feed-text.markdown-part pre, .feed-text.markdown-part :not(pre) > code, .feed-text.markdown-part .markdown-code-block, .markdown-code-copy) {
+  background: var(--chat-soft);
+  color: var(--chat-ink);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance .feed-text.markdown-part .markdown-code-block pre { background: transparent; }
+html[data-theme-preset='noir-gold'] #app .chat-appearance .markdown-code-copy.copied { color: var(--accent-green); }
+
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.conversation-composer-dock .input-section, .mobile-composer-bar) {
+  background: var(--bg-secondary);
+  border-color: var(--chat-line);
+  color: var(--chat-ink);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.input-section, .mobile-composer-bar):focus-within { border-color: var(--accent-blue); }
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.goal-btn, .record-btn, .mobile-composer-bar .goal-toggle-btn) {
+  background: var(--chat-soft);
+  color: var(--text-secondary);
+  border-color: var(--chat-line);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.goal-btn.active, .mobile-composer-bar .goal-toggle-btn.active) {
+  background: var(--bg-active);
+  color: var(--chat-link);
+  border-color: var(--ui-selection-active-border);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance :is(.record-btn.active, .audio-record-btn.active) {
+  background: var(--ui-danger-background);
+  color: var(--ui-danger-text);
+  border-color: var(--ui-danger-border);
+}
+html[data-theme-preset='noir-gold'] #app .chat-appearance ::-webkit-scrollbar-thumb { background: #5e5e5e; }
+html[data-theme-preset='noir-gold'] #app .chat-appearance ::selection { background: var(--accent-blue); color: var(--ui-primary-text); }

@@ -22,7 +22,7 @@ from .companion_mcp_payloads import (
 )
 from .companion_mcp_tool_base import CompanionMcpToolBase
 from .node_request_tracking import find_completed_request
-from .node_state_machine import parse_node_state
+from src.node_storage.node_state_machine import parse_node_state
 from src.workspace_settings import get_workspace_root
 
 

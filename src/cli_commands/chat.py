@@ -4,12 +4,14 @@ import os
 import sys
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
+from time import sleep
 from typing import Any
 
 from nodes.agent_node import Node as AgentNode
-from src.companion_paths import COMPANION_GRAPH_ID, COMPANION_NODE_ID, companion_node_config_path
-from src.companion_config import read_companion_config
-from src.companion_cli_window import companion_cli_window_session
+from src.companion.companion_paths import COMPANION_GRAPH_ID, COMPANION_NODE_ID, companion_node_config_path
+from src.companion.companion_config import CompanionPresetError, read_companion_config
+from src.companion.companion_cli_window import companion_cli_window_session
 from src.cli_commands.companion_live_events import CompanionLiveEventReducer
 from src.cli_commands.companion_markdown_render import render_markdown_lines
 from src.cli_commands.companion_prompt import PromptCompanionTerminal
@@ -19,9 +21,10 @@ from src.cli_commands.companion_terminal import PlainCompanionTerminal
 from src.cli_commands.companion_tool_render import render_tool_event_lines
 from src.cli_commands.companion_tui import CompanionTui
 from src.message_protocol import build_text_envelope
-from src.web_backend import runtime_paths
-from src.web_backend.node_config_errors import NodeConfigReadError
-from src.web_backend.node_memory_store import append_node_memory_entry, append_node_tool_call_entry, ensure_node_memory_files
+from src.node_storage import runtime_paths
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_mid_turn_inputs import consume_mid_turn_user_inputs
+from src.node_storage.node_memory_store import append_node_memory_entry, append_node_tool_call_entry, ensure_node_memory_files
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,7 @@ class ChatTarget:
 
 
 def run_chat(args) -> dict[str, Any]:
-    target = resolve_chat_target(getattr(args, "config", ""))
+    config_path = str(getattr(args, "config", "") or "").strip()
     prompt = str(getattr(args, "message", "") or "")
     json_output = bool(getattr(args, "json", False))
     plain = bool(getattr(args, "plain", False))
@@ -44,6 +47,7 @@ def run_chat(args) -> dict[str, Any]:
     log_path = _default_log_path()
 
     if prompt:
+        target = resolve_chat_target(config_path)
         result = _run_one_turn(target, prompt, print_stream=not json_output)
         if json_output:
             return {"status": "success", **result}
@@ -61,8 +65,26 @@ def run_chat(args) -> dict[str, Any]:
 
     window_managed = str(os.environ.get("AGENTPARK_CLI_WINDOW_MANAGED") or "").strip() == "1"
     start_hidden = str(os.environ.get("AGENTPARK_CLI_START_HIDDEN") or "").strip() == "1"
-    window_session = companion_cli_window_session(start_hidden=start_hidden) if window_managed else nullcontext()
+    target = None
+    preset_issue = None
+    try:
+        target = resolve_chat_target(config_path)
+    except CompanionPresetError as exc:
+        if config_path or not (window_managed or sys.stdin.isatty()):
+            raise
+        preset_issue = exc
+    window_session = (
+        companion_cli_window_session(start_hidden=start_hidden and target is not None)
+        if window_managed else nullcontext()
+    )
     with window_session:
+        if preset_issue is not None:
+            try:
+                target = _wait_for_companion_preset(preset_issue)
+            except KeyboardInterrupt:
+                print("\nCompanion stopped waiting for a Preset.", flush=True)
+                return {"status": "success", "_printed": True}
+        assert target is not None
         session_result = _run_interactive_session(
             target,
             backend=backend,
@@ -73,6 +95,20 @@ def run_chat(args) -> dict[str, Any]:
     if session_result == "restart":
         payload["_exit_code"] = RESTART_EXIT_CODE
     return payload
+
+
+def _wait_for_companion_preset(issue: CompanionPresetError) -> ChatTarget:
+    print("Companion is waiting for a Preset. Chat opens after you save a valid selection. Press Ctrl+C to exit.", flush=True)
+    last_issue = ""
+    while True:
+        if str(issue) != last_issue:
+            last_issue = str(issue)
+            print(f"[WARN] {last_issue}", flush=True)
+        sleep(1)
+        try:
+            return resolve_chat_target()
+        except CompanionPresetError as exc:
+            issue = exc
 
 
 def _run_interactive_session(
@@ -202,6 +238,7 @@ def _run_one_turn(
             "messages_path": target.messages_path,
             "stream_callback": printer.handle,
             **_context_config(target.config),
+            "consume_pending_user_inputs": partial(consume_mid_turn_user_inputs, target.config_path),
         },
     )
     assistant_message = _assistant_message_from_result(result)

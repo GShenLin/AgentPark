@@ -4,7 +4,11 @@ import type { GraphInfo } from '../../api'
 import { useGlobalState } from '../../composables/useGlobalState'
 import { useNewGraph } from './useNewGraph'
 
-const api = vi.hoisted(() => ({ saveGraph: vi.fn(), listGraphs: vi.fn(), setStartupGraphConfig: vi.fn() }))
+const api = vi.hoisted(() => ({
+  saveGraph: vi.fn(), listGraphs: vi.fn(), setStartupGraphConfig: vi.fn(),
+  createNodeInstance: vi.fn(), listAgentProfiles: vi.fn(), listNodeInstanceConfigs: vi.fn(),
+  updateNodeInstanceConfig: vi.fn(), loadGraph: vi.fn(),
+}))
 vi.mock('../../api', () => api)
 
 const state = useGlobalState()
@@ -32,6 +36,9 @@ beforeEach(() => {
   api.saveGraph.mockImplementation(async (id: string) => ({ id, name: id }))
   api.listGraphs.mockResolvedValue([])
   api.setStartupGraphConfig.mockResolvedValue({})
+  api.listAgentProfiles.mockResolvedValue([{ id: 'Agent', node_type_id: 'agent_node', fields: { provider_id: 'provider', model: 'model', tools: ['system_tools'] } }])
+  api.listNodeInstanceConfigs.mockResolvedValue({ nodes: [] })
+  api.updateNodeInstanceConfig.mockImplementation(async (_nodeId, payload) => ({ after: payload.fields }))
 })
 
 describe('NewGraph creation', () => {
@@ -66,6 +73,15 @@ describe('NewGraph creation', () => {
     expect(browser.creating.value).toBe(false)
   })
 
+  it('saves the project name entered in the desktop form', async () => {
+    api.saveGraph.mockImplementation(async (id: string, graph: { name: string }) => ({ id, name: graph.name }))
+    const browser = setup()
+    const result = await browser.createNewGraph('  产品规划  ')
+    expect(result?.graph).toMatchObject({ id: expect.stringMatching(/^graph-/), name: '产品规划', nodes: [] })
+    expect(state.currentGraphName.value).toBe('产品规划')
+    expect(api.setStartupGraphConfig).toHaveBeenCalledWith(result?.graph.id, '产品规划')
+  })
+
   it('preserves the current graph and selection when creation fails', async () => {
     api.saveGraph.mockRejectedValue(new Error('Storage unavailable'))
     const browser = setup()
@@ -76,6 +92,30 @@ describe('NewGraph creation', () => {
     expect(api.setStartupGraphConfig).not.toHaveBeenCalled()
     expect(browser.graphStatus.value).toBe('Storage unavailable')
     expect(browser.creating.value).toBe(false)
+  })
+
+  it('creates the conversation Agent and verifies its folder before publishing the project', async () => {
+    const browser = setup()
+    const result = await browser.createNewGraph('产品规划', 'C:/Projects/Planning')
+    const id = result?.graph.id
+    expect(api.createNodeInstance).toHaveBeenCalledExactlyOnceWith('Agent', 'agent_node', 'Agent', id)
+    expect(api.updateNodeInstanceConfig).toHaveBeenCalledExactlyOnceWith('Agent', { fields: {
+      provider_id: 'provider', model: 'model', tools: ['system_tools'], working_path: 'C:/Projects/Planning',
+      remote_enabled: false, remote_worker_id: '',
+    } }, id)
+    expect(api.updateNodeInstanceConfig.mock.invocationCallOrder[0]).toBeLessThan(api.saveGraph.mock.invocationCallOrder[0]!)
+    expect(result?.graph.working_path).toBe('C:/Projects/Planning')
+    expect(state.currentGraphWorkingPath.value).toBe('C:/Projects/Planning')
+  })
+
+  it('reuses the same draft and Agent if publishing the project needs a retry', async () => {
+    api.saveGraph.mockRejectedValueOnce(new Error('Storage unavailable'))
+    const browser = setup()
+    expect(await browser.createNewGraph('产品规划', 'C:/Projects/Planning')).toBeNull()
+    expect(state.currentGraphId.value).toBe('existing')
+    const result = await browser.createNewGraph('产品规划', 'C:/Projects/Planning')
+    expect(api.saveGraph.mock.calls.map(([id]) => id)).toEqual([result?.graph.id, result?.graph.id])
+    expect(api.createNodeInstance).toHaveBeenCalledTimes(1)
   })
 
   it('reports startup persistence errors while keeping the created graph accessible', async () => {

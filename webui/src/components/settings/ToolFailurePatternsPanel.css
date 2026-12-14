@@ -20,7 +20,7 @@
 }
 
 .tool-section-title span {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
   font-weight: 500;
   text-transform: none;
 }
@@ -51,7 +51,7 @@
 
 .failure-pattern-list span,
 .per-tool-card > span {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
   font-size: 12px;
 }
 
@@ -98,7 +98,7 @@
 }
 
 .per-tool-card-count {
-  color: #fca5a5 !important;
+  color: var(--ui-danger-text) !important;
   font-size: 12px !important;
 }
 
@@ -169,7 +169,7 @@
 }
 
 .failure-history-call > summary::marker {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
 }
 
 .failure-history-call > summary > span:first-child,
@@ -181,7 +181,7 @@
 }
 
 .failure-history-call > summary strong {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
 }
 
 .failure-history-call > summary small {
@@ -208,7 +208,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 11px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .failure-history-body article.failure {
@@ -284,8 +284,8 @@
 
 .tool-stats-error {
   border-color: rgba(239, 68, 68, 0.25);
-  color: #fca5a5;
-  background: rgba(127, 29, 29, 0.24);
+  color: var(--ui-danger-text);
+  background: var(--ui-danger-background);
 }
 
 @media (max-width: 960px) {

@@ -47,6 +47,7 @@ def test_launch_uses_bound_listener_not_host_header_and_waits_for_readiness(setu
     argv, kwargs = calls[0]
     assert '--origin=http://127.0.0.1:8788' in argv
     assert '--graph=图' in argv and '--node=Agent A' in argv
+    assert not any(arg.startswith('--session=') for arg in argv)
     assert 'ELECTRON_RUN_AS_NODE' not in kwargs['env']
     assert not kwargs.get('shell')
 
@@ -105,19 +106,28 @@ def test_browser_disconnect_releases_focus_and_backend_launches_without_a_browse
     alerts.start(8788)
     try:
         with client(app).websocket_connect('ws://127.0.0.1:8788/api/desktop/node-windows/focus', headers={'origin': 'http://127.0.0.1:8788'}) as socket:
-            socket.send_json({'focused': True})
-            assert socket.receive_json() == {'focused': True}
+            presence = {'target': {'graph_id': 'default', 'node_id': 'Agent'}}
+            socket.send_json(presence)
+            assert socket.receive_json() == presence
             assert alerts.status()['focused_pages'] == 1
             core.graph_events.publish('default', {
-                'event': 'work_persisted_alert', 'alert_id': 'visible', 'node_instance_id': 'Agent',
+                'event': 'work_persisted_alert', 'alert_id': 'visible', 'node_instance_id': 'Agent', 'session_id': 'default',
             })
+            assert alerts.status()['last_delivery']['outcome'] == 'foreground'
             assert not calls
+            socket.send_json({'target': None})
+            assert socket.receive_json() == {'target': None}
+            assert alerts.status()['focused_pages'] == 0
+            socket.send_json(presence)
+            assert socket.receive_json() == presence
+            assert alerts.status()['focused_pages'] == 1
         assert alerts.status()['focused_pages'] == 0
         core.graph_events.publish('default', {
-            'event': 'work_persisted_alert', 'alert_id': 'closed', 'node_instance_id': 'Agent',
+            'event': 'work_persisted_alert', 'alert_id': 'closed', 'node_instance_id': 'Agent', 'session_id': 'b' * 32,
         })
         wait_for(lambda: alerts.status()['last_delivery']['outcome'] == 'opened')
         assert len(calls) == 1
+        assert f"--session={'b' * 32}" in calls[0][0]
     finally:
         alerts.close()
 
@@ -134,13 +144,21 @@ def test_remote_pages_cannot_suppress_local_notifications(setup, origin, host):
             pytest.fail('Untrusted foreground connection accepted')
 
 
-def test_focus_contract_rejects_non_boolean_values_and_cleans_up(setup):
+@pytest.mark.parametrize('payload', [
+    {'focused': True},
+    {'target': False},
+    {'target': {'graph_id': 'g'}},
+    {'target': {'graph_id': '  ', 'node_id': 'n'}},
+    {'target': {'graph_id': 'g', 'node_id': 1}},
+    {'target': {'graph_id': 'g', 'node_id': 'n', 'session_id': 's'}},
+])
+def test_focus_contract_rejects_invalid_targets_and_cleans_up(setup, payload):
     from starlette.websockets import WebSocketDisconnect
     app, _, _, _ = setup
     with client(app).websocket_connect('ws://127.0.0.1:8788/api/desktop/node-windows/focus') as socket:
-        socket.send_json({'focused': True})
+        socket.send_json({'target': {'graph_id': 'g', 'node_id': 'n'}})
         socket.receive_json()
-        socket.send_json({'focused': 'false'})
+        socket.send_json(payload)
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
     assert app.state.node_windows.alerts.status()['focused_pages'] == 0

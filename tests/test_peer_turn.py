@@ -32,6 +32,10 @@ def test_turn_credentials_are_time_bound_and_compatible_with_coturn(monkeypatch)
     assert server.credential == base64.b64encode(hmac.new(SECRET.encode(), server.username.encode(), hashlib.sha1).digest()).decode()
     assert issuer.issue("b" * 64).ice_servers[0].credential != server.credential
     assert issuer.issue("a" * 64, expires_at=1100).expires_at == 1100
+    # Browser allocations live for the remaining authenticated login, rather
+    # than imposing a second one-hour disconnection on a healthy Board.
+    assert issuer.issue("a" * 64, expires_at=200000, lifetime_seconds=3 * 86400).expires_at == 200000
+    assert issuer.issue("a" * 64, expires_at=200000).expires_at == 4600
     assert SECRET not in repr(issuer)
     assert server.credential not in repr(lease)
     assert TurnIssuer().issue("a" * 64).ice_servers == []
@@ -75,17 +79,13 @@ def test_only_approved_devices_and_authenticated_browsers_get_relay_credentials(
     with TestClient(app, base_url=BASE) as client:
         assert client.get("/portal/api/devices").status_code == 401
         with client.websocket_connect("/connect") as ws:
-            pending = register(ws, device)
-            assert pending["kind"] == "enrollment" and "ice" not in pending
-        admissions.decide(device.peer_id, "approved")
-        with client.websocket_connect("/connect") as ws:
             lease = IceLease.model_validate(register(ws, device)["ice"])
             lease.require_fresh()
             assert lease.ice_servers[0].username.endswith(device.peer_id)
             ws.send_json({"kind": "ice_refresh"})
             assert ws.receive_json()["kind"] == "ice"
             client.post("/portal/api/login", headers={"origin": BASE}, json={"password": "test-admin-password"})
-            listing = client.get("/portal/api/devices").text
+            listing = client.get("/portal/api/admin/devices").text
             assert SECRET not in listing and "credential" not in listing
             with client.websocket_connect("ws://127.0.0.1/portal/connect", headers={"origin": BASE}) as visitor:
                 challenge = visitor.receive_json()["challenge"]

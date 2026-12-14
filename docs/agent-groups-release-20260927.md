@@ -1,5 +1,7 @@
 # Group plan release and final-game work — 2026-09-27 18:23
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[协作组指南](agent-groups-guide.md)。其他记录见[历史索引](history/README.md)。
+
 This record supersedes the pending-deployment statements in the earlier
 [validation history](agent-groups-validation.md). The overall game objective is
 still active; this is acceptance of the group-plan release and existing polish.
@@ -9,12 +11,12 @@ still active; this is acceptance of the group-plan release and existing polish.
 - Paused future scheduling for the seven `beaconfall-studio` nodes. Existing
   provider futures finished naturally; no productive run was cancelled.
 - Before restart, queried every graph runner: zero active tasks globally.
-  Explicit checkpoint `e39adf092da54385a519f9516b663275` captured zero nodes.
+  Explicit checkpoint `example-id` captured zero nodes.
 - Canonical restart worker PID17028 recorded another zero-node checkpoint,
-  `9a0495f199e341d9878598d77d40adc7`, and completed the standard build/start path.
+  `example-id`, and completed the standard build/start path.
   Build log: `.runtime/restart-build-17028-1.log`; worker log:
   `.runtime/restart-worker-17028.log`.
-- New running backend: instance `8771631a470f415596a2ef53b4a817d4`, PID45996.
+- New running backend: instance `example-id`, PID45996.
   The current source and new GroupPlanEditor are now deployed together; the
   temporary baseline frontend used during the previous staging period is gone.
 

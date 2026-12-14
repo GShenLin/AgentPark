@@ -79,4 +79,6 @@ def create_agent(
     agent.selected_model_id = selected_model
     if selected_model:
         agent.config = {**agent.config, "model": selected_model}
+    from src.context_compaction_settings import apply_compaction_policy
+    agent.config = apply_compaction_policy(agent.config, ConfigLoader().get_workspace_config(), selected_model)
     return agent

@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from src.provider_limit_schema import provider_limit_path, read_provider_limit_file
+from src.provider_limits.provider_limit_schema import provider_limit_path, read_provider_limit_file
 from src.provider_models import provider_model_ids
 
 

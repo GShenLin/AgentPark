@@ -15,8 +15,8 @@ from src.agent_groups.tasks import GroupTasks
 @pytest.fixture
 def grouped_node(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend.runtime_paths import _get_graphs_dir
-    monkeypatch.setattr("src.web_backend.runtime_paths._get_runtime_root", lambda: str(tmp_path))
+    from src.node_storage.runtime_paths import _get_graphs_dir
+    monkeypatch.setattr("src.node_storage.runtime_paths._get_runtime_root", lambda: str(tmp_path))
     monkeypatch.setattr("src.web_backend.deletion_undo_store.deletion_undo_store.max_steps", lambda: 5)
 
     client = TestClient(backend.create_app())
@@ -147,77 +147,50 @@ def test_undo_commit_failure_retains_snapshot_and_leaves_group_deleted(grouped_n
 
 def rename(client):
     return client.post("/api/nodes/instances/Builder/rename?graph_id=group-source",
-                       json={"new_node_id": "Renamed"})
+                       json={"DisplayName": "Renamed"})
 
 
-def test_rename_rebinds_task_ownership_direct_messages_and_request_identity(grouped_node):
-    client, root, repo, gid, task_id, completed_id = grouped_node
+def test_rename_preserves_group_task_and_message_identity(grouped_node):
+    client, root, repo, gid, *_ = grouped_node
     messages = GroupMessages(repo)
-    sent = messages.publish(gid, PublishMessage(text="private plan", recipient_id="Builder", request_id="dm"), "Peer")
-    reply = messages.publish(gid, PublishMessage(text="received plan", recipient_id="Peer", request_id="reply"), "Builder")
+    messages.publish(gid, PublishMessage(text="private plan", recipient_id="Builder", request_id="dm"), "Peer")
+    before = snapshot(repo)
     response = rename(client)
     assert response.status_code == 200, response.text
-    assert (root / "group-source" / "Renamed" / "config.json").is_file()
-    assert not (root / "group-source" / "Builder").exists()
-    group = repo.member_group("Renamed")
-    assert group.id == gid
-    assert repo.member_group("Builder") is None
-    assert all(t.owner_id == "Renamed" for t in group.tasks)
-    events = repo.events(gid, "Renamed")["events"]
-    assert next(e for e in events if e["seq"] == sent["seq"])["payload"]["recipient_id"] == "Renamed"
-    assert next(e for e in events if e["seq"] == reply["seq"])["actor_id"] == "Renamed"
-    assert messages.publish(gid, PublishMessage(text="received plan", recipient_id="Peer", request_id="reply"),
-                            "Renamed")["seq"] == reply["seq"]
-    with pytest.raises(GroupPermissionError):
-        repo.events(gid, "Builder")
-    assert not any(d["node_id"] == "Builder" for d in repo.pending_deliveries())
+    assert response.json()["node_id"] == "Builder"
+    assert snapshot(repo) == before
+    config = root / "group-source" / "Builder" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8"))["DisplayName"] == "Renamed"
+    assert repo.member_group("Builder").id == gid
+    assert repo.member_group("Renamed") is None
 
 
-def test_rename_failure_restores_artifacts_and_all_group_records(grouped_node, monkeypatch):
-    import src.web_backend.node_instance_rename as module
+def test_rename_write_failure_leaves_artifacts_and_group_records_intact(grouped_node, monkeypatch):
+    import src.node_storage.node_config_service as module
     client, root, repo, *_ = grouped_node
     path = root / "group-source" / "Builder"
     (path / "Builder_note.md").write_text("keep this artifact", encoding="utf-8")
     before = snapshot(repo)
+    config_before = (path / "config.json").read_bytes()
 
     def fail(*args):
-        raise RuntimeError("injected graph rename failure")
+        raise OSError("injected config write failure")
 
-    monkeypatch.setattr(module, "rename_node_references_in_graph", fail)
+    monkeypatch.setattr(module, "atomic_write_text", fail)
     response = rename(client)
     assert response.status_code == 500
     assert snapshot(repo) == before
+    assert (path / "config.json").read_bytes() == config_before
     assert (path / "Builder_note.md").read_text(encoding="utf-8") == "keep this artifact"
-    assert not (path / "Renamed_note.md").exists()
     assert not path.with_name("Renamed").exists()
-    assert json.loads((path / "config.json").read_text(encoding="utf-8"))["node_id"] == "Builder"
 
 
-def test_rename_commit_failure_restores_old_identity(grouped_node, monkeypatch):
-    client, root, repo, *_ = grouped_node
-    before = snapshot(repo)
-    original = GroupRepository.transaction
-
-    @contextmanager
-    def fail_commit(self):
-        with original(self) as db:
-            yield db
-            raise RuntimeError("injected rename commit failure")
-
-    monkeypatch.setattr(GroupRepository, "transaction", fail_commit)
-    response = rename(client)
-    assert response.status_code == 500
-    assert snapshot(repo) == before
-    assert (root / "group-source" / "Builder" / "config.json").is_file()
-    assert not (root / "group-source" / "Renamed").exists()
-
-
-def test_active_node_rename_is_rejected_without_touching_group(grouped_node):
+def test_active_node_display_rename_preserves_group(grouped_node):
     client, root, repo, *_ = grouped_node
     before = snapshot(repo)
     assert client.post("/api/nodes/instances/Builder/state?graph_id=group-source",
                        json={"state": "working"}).status_code == 200
-    assert rename(client).status_code == 409
+    assert rename(client).status_code == 200
     assert snapshot(repo) == before
     assert (root / "group-source" / "Builder" / "config.json").is_file()
 

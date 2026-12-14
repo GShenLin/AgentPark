@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 @contextmanager
 def _patched_backend_paths(backend, runtime_root: str):
-    from src.web_backend import runtime_paths as runtime_paths_module
+    from src.node_storage import runtime_paths as runtime_paths_module
 
     original_backend_runtime_root = backend._get_runtime_root
     original_backend_resource_root = backend._get_resource_root
@@ -94,6 +94,40 @@ def test_node_instance_config_omits_schema_but_template_keeps_it(tmp_path):
         template = client.get("/api/nodes/templates/agent_node")
         assert template.status_code == 200
         assert "provider_id" in (template.json().get("schema") or {})
+
+
+def test_existing_agent_can_edit_settings_after_its_provider_is_deleted(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import src.web_backend as backend
+
+    monkeypatch.setattr("src.config_loader.ConfigLoader.get_provider_catalog", lambda self: {})
+    with _patched_backend_paths(backend, str(tmp_path)):
+        client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
+        created = client.post(
+            "/api/nodes/instances",
+            json={"node_id": "agent1", "type_id": "agent_node", "graph_id": "default"},
+        )
+        assert created.status_code == 200
+        config_path = Path(created.json()["config_path"])
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["provider_id"] = "deleted-provider"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        url = "/api/nodes/templates/agent_node"
+        params = {"node_id": "agent1", "graph_id": "default"}
+        template = client.get(url, params=params)
+        assert template.status_code == 200
+        payload = template.json()
+        assert {
+            "provider_id", "instruction", "working_path", "reasoning_effort",
+            "tools", "mcp_servers", "skills", "knowledge_ids", "plugins",
+        } <= payload["schema"].keys()
+        assert payload["schema"]["tools"]["modes"] == ["chat"]
+        assert payload["support_modes"] == []
+        assert "tools" not in client.get(url).json()["schema"]
+        assert client.get(url, params={**params, "provider_id": "deleted-provider"}).status_code == 400
+        assert json.loads(config_path.read_text(encoding="utf-8"))["provider_id"] == "deleted-provider"
 
 
 def test_agent_node_plugin_and_mcp_fields_persist_through_config_api(tmp_path):

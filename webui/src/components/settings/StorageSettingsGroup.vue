@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { ref } from 'vue'
 
 import { clearLogs } from '../../settingsApi'
@@ -24,10 +26,8 @@ const clearError = ref('')
 async function handleClearLogs() {
   if (clearing.value) return
   const activeRoot = String(props.runtime?.active_memories_root || '').trim()
-  const targetLabel = activeRoot || 'the active memories directory'
-  const confirmed = window.confirm(
-    `Clear generated logs under ${targetLabel}?\n\nNode configuration, messages, memories, and generated assets are preserved.`,
-  )
+  const targetLabel = activeRoot || t('settingsDetail.memoryDirectory')
+  const confirmed = window.confirm(t('settingsDetail.clearLogsConfirm', { path: targetLabel }))
   if (!confirmed) return
 
   clearing.value = true
@@ -36,7 +36,7 @@ async function handleClearLogs() {
   try {
     const result = await clearLogs()
     const lines = String(result.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-    clearStatus.value = lines[lines.length - 1] || 'Logs cleared.'
+    clearStatus.value = lines[lines.length - 1] || t('settingsDetail.logsCleared')
   } catch (error: any) {
     clearError.value = String(error?.message || error)
   } finally {
@@ -48,31 +48,31 @@ async function handleClearLogs() {
 <template>
   <section class="settings-group storage-group">
     <div class="storage-heading">
-      <h2>Storage</h2>
+      <h2>{{ t('settingsDetail.storage') }}</h2>
       <DangerButton :disabled="clearing" @click="handleClearLogs">
-        {{ clearing ? 'Clearing...' : 'Clear Logs' }}
+        {{ t(clearing ? 'settingsDetail.clearingLogs' : 'settingsDetail.clearLogs') }}
       </DangerButton>
     </div>
     <div class="form-grid">
       <label>
-        <span>Memories Directory</span>
+        <span>{{ t('settingsDetail.memoriesDirectory') }}</span>
         <FormTextInput
           :model-value="memoriesPath"
           placeholder="C:\\AgentPark\\memories"
           @update:model-value="emit('update:memoriesPath', $event)"
         />
-        <small>Saved locally in .cache/memoryLocalConfig.json.</small>
-        <small>Only absolute paths take effect. Invalid values fall back to the project's memories directory after restart.</small>
-        <small v-if="props.runtime?.active_memories_root">Active: {{ props.runtime.active_memories_root }}</small>
+        <small>{{ t('settingsDetail.memoryDirectorySaved') }}</small>
+        <small>{{ t('settingsDetail.absoluteMemoryDirectory') }}</small>
+        <small v-if="props.runtime?.active_memories_root">{{ t('settingsDetail.currentPath', { path: props.runtime.active_memories_root }) }}</small>
         <small
           v-if="props.runtime?.configured_memories_root && props.runtime.configured_memories_root !== props.runtime.active_memories_root"
           class="pending-path"
         >
-          After restart: {{ props.runtime.configured_memories_root }}
+          {{ t('settingsDetail.pathAfterRestart', { path: props.runtime.configured_memories_root }) }}
         </small>
-        <small>Clear Logs removes runtime event logs, response payload logs, their backups, and HTTP debug dumps.</small>
+        <small>{{ t('settingsDetail.clearLogsHint') }}</small>
         <small v-if="clearStatus" class="clear-status" role="status">{{ clearStatus }}</small>
-        <small v-if="clearError" class="clear-error" role="alert">{{ clearError }}</small>
+        <small v-if="clearError" class="clear-error" role="alert">{{ appErrorMessage(clearError) }}</small>
       </label>
     </div>
   </section>
@@ -80,10 +80,10 @@ async function handleClearLogs() {
 
 <style scoped>
 .storage-group {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--settings-line, var(--border-subtle));
   border-radius: 8px;
   padding: 12px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .storage-heading {
@@ -108,17 +108,17 @@ label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--settings-ink, var(--text-primary));
   font-size: 12px;
 }
 
 label small {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--settings-muted, var(--text-secondary));
   line-height: 1.45;
 }
 
 label small.pending-path {
-  color: rgba(250, 204, 21, 0.92);
+  color: var(--accent-amber);
 }
 
 .clear-logs:disabled {
@@ -127,11 +127,11 @@ label small.pending-path {
 }
 
 .clear-status {
-  color: rgba(134, 239, 172, 0.96);
+  color: var(--accent-green);
 }
 
 .clear-error {
-  color: rgba(253, 164, 175, 0.98);
+  color: var(--accent-red);
 }
 
 @media (max-width: 1120px) {

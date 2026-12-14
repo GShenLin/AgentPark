@@ -5,6 +5,7 @@ import { compile } from '@vue/compiler-dom'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { readFileSync } from 'node:fs'
 import { withPersistedCapabilityState } from '../src/components/agent-board/capabilitySchemaState'
+import { getSchemaFieldOptions } from '../src/composables/nodeSchemaFields'
 
 vi.mock('../src/components/FormCheckbox.vue', () => ({ default: {
   props: ['modelValue', 'disabled'], emits: ['update:modelValue'],
@@ -13,11 +14,14 @@ vi.mock('../src/components/FormCheckbox.vue', () => ({ default: {
   }),
 } }))
 import Option from '../src/components/agent-board/FieldMultiSelectOption.vue'
+import MultiSelect from '../src/components/agent-board/FieldMultiSelect.vue'
 
-const { descriptor } = parse(readFileSync(new URL('../src/components/agent-board/FieldMultiSelectOption.vue', import.meta.url), 'utf8'))
-Option.render = new Function('Vue', compile(descriptor.template!.content, {
-  mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(descriptor, { id: 'plugin-diagnostics-test' }).bindings,
-}).code)(Vue)
+for (const [component, filename] of [[Option, 'FieldMultiSelectOption.vue'], [MultiSelect, 'FieldMultiSelect.vue']] as const) {
+  const { descriptor } = parse(readFileSync(new URL(`../src/components/agent-board/${filename}`, import.meta.url), 'utf8'))
+  component.render = new Function('Vue', compile(descriptor.template!.content, {
+    mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(descriptor, { id: filename }).bindings,
+  }).code)(Vue)
+}
 
 type Host = { type: string; text: string; props: Record<string, unknown>; children: Host[]; parent?: Host }
 const node = (type: string, text = ''): Host => ({ type, text, props: {}, children: [] })
@@ -37,6 +41,37 @@ const renderer = createRenderer<Host, Host>({
 })
 const nodes = (root: Host): Host[] => [root, ...root.children.flatMap(nodes)]
 const content = (root: Host): string => root.text + root.children.map(content).join('')
+
+it('shows built-in chat skills as enabled without changing the saved selection', () => {
+  const options = [
+    { value: 'user-interaction', label: 'User interaction', kind: 'skill', default_availability: 'chat', effective: 'next_agent_run' },
+    { value: 'node-memory', label: 'Node memory', kind: 'skill', default_availability: 'chat_with_memory' },
+    { value: 'optional', label: 'Optional', kind: 'skill' },
+  ]
+  const selectedValues: string[] = []
+  const schema = withPersistedCapabilityState({ skills: { options } }, { skills: selectedValues })
+  const toggle = vi.fn()
+  const app = renderer.createApp({ render: () => h(MultiSelect, {
+    label: 'Skills', emptyText: '', options: getSchemaFieldOptions(schema, 'skills'), selectedValues, onToggle: toggle,
+  }) })
+  app.provide(Vue.ssrContextKey, { modules: new Set() })
+  const root = node('root')
+  app.mount(root)
+  try {
+    expect(content(root)).toContain('2 enabled')
+    const rows = nodes(root).filter(el => el.props.role === 'checkbox')
+    expect(rows.map(el => [el.props['aria-checked'], el.props['aria-disabled']])).toEqual([
+      ['true', 'true'], ['true', 'true'], ['false', 'false'],
+    ])
+    expect(content(rows[0]!)).toContain('Built-in when conversation memory is available')
+    expect(content(rows[1]!)).toContain('Built-in default')
+    ;(rows[1]!.props.onClick as () => void)()
+    expect(toggle).not.toHaveBeenCalled()
+    expect(selectedValues).toEqual([])
+  } finally {
+    app.unmount()
+  }
+})
 
 it.each(['unavailable', 'error'])('preserves %s diagnostics for selected capabilities', status => {
   const schema = { plugins: { options: [{ value: 'broken', status, diagnostics: ['manifest discovery: invalid JSON'] }] } }

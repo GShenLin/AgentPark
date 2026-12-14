@@ -18,7 +18,7 @@ afterEach(() => vi.unstubAllGlobals())
 it('lights only for persisted work, deduplicates repeats, and excludes snapshots/progress', async () => {
   const { notifyWorkAlertGraphEvent } = await import('../src/composables/useWorkAlerts')
   const state = (await import('../src/composables/useNodeUnread')).useNodeUnread()
-  const event = { event: 'work_persisted_alert', graph_id: 'g', node_id: 'n', alert_id: 'receipt-1' }
+  const event = { event: 'work_persisted_alert', graph_id: 'g', node_instance_id: 'n', session_id: 'background', alert_id: 'receipt-1' }
   notifyWorkAlertGraphEvent({ ...event, event: 'node_progress_updated' })
   notifyWorkAlertGraphEvent({ ...event, stream_snapshot: true })
   expect(state.receipt('g', 'n')).toBe('')

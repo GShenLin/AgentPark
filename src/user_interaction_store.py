@@ -45,16 +45,20 @@ def _read(path: str) -> dict:
 
 
 def create_interaction_request(*, schema: dict, timeout_sec: int | float, agent: object | None = None) -> dict:
+    config = getattr(agent, "config", {})
+    return create_node_interaction(schema=schema, timeout_sec=timeout_sec,
+        graph_id=str(config.get("graph_id") or ""), node_id=str(config.get("node_instance_id") or config.get("node_id") or ""),
+        node_name=str(config.get("DisplayName") or config.get("name") or ""))
+
+
+def create_node_interaction(*, schema: dict, timeout_sec: int | float, graph_id: str, node_id: str, node_name: str) -> dict:
     if isinstance(timeout_sec, bool) or not isinstance(timeout_sec, (int, float)) or not 1 <= timeout_sec <= 3600:
         raise ValueError("timeout_sec must be between 1 and 3600")
-    config = getattr(agent, "config", {})
     request_id = uuid.uuid4().hex
     payload = {
         "id": request_id, "status": "pending", "created_at": _now_iso(), "updated_at": _now_iso(),
         "timeout_sec": timeout_sec, "schema": schema,
-        "agent": {"graph_id": str(config.get("graph_id") or ""),
-                  "node_id": str(config.get("node_instance_id") or config.get("node_id") or ""),
-                  "node_name": str(config.get("name") or "")},
+        "agent": {"graph_id": graph_id, "node_id": node_id, "node_name": node_name},
         "response": None,
     }
     _write(_request_path(request_id), payload)
@@ -128,6 +132,8 @@ def set_interaction_delivery(request_id: str, status: str, error: str = "") -> d
 
 
 def wait_for_interaction_response(request_id: str, *, timeout_sec: int | float, agent: object | None = None) -> dict:
+    from src.providers.mid_turn_user_inputs import consume_mid_turn_user_messages
+
     deadline = time.monotonic() + timeout_sec
     cancel_source = cancel_source_from_agent(agent)
     while True:
@@ -138,7 +144,16 @@ def wait_for_interaction_response(request_id: str, *, timeout_sec: int | float, 
         payload = read_interaction_request(request_id)
         if payload["status"] != "pending":
             return payload
+        if agent is not None:
+            chat_messages = consume_mid_turn_user_messages(agent)
+            if chat_messages:
+                closed = close_pending_interaction(
+                    request_id,
+                    "用户已在对话中直接回复，弹窗已自动关闭。",
+                    status="cancelled",
+                )
+                return {**closed, "interrupted_by_chat": True, "chat_messages": chat_messages}
         if deadline is not None and time.monotonic() >= deadline:
             report_tool_progress({"request_id": request_id, "state": "waiting_for_user"}, request_report=True)
             deadline = None
-        time.sleep(0.2)
+        time.sleep(0.15)

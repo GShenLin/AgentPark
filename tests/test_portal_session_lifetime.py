@@ -5,10 +5,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from src.peer_network import portal_auth, portal_routes
 from src.peer_network.identity import DeviceIdentity
+from src.peer_network.personal_accounts import PersonalAccounts
 from src.peer_network.portal_auth import COOKIE, PortalAuth, SESSION_SECONDS
 from src.peer_network.signaling import create_signaling_app
 
@@ -16,7 +16,7 @@ from src.peer_network.signaling import create_signaling_app
 def test_session_lasts_exactly_three_days_without_sliding_expiration(monkeypatch):
     now = 2_000_000_000
     monkeypatch.setattr(portal_auth, "time", SimpleNamespace(time=lambda: now))
-    auth = PortalAuth("test1234")
+    auth = PortalAuth("test1234", accounts=PersonalAccounts(None))
     token = auth.login("test1234", "address")
     request = SimpleNamespace(cookies={COOKIE: token})
     expiry = now + 3 * 86400
@@ -44,7 +44,7 @@ def test_login_cookie_is_persistent_for_three_days_and_logout_revokes_it():
         assert client.get("/portal/api/devices", headers={"cookie": f"{COOKIE}={token}"}).status_code == 401
 
 
-def test_expired_board_connection_closes_but_login_still_allows_reconnect(monkeypatch):
+def test_board_connection_has_no_separate_one_hour_limit(monkeypatch):
     now = time.time()
     clock = SimpleNamespace(time=lambda: now)
     monkeypatch.setattr(portal_routes, "time", clock)
@@ -60,12 +60,18 @@ def test_expired_board_connection_closes_but_login_still_allows_reconnect(monkey
             # Wake the receive loop with a valid offer to an offline device.
             visitor.send_json(browser.signal("offer", "f" * 64, "a" * 32, "test-sdp"))
             assert visitor.receive_json()["kind"] == "error"
-            with pytest.raises(WebSocketDisconnect):
-                visitor.receive_json()
+            # The Board shares the login lifetime. A second valid candidate
+            # after one hour must still receive a response, not close or hang.
+            from src.peer_network.portal_ice import PortalIceCandidate
+            body = dict(kind="ice_candidate", target="f" * 64, session_id="a" * 32,
+                        public_key=browser.public_key, expires_at=int(time.time()) + 60,
+                        sequence=0, candidate=None, sdp_mid=None, sdp_mline_index=None)
+            visitor.send_json(PortalIceCandidate(**body, signature=browser.sign(body)).model_dump())
+            assert visitor.receive_json()["kind"] == "error"
         assert client.get("/portal/api/devices").status_code == 200
         clock.time = time.time
         with client.websocket_connect("ws://127.0.0.1/portal/connect", headers=headers) as visitor:
             challenge = visitor.receive_json()["challenge"]
             visitor.send_json({"public_key": browser.public_key, "signature": browser.sign({"challenge": challenge})})
             assert visitor.receive_json()["kind"] == "ready"
-        assert ready["ice"]["expires_at"] <= int(time.time()) + 3600
+        assert int(time.time()) + 3601 < ready["ice"]["expires_at"] <= int(time.time()) + SESSION_SECONDS

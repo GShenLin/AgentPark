@@ -11,7 +11,7 @@ from src.runtime_cancellation import raise_if_cancel_requested
 from src.tool.tool_call_protocol import ToolCallEnvelope
 from src.web_backend.node_cancellation import NodeCancellationRegistry
 from src.web_backend.tool_call_cancellation import ToolCallCancellationRegistry
-from src.web_backend.state_store import _cancel_node_work, _consume_node_mid_turn_user_inputs, _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _cancel_node_work, _consume_node_mid_turn_user_inputs, _read_json_dict, _write_json_dict
 
 
 def test_node_cancellation_registry_requests_active_event(tmp_path):

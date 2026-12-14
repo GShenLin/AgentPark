@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { parseLaunch, windowKey, receiptPath } = require('./contract.cjs')
+const { parseLaunch, forwardedLaunch, windowKey, receiptPath } = require('./contract.cjs')
 const args = ['--origin=http://127.0.0.1:8788', '--graph=工作图', '--node=Agent A', `--receipt=${'a'.repeat(32)}`]
 test('keeps Unicode and spaces without shell parsing', () => {
   assert.deepEqual(parseLaunch(args), { origin: 'http://127.0.0.1:8788', graphId: '工作图', nodeId: 'Agent A', receipt: 'a'.repeat(32) })
@@ -16,6 +16,16 @@ test('deduplication distinguishes server and graph as well as node', () => {
   assert.notEqual(windowKey(target), windowKey({ ...target, graphId: 'another' }))
   assert.notEqual(windowKey(target), windowKey({ ...target, origin: 'http://127.0.0.1:9999' }))
   assert.equal(windowKey(target), windowKey({ ...target, receipt: 'b'.repeat(32) }))
+})
+
+test('forwards a completed session without creating a second window identity', () => {
+  const sessionId = 'b'.repeat(32)
+  const target = parseLaunch([...args, `--session=${sessionId}`])
+  assert.equal(target.sessionId, sessionId)
+  assert.deepEqual(forwardedLaunch(target), target)
+  assert.equal(windowKey(target), windowKey(parseLaunch(args)))
+  assert.equal(parseLaunch([...args, '--session=default']).sessionId, 'default')
+  assert.throws(() => parseLaunch([...args, '--session=../other']))
 })
 
 test('interaction identity is independent of the node and rejects invalid request ids', () => {

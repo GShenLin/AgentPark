@@ -6,16 +6,19 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from .runtime_paths import _get_graphs_dir
-from .turn_audit_reader import (
+from src.node_storage.runtime_paths import _get_graphs_dir
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID, session_directory
+from .turn_audit_index import AuditSources, TurnAuditIndex
+from src.node_storage.turn_audit_reader import (
     hydrate_runtime_record,
     iter_node_runtime_paths,
-    read_jsonl,
+    iter_jsonl,
     read_node_messages,
     read_tool_stats_for_calls,
     validate_component,
 )
 from .turn_audit_projection import project_turn_detail
+from src.node_storage.turn_audit_time import audit_timestamp_key, normalize_audit_timestamp
 
 
 @dataclass
@@ -23,7 +26,8 @@ class _Turn:
     trace_id: str
     graph_id: str
     node_id: str
-    node_dir: str
+    session_id: str
+    conversation_dir: str
     records: list[dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     completed_at: str = ""
@@ -55,34 +59,38 @@ def list_turn_audits(
     turns: list[dict[str, Any]] = []
     available_graph_ids: set[str] = set()
     available_node_ids: set[str] = set()
+    with TurnAuditIndex(root) as index:
+        for current_graph, current_node, session_id, runtime_path in iter_node_runtime_paths(root):
+            available_graph_ids.add(current_graph)
+            available_node_ids.add(current_node)
+            if selected_graph and current_graph != selected_graph:
+                continue
+            if selected_node and current_node != selected_node:
+                continue
+            summaries = index.load(runtime_path)
+            if summaries is None:
+                sources = AuditSources()
+                sources.capture(runtime_path)
+                states = _load_turns(runtime_path, current_graph, current_node, session_id, sources=sources)
+                summaries = [
+                    {
+                        **_turn_summary(state, []),
+                        "source_date": _turn_date(state),
+                        "message_dates": sorted({
+                            str(record.get("ts") or "")[:10] for record in state.records
+                            if len(str(record.get("ts") or "")) >= 10
+                        }),
+                        "tools_complete": state.local_call_ids == state.local_ended_ids
+                        and state.server_call_ids == state.server_ended_ids,
+                    }
+                    for state in states.values()
+                ]
+                index.store(runtime_path, sources, summaries)
+            matching = [summary for summary in summaries if start_date <= summary["source_date"] <= end_date]
+            if matching:
+                turns.extend(_join_summary_messages(index, os.path.dirname(runtime_path), matching))
 
-    for current_graph, current_node, runtime_path in iter_node_runtime_paths(root):
-        available_graph_ids.add(current_graph)
-        available_node_ids.add(current_node)
-        if selected_graph and current_graph != selected_graph:
-            continue
-        if selected_node and current_node != selected_node:
-            continue
-        node_dir = os.path.dirname(runtime_path)
-        states = _load_turns(runtime_path, current_graph, current_node)
-        matching_states = [
-            state
-            for state in states.values()
-            if start_date <= _turn_date(state) <= end_date
-        ]
-        message_dates = {
-            str(record.get("ts") or "")[:10]
-            for state in matching_states
-            for record in state.records
-            if len(str(record.get("ts") or "")) >= 10
-        }
-        messages = read_node_messages(node_dir, message_dates)
-        messages_by_trace = _messages_by_trace(messages)
-        for state in matching_states:
-            trace_messages = messages_by_trace.get(state.trace_id, [])
-            turns.append(_turn_summary(state, trace_messages))
-
-    turns.sort(key=lambda item: str(item.get("started_at") or ""), reverse=True)
+    turns.sort(key=lambda item: audit_timestamp_key(item["started_at"]), reverse=True)
     return {
         "ok": True,
         "start_date": start_date,
@@ -94,11 +102,41 @@ def list_turn_audits(
     }
 
 
+def _join_summary_messages(index: TurnAuditIndex, directory: str, summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    dates = sorted({day for summary in summaries for day in summary["message_dates"]})
+    messages = index.load_messages(directory, dates)
+    if messages is None:
+        sources = AuditSources()
+        by_trace = _messages_by_trace(read_node_messages(directory, dates, before_read=sources.capture))
+        messages = {}
+        for trace_id, items in by_trace.items():
+            questions = [item for item in items if item.get("role") == "user"]
+            answers = [item for item in items if item.get("role") == "assistant"]
+            messages[trace_id] = {
+                "question": _message_text(questions[0]) if questions else "",
+                **({"answer_preview": _message_text(answers[-1])[:500]} if answers else {}),
+            }
+        index.store_messages(directory, dates, sources, messages)
+    result = []
+    for summary in summaries:
+        turn = {key: value for key, value in summary.items() if key not in {"source_date", "message_dates", "tools_complete"}}
+        text = messages.get(summary["trace_id"], {})
+        turn["question"] = text.get("question", "")
+        turn["answer_preview"] = text.get("answer_preview", summary["answer_preview"])
+        if turn["completed_at"]:
+            turn["audit_completeness"] = (
+                "complete" if turn["question"] and turn["answer_preview"] and summary["tools_complete"] else "partial"
+            )
+        result.append(turn)
+    return result
+
+
 def get_turn_audit(
     *,
     trace_id: str,
     graph_id: str,
     node_id: str,
+    session_id: str = DEFAULT_SESSION_ID,
     memories_root: str | None = None,
     tool_calls_path: str | None = None,
 ) -> dict[str, Any]:
@@ -106,10 +144,11 @@ def get_turn_audit(
     safe_graph = validate_component(graph_id, "graph_id", required=True)
     safe_node = validate_component(node_id, "node_id", required=True)
     root = os.path.abspath(memories_root or _get_graphs_dir())
-    runtime_path = os.path.join(root, safe_graph, safe_node, "runtime_events.jsonl")
+    config_path = os.path.join(root, safe_graph, safe_node, "config.json")
+    runtime_path = str(session_directory(config_path, session_id) / "runtime_events.jsonl")
     if not os.path.isfile(runtime_path):
         raise FileNotFoundError("node runtime log not found")
-    state = _load_turns(runtime_path, safe_graph, safe_node).get(safe_trace)
+    state = _load_turns(runtime_path, safe_graph, safe_node, session_id, trace_id=safe_trace).get(safe_trace)
     if state is None:
         raise FileNotFoundError("turn audit trace not found")
 
@@ -118,7 +157,7 @@ def get_turn_audit(
         for record in state.records
         if len(str(record.get("ts") or "")) >= 10
     }
-    messages = read_node_messages(state.node_dir, dates)
+    messages = read_node_messages(state.conversation_dir, dates)
     trace_messages = [
         item for item in messages if str(item.get("trace_id") or "").strip() == safe_trace
     ]
@@ -137,26 +176,46 @@ def get_turn_audit(
     }
 
 
-def _load_turns(path: str, graph_id: str, node_id: str) -> dict[str, _Turn]:
-    node_dir = os.path.dirname(path)
+def _load_turns(
+    path: str, graph_id: str, node_id: str, session_id: str, *,
+    trace_id: str = "", sources: AuditSources | None = None,
+) -> dict[str, _Turn]:
+    conversation_dir = os.path.dirname(path)
     turns: dict[str, _Turn] = {}
-    for raw_record in read_jsonl(path):
-        trace_id = str(raw_record.get("trace_id") or "").strip()
-        if not trace_id:
+    for raw_record in iter_jsonl(path):
+        current_trace = str(raw_record.get("trace_id") or "").strip()
+        if not current_trace or (trace_id and current_trace != trace_id):
             continue
-        record = hydrate_runtime_record(raw_record, node_dir)
+        record = (
+            _summary_record(raw_record, conversation_dir, sources)
+            if sources is not None else hydrate_runtime_record(raw_record, conversation_dir)
+        )
         turn = turns.setdefault(
-            trace_id,
+            current_trace,
             _Turn(
-                trace_id=trace_id,
+                trace_id=current_trace,
                 graph_id=graph_id,
                 node_id=node_id,
-                node_dir=node_dir,
+                session_id=session_id,
+                conversation_dir=conversation_dir,
             ),
         )
         turn.records.append(record)
         _apply_record(turn, record)
     return turns
+
+
+def _summary_record(record: dict[str, Any], directory: str, sources: AuditSources) -> dict[str, Any]:
+    """Project only list fields; tool inputs/results belong to the detail path."""
+    event = record.get("runtime_event")
+    event = event if isinstance(event, dict) else {}
+    fields = {key: event[key] for key in ("provider", "stage", "call_id", "status", "text_preview") if key in event}
+    if event.get("stage") == "node_run_summary":
+        fields.update({key: event[key] for key in ("message", "message_artifact") if key in event})
+    return hydrate_runtime_record(
+        {"ts": record.get("ts"), "event": record.get("event"), "runtime_event": fields},
+        directory, before_read=sources.capture,
+    )
 
 
 def _apply_record(turn: _Turn, record: dict[str, Any]) -> None:
@@ -206,9 +265,10 @@ def _turn_summary(turn: _Turn, messages: list[dict[str, Any]]) -> dict[str, Any]
         "trace_id": turn.trace_id,
         "graph_id": turn.graph_id,
         "node_id": turn.node_id,
+        "session_id": turn.session_id,
         "provider_id": turn.provider_id,
-        "started_at": turn.started_at,
-        "completed_at": turn.completed_at,
+        "started_at": normalize_audit_timestamp(turn.started_at),
+        "completed_at": normalize_audit_timestamp(turn.completed_at),
         "status": turn.status,
         "duration_ms": turn.duration_ms,
         "error": turn.error,

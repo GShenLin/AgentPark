@@ -7,7 +7,18 @@ from typing import Any
 NODE_MESSAGE_DELTA = "node_message_delta"
 NODE_MESSAGE_DONE = "node_message_done"
 NODE_THINKING_DELTA = "node_thinking_delta"
+NODE_RESPONSE_STARTED = "node_response_started"
 NODE_MESSAGE_EVENT_TYPES = {NODE_MESSAGE_DELTA, NODE_MESSAGE_DONE}
+
+
+def build_node_response_started(input_message_ids: list[str], *, input_trace_id: str = "") -> dict[str, Any]:
+    """Begin the response to an admitted input batch within the current task."""
+    if not isinstance(input_message_ids, list) or not input_message_ids or any(
+        not isinstance(value, str) or not value for value in input_message_ids
+    ):
+        raise ValueError("node_response_started requires non-empty input_message_ids")
+    return {"type": NODE_RESPONSE_STARTED, "input_message_ids": list(input_message_ids),
+            "input_trace_id": input_trace_id}
 
 
 @dataclass(frozen=True)

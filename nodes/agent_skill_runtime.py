@@ -5,10 +5,11 @@ from threading import RLock
 
 from nodes.agent_mcp_loader import McpServerLoadError, register_mcp_server_tools
 from nodes.agent_mcp_results import report_mcp_load_failure
-from nodes.agent_skill_loader import build_skill_resource_roots
+from nodes.agent_skill_loader import SkillDefinition, build_skill_resource_roots
 from nodes.agent_skill_scripts import register_skill_script_tools
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.skills.activation_state import load_active_skills, save_active_skills
+from src.skills.message_selection import SkillSelectionError
 from src.tool.base_tool import BaseTool
 
 
@@ -79,6 +80,32 @@ class SkillRuntime:
                 "active_skills": sorted(self.active),
             }
 
+    def activate_requested(self, names: tuple[str, ...], *, definitions=(), mcp_settings=None) -> tuple[SkillDefinition, ...]:
+        """Activate the whole selection and return its definitions in user selection order."""
+        with self.lock:
+            registry = dict(self.definitions)
+            for definition in definitions:
+                previous = registry.get(definition.name)
+                if previous is not None and previous.path != definition.path:
+                    raise SkillSelectionError(f"Skill name is already in use: {definition.name}")
+                # Do not hot-replace definitions whose tools are already registered.
+                registry.setdefault(definition.name, definition)
+            unavailable = set(names).difference(registry)
+            if unavailable:
+                raise SkillSelectionError(f"Skills are not available on this node: {', '.join(sorted(unavailable))}")
+            target = self.active.union(names)
+            previous = self.definitions, self.mcp_settings, dict(self.bundles), dict(self.mcp_bundles)
+            self.definitions = registry
+            if mcp_settings is not None:
+                self.mcp_settings = mcp_settings
+            try:
+                if target != self.active:
+                    self._commit(target, persist=True)
+            except Exception:
+                self.definitions, self.mcp_settings, self.bundles, self.mcp_bundles = previous
+                raise
+            return tuple(self.definitions[name] for name in names)
+
     def _bundle(self, name):
         if name in self.bundles:
             return self.bundles[name]
@@ -111,8 +138,10 @@ class SkillRuntime:
 
     def _commit(self, names, *, persist):
         staged = BaseTool(self.agent, prompt_overrides=self.agent.tools.prompt_overrides)
-        staged.function_map.update(self.base_functions)
-        staged.tool_declarations.extend(self.base_declarations)
+        # The base snapshot already contains BaseTool's task controls. Seed both
+        # registry views from it instead of appending to constructor defaults.
+        staged.function_map = dict(self.base_functions)
+        staged.tool_declarations = list(self.base_declarations)
         roots = dict(self.base_roots)
         for name in sorted(names):
             tools, skill_roots = self._bundle(name)

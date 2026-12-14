@@ -12,7 +12,7 @@ vi.mock('../voiceApi', () => ({
   publishVoiceTaskUpdate: vi.fn(async () => ({ status: 'completed', text: '已读取文件' })),
 }))
 
-const track = { stop: vi.fn(), enabled: true, onended: null }
+const track = { stop: vi.fn(), enabled: true, onended: null, getSettings: () => ({ echoCancellation: true }) }
 const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
 class Peer {
   static last: Peer
@@ -253,7 +253,7 @@ it('publishes acceptance and progress before completion while incoming conversat
   expect(voice.connected.value).toBe(true)
   await vi.waitFor(() => expect(publishVoiceTaskUpdate).toHaveBeenCalledTimes(3), { timeout: 3500 })
   expect(submitVoiceTask).toHaveBeenCalledOnce()
-  expect(voice.taskStatus.value).toBe('节点任务已完成')
+  expect(voice.taskStatus.value).toBe('智能体任务已完成')
   voice.hangup()
 })
 
@@ -261,8 +261,8 @@ it('keeps independent conference sessions and releases only the node that is hun
   const { createVoiceCall } = await import('../voiceApi')
   const firstTrack = { stop: vi.fn(), enabled: true, onended: null }
   const secondTrack = { stop: vi.fn(), enabled: true, onended: null }
-  const firstMedia = { acquire: vi.fn(async () => ({ getAudioTracks: () => [firstTrack], getTracks: () => [firstTrack] }) as unknown as MediaStream), receive: vi.fn(), release: vi.fn() }
-  const secondMedia = { acquire: vi.fn(async () => ({ getAudioTracks: () => [secondTrack], getTracks: () => [secondTrack] }) as unknown as MediaStream), receive: vi.fn(), release: vi.fn() }
+  const firstMedia = { acquire: vi.fn(async () => ({ getAudioTracks: () => [firstTrack], getTracks: () => [firstTrack] }) as unknown as MediaStream), receive: vi.fn(), release: vi.fn(), microphoneDiagnostic: () => '{"echoCancellation":"remote-only"}' }
+  const secondMedia = { acquire: vi.fn(async () => ({ getAudioTracks: () => [secondTrack], getTracks: () => [secondTrack] }) as unknown as MediaStream), receive: vi.fn(), release: vi.fn(), microphoneDiagnostic: () => '{"echoCancellation":true}' }
   const first = useNodeVoiceCall({ media: firstMedia })
   const second = useNodeVoiceCall({ media: secondMedia })
   await first.start('a', 'graph'); const firstPeer = Peer.last
@@ -279,17 +279,24 @@ it('keeps independent conference sessions and releases only the node that is hun
   second.hangup()
 })
 
-it('starts the remote media renderer muted before routing conference audio', async () => {
+it('renders remote WebRTC audio directly and keeps the uplink open for barge-in', async () => {
   const play = vi.fn(async () => {}), pause = vi.fn()
   const element = { play, pause, muted: false, srcObject: null as unknown }
   vi.stubGlobal('Audio', class { constructor() { return element } })
-  const media = { acquire: async () => stream as unknown as MediaStream, receive: vi.fn(), release: vi.fn() }
+  const media = { acquire: async () => stream as unknown as MediaStream, receive: vi.fn(), release: vi.fn(), microphoneDiagnostic: () => '{}' }
   const voice = useNodeVoiceCall({ media })
   await voice.start('node', 'graph')
   Peer.last.ontrack!({ track: {} })
-  expect(element.muted).toBe(true)
+  Peer.last.dc.onmessage!({ data: '{"type":"output_audio_buffer.started"}' })
+  expect(element.muted).toBe(false)
+  expect(track.enabled).toBe(true)
   expect(play).toHaveBeenCalledOnce()
   expect(media.receive).toHaveBeenCalledWith(element.srcObject)
+  voice.togglePlayback()
+  expect(element.muted).toBe(true)
+  expect(track.enabled).toBe(true)
+  voice.togglePlayback()
+  expect(element.muted).toBe(false)
   voice.hangup()
   expect(element.srcObject).toBeNull()
   expect(pause).toHaveBeenCalledOnce()

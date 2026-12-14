@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from src.peer_network.coordinator_tls import coordinator_pin
 from src.providers.curl_transport import CurlHttpTransport, CurlHttpError, CurlTransportError
 import json
 import logging
@@ -30,8 +31,12 @@ class RemoteHttpError(RuntimeError):
 class JsonHttpTransport:
     def post(self, url: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         request = dict(url=url, body=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json; charset=utf-8"}, method="POST")
+        pin = coordinator_pin(url)
         try:
-            response = CurlHttpTransport().request(**request, timeout_sec=max(1.0, float(timeout)), max_response_bytes=MAX_HTTP_RESPONSE_BYTES + 1).raise_for_status()
+            response = CurlHttpTransport().request(**request, timeout_sec=max(1.0, float(timeout)),
+                                                  max_response_bytes=MAX_HTTP_RESPONSE_BYTES + 1,
+                                                  revocation_best_effort=True, pinned_spki_sha256=pin,
+                                                  follow_redirects=pin is None).raise_for_status()
             data = response.content[:MAX_HTTP_RESPONSE_BYTES + 1]
         except CurlHttpError as exc:
             detail = exc.content[:64 * 1024].decode("utf-8", errors="replace").strip()

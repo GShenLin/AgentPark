@@ -10,6 +10,7 @@ class OpenClawProgress:
     def __init__(self, events: HarnessEvents):
         self.events = events
         self.sequences: dict[str, int] = {}
+        self.assistant_text: dict[str, str] = {}
 
     def handle(self, event: dict) -> None:
         if not isinstance(event, dict) or not isinstance(event.get("data"), dict):
@@ -20,17 +21,31 @@ class OpenClawProgress:
             raise ValueError("OpenClaw progress events must be ordered per run.")
         self.sequences[run_id] = sequence
         stream, data = string_field(event, "stream"), event["data"]
+        if stream == "item" and data.get("kind") == "preamble":
+            text = string_field(data, "progressText")
+            self.events.text_snapshot(text)
+            if data.get("phase") == "end":
+                self.events.commit_message(text)
+            return
         if stream in {"usage", "item", "command_output"}:
             # Gateway also publishes transcript/usage projections; text and tool
             # streams below already carry their user-visible contents.
             return
         if stream == "assistant":
-            self.events.text_delta(string_field(data, "delta"))
+            delta = string_field(data, "delta")
+            if data.get("replace") is True:
+                self.assistant_text[run_id] = string_field(data, "text")
+                self.events.text_snapshot(self.assistant_text[run_id])
+            else:
+                self.assistant_text[run_id] = self.assistant_text.get(run_id, "") + delta
+                self.events.text_delta(delta)
         elif stream == "thinking":
             self.events.thinking_delta(string_field(data, "delta"))
         elif stream == "tool":
             self.tool(run_id, data)
         elif stream in {"lifecycle", "compaction", "approval", "error"}:
+            if stream == "lifecycle" and data.get("phase") == "end":
+                self.events.commit_message(self.assistant_text.pop(run_id, ""))
             self.notice(stream, data)
         else:
             raise ValueError(f"Unsupported OpenClaw progress stream: {stream}")

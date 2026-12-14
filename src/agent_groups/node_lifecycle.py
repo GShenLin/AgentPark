@@ -19,7 +19,8 @@ def detach_member(repo, db, group, node_id: str, *, reason: str = "left"):
             task.revision += 1
             task.updated_at = timestamp()
             released.append(task.model_dump())
-    db.execute("DELETE FROM members WHERE node_id=?", (node_id,))
+    if group.kind == "board":
+        db.execute("DELETE FROM members WHERE node_id=? AND group_id=?", (node_id, group.id))
     db.execute("""UPDATE deliveries SET state='cancelled' WHERE node_id=? AND state='pending'
         AND event_seq IN (SELECT seq FROM events WHERE group_id=?)""", (node_id, group.id))
     repo.save(db, group)
@@ -51,6 +52,14 @@ def node_departure(graph_directory: str, node_id: str, *, reason: str):
                         "member": next(m.model_dump() for m in group.members if m.node_id == node_id),
                         "tasks": [t.model_dump() for t in group.tasks if t.owner_id == node_id and t.status != "done"]}
             detach_member(repo, db, group, node_id, reason=reason)
+        chats = repo.member_chats(db, node_id)
+        if chats:
+            snapshot = {**(snapshot or {}), "chats": [
+                {"group_id": chat.id, "member": next(m.model_dump() for m in chat.members if m.node_id == node_id)}
+                for chat in chats
+            ]}
+            for chat in chats:
+                detach_member(repo, db, chat, node_id, reason=reason)
         yield snapshot
 
 
@@ -74,11 +83,15 @@ def node_rename(graph_directory: str, old: str, new: str):
     with repo.transaction() as db:
         # Combining two historical identities could expose old direct messages.
         if (db.execute("SELECT 1 FROM members WHERE node_id=?", (new,)).fetchone()
+                or repo.member_chats(db, new)
                 or db.execute("SELECT 1 FROM deliveries WHERE node_id=?", (new,)).fetchone()
                 or db.execute("SELECT 1 FROM events WHERE actor_id=?", (new,)).fetchone()):
             raise GroupConflict("target name already identifies a member in group history")
         current = db.execute("SELECT group_id FROM members WHERE node_id=?", (old,)).fetchone()
-        changed_current = None
+        current_ids = {chat.id for chat in repo.member_chats(db, old)}
+        if current:
+            current_ids.add(current[0])
+        changed_current = []
         for row in db.execute("SELECT id,document FROM groups").fetchall():
             before = json.loads(row["document"])
             after = _rename_references(before, old, new)
@@ -89,13 +102,15 @@ def node_rename(graph_directory: str, old: str, new: str):
                         task["updated_at"] = timestamp()
                 group = AgentGroup.model_validate(after)
                 repo.save(db, group)
-                if current and group.id == current[0]:
-                    changed_current = group
+                if group.id in current_ids:
+                    changed_current.append(group)
         db.execute("UPDATE members SET node_id=? WHERE node_id=?", (new, old))
         db.execute("UPDATE deliveries SET node_id=? WHERE node_id=?", (new, old))
         for row in db.execute("SELECT seq,actor_id,payload FROM events").fetchall():
             payload = json.loads(row["payload"])
             updated = _rename_references(payload, old, new)
+            if "action_tasks" in updated and old in updated["action_tasks"]:
+                updated["action_tasks"][new] = updated["action_tasks"].pop(old)
             if payload != updated or row["actor_id"] == old:
                 db.execute("UPDATE events SET actor_id=?,payload=? WHERE seq=?",
                            (new if row["actor_id"] == old else row["actor_id"],
@@ -109,6 +124,6 @@ def node_rename(graph_directory: str, old: str, new: str):
                            ("node:" + new if row["actor_key"] == "node:" + old else row["actor_key"],
                             PublishMessage.model_validate(updated).model_dump_json(
                                 exclude={"attachments"} if not updated.get("attachments") else set()), row["rowid"]))
-        if changed_current:
-            repo.event(db, changed_current, "member_renamed", None, {"old_node_id": old, "node_id": new}, recipients=[])
+        for group in changed_current:
+            repo.event(db, group, "member_renamed", None, {"old_node_id": old, "node_id": new}, recipients=[])
         yield

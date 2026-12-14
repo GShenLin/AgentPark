@@ -64,14 +64,18 @@ describe('settings navigation and draft protection', () => {
     expect(state.exit).not.toHaveBeenCalled()
   })
 
-  it('preserves desktop back behavior and ignores mobile detail navigation', () => {
+  it('lets a desktop detail handle back before attempting to leave settings', () => {
     const state = setup(false)
-    state.sectionOpen.value = true
-    state.detailBack.value = vi.fn(() => true)
+    const detailBack = vi.fn(() => true)
+    state.detailBack.value = detailBack
     state.hasChanges.value = true
     state.handleBack()
+    expect(detailBack).toHaveBeenCalledWith(false)
+    expect(state.confirmDiscard).not.toHaveBeenCalled()
+    expect(state.exit).not.toHaveBeenCalled()
+    detailBack.mockReturnValue(false)
+    state.handleBack()
     expect(state.confirmDiscard).toHaveBeenCalledOnce()
-    expect(state.detailBack.value).not.toHaveBeenCalled()
     expect(state.exit).not.toHaveBeenCalled()
     state.hasChanges.value = false
     state.handleBack()

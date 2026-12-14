@@ -3,10 +3,13 @@ import { createRenderer, ref } from 'vue'
 import { useComposerWindowPaste } from '../src/composables/useComposerWindowPaste'
 import { useMessageAttachments } from '../src/composables/useMessageAttachments'
 import type { MessageAttachment } from '../src/composables/messageAttachments'
+import { createBoardClipboardHandlers } from '../src/components/agent-board/boardClipboardHandlers'
+import { BOARD_NODES_CLIPBOARD_TEXT_PREFIX } from '../src/components/agent-board/boardClipboardProtocol'
 
 const upload = vi.hoisted(() => vi.fn())
 vi.mock('../src/uploadApi', () => ({ uploadFiles: upload }))
-vi.mock('../src/composables/droppedPaths', () => ({ resolveDroppedPaths: vi.fn() }))
+const boardUpload = vi.hoisted(() => vi.fn())
+vi.mock('../src/composables/droppedPaths', () => ({ resolveDroppedPaths: vi.fn(), uploadPastedImageFiles: boardUpload }))
 
 class ElementStub { constructor(readonly editable = false) {} closest() { return this.editable ? this : null } }
 class TextareaStub extends ElementStub {}
@@ -24,6 +27,7 @@ beforeEach(() => {
   upload.mockReset().mockImplementation(async (files: File[]) => ({
     files: files.map(file => ({ name: file.name, path: `/uploads/${file.name}`, kind: file.type.startsWith('image/') ? 'image' : 'file' })),
   }))
+  boardUpload.mockReset()
 })
 afterEach(() => { cleanups.splice(0).forEach(fn => fn()); vi.unstubAllGlobals() })
 
@@ -104,4 +108,84 @@ test('unmount removes the window paste listener', () => {
   setup().app.unmount()
   paste([new File(['x'], 'shot.png')])
   expect(upload).not.toHaveBeenCalled()
+})
+
+// Both real window handlers are registered; ownership must not depend on which
+// component mounted first or whether the conversation can currently compose.
+function workspace(boardFirst: boolean) {
+  const conversationOpen = ref(true), view = ref('board')
+  const pasteContent = vi.fn(async () => {}), pasteSnapshot = vi.fn(async () => {})
+  const board = createBoardClipboardHandlers({
+    active: () => view.value === 'board' && !conversationOpen.value,
+    makeSnapshot: () => null, onCopied: vi.fn(),
+    placement: () => ({ kind: 'selection-anchor' }),
+    pasteContent, pasteSnapshot, setError: vi.fn(),
+  })
+  if (boardFirst) window.addEventListener('paste', board.onPaste)
+  const composer = setup()
+  if (!boardFirst) window.addEventListener('paste', board.onPaste)
+  cleanups.push(() => window.removeEventListener('paste', board.onPaste))
+  return { ...composer, conversationOpen, view, pasteContent, pasteSnapshot }
+}
+
+test.each([true, false])('conversation blank-area paste never creates an Agent (board listener first: %s)', async boardFirst => {
+  const h = workspace(boardFirst)
+  // The message body and the blank area below the session list are non-editors.
+  paste([], 'message body', new ElementStub())
+  paste([], '\nsession list', new ElementStub())
+  const file = new File(['png'], 'shot.png', { type: 'image/png' })
+  paste([file], '\ncaption', new ElementStub())
+  await flushUpload()
+  expect(h.text.value).toBe('existing draft\nmessage body\nsession list\ncaption')
+  expect(h.attachments.value).toHaveLength(1)
+  expect(upload).toHaveBeenCalledExactlyOnceWith([file], 'message-composer')
+  expect(boardUpload).not.toHaveBeenCalled()
+  expect(h.pasteContent).not.toHaveBeenCalled()
+  expect(h.pasteSnapshot).not.toHaveBeenCalled()
+})
+
+test('closing the conversation restores Board paste, reopening restores draft paste', () => {
+  const h = workspace(true)
+  h.conversationOpen.value = false
+  h.active.value = false
+  paste([], 'Board only')
+  expect(h.pasteContent).toHaveBeenCalledExactlyOnceWith('Board only', [], { kind: 'selection-anchor' })
+  expect(h.text.value).toBe('existing draft\n')
+  h.conversationOpen.value = true
+  h.active.value = true
+  paste([], 'draft only')
+  expect(h.text.value).toBe('existing draft\ndraft only')
+  expect(h.pasteContent).toHaveBeenCalledTimes(1)
+})
+
+test('read-only or loading conversations cannot fall back to PasteAgent', () => {
+  const h = workspace(true)
+  h.active.value = false
+  paste([], 'read only')
+  paste([new File(['png'], 'shot.png', { type: 'image/png' })])
+  expect(h.pasteContent).not.toHaveBeenCalled()
+  expect(boardUpload).not.toHaveBeenCalled()
+  expect(upload).not.toHaveBeenCalled()
+  expect(h.text.value).toBe('existing draft\n')
+})
+
+test('settings and modal dialogs never trigger Board paste', () => {
+  const h = workspace(true)
+  h.active.value = false
+  h.conversationOpen.value = false
+  h.view.value = 'settings'
+  expect(paste([], 'settings').defaultPrevented).toBe(false)
+  h.view.value = 'board'
+  vi.mocked(document.querySelector).mockReturnValue({} as Element)
+  expect(paste([], 'modal').defaultPrevented).toBe(false)
+  expect(h.pasteContent).not.toHaveBeenCalled()
+})
+
+test('copied node markers in conversations are rejected, not pasted as new nodes', () => {
+  const h = workspace(true)
+  expect(paste([], `${BOARD_NODES_CLIPBOARD_TEXT_PREFIX}{}`).defaultPrevented).toBe(true)
+  expect(h.error).toHaveBeenCalledWith('请将复制的智能体粘贴到看板画布。')
+  expect(h.pasteSnapshot).not.toHaveBeenCalled()
+  expect(h.pasteContent).not.toHaveBeenCalled()
+  expect(h.text.value).toBe('existing draft\n')
 })

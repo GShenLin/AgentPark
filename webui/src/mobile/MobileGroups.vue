@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
+import { t } from '../i18n'
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { createVisibleInterval } from '../utils/visibleInterval'
 import { listMobileNodes, type MobileNode } from '../api'
 import { groupApi, type AgentGroup } from '../groups/groupApi'
 import GroupBoardPanel from '../groups/GroupBoardPanel.vue'
@@ -15,7 +18,7 @@ const active = computed(() => groups.value.find(group => group.id === activeId.v
 const nodes = ref<Record<string, MobileNode>>({})
 const error = ref('')
 let generation = 0, requestVersion = 0
-let interval: ReturnType<typeof setInterval> | undefined
+const pollTimer = createVisibleInterval(() => { void refresh() }, 5000)
 let restored = false
 
 function storeLocation(id: string | null) {
@@ -43,7 +46,7 @@ async function refresh(restoring = false) {
       const saved = url.searchParams.get('mobile_group')
       if (url.searchParams.get('mobile_graph') === props.graphId && saved) {
         if (result.groups.some(group => group.id === saved)) activeId.value = saved
-        else { error.value = '这个组已不存在或不可访问。'; storeLocation(null) }
+        else { error.value = t('nodeUi.missingGroup'); storeLocation(null) }
       }
     }
     if (activeId.value && !result.groups.some(group => group.id === activeId.value)) close()
@@ -64,8 +67,8 @@ watch([() => props.pcId, () => props.graphId], () => {
   void refresh()
 }, { immediate: true })
 watch(activeId, value => {
-  clearInterval(interval)
-  if (value) interval = setInterval(() => { void refresh() }, 5000)
+  pollTimer.stop()
+  if (value) pollTimer.start()
 })
 watch(ready, value => { if (value) void refresh() })
 const unsubscribe = subscribeAppEvents(event => {
@@ -76,20 +79,21 @@ const unregister = session?.register({
   suspend() { generation++ },
   restore: () => refresh(true),
 })
-onBeforeUnmount(() => { generation++; clearInterval(interval); unsubscribe(); unregister?.() })
+onBeforeUnmount(() => { generation++; pollTimer.stop(); unsubscribe(); unregister?.() })
 </script>
 <template>
-  <section v-if="groups.length || error" class="mobile-groups" aria-label="Group 群聊">
-    <p v-if="error" class="group-error" role="alert">{{ error }} <button @click="error = ''; refresh()">重试</button></p>
+  <section v-if="groups.length || error" class="mobile-groups" :aria-label="t('nodeUi.groupChat')">
+    <p v-if="error" class="group-error" role="alert">{{ appErrorMessage(error) }} <button @click="error = ''; refresh()">{{ t('nodeUi.retry') }}</button></p>
     <button v-for="group in groups" :key="group.id" class="mobile-group-entry" @click="open(group)">
-      <span><strong>{{ group.name }}</strong><small>Group · {{ group.members.length }} 位成员 · 进入群聊</small></span><span aria-hidden="true">›</span>
+      <span class="group-name">{{ group.name }}<small>{{ t('nodeUi.groupMembers', { count: group.members.length }) }}</small></span><span aria-hidden="true">›</span>
     </button>
     <GroupBoardPanel :group="active" :graph-id="graphId" :node-configs="nodes" :ready="ready" chat-only @close="close" @updated="refresh()" />
   </section>
 </template>
 <style scoped>
 .mobile-groups { display: grid; gap: 8px; margin: 8px 0 14px; }
-.mobile-group-entry { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 15px; text-align: left; background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-medium); border-radius: 14px; }
-strong { display: block; font-size: 16px; } small { display: block; margin-top: 6px; color: var(--text-secondary); }
+.mobile-group-entry { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; text-align: left; font-size: 14px; font-weight: 400; background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-light); border-radius: 12px; }
+.group-name { min-width: 0; overflow-wrap: anywhere; }
+small { display: block; color: var(--text-secondary); }
 .group-error { color: var(--accent-red); }
 </style>

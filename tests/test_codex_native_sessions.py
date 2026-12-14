@@ -13,7 +13,7 @@ from nodes.codex_node.runtime.session_manager import CodexSessionSpec
 from nodes.codex_node.runtime.thread_state import read_selected_thread_id
 from nodes.codex_node.runtime.thread_state import write_selected_thread_id
 from src.web_backend.cli_session_runtime import CliSessionRuntime
-from src.web_backend.node_execution_context import resolve_node_storage_paths
+from src.node_storage.node_execution_context import resolve_node_storage_paths
 
 
 THREAD_ID = "019c0000-0000-7000-8000-000000000001"

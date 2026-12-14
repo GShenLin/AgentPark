@@ -8,9 +8,8 @@ import type { ProviderInfo } from '../src/api'
 import { AgentBoardKey, type AgentBoardContext } from '../src/components/agent-board/context'
 import { PROVIDER_HARNESS_NODE_TYPES } from '../src/composables/useAgentNodeCreateSchema'
 
-const api = vi.hoisted(() => ({ getNodeTemplate: vi.fn() }))
+const api = vi.hoisted(() => ({ getNodeTemplate: vi.fn(), listFiles: vi.fn() }))
 vi.mock('../src/api', () => api)
-vi.mock('../src/i18n', () => ({ t: (key: string) => key }))
 vi.mock('../src/selectionRequestPolicy', () => ({ waitForSelectionRequestWindow: async () => true }))
 vi.mock('../src/components/ProviderSelect.vue', () => ({
   default: { setup: (_: unknown, { attrs }: Vue.SetupContext) => () => h('provider-picker', attrs) },
@@ -19,15 +18,23 @@ vi.mock('../src/components/agent-board/NodeNoteField.vue', () => ({ default: { r
 vi.mock('../src/components/ExpandableTextarea.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/components/agent-board/NodeProfileLoadControl.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/components/agent-board/NodeRuntimeEventsFieldGroup.vue', () => ({ default: { render: () => null } }))
+vi.mock('../src/components/agent-board/WorkingPathField.vue', () => ({
+  default: { setup: (_: unknown, { attrs }: Vue.SetupContext) => () => h('working-path-picker', attrs) },
+}))
+vi.mock('../src/components/agent-board/FieldMultiSelect.vue', () => ({
+  default: { setup: (_: unknown, { attrs }: Vue.SetupContext) => () => h('multiselect', attrs) },
+}))
 vi.mock('../src/mobile/MobileNodeProfilePickerSheet.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/components/ActionButton.vue', () => ({
   default: { setup: (_: unknown, { attrs, slots }: Vue.SetupContext) => () => h('button', attrs, slots.default?.()) },
 }))
 
 import Section from '../src/components/agent-board/NodeConfigSection.vue'
+vi.mock('../src/composables/useDialogLifecycle', () => ({ useDialogLifecycle: vi.fn() }))
 import MobileDialog from '../src/mobile/MobileNodeConfigDialog.vue'
 import Fields from '../src/components/agent-board/NodeConfigFields.vue'
 import FormSelect from '../src/components/FormSelect.vue'
+import { t } from '../src/i18n'
 
 // Use the client templates with a Vue test host, without synthesizing a blur
 // or reopening the editor. Vitest otherwise loads the SSR templates.
@@ -72,7 +79,7 @@ function template(providerId: string) {
     },
   }
 }
-const providers: ProviderInfo[] = ['first', 'second', 'third'].map(id => ({
+const providers: ProviderInfo[] = ['third', 'first', 'second'].map(id => ({
   id, type: 'openai', supportmode: ['chat'], model: `${id}-1`, models: [`${id}-1`, `${id}-2`],
   features: { reasoning_effort: { supported: true, values: id === 'second' ? ['high', 'max'] : ['low', 'medium'] } },
 }))
@@ -81,22 +88,24 @@ beforeEach(() => {
   vi.resetAllMocks()
   api.getNodeTemplate.mockImplementation(async (_typeId, { providerId }) => template(providerId))
 })
-afterEach(() => unmount?.())
+afterEach(() => { unmount?.(); vi.unstubAllGlobals() })
 
-async function mount(typeId: string, mobile = false) {
+async function mount(typeId: string, mobile = false, workingPath = '') {
   const root = node('root')
   const persist = vi.fn(async () => undefined)
+  const refreshConfig = vi.fn(async () => undefined)
   const errors = vi.fn()
+  const config = { node_id: 'test-node', provider_id: 'first', model: 'first-2', reasoning_effort: 'medium', working_path: workingPath }
   const app = renderer.createApp(mobile ? MobileDialog : Section, mobile ? {
     open: true, node: { id: 'test-node', type_id: typeId },
-    config: { node_id: 'test-node', provider_id: 'first', model: 'first-2', reasoning_effort: 'medium' },
+    config,
     providers, availableTools: [], agentProfiles: [], graphId: 'default', nodes: [], outputRoutes: [],
-    saveFields: persist, saveNote: vi.fn(), renameNode: vi.fn(), saveProfile: vi.fn(),
+    refreshConfig, saveFields: persist, saveNote: vi.fn(), renameNode: vi.fn(), saveProfile: vi.fn(),
     loadProfile: vi.fn(), addOutputRoute: vi.fn(), updateOutputRoute: vi.fn(), removeOutputRoute: vi.fn(),
     onError: errors,
   } : {
     node: { id: 'test-node', typeId },
-    config: { node_id: 'test-node', provider_id: 'first', model: 'first-2', reasoning_effort: 'medium' },
+    config,
     providers, availableTools: [], onError: errors,
   })
   app.provide(Vue.ssrContextKey, { modules: new Set() })
@@ -117,25 +126,64 @@ async function mount(typeId: string, mobile = false) {
   const modelOptions = () => nodes(model()).filter(el => el.type === 'option').map(el => el.props.value)
   const save = async () => {
     const button = nodes(root).find(el => el.type === 'button' && el.props.onClick &&
-      nodes(el).some(child => /保存修改|Save Changes|保存配置|保存/.test(child.text)))!
+      el.parent?.props.class === 'config-head-actions' && el.props.variant === 'primary')!
     button.props.onClick()
     await settle()
   }
   const effort = () => nodes(root).find(el => el.type === 'select' && nodes(el).some(child => (
     child.type === 'option' && ['low', 'high'].includes(child.props.value)
   )))!
-  return { choose, model, modelOptions, persist, errors, save, effort }
+  const setWorkingPath = async (value: string) => {
+    nodes(root).find(el => el.type === 'working-path-picker')!.props.onUpdateValue(value)
+    await settle()
+  }
+  const skills = () => nodes(root).find(el => el.type === 'multiselect')!
+  return { root, choose, model, modelOptions, persist, errors, refreshConfig, save, effort, setWorkingPath, skills }
 }
+
+it('refreshes mobile configuration from the header only after confirming unsaved edits', async () => {
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('window', { confirm })
+  const editor = await mount('codex_node', true)
+  await editor.choose('second')
+  expect(editor.model().props.value).toBe('second-1')
+  const refresh = () => nodes(editor.root).find(el => el.type === 'button' &&
+    el.parent?.props.class === 'config-head-actions' && nodes(el).some(child => child.text === t('common.refresh')))!.props.onClick()
+
+  await refresh()
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(editor.refreshConfig).not.toHaveBeenCalled()
+  expect(editor.model().props.value).toBe('second-1')
+
+  confirm.mockReturnValue(true)
+  await refresh()
+  await settle()
+  expect(editor.refreshConfig).toHaveBeenCalledOnce()
+  expect(editor.model().props.value).toBe('first-2')
+  expect(editor.persist).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('shows a template failure in the editor (mobile=%s)', async mobile => {
+  api.getNodeTemplate.mockRejectedValue(new Error('Template request failed'))
+  const { root } = await mount('agent_node', mobile)
+  expect(nodes(root).find(el => el.props.role === 'alert')?.text).toContain('Template request failed')
+  expect(nodes(root).some(el => el.type === 'provider-picker')).toBe(false)
+})
 
 describe('provider-dependent node editor models', () => {
   it.each(['agent_node', ...PROVIDER_HARNESS_NODE_TYPES])('%s refreshes model value and options after selecting a provider', async typeId => {
     const editor = await mount(typeId)
+    expect(nodes(editor.root).find(el => el.type === 'provider-picker')?.props['option-ids'])
+      .toEqual(['third', 'first', 'second'])
     expect(editor.model().props.value).toBe('first-2')
     expect(editor.modelOptions()).toEqual(['first-1', 'first-2'])
 
     await editor.choose('second')
 
-    expect(api.getNodeTemplate).toHaveBeenLastCalledWith(typeId, { providerId: 'second' }, { signal: undefined })
+    const context = typeId === 'agent_node'
+      ? { providerId: 'second', nodeId: 'test-node', graphId: 'default', workingPath: '', remoteEnabled: false }
+      : { providerId: 'second' }
+    expect(api.getNodeTemplate).toHaveBeenLastCalledWith(typeId, context, { signal: undefined })
     expect(editor.model().props.value).toBe('second-1')
     expect(editor.modelOptions()).toEqual(['second-1', 'second-2'])
     expect(editor.persist).toHaveBeenCalledWith('test-node', expect.objectContaining({ provider_id: 'second', model: 'second-1' }))
@@ -155,6 +203,32 @@ describe('provider-dependent node editor models', () => {
     expect(editor.model().props.value).toBe('third-1')
     expect(editor.modelOptions()).toEqual(['third-1', 'third-2'])
   })
+})
+
+it.each([false, true])('refreshes workspace skill choices without reopening the settings (mobile=%s)', async mobile => {
+  api.getNodeTemplate.mockImplementation(async (_typeId, { providerId, workingPath }) => {
+    const base = template(providerId)
+    const reference = workingPath === 'D:/Second Project' ? 'second-skill' : 'first-skill'
+    return { ...base, schema: { ...base.schema, working_path: { type: 'text' }, skills: {
+      type: 'multiselect', options: [{ value: reference, label: reference, source: 'node_workspace' }],
+    } } }
+  })
+  const editor = await mount('agent_node', mobile, 'D:/First Project')
+  expect(api.getNodeTemplate.mock.calls[0]?.[1]).toEqual({ providerId: 'first', nodeId: 'test-node', graphId: 'default' })
+  expect(editor.skills().props.options).toEqual([expect.objectContaining({ value: 'first-skill' })])
+  await editor.setWorkingPath('D:/Second Project')
+  expect(api.getNodeTemplate.mock.calls.at(-1)?.[1]).toEqual({
+    providerId: 'first', nodeId: 'test-node', graphId: 'default', workingPath: 'D:/Second Project', remoteEnabled: false,
+  })
+  expect(editor.skills().props.options).toEqual([expect.objectContaining({ value: 'second-skill' })])
+  editor.skills().props.onToggle('second-skill')
+  await settle()
+  if (mobile) {
+    await editor.save()
+    expect(editor.persist).toHaveBeenCalledWith({ working_path: 'D:/Second Project', skills: ['second-skill'] })
+  } else {
+    expect(editor.persist).toHaveBeenCalledWith('test-node', { skills: ['second-skill'] })
+  }
 })
 
 describe('mobile provider-dependent models', () => {

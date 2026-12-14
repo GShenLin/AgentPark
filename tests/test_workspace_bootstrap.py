@@ -27,6 +27,12 @@ def test_workspace_bootstrap_uses_true_startup_graph_and_returns_mount_snapshot(
     )
     graph_api = _GraphApi()
     request = object()
+    interaction_calls = []
+
+    def list_user_interactions(*, request, web_only):
+        interaction_calls.append((request, web_only))
+        return {"requests": [{"request_id": "ask-1"}]}
+
     core = SimpleNamespace(
         graph_api=graph_api,
         access_api=SimpleNamespace(
@@ -50,9 +56,7 @@ def test_workspace_bootstrap_uses_true_startup_graph_and_returns_mount_snapshot(
             get_settings_section=lambda section: {"data": {"accent": "blue"}, "active_preset_id": "dark"}
         ),
         mobile_api=SimpleNamespace(list_mobile_pcs=lambda: {"pcs": [{"id": "phone"}]}),
-        user_interaction_api=SimpleNamespace(
-            list_user_interactions=lambda request=None: {"requests": [{"request_id": "ask-1"}]}
-        ),
+        user_interaction_api=SimpleNamespace(list_user_interactions=list_user_interactions),
     )
 
     payload = WorkspaceBootstrapDomain(core).get_workspace_bootstrap(request=request)
@@ -75,4 +79,5 @@ def test_workspace_bootstrap_uses_true_startup_graph_and_returns_mount_snapshot(
     }
     assert payload["mobile_pcs"] == [{"id": "phone"}]
     assert payload["agent_panel"] == {"width": 1280, "height": 960}
+    assert interaction_calls == [(request, True)]
     assert payload["user_interactions"] == [{"request_id": "ask-1"}]

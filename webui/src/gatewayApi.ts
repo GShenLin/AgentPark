@@ -2,22 +2,12 @@ import { getActiveApiBase, requestApiJson } from './api'
 
 export type GatewayProtocol = 'responses' | 'chat_completions' | 'messages' | 'images_generations' | 'images_edits'
 
-export type GatewayAccount = {
-  id: string
-  alias: string
-  identity: string
-  kind: 'oauth' | 'api_key'
-  active: boolean
-  needsReauth: boolean
-}
-
 export type GatewayProvider = {
   id: string
   model: string
   protocol: 'responses' | 'openai_chat' | 'anthropic' | 'gemini' | 'images'
   protocols: GatewayProtocol[]
   authProvider: string
-  accounts: GatewayAccount[]
   kind: 'provider'
 }
 
@@ -29,7 +19,6 @@ export type GatewaySourceError = {
 export type GatewayModel = {
   id: string
   providerId: string
-  accountId: string
   protocols: GatewayProtocol[]
   enabled: boolean
 }
@@ -39,6 +28,7 @@ export type GatewayKey = {
   name: string
   prefix: string
   createdAt: number
+  providerId: string | null
 }
 
 export type GatewaySettings = {
@@ -75,21 +65,56 @@ export type GatewayUsageTotals = {
   reasoningOutputTokens: number
 }
 
-export type GatewayUsageModel = GatewayUsageTotals & {
-  modelId: string
-}
+export type GatewayUsageBreakdown = 'device' | 'provider_account' | 'gateway_key' | 'account_device'
 
-export type GatewayUsageIp = GatewayUsageTotals & {
-  ip: string
-  models: GatewayUsageModel[]
-}
+export type GatewayUsageIdentity = { id: string } & (
+  | { kind: 'device'; keyName: null; deviceName: string; workspaceId?: string }
+  | { kind: 'gateway_client'; keyName: null; deviceName: string; workspaceId: string; clientAddress: string }
+  | { kind: 'unknown_client'; keyName: null; deviceName: string; workspaceId: string; clientAddress: null }
+  | { kind: 'key'; keyName: string }
+  | { kind: 'no_key' | 'legacy' | 'agent_node'; keyName: null }
+  | { kind: 'unattributed'; keyName: null }
+  | { kind: 'provider_account'; keyName: null; accountProvider: string; accountId: string; accountAlias?: string | null }
+)
 
-export type GatewayUsageStats = {
+export type GatewayUsageAccount = GatewayUsageTotals & GatewayUsageIdentity
+
+export type GatewayBillingRecord = GatewayUsageTotals & {
   date: string
-  timezoneOffset: string
-  totals: GatewayUsageTotals
-  ips: GatewayUsageIp[]
+  accountId: string
+  providerAccountId?: string
+  modelId: string
+  taskId?: string
 }
+
+type GatewayBillingUnavailableDevice = { id: string; name: string; reason: 'offline' | 'permission_required' | 'unavailable' }
+
+export type GatewayTaskBillingDay = {
+  date: string
+  records: (GatewayBillingRecord & { taskId: string })[]
+  taskTitles: Partial<Record<string, string>>
+  unavailableDevices: GatewayBillingUnavailableDevice[]
+}
+
+type GatewayBillingMonthBase = {
+  month: string
+  today: string
+  accounts: GatewayUsageIdentity[]
+  days: { date: string }[]
+  records: GatewayBillingRecord[]
+}
+
+export type GatewayBillingMonth = GatewayBillingMonthBase & ({
+  totals: GatewayUsageTotals
+  accounts: GatewayUsageAccount[]
+  days: { date: string; totals: GatewayUsageTotals; accounts: Partial<Record<string, GatewayUsageTotals>> }[]
+  providerAccounts?: never
+  unavailableDevices?: never
+} | {
+  providerAccounts: Extract<GatewayUsageIdentity, { kind: 'provider_account' | 'unattributed' }>[]
+  unavailableDevices: GatewayBillingUnavailableDevice[]
+  records: (GatewayBillingRecord & { providerAccountId: string })[]
+})
 
 function requestJson(path: string, init?: RequestInit) {
   return requestApiJson(getActiveApiBase(), path, init)
@@ -99,8 +124,75 @@ export async function getGatewaySettings(): Promise<GatewaySettings> {
   return requestJson('/api/gateway') as Promise<GatewaySettings>
 }
 
-export async function getGatewayUsage(date: string): Promise<GatewayUsageStats> {
-  return requestJson(`/api/gateway/usage/${encodeURIComponent(date)}`) as Promise<GatewayUsageStats>
+export function getGatewayBilling(month: string, breakdown: GatewayUsageBreakdown, signal: AbortSignal): Promise<GatewayBillingMonth> {
+  const query = new URLSearchParams({ breakdown })
+  if (month) query.set('month', month)
+  return requestJson(`/api/gateway/billing?${query}`, { signal }) as Promise<GatewayBillingMonth>
+}
+
+export function getGatewayTaskBilling(day: string, breakdown: GatewayUsageBreakdown, signal: AbortSignal): Promise<GatewayTaskBillingDay> {
+  const query = new URLSearchParams({ day, breakdown })
+  return requestJson(`/api/gateway/billing/tasks?${query}`, { signal }) as Promise<GatewayTaskBillingDay>
+}
+
+export type GatewayAccessRequest = {
+  timestamp: string
+  event: string
+  requestId: string
+  clientIp: string
+  method: string
+  path: string
+  keyId: string | null
+  keyName: string | null
+  assignedProviderId: string | null
+  providerId: string | null
+  publicModel: string | null
+  status: number | null
+  reason: string | null
+  errorType: string | null
+  requestParameters: Record<string, number | boolean | { type: string; count?: number; valueOmitted?: boolean }> | null
+  upstreamStreamError: {
+    eventType: string
+    code?: string
+    errorType?: string
+    parameter?: string
+    incompleteReason?: string
+    responseId?: string
+    upstreamRequestId?: string
+    sequenceNumber?: number
+  } | null
+  durationMs: number | null
+}
+
+export async function getGatewayAccess(): Promise<{ requests: GatewayAccessRequest[] }> {
+  return requestJson('/api/gateway/access') as Promise<{ requests: GatewayAccessRequest[] }>
+}
+
+export type GatewayEgressStatus = {
+  devices: {
+    id: string
+    name: string
+    state: string
+    local: boolean
+    load_status: 'available' | 'disabled' | 'offline' | 'unavailable'
+    routing: { priority: number; last_outcome: string | null; last_result_at: string | null; consecutive_failures: number } | null
+    load: { inbound: number; outbound: number; capacity: number; model_in_flight: number; model_queued: number } | null
+  }[]
+  events: {
+    id: string
+    at: string
+    host: string
+    source: string
+    trigger: string
+    target_id: string | null
+    target_name: string | null
+    outcome: string
+    finished_at: string | null
+  }[]
+}
+
+export function getGatewayEgressStatus(signal: AbortSignal): Promise<GatewayEgressStatus> {
+  return requestJson('/api/gateway/egress', { signal }) as Promise<GatewayEgressStatus>
 }
 
 export type GatewaySettingsDraft = Pick<GatewaySettings, 'enabled' | 'requireApiKey' | 'models'>
@@ -122,6 +214,13 @@ export async function createGatewayKey(payload: {
   }) as Promise<GatewayCreateKeyResponse>
 }
 
+export async function updateGatewayKey(keyId: string, providerId: string | null): Promise<{ keys: GatewayKey[] }> {
+  return requestJson(`/api/gateway/keys/${encodeURIComponent(keyId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ providerId }),
+  }) as Promise<{ keys: GatewayKey[] }>
+}
+
 export async function deleteGatewayKey(keyId: string): Promise<{ deleted: boolean; keys: GatewayKey[] }> {
   return requestJson(`/api/gateway/keys/${encodeURIComponent(keyId)}`, {
     method: 'DELETE',
@@ -130,6 +229,7 @@ export async function deleteGatewayKey(keyId: string): Promise<{ deleted: boolea
 
 export async function testGateway(payload: {
   model: string
+  providerId: string
   protocol: GatewayProtocol
   prompt?: string
   images?: Array<{ image_url: string }>

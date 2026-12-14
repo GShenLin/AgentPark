@@ -2,24 +2,31 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import replace
 import json
 import time
 from urllib.parse import unquote, urlsplit
 
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from src.peer_network.contracts import BoardHttpRequest
-from src.peer_network.principal import CloudBoardAdministrator
+from src.peer_network.principal import BoundDeviceOwner, CloudBoardAdministrator, PeerPrincipal, WorkspaceBoardPrincipal
+from src.workspace_accounts import workspace_accounts
+from .workspace_account_api import is_standard_workspace_request
 
 
 MAX_HTTP_BODY = 4 * 1024 * 1024
+BOARD_RESPONSE_HEADERS = {
+    "content-type", "content-disposition", "content-range", "accept-ranges", "content-length",
+    "cross-origin-resource-policy", "x-content-type-options",
+}
 
 
 def allowed_board_request(method: str, path: str) -> bool:
     if "\\" in path or any(part in {".", ".."} for part in path.split("/")):
         return False
-    # This dispatcher is reachable only through an authenticated administrator's
-    # device-bound Board ticket. Ordinary peers cannot issue Board HTTP calls.
+    # Only authenticated portal sessions can issue Board HTTP calls.
     if method in {"GET", "POST", "PUT", "PATCH", "DELETE"} and path.startswith("/api/"):
         return True
     return method == "GET" and path.startswith("/memories/")
@@ -30,18 +37,38 @@ def result(status: int, body: bytes, headers: dict[str, str]) -> dict:
 
 
 class PeerBoardHttp:
-    """Dispatch authenticated administrator requests without spoofing loopback origin."""
+    """Dispatch authenticated Board requests without spoofing loopback origin."""
 
     def __init__(self, core, app):
         self.core = core
         self.app = app
         self.undo_owners: dict[str, tuple[str, float]] = {}
 
-    async def __call__(self, browser_id: str, http: BoardHttpRequest) -> dict:
+    async def __call__(self, browser_id: str, http: BoardHttpRequest, *,
+                       personal_account: str | None = None, workspace_grant: str | None = None,
+                       read_only: bool = False) -> dict:
         url = urlsplit(http.path)
         path = unquote(url.path)
         if url.scheme or url.netloc or url.fragment or not allowed_board_request(http.method, path):
             return result(403, b'{"detail":"This endpoint is not available through the cloud Board."}', {"content-type": "application/json"})
+        account = None
+        if workspace_grant is not None:
+            account = await run_in_threadpool(workspace_accounts.authenticate_phone_grant, workspace_grant)
+            if account is None:
+                return result(401, b'{"detail":"The workspace account session expired. Scan a new sign-in code."}',
+                              {"content-type": "application/json"})
+            account = replace(account, developer=not read_only)
+        if read_only and (http.method != "GET" or not is_standard_workspace_request(http.method, path)):
+            return result(403, b'{"detail":"This device is read-only."}', {"content-type": "application/json"})
+        if account is not None:
+            state = {"peer_principal": WorkspaceBoardPrincipal(browser_id, account.username),
+                     "workspace_account_selected": True, "workspace_account": account}
+        elif personal_account:
+            principal_type = PeerPrincipal if read_only else BoundDeviceOwner
+            state = {"peer_principal": principal_type(personal_account, "AgentPark " + personal_account[:8]),
+                     "device_read_only": read_only}
+        else:
+            state = {"peer_principal": CloudBoardAdministrator(browser_id, "Cloud Board administrator")}
         self.undo_owners = {token: owner for token, owner in self.undo_owners.items() if owner[1] > time.time()}
         undo_token = path.removeprefix("/api/undo/") if path.startswith("/api/undo/") else None
         if undo_token is not None and self.undo_owners.get(undo_token, (None, 0))[0] != browser_id:
@@ -56,7 +83,7 @@ class PeerBoardHttp:
                  "raw_path": path.encode(), "query_string": url.query.encode(), "root_path": "",
                  "server": ("peer-board", 443), "client": ("portal:" + browser_id, 0),
                  "headers": [(key.encode(), value.encode()) for key, value in headers.items()],
-                 "state": {"peer_principal": CloudBoardAdministrator(browser_id, "Cloud Board administrator")}}
+                 "state": state}
         if path == "/api/app/events/stream":
             return await self.event_poll(Request(scope), headers.get("last-event-id"))
         status, response_headers, data = 500, {}, bytearray()
@@ -76,7 +103,7 @@ class PeerBoardHttp:
             if message["type"] == "http.response.start":
                 status = message["status"]
                 response_headers = {key.decode().lower(): value.decode() for key, value in message["headers"]
-                                    if key.decode().lower() in {"content-type", "content-disposition", "content-range", "accept-ranges"}}
+                                    if key.decode().lower() in BOARD_RESPONSE_HEADERS}
             elif message["type"] == "http.response.body":
                 data.extend(message.get("body", b""))
                 if len(data) > MAX_HTTP_BODY:
@@ -104,7 +131,7 @@ class PeerBoardHttp:
             if not cursor.isdigit() or len(cursor) > 20:
                 raise ValueError("Invalid Board event cursor.")
             version = int(cursor)
-            event = await asyncio.to_thread(self.core.graph_events.wait_for_global_change, version, 15.0)
+            event = await self.core.graph_events.wait_for_global_change_async(version, timeout=15.0)
             if event is not None:
                 version = int(event["global_version"])
                 if event.get("event") != "stream_gap":

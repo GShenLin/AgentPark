@@ -17,13 +17,10 @@ from typing import Coroutine
 
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk import ClaudeSDKClient
-from claude_agent_sdk import ResultMessage
 from claude_agent_sdk import get_session_info
 from claude_agent_sdk import get_session_messages
 from claude_agent_sdk import list_sessions
 
-from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import is_cancel_requested
 
 from .contracts import ClaudeSessionSpec
 from .permissions import allow_unattended_tool_use
@@ -32,6 +29,7 @@ from .provider_gateway import ClaudeGatewayLease
 from .provider_gateway import ClaudeProviderGateway
 from .session_state import read_selected_session_id
 from .session_state import write_selected_session_id
+from .active_turn import run_active_turn
 
 
 MessageHandler = Callable[[object], None]
@@ -120,6 +118,7 @@ class ClaudeSessionManager:
         event_handler: MessageHandler | None = None,
         gateway_observer: Callable[[dict[str, Any]], None] | None = None,
         cancel_source: object = None,
+        consume_user_inputs=None,
     ) -> str:
         normalized_text = str(text or "").strip()
         if not normalized_text:
@@ -130,11 +129,12 @@ class ClaudeSessionManager:
         try:
             with self._gateway.observe_requests(session.lease.token, gateway_observer):
                 result = self._runtime.call(
-                    self._run_turn(
+                    run_active_turn(
                         session,
                         normalized_text,
                         event_handler=event_handler,
                         cancel_source=cancel_source,
+                        consume_user_inputs=consume_user_inputs,
                     )
                 )
             write_selected_session_id(spec.state_path, session.session_id)
@@ -215,50 +215,6 @@ class ClaudeSessionManager:
                     pass
             self._gateway.release(lease.token)
             raise
-
-    async def _run_turn(
-        self,
-        session: _ManagedSession,
-        text: str,
-        *,
-        event_handler: MessageHandler | None,
-        cancel_source: object,
-    ) -> str:
-        cancelled = asyncio.Event()
-
-        async def watch_cancel() -> None:
-            while True:
-                if is_cancel_requested(cancel_source):
-                    cancelled.set()
-                    await session.client.interrupt()
-                    return
-                await asyncio.sleep(0.05)
-
-        watcher = asyncio.create_task(watch_cancel()) if cancel_source is not None else None
-        result_message: ResultMessage | None = None
-        try:
-            await session.client.query(text)
-            async for message in session.client.receive_response():
-                if callable(event_handler):
-                    event_handler(message)
-                if isinstance(message, ResultMessage):
-                    result_message = message
-                    if message.session_id:
-                        session.session_id = message.session_id
-        finally:
-            if watcher is not None:
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
-        if cancelled.is_set():
-            raise CancellationRequested("Operation cancelled.")
-        if result_message is None:
-            raise RuntimeError("Claude Agent SDK ended without a ResultMessage.")
-        if result_message.is_error:
-            details = list(result_message.errors or [])
-            if result_message.result:
-                details.append(result_message.result)
-            raise RuntimeError("\n".join(details) or f"Claude turn failed: {result_message.subtype}")
-        return str(result_message.result or "")
 
     def _close_session_resources(self, session: _ManagedSession) -> None:
         try:

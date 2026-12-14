@@ -1,13 +1,28 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { saveAgentProfileFromNode } from '../../api'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  getNodeInstanceConfig,
+  setNodeInstanceVisibility, updateNodeInstanceConfig, type NodeInstanceConfig,
+} from '../../api'
+import { getNodeInstancePath } from '../../nodePathsApi'
+import { copyText } from '../../clipboard'
 import ActionButton from '../ActionButton.vue'
+import DangerButton from '../DangerButton.vue'
+import { useNodeRemoval } from '../../composables/useNodeRemoval'
 import { t } from '../../i18n'
 import { openNodeWindow } from '../../nodeWindow'
 import { AgentBoardKey } from './context'
 import RemoteWorkerPicker from './RemoteWorkerPicker.vue'
+import NodeProfileSaveDialog from './NodeProfileSaveDialog.vue'
+import NodeKnowledgeDepositDialog from '../NodeKnowledgeDepositDialog.vue'
 import type { RegisteredRemoteWorker } from '../../remoteWorkerApi'
+const NodeGitDialog = defineAsyncComponent(() => import('../git/NodeGitDialog.vue'))
+const NodeFolderDialog = defineAsyncComponent(() => import('../NodeFolderDialog.vue'))
 
+type MenuTarget = { graphId: string; nodeId: string; nodeName?: string }
+const props = defineProps<{ activateBoard?: (graphId: string) => Promise<boolean> }>()
+const emit = defineEmits<{ openSettings: [nodeId: string, graphId: string]; rename: [nodeId: string, graphId: string];
+  startGroupChat: [graphId: string, nodeId: string] }>()
 const injected = inject(AgentBoardKey, null)
 if (!injected) {
   throw new Error('AgentBoard context not found')
@@ -15,66 +30,144 @@ if (!injected) {
 const ctx = injected
 
 const menuEl = ref<HTMLElement | null>(null)
-const showMenu = ref(false)
 const menuLeft = ref(0)
 const menuTop = ref(0)
-const targetNodeId = ref('')
+const target = ref<MenuTarget | null>(null)
+const removal = useNodeRemoval({
+  target: () => target.value && { id: target.value.nodeId, name: target.value.nodeName || target.value.nodeId, graphId: target.value.graphId },
+  remove: ctx.deleteNodeCard,
+})
+const { busy: deletingNode, pending: pendingRemoval, error: removalError } = removal
+const showMenu = computed(() => target.value !== null)
+const loadedConfig = ref<NodeInstanceConfig | null>(null)
+const loadingConfig = ref(false)
+let menuVersion = 0
 const duplicatingNode = ref(false)
+const copyingNodePath = ref(false)
 const openingFolder = ref<'node' | 'work' | null>(null)
 const changingPrivacy = ref(false)
-const remoteNodeId = ref('')
+const remoteTarget = ref<(MenuTarget & { workerId: string; workingPath: string }) | null>(null)
+const profileTarget = ref<{ graphId: string; nodeId: string; nodeName: string } | null>(null)
+const gitTarget = ref<{ graphId: string; nodeId: string; nodeName: string } | null>(null)
+const folderTarget = ref<{ graphId: string; nodeId: string; nodeName: string; rootPath: string } | null>(null)
+const depositNodeId = ref('')
+const depositGraphId = ref('')
+function depositKnowledge() {
+  if (!target.value) return
+  depositNodeId.value = target.value.nodeId
+  depositGraphId.value = target.value.graphId
+  closeMenu()
+}
+async function refreshDepositedNode() {
+  if (depositGraphId.value !== (ctx.currentGraphId.value || 'default')) return
+  try { await ctx.refreshNodeConfig(depositNodeId.value) }
+  catch (error) { ctx.lastError.value = error instanceof Error ? error.message : String(error) }
+}
 const openingWindow = ref(false)
 const isNodeWindow = !!window.agentParkNodeWindow
 
 async function popOutNode() {
-  const nodeId = targetNodeId.value
-  if (!nodeId || openingWindow.value) return
+  const node = target.value
+  if (!node || openingWindow.value) return
   openingWindow.value = true
   try {
-    await openNodeWindow(nodeId, ctx.currentGraphId.value || 'default')
-    closeMenu()
+    await openNodeWindow(node.nodeId, node.graphId)
+    if (target.value === node) closeMenu()
   } catch (error) {
     ctx.lastError.value = error instanceof Error ? error.message : String(error)
   } finally { openingWindow.value = false }
 }
-const targetRunning = computed(() => ctx.nodeRuns.value[targetNodeId.value]?.status === 'running')
-const targetRemote = computed(() => ctx.nodeConfigs.value[targetNodeId.value]?.remote_enabled === true)
+function isOnBoard(node: MenuTarget) {
+  return node.graphId === (ctx.currentGraphId.value || 'default')
+}
+
+const targetConfig = computed(() => {
+  const node = target.value
+  return node ? (isOnBoard(node) ? ctx.nodeConfigs.value[node.nodeId] : undefined) || loadedConfig.value : null
+})
+const targetRunning = computed(() => {
+  const node = target.value
+  return targetConfig.value?.state === 'working'
+    || (!!node && isOnBoard(node) && ctx.nodeRuns.value[node.nodeId]?.status === 'running')
+})
+const targetRemote = computed(() => targetConfig.value?.remote_enabled === true)
+const targetIsPrivate = computed(() => targetConfig.value?.private === true)
 
 function linkRemote() {
-  remoteNodeId.value = targetNodeId.value
+  const node = target.value
+  if (!node) return
+  remoteTarget.value = {
+    ...node,
+    workerId: String(targetConfig.value?.remote_worker_id || ''),
+    workingPath: String(targetConfig.value?.working_path || ''),
+  }
   closeMenu()
 }
 
-async function selectRemote(worker: RegisteredRemoteWorker, workingPath: string) {
+async function changeRemote(node: MenuTarget, fields: Record<string, unknown>, errorMessage: string) {
   try {
-    if (ctx.nodeRuns.value[remoteNodeId.value]?.status === 'running') throw new Error('请先停止节点，再更换远程设备。')
-    await ctx.setNodeFields(remoteNodeId.value, {
-      remote_enabled: true, remote_worker_id: worker.worker_id, working_path: workingPath,
-    })
-    remoteNodeId.value = ''
-  } catch (error: any) { ctx.lastError.value = String(error?.message || error) }
+    const { node: config } = await getNodeInstanceConfig(node.nodeId, node.graphId)
+    if (config.state === 'working' || (isOnBoard(node) && ctx.nodeRuns.value[node.nodeId]?.status === 'running')) {
+      throw new Error(t(errorMessage))
+    }
+    if (isOnBoard(node)) await ctx.setNodeFields(node.nodeId, fields)
+    else await updateNodeInstanceConfig(node.nodeId, { fields }, node.graphId)
+    if (remoteTarget.value === node) remoteTarget.value = null
+    if (target.value === node) closeMenu()
+  } catch (error) { ctx.lastError.value = error instanceof Error ? error.message : String(error) }
 }
 
-async function unlinkRemote(nodeId: string) {
-  try {
-    if (ctx.nodeRuns.value[nodeId]?.status === 'running') throw new Error('请先停止节点，再断开远程设备。')
-    await ctx.setNodeFields(nodeId, { remote_enabled: false, remote_worker_id: '', working_path: '' })
-    remoteNodeId.value = ''
-    closeMenu()
-  } catch (error: any) { ctx.lastError.value = String(error?.message || error) }
+function selectRemote(worker: RegisteredRemoteWorker, workingPath: string) {
+  if (remoteTarget.value) void changeRemote(remoteTarget.value, {
+    remote_enabled: true, remote_worker_id: worker.worker_id, working_path: workingPath,
+  }, 'nodeUi.stopBeforeRemoteChange')
 }
-const targetIsPrivate = computed(() => {
-  const nodeId = String(targetNodeId.value || '').trim()
-  return nodeId ? ctx.nodeConfigs.value[nodeId]?.private === true : false
-})
+
+function unlinkRemote(node: MenuTarget | null) {
+  if (node) void changeRemote(node, { remote_enabled: false, remote_worker_id: '', working_path: '' }, 'nodeUi.stopBeforeDisconnect')
+}
 
 const actionBusy = computed(
-  () => duplicatingNode.value || openingFolder.value !== null || changingPrivacy.value || openingWindow.value,
+  () => duplicatingNode.value || copyingNodePath.value || openingFolder.value !== null || changingPrivacy.value || openingWindow.value || !!pendingRemoval.value,
 )
 
 function closeMenu() {
-  showMenu.value = false
-  targetNodeId.value = ''
+  if (deletingNode.value) return
+  removal.cancel()
+  menuVersion += 1
+  target.value = null
+  loadedConfig.value = null
+  loadingConfig.value = false
+}
+
+function requestRemoval() {
+  removal.request()
+  void nextTick(() => {
+    updateMenuPosition()
+    menuEl.value?.querySelector<HTMLButtonElement>('.node-menu-cancel-removal')?.focus()
+  })
+}
+
+function cancelRemoval() {
+  removal.cancel()
+  void nextTick(() => menuEl.value?.querySelector<HTMLButtonElement>('.node-menu-delete')?.focus())
+}
+
+async function confirmRemoval() {
+  if (await removal.confirm()) closeMenu()
+  else await nextTick(updateMenuPosition)
+}
+
+function openSettings() {
+  const node = target.value
+  closeMenu()
+  if (node) emit('openSettings', node.nodeId, node.graphId)
+}
+
+function startGroupChat() {
+  const node = target.value
+  closeMenu()
+  if (node) emit('startGroupChat', node.graphId, node.nodeId)
 }
 
 function updateMenuPosition() {
@@ -87,97 +180,141 @@ function updateMenuPosition() {
   menuTop.value = Math.max(margin, Math.min(menuTop.value, window.innerHeight - height - margin))
 }
 
+async function copyNodePath() {
+  const node = target.value
+  if (!node || actionBusy.value) return
+  copyingNodePath.value = true
+  ctx.lastError.value = null
+  try {
+    const { path } = await getNodeInstancePath(node.nodeId, node.graphId)
+    await copyText(path)
+    if (target.value === node) closeMenu()
+  } catch (error) {
+    ctx.lastError.value = t('nodeUi.copyNodePathFailed', { error: error instanceof Error ? error.message : String(error) })
+  } finally {
+    copyingNodePath.value = false
+  }
+}
+
 async function openFolder(kind: 'node' | 'work') {
-  const nodeId = String(targetNodeId.value || '').trim()
-  if (!nodeId || openingFolder.value) return
+  const node = target.value
+  if (!node || openingFolder.value) return
   openingFolder.value = kind
+  ctx.lastError.value = null
   try {
     if (kind === 'node') {
-      await ctx.openNodeFolder(nodeId)
+      const { path } = await getNodeInstancePath(node.nodeId, node.graphId)
+      const nodeName = node.nodeName || ctx.nodes?.value.find(item => item.id === node.nodeId)?.name || node.nodeId
+      folderTarget.value = { graphId: node.graphId, nodeId: node.nodeId, nodeName, rootPath: path }
     } else {
-      await ctx.openWorkFolder(nodeId)
+      await ctx.openWorkFolder(node.nodeId)
     }
-    closeMenu()
+    if (target.value === node) closeMenu()
+  } catch (error) {
+    if (kind === 'node') ctx.lastError.value = t('nodeUi.openNodeFolderFailed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
   } finally {
     openingFolder.value = null
   }
 }
 
-function openAt(screenPoint: { x: number; y: number }, nodeId: string) {
+function openAt(screenPoint: { x: number; y: number }, nodeId: string, location?: { graphId: string; nodeName: string }) {
   const safeNodeId = String(nodeId || '').trim()
-  if (!safeNodeId) return
-  targetNodeId.value = safeNodeId
+  if (!safeNodeId || deletingNode.value) return
+  closeMenu()
+  const graphId = location?.graphId || ctx.currentGraphId.value || 'default'
+  target.value = { graphId, nodeId: safeNodeId, nodeName: location?.nodeName }
   menuLeft.value = Number(screenPoint?.x ?? 0)
   menuTop.value = Number(screenPoint?.y ?? 0)
-  showMenu.value = true
-  void nextTick(updateMenuPosition)
+  void nextTick(() => {
+    updateMenuPosition()
+    if (location) menuEl.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+  })
+  if (location && !targetConfig.value) void loadConfig(graphId, safeNodeId, menuVersion)
+}
+
+async function loadConfig(graphId: string, nodeId: string, version: number) {
+  loadingConfig.value = true
+  try {
+    const { node } = await getNodeInstanceConfig(nodeId, graphId)
+    if (menuVersion === version) loadedConfig.value = node
+  } catch (error) {
+    if (menuVersion === version) ctx.lastError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    if (menuVersion === version) loadingConfig.value = false
+  }
 }
 
 function renameNode() {
-  const nodeId = String(targetNodeId.value || '').trim()
-  if (!nodeId) return
+  const node = target.value
+  if (!node) return
   closeMenu()
-  ctx.startNodeRename(nodeId)
+  if (props.activateBoard) emit('rename', node.nodeId, node.graphId)
+  else ctx.startNodeRename(node.nodeId)
 }
 
 async function duplicateNode() {
-  const nodeId = String(targetNodeId.value || '').trim()
-  if (!nodeId || duplicatingNode.value) return
+  const node = target.value
+  if (!node || duplicatingNode.value) return
   duplicatingNode.value = true
   try {
-    await ctx.duplicateNodeCard(nodeId)
-    closeMenu()
+    if (!props.activateBoard || await props.activateBoard(node.graphId)) await ctx.duplicateNodeCard(node.nodeId)
+    if (target.value === node) closeMenu()
+  } catch (error) {
+    ctx.lastError.value = error instanceof Error ? error.message : String(error)
   } finally {
     duplicatingNode.value = false
   }
 }
 
-async function saveToProfile() {
-  const nodeId = String(targetNodeId.value || '').trim()
-  if (!nodeId) return
-  const node = ctx.nodes.value.find((item) => item.id === nodeId)
-  const defaultId = String(node?.name || nodeId).trim().replace(/[^A-Za-z0-9_-]/g, '_') || nodeId
-  const profileId = String(window.prompt('Profile ID', defaultId) || '').trim()
-  if (!profileId) return
-  const profileName = String(window.prompt('Profile name', node?.name || profileId) || '').trim() || profileId
-  ctx.lastError.value = null
-  try {
-    await saveAgentProfileFromNode({
-      graph_id: ctx.currentGraphId.value || 'default',
-      node_id: nodeId,
-      profile_id: profileId,
-      profile_name: profileName,
-    })
-    window.dispatchEvent(new CustomEvent('agent-profiles-changed'))
-    closeMenu()
-  } catch (error: any) {
-    ctx.lastError.value = String(error?.message || error)
-  }
+function openProfileSave() {
+  const node = target.value
+  if (!node) return
+  const nodeName = node.nodeName || ctx.nodes.value.find(item => item.id === node.nodeId)?.name || node.nodeId
+  profileTarget.value = { ...node, nodeName }
+  closeMenu()
+}
+
+function openGitView() {
+  const node = target.value
+  if (!node) return
+  const nodeName = node.nodeName || ctx.nodes.value.find(item => item.id === node.nodeId)?.name || node.nodeId
+  gitTarget.value = { ...node, nodeName }
+  closeMenu()
 }
 
 async function togglePrivacy() {
-  const nodeId = String(targetNodeId.value || '').trim()
-  if (!nodeId || changingPrivacy.value) return
+  const node = target.value
+  if (!node || changingPrivacy.value) return
   changingPrivacy.value = true
   try {
-    await ctx.setNodePrivacy(nodeId, !targetIsPrivate.value)
-    closeMenu()
+    const makePrivate = !targetIsPrivate.value
+    if (isOnBoard(node)) await ctx.setNodePrivacy(node.nodeId, makePrivate)
+    else await setNodeInstanceVisibility(node.nodeId, node.graphId, makePrivate)
+    if (target.value === node) closeMenu()
+  } catch (error) {
+    ctx.lastError.value = error instanceof Error ? error.message : String(error)
   } finally {
     changingPrivacy.value = false
   }
 }
 
 function onWindowKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeMenu()
+  if (event.key === 'Escape' && !event.defaultPrevented && showMenu.value) {
+    event.preventDefault()
+    if (pendingRemoval.value) cancelRemoval()
+    else closeMenu()
+  }
 }
 
 onMounted(() => {
-  window.addEventListener('keydown', onWindowKeyDown)
+  document.addEventListener('keydown', onWindowKeyDown)
   window.addEventListener('resize', updateMenuPosition)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onWindowKeyDown)
+  document.removeEventListener('keydown', onWindowKeyDown)
   window.removeEventListener('resize', updateMenuPosition)
 })
 
@@ -198,58 +335,66 @@ defineExpose({
         @contextmenu.prevent
       >
         <slot :close-menu="closeMenu" />
-        <ActionButton v-if="!isNodeWindow" variant="menu" :disabled="actionBusy" @click="popOutNode">
-          {{ openingWindow ? '正在打开小 Agent…' : '弹出节点' }}
+        <ActionButton v-if="!isNodeWindow && ctx.canConfigure?.value !== false" variant="menu"
+          :disabled="actionBusy" @click="openSettings">{{ t('nodeUi.nodeSettings') }}</ActionButton>
+        <ActionButton variant="menu" :disabled="actionBusy" @click="openGitView">
+          {{ t('git.openGitView') }}
+        </ActionButton>
+        <ActionButton v-if="activateBoard" variant="menu" :disabled="actionBusy" @click="startGroupChat">
+          {{ t('groupChat.start') }}
+        </ActionButton>
+        <ActionButton v-if="!isNodeWindow && !activateBoard" variant="menu" :disabled="actionBusy" @click="popOutNode">
+          {{ openingWindow ? t('nodeUi.openingAgent') : t('nodeUi.popOut') }}
         </ActionButton>
         <ActionButton variant="menu" :disabled="actionBusy" @click="renameNode">
           {{ t('board.renameNode') }}
         </ActionButton>
         <ActionButton variant="menu" :disabled="actionBusy" @click="duplicateNode">
-          {{ t('board.duplicate') }}
+          {{ t('nodeUi.duplicateNode') }}
         </ActionButton>
         <ActionButton variant="menu" :disabled="actionBusy" @click="openFolder('node')">
-          {{ openingFolder === 'node' ? 'OpeningNodeFolder...' : 'OpenNodeFolder' }}
+          {{ t(openingFolder === 'node' ? 'nodeUi.openingNodeFolder' : 'nodeUi.openNodeFolder') }}
         </ActionButton>
-        <ActionButton variant="menu" :disabled="actionBusy" @click="openFolder('work')">
-          {{ openingFolder === 'work' ? 'OpeningWorkFolder...' : 'OpenWorkFolder' }}
+        <ActionButton variant="menu" :disabled="actionBusy" @click="copyNodePath">
+          {{ t(copyingNodePath ? 'nodeUi.copyingNodePath' : 'nodeUi.copyNodePath') }}
         </ActionButton>
-        <ActionButton variant="menu" :disabled="actionBusy" @click="saveToProfile">SaveToProfile</ActionButton>
-        <ActionButton variant="menu" :disabled="actionBusy || targetRunning" @click="linkRemote">LinkToRemote</ActionButton>
-        <ActionButton v-if="targetRemote" variant="menu" :disabled="actionBusy || targetRunning" @click="unlinkRemote(targetNodeId)">断开远程连接</ActionButton>
-        <ActionButton variant="menu" :disabled="actionBusy" @click="togglePrivacy">
-          {{ changingPrivacy ? 'ChangingVisibility...' : (targetIsPrivate ? 'SetPublic' : 'SetPrivate') }}
+        <ActionButton v-if="!activateBoard" variant="menu" :disabled="actionBusy" @click="openFolder('work')">
+          {{ t(openingFolder === 'work' ? 'nodeUi.openingWorkFolder' : 'nodeUi.openWorkFolder') }}
         </ActionButton>
+        <ActionButton variant="menu" :disabled="actionBusy" @click="openProfileSave">{{ t('nodeUi.saveProfile') }}</ActionButton>
+        <ActionButton v-if="!activateBoard" variant="menu" :disabled="actionBusy" @click="depositKnowledge">{{ t('nodeUi.depositChatToKnowledge') }}</ActionButton>
+        <ActionButton variant="menu" :disabled="actionBusy || targetRunning || (activateBoard && !targetConfig)" @click="linkRemote">{{ t('nodeUi.linkRemote') }}</ActionButton>
+        <ActionButton v-if="targetRemote" variant="menu" :disabled="actionBusy || targetRunning" @click="unlinkRemote(target)">{{ t('nodeUi.disconnectRemote') }}</ActionButton>
+        <ActionButton variant="menu" :disabled="actionBusy || (activateBoard && !targetConfig)" @click="togglePrivacy">
+          <template v-if="loadingConfig">{{ t('common.loading') }}</template>
+          <template v-else>
+          {{ changingPrivacy ? t('nodeUi.changingVisibility') : (targetIsPrivate ? t('nodeUi.setPublic') : t('nodeUi.setPrivate')) }}
+          </template>
+        </ActionButton>
+        <div v-if="activateBoard" class="node-menu-removal">
+          <DangerButton v-if="!pendingRemoval" class="node-menu-delete" variant="menu" :disabled="actionBusy" @click="requestRemoval">
+            {{ t('board.deleteNode') }}
+          </DangerButton>
+          <div v-else class="node-menu-confirm-removal">
+            <p>{{ t('nodeUi.deleteNodeConfirm', { name: pendingRemoval.name }) }}</p>
+            <div class="node-menu-removal-actions">
+              <ActionButton class="node-menu-cancel-removal" compact :disabled="deletingNode" @click="cancelRemoval">{{ t('nodeUi.cancel') }}</ActionButton>
+              <DangerButton compact :disabled="deletingNode" @click="confirmRemoval">{{ t(deletingNode ? 'nodeUi.deletingNode' : 'nodeUi.confirmDeleteNode') }}</DangerButton>
+            </div>
+            <p v-if="removalError" role="alert">{{ removalError }}</p>
+          </div>
+        </div>
       </section>
     </div>
   </Teleport>
-  <RemoteWorkerPicker v-if="remoteNodeId"
-    :worker-id="String(ctx.nodeConfigs.value[remoteNodeId]?.remote_worker_id || '')"
-    :working-path="String(ctx.nodeConfigs.value[remoteNodeId]?.working_path || '')"
-    @close="remoteNodeId = ''" @select="selectRemote" @disconnect="unlinkRemote(remoteNodeId)" />
+  <NodeProfileSaveDialog v-if="profileTarget" v-bind="profileTarget" @close="profileTarget = null" />
+  <NodeGitDialog v-if="gitTarget" v-bind="gitTarget" @close="gitTarget = null" />
+  <NodeFolderDialog v-if="folderTarget" v-bind="folderTarget" @close="folderTarget = null" />
+  <RemoteWorkerPicker v-if="remoteTarget"
+    :worker-id="remoteTarget.workerId" :working-path="remoteTarget.workingPath"
+    @close="remoteTarget = null" @select="selectRemote" @disconnect="unlinkRemote(remoteTarget)" />
+  <NodeKnowledgeDepositDialog v-if="depositNodeId" :graph-id="depositGraphId" :node-id="depositNodeId"
+    @close="depositNodeId = ''" @saved="refreshDepositedNode" />
 </template>
 
-<style scoped>
-.node-menu-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1150;
-}
-
-.node-menu {
-  position: fixed;
-  min-width: 180px;
-  padding: 6px;
-  border-radius: 8px;
-  border: 1px solid var(--theme-panel-node-context-menu-button-border, rgba(148, 163, 184, 0.22));
-  background-color: var(--theme-panel-node-context-menu-background-color, rgba(2, 6, 23, 0.96));
-  background-image: var(--theme-panel-node-context-menu-background-image, none);
-  background-size: var(--theme-panel-node-context-menu-background-size, cover);
-  background-position: var(--theme-panel-node-context-menu-background-position, center);
-  background-repeat: var(--theme-panel-node-context-menu-background-repeat, no-repeat);
-  background-blend-mode: var(--theme-panel-node-context-menu-background-blend-mode, normal);
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.42);
-  --ui-button-text: var(--theme-panel-node-context-menu-button-text, rgba(226, 232, 240, 0.96));
-  --ui-button-hover-background: var(--theme-panel-node-context-menu-button-hover-background, rgba(14, 116, 144, 0.28));
-}
-</style>
-
+<style scoped src="./NodeContextMenu.css"></style>

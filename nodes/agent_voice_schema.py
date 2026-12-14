@@ -7,7 +7,7 @@ VOICE_CONFIG_SCHEMA = {
         "type": "select",
         "label": "语音 Provider",
         "options": [],
-        "description": "独立于节点主模型。模型和音色随此 Provider 联动，修改后从下次通话生效。",
+        "description": "独立于智能体主模型。模型和音色随此 Provider 联动，修改后从下次通话生效。",
     },
     "voice_model": {
         "type": "select",
@@ -19,7 +19,7 @@ VOICE_CONFIG_SCHEMA = {
         "type": "select",
         "label": "音色",
         "options": [],
-        "description": "仅用于此节点的语音通话，单人和多人通话共用此设置。",
+        "description": "仅用于此智能体的语音通话，单人和多人通话共用此设置。",
     },
 }
 

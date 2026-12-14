@@ -2,12 +2,15 @@ import { nextTick, ref } from 'vue'
 
 type Position = { top: number; following: boolean; anchor?: string; offset?: number }
 
-/** Newest-first activity: keep the visible event anchored while new items arrive. */
-export function useGroupScroll() {
+/** Keep the visible event anchored while new items arrive. */
+export function useGroupScroll(latestAtBottom = () => false) {
   const body = ref<HTMLElement | null>(null)
   const following = ref(true)
   function onScroll() {
-    if (body.value) following.value = body.value.scrollTop < 32
+    const el = body.value
+    if (!el) return
+    const distance = latestAtBottom() ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop
+    following.value = distance < 32
   }
   function capture(): Position {
     const el = body.value
@@ -23,7 +26,7 @@ export function useGroupScroll() {
     await nextTick()
     const el = body.value
     if (!el) return
-    if (force || position.following) { el.scrollTop = 0; following.value = true; return }
+    if (force || position.following) { el.scrollTop = latestAtBottom() ? el.scrollHeight : 0; following.value = true; return }
     const anchor = position.anchor ? el.querySelector<HTMLElement>(`[data-event-seq="${position.anchor}"]`) : null
     el.scrollTop = anchor ? el.scrollTop + anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - (position.offset || 0) : position.top
     following.value = false

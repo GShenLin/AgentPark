@@ -30,7 +30,7 @@ async def main():
     except CurlHttpError as exc:
         assert exc.status_code == 401
     assert request("/portal/api/login", {"password": env["AGENTPARK_PORTAL_PASSWORD"]}).status_code == 204
-    initial = request("/portal/api/devices").json()["devices"]
+    initial = request("/portal/api/admin/devices").json()["devices"]
     identity = DeviceIdentity(Ed25519PrivateKey.generate())
 
     async def identify(ws):
@@ -42,17 +42,11 @@ async def main():
 
     try:
         async with connect("ws://127.0.0.1:8790/connect") as ws:
-            assert (await identify(ws))["state"] == "pending"
-        assert not any(row["peer_id"] == identity.peer_id for row in request("/portal/api/devices").json()["devices"])
-        rows = request("/portal/api/enrollments").json()["devices"]
-        assert any(row["peer_id"] == identity.peer_id and row["state"] == "pending" for row in rows)
-        assert request("/portal/api/enrollments/" + identity.peer_id, {"state": "approved"}, "PUT").status_code == 200
-        async with connect("ws://127.0.0.1:8790/connect") as ws:
             assert (await identify(ws))["kind"] == "ready"
-            assert any(row["peer_id"] == identity.peer_id for row in request("/portal/api/devices").json()["devices"])
+            assert any(row["peer_id"] == identity.peer_id for row in request("/portal/api/admin/devices").json()["devices"])
         await asyncio.sleep(.1)
-        assert not any(row["peer_id"] == identity.peer_id for row in request("/portal/api/devices").json()["devices"])
-        print(json.dumps({"anonymous_denied": True, "pending_is_not_online": True, "admin_approval": True,
+        assert not any(row["peer_id"] == identity.peer_id for row in request("/portal/api/admin/devices").json()["devices"])
+        print(json.dumps({"anonymous_denied": True, "automatic_admission": True,
                           "signed_device_registration": True, "disconnect_removed": True, "real_online_devices": len(initial)}))
     finally:
         cookie_dir.cleanup()

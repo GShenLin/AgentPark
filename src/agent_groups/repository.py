@@ -6,8 +6,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .contracts import AgentGroup, GroupConflict, GroupNotFound, GroupPermissionError
-from .migrations import upgrade_task_notifications, upgrade_group_leaders
+from src.sqlite_runtime import connect_sqlite
+
+from .contracts import AgentGroup, GroupConflict, GroupKind, GroupNotFound, GroupPermissionError
+from .migrations import upgrade_task_notifications, upgrade_group_leaders, split_dependency_deliveries
 
 
 def timestamp() -> str:
@@ -30,9 +32,8 @@ class GroupRepository:
         if not graph_directory.is_dir():
             raise GroupNotFound("graph directory does not exist")
         with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise GroupConflict(f"unsupported group store version: {version}")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS groups (
@@ -93,12 +94,18 @@ class GroupRepository:
                 upgrade_task_notifications(db)
             if version < 5:
                 upgrade_group_leaders(db)
+            if version < 6:
+                split_dependency_deliveries(db)
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
+        db = connect_sqlite(
+            self.path,
+            timeout=15.0,
+            isolation_level=None,
+            foreign_keys=True,
+            row_factory=sqlite3.Row,
+        )
         try:
             yield db
         finally:
@@ -152,10 +159,18 @@ class GroupRepository:
         with self.connect() as db:
             return self.read(db, group_id, actor_id)
 
-    def list(self) -> list[AgentGroup]:
+    def list(self, *, kind: GroupKind = 'board') -> list[AgentGroup]:
         with self.connect() as db:
             groups = [AgentGroup.model_validate_json(r[0]) for r in db.execute("SELECT document FROM groups ORDER BY rowid")]
-        return [group for group in groups if not group.dissolved]
+        return [group for group in groups if not group.dissolved and group.kind == kind]
+
+    @staticmethod
+    def member_chats(db, node_id: str) -> list[AgentGroup]:
+        rows = db.execute("""SELECT document FROM groups
+            WHERE json_extract(document, '$.kind') = 'chat' AND json_extract(document, '$.dissolved') = 0
+            AND EXISTS (SELECT 1 FROM json_each(document, '$.members') AS member
+                        WHERE json_extract(member.value, '$.node_id') = ?)""", (node_id,))
+        return [AgentGroup.model_validate_json(row[0]) for row in rows]
 
     def member_group(self, node_id: str) -> AgentGroup | None:
         with self.connect() as db:
@@ -185,14 +200,24 @@ class GroupRepository:
                                                  (group_id, oldest)).fetchone())
             return {"events": result, "cursor": rows[-1]["seq"] if rows else after, "has_older": has_older}
 
-    def pending_deliveries(self, limit: int = 100):
+    def pending_deliveries(self, limit: int = 100, *, dispatchable: bool = False):
         with self.connect() as db:
-            rows = db.execute("""SELECT e.*,d.node_id,d.attempts,d.last_error,
-                ROW_NUMBER() OVER(PARTITION BY e.group_id,d.node_id ORDER BY e.seq) AS delivery_slot FROM deliveries d
-                JOIN events e ON e.seq=d.event_seq WHERE d.state='pending'
-                ORDER BY delivery_slot,e.seq,d.node_id LIMIT ?""", (limit,)).fetchall()
-            return [{**{key: row[key] for key in row.keys() if key != "delivery_slot"},
-                     "payload": json.loads(row["payload"])} for row in rows]
+            rows = db.execute("""WITH pending AS (
+                SELECT e.*,d.node_id,d.attempts,d.last_error,
+                    ROW_NUMBER() OVER(PARTITION BY e.group_id,d.node_id,
+                        json_extract(e.payload,'$.task.id'),
+                        CASE WHEN e.kind='message' THEN json_extract(e.payload,'$._access_role') END
+                        ORDER BY e.seq) AS lane_position
+                FROM deliveries d JOIN events e ON e.seq=d.event_seq WHERE d.state='pending'
+                ), candidates AS (
+                    SELECT *, ROW_NUMBER() OVER(PARTITION BY group_id,node_id ORDER BY seq) AS delivery_slot
+                    FROM pending WHERE NOT ? OR lane_position=1
+                ) SELECT seq,group_id,kind,actor_id,payload,candidates.created_at,node_id,attempts,last_error,
+                    CASE WHEN json_extract(groups.document,'$.kind')='chat'
+                         THEN json_extract(groups.document,'$.name') END AS chat_title
+                FROM candidates JOIN groups ON candidates.group_id=groups.id
+                ORDER BY delivery_slot,seq,node_id LIMIT ?""", (dispatchable, limit)).fetchall()
+            return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
 
     def record_delivery(self, seq: int, node_id: str, *, error: str | None = None):
         with self.transaction() as db:

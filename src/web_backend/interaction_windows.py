@@ -45,6 +45,10 @@ class InteractionWindows:
             if self._thread.is_alive():
                 raise RuntimeError("Interaction window service did not stop")
 
+    def is_running(self) -> bool:
+        with self._lock:
+            return not self._closed and self._thread is not None and self._thread.is_alive()
+
     def _receive(self, event: dict) -> None:
         if (event.get("event") != "runtime_notice" or event.get("source") != "user_interaction"
                 or event.get("stage") != "user_interaction_created" or event.get("stream_snapshot") is True):
@@ -83,10 +87,11 @@ class InteractionWindows:
         except Exception as exc:
             error = str(getattr(exc, "detail", None) or exc)
             logger.exception("Could not open interaction widget %s", request_id)
-            set_interaction_delivery(request_id, "failed", error)
+            delivery = set_interaction_delivery(request_id, "failed", error)
         else:
-            set_interaction_delivery(request_id, "opened")
+            delivery = set_interaction_delivery(request_id, "opened")
         self.events.publish(request["agent"]["graph_id"], {
             "event": "user_interaction_delivery", "request_id": request_id,
+            "desktop_status": delivery["desktop"]["status"],
             "node_instance_id": request["agent"]["node_id"],
         })

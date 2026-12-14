@@ -3,9 +3,7 @@ from __future__ import annotations
 import os
 import re
 
-from src.web_backend import runtime_paths
-
-
+from src.node_storage import runtime_paths
 def sanitize_graph_id(graph_id: str | None) -> str:
     raw = str(graph_id or "").strip()
     if not raw:

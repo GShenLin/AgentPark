@@ -17,12 +17,13 @@ def test_provider_request_tracker_forwards_completion_with_request_api():
     assert captured == [completion]
 
 
-def test_agent_gateway_usage_recorder_groups_local_node_usage_by_ip_and_model(tmp_path):
+def test_agent_gateway_usage_recorder_groups_local_node_usage_by_model(tmp_path):
     recorder = build_agent_gateway_usage_recorder(
         workspace_root=str(tmp_path),
         client_ip="127.0.0.1",
         task_id="trace-1",
         model_id="gpt-test",
+        provider_config={"authProvider": "openai", "resolvedAuthAccountId": "account-1"},
     )
     assert recorder is not None
     completion = {
@@ -40,8 +41,9 @@ def test_agent_gateway_usage_recorder_groups_local_node_usage_by_ip_and_model(tm
 
     assert stats["totals"]["requestCount"] == 1
     assert stats["totals"]["totalTokens"] == 201
-    assert stats["ips"][0]["ip"] == "127.0.0.1"
-    assert stats["ips"][0]["models"][0]["modelId"] == "gpt-test"
+    assert stats["groups"][0]["kind"] == "agent_node"
+    assert stats["groups"][0]["models"][0]["modelId"] == "gpt-test"
+    assert PublicGatewayUsageStore(str(tmp_path)).aggregate(date_text, "provider_account")["groups"][0]["id"] == "account:openai:account-1"
 
 
 def test_agent_gateway_usage_recorder_requires_real_request_attribution(tmp_path):

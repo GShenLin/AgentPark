@@ -30,7 +30,7 @@ def test_identity_persists_and_sdp_signature_is_bound_to_peer_and_session(tmp_pa
     body["sdp"] = "changed-dtls-fingerprint"
     with pytest.raises(InvalidSignature):
         verify_signal(Signal.model_validate(body), other.peer_id)
-    body["expires_at"] = int(time.time()) - 1
+    body["expires_at"] = 0
     with pytest.raises(ValueError):
         verify_signal(Signal.model_validate(body), other.peer_id)
 
@@ -44,23 +44,22 @@ def test_contracts_reject_turn_in_stun_list_arbitrary_operations_and_unencrypted
     with pytest.raises(ValidationError):
         PeerCall(operation="http", path="/api/access/settings")
     with pytest.raises(ValidationError):
-        PeerGrant(peer_id="a" * 64, name="a", view="true")
+        PeerGrant(peer_id="a" * 64, name="a", read_only="true")
 
 
-def test_signal_clock_skew_is_bounded_and_expiry_is_not_extended(monkeypatch):
+def test_signal_verification_does_not_depend_on_peer_wall_clock(monkeypatch):
     from src.peer_network import identity as identity_module
     identity = DeviceIdentity(Ed25519PrivateKey.generate())
     monkeypatch.setattr(identity_module.time, "time", lambda: 1000.0)
     signal = Signal.model_validate(identity.signal("offer", "a" * 64, "b" * 32, "test"))
-    # Observed deployment: Windows is about 0.75 seconds ahead of ECS.
-    monkeypatch.setattr(identity_module.time, "time", lambda: 999.25)
+    # Even if peer and local wall clocks differ by minutes or hours, valid signed signals are accepted.
+    monkeypatch.setattr(identity_module.time, "time", lambda: 600.0)
     assert verify_signal(signal, "a" * 64) == identity.peer_id
-    monkeypatch.setattr(identity_module.time, "time", lambda: 994.9)
+    monkeypatch.setattr(identity_module.time, "time", lambda: 5000.0)
+    assert verify_signal(signal, "a" * 64) == identity.peer_id
+    bad = signal.model_copy(update={"expires_at": 0})
     with pytest.raises(ValueError):
-        verify_signal(signal, "a" * 64)
-    monkeypatch.setattr(identity_module.time, "time", lambda: 1120.0)
-    with pytest.raises(ValueError):
-        verify_signal(signal, "a" * 64)
+        verify_signal(bad, "a" * 64)
 
 
 def test_delivery_receipt_survives_restart_and_rejects_id_reuse(tmp_path):
@@ -112,8 +111,6 @@ def test_coordinator_authenticates_proof_and_never_accepts_business_packets():
     admissions = DeviceAdmissions()
     client = TestClient(create_signaling_app(admissions=admissions))
     identity = DeviceIdentity(Ed25519PrivateKey.generate())
-    admissions.request(identity.peer_id, "Test device", "127.0.0.1")
-    admissions.decide(identity.peer_id, "approved")
     with client.websocket_connect("/connect") as ws:
         challenge = ws.receive_json()
         metadata = {"display_name": "Test device", "portal_board": True, "stun_urls": []}

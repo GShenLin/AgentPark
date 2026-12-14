@@ -21,6 +21,21 @@ def setup():
     return parser, events, received
 
 
+def test_preamble_completion_and_authoritative_answer_snapshot_are_independent():
+    parser, events, received = setup()
+    send(parser, "item", {"kind": "preamble", "phase": "update", "progressText": "Checking"}, 1)
+    assert events.text == "Checking"
+    send(parser, "item", {"kind": "preamble", "phase": "end", "progressText": "Checking files."}, 2)
+    assert events.text == ""
+    send(parser, "assistant", {"replace": True, "text": "Answer", "delta": ""}, 3)
+    assert events.text == "Answer"
+    send(parser, "assistant", {"delta": " complete"}, 4)
+    send(parser, "lifecycle", {"phase": "end"}, 5)
+    messages = [event for event in received if event["type"] == "node_assistant_message_committed"]
+    assert [event["text"] for event in messages] == ["Checking files.", "Answer complete"]
+    assert events.done("Answer complete").metadata["assistant_message_id"] == messages[-1]["message_id"]
+
+
 def test_native_progress_projects_text_thinking_tools_and_status():
     parser, events, received = setup()
     send(parser, "lifecycle", {"phase": "start"}, 1)
@@ -34,7 +49,8 @@ def test_native_progress_projects_text_thinking_tools_and_status():
     send(parser, "lifecycle", {"phase": "end"}, 8)
     parser.finish()
     result = events.done("Final answer")
-    assert events.text == "Reading file." and events.thinking == "Considering"
+    assert events.text == "" and events.thinking == ""
+    assert events.messages.last_text == "Reading file."
     tool = result.metadata["response_metadata"]["runtime_tool_calls"][0]
     assert tool["status"] == "completed" and "file content" in tool["result_preview"]
     assert any(item["type"] == "node_thinking_delta" for item in received)

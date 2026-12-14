@@ -34,7 +34,7 @@ def test_online_issuer_cannot_create_subordinate_ca_or_other_ip():
     assert constraints.value.permitted_subtrees == [x509.IPAddress(ipaddress.ip_network('203.0.113.10/32'))]
     assert constraints.value.excluded_subtrees == [x509.DNSName('')]
     issuer.verify_directly_issued_by(root)
-    for names in [(x509.IPAddress(ipaddress.ip_address('47.109.29.76')),),
+    for names in [(x509.IPAddress(ipaddress.ip_address('203.0.113.11')),),
                   (x509.DNSName('203.0.113.10'),),
                   (x509.IPAddress(pki.IP), x509.DNSName('example.com'))]:
         with pytest.raises(ValueError, match='exactly'):

@@ -207,12 +207,13 @@ def test_hermes_events_stream_reasoning_tools_and_final():
         {"type": "thinking", "text": "reason"}, {"type": "text", "text": "hello"},
         {"type": "tool_start", "id": "1", "name": "read_file", "arguments": {"path": "x"}},
         {"type": "tool_end", "id": "1", "name": "read_file", "output": "file", "error": False},
-        {"type": "result", "text": "done"},
+        {"type": "assistant_message", "id": "a1", "text": "done"},
+        {"type": "result", "text": "done", "message_id": "a1"},
     ]:
         parser.handle(json.dumps(event))
     assert parser.result == "done"
     assert events.thinking == "reason"
-    assert [event["type"] for event in emitted] == ["node_thinking_delta", "node_message_delta", "tool_call_start", "tool_call_end"]
+    assert [event["type"] for event in emitted] == ["node_thinking_delta", "node_message_delta", "tool_call_start", "tool_call_end", "node_assistant_message_committed"]
     with pytest.raises(ValueError, match="after its result"):
         parser.handle('{"type":"text","text":"late"}')
 

@@ -3,12 +3,12 @@ import os
 from src.agent_groups.node_lifecycle import node_departure
 from src.cron.node_lifecycle import cron_node_departure
 
-from . import runtime_paths
+from src.node_storage import runtime_paths
 from .deletion_undo_store import deletion_undo_store
 from .node_deletion import NodeDeletionBlocked
 from .node_deletion import delete_node_directory
 from .node_instance_artifacts import prune_node_references_in_graph
-from .runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
 from .shared import HTTPException
 
@@ -154,6 +154,8 @@ class NodeInstanceDeletion(HostBoundService):
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"node deleted but temporary archive cleanup failed: {exc}") from exc
         runtime_state_memory_store.clear(self.graph_runtime._node_config_path(safe_node_id, safe_graph_id))
+        if hasattr(self.core, "node_live_event_publisher"):
+            self.core.node_live_event_publisher.evict(safe_graph_id, safe_node_id)
         self.graph_runtime._log_graph_event(
             safe_graph_id,
             "node_deleted",

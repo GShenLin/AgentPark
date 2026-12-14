@@ -15,23 +15,26 @@ function parseLaunch(argv) {
   const origin = parseOrigin(argv)
   const graphId = read('graph'), nodeId = read('node'), receipt = read('receipt')
   const requestId = read('interaction')
+  const sessionId = read('session')
   if (!graphId || (!nodeId && !requestId) || !/^[a-f0-9]{32}$/.test(receipt || '')) throw new Error('Invalid node window target.')
   if (requestId !== undefined && !/^[a-f0-9]{32}$/.test(requestId)) throw new Error('Invalid interaction window target.')
-  return { origin, graphId, nodeId, receipt, ...(requestId ? { requestId } : {}) }
+  if (sessionId !== undefined && (requestId || !/^(default|[a-f0-9]{32})$/.test(sessionId))) throw new Error('Invalid node session target.')
+  return { origin, graphId, nodeId, receipt, ...(requestId ? { requestId } : {}), ...(sessionId ? { sessionId } : {}) }
 }
 
 function parseHostLaunch(argv) {
   if (!argv.includes('--tray')) return parseLaunch(argv)
   const token = argv.find(value => value.startsWith('--token='))?.slice(8)
   if (!/^[a-f0-9]{64}$/.test(token || '')) throw new Error('Invalid tray capability.')
-  return { mode: 'tray', origin: parseOrigin(argv), token }
+  return { mode: 'tray', origin: parseOrigin(argv), token, openWorkspace: argv.includes('--open-workspace') }
 }
 
 function forwardedLaunch(data) {
   return parseHostLaunch(data.mode === 'tray'
-    ? ['--tray', `--origin=${data.origin}`, `--token=${data.token}`]
+    ? ['--tray', `--origin=${data.origin}`, `--token=${data.token}`, ...(data.openWorkspace === true ? ['--open-workspace'] : [])]
     : [`--origin=${data.origin}`, `--graph=${data.graphId}`, `--node=${data.nodeId}`, `--receipt=${data.receipt}`,
-      ...(data.requestId ? [`--interaction=${data.requestId}`] : [])])
+      ...(data.requestId ? [`--interaction=${data.requestId}`] : []),
+      ...(data.sessionId ? [`--session=${data.sessionId}`] : [])])
 }
 
 function windowKey(target) {

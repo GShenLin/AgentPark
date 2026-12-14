@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import SettingsDetailLayout from './SettingsDetailLayout.vue'
 import { useSettingsDetail } from './settingsNavigation'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -46,7 +48,7 @@ const progressLine = computed(() => {
   if (activeJob.value?.status === 'running') {
     const isModelRefresh = activeJob.value.kind === 'model_refresh'
     return {
-      label: isModelRefresh ? 'Getting models' : 'Testing',
+      label: isModelRefresh ? t('settingsDetail.gettingModels') : t('settingsDetail.testing'),
       index: activeJob.value.index || 0,
       total: activeJob.value.total || 0,
       providerId: activeJob.value.provider_id || '',
@@ -54,7 +56,7 @@ const progressLine = computed(() => {
   }
   if (limits.value?.model_refresh_status === 'running') {
     return {
-      label: 'Getting models',
+      label: t('settingsDetail.gettingModels'),
       index: limits.value.model_refresh_completed_providers || 0,
       total: limits.value.model_refresh_total_providers || 0,
       providerId: limits.value.model_refresh_current_provider_id || '',
@@ -62,7 +64,7 @@ const progressLine = computed(() => {
   }
   if (limits.value?.status === 'running') {
     return {
-      label: 'ProviderLimit snapshot',
+      label: t('settingsDetail.limitSnapshot'),
       index: limits.value.completed_providers || 0,
       total: limits.value.total_providers || 0,
       providerId: limits.value.current_provider_id || '',
@@ -76,10 +78,10 @@ function resultRows(values: ProviderLimitChannelEntry['unsupported'] | ProviderL
   for (const [key, value] of Object.entries(values || {})) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       for (const [childKey, childValue] of Object.entries(value as Record<string, string>)) {
-        rows.push({ key: `${key}.${childKey}`, value: String(childValue || 'not supported') })
+        rows.push({ key: `${key}.${childKey}`, value: String(childValue || t('settingsDetail.unsupported')) })
       }
     } else {
-      rows.push({ key, value: String(value || 'not supported') })
+      rows.push({ key, value: String(value || t('settingsDetail.unsupported')) })
     }
   }
   return rows
@@ -171,7 +173,7 @@ async function pollJob() {
       return
     }
     if (response.job.status === 'failed') {
-      error.value = response.job.error || 'Provider testing failed'
+      error.value = response.job.error || t('settingsDetail.providerTestFailed')
     }
   } catch (e: any) {
     error.value = String(e?.message || e)
@@ -210,9 +212,9 @@ function providerState(provider: ProviderLimitEntry | undefined) {
 }
 
 function providerStatusLabel(provider: ProviderLimitEntry | undefined) {
-  if (provider?.accessible === true) return 'Accessible'
-  if (provider?.accessible === false) return 'Unavailable'
-  return 'Untested'
+  if (provider?.accessible === true) return t('settingsDetail.accessible')
+  if (provider?.accessible === false) return t('settingsDetail.unavailable')
+  return t('settingsDetail.untested')
 }
 
 function testChannelLabel(channel: string | undefined) {
@@ -234,12 +236,12 @@ onUnmounted(clearPoll)
       <aside class="settings-split__side">
         <div class="test-actions">
           <ActionButton variant="primary" compact :disabled="jobRunning || loading" @click="startTesting">
-            {{ testing ? 'Testing...' : 'Test all' }}
+            {{ t(testing ? 'settingsDetail.testing' : 'settingsDetail.testAll') }}
           </ActionButton>
           <ActionButton compact :disabled="jobRunning || loading" @click="startModelDiscovery">
-            {{ modelRefreshing ? 'Getting...' : 'Models' }}
+            {{ t(modelRefreshing ? 'settingsDetail.getting' : 'settingsDetail.models') }}
           </ActionButton>
-          <ActionButton compact :disabled="loading" @click="loadLimits">Reload</ActionButton>
+          <ActionButton compact :disabled="loading" @click="loadLimits">{{ t('settings.reload') }}</ActionButton>
         </div>
 
         <div class="settings-split__items">
@@ -278,13 +280,13 @@ onUnmounted(clearPoll)
                   v-if="!limits?.providers?.[providerId]?.type && !limits?.providers?.[providerId]?.model"
                   class="provider-model"
                 >
-                  No type or model information
+                  {{ t('settingsDetail.noProviderMetadata') }}
                 </span>
               </span>
           </template>
         </SelectionButton>
 
-        <div v-if="!providerIds.length && !loading" class="empty-list">No configured providers</div>
+        <div v-if="!providerIds.length && !loading" class="empty-list">{{ t('settingsDetail.noConfiguredProviders') }}</div>
       </div>
     </aside>
     </template>
@@ -292,7 +294,7 @@ onUnmounted(clearPoll)
     <section class="provider-detail settings-split__detail">
       <div class="detail-head">
         <div>
-          <h2>{{ selectedProviderId || 'ProviderLimit' }}</h2>
+          <h2>{{ selectedProviderId || t('settingsDetail.limitSnapshot') }}</h2>
           <span>{{ limits?.path || '' }}</span>
         </div>
         <div v-if="limits?.generated_at" class="generated-at">{{ limits.generated_at }}</div>
@@ -323,16 +325,16 @@ onUnmounted(clearPoll)
             </div>
             <div class="channel-summary">
               <div v-if="channelResult.result.test_endpoint">
-                <span>Endpoint</span>
+                <span>{{ t('settingsDetail.endpoint') }}</span>
                 <code>{{ channelResult.result.test_endpoint }}</code>
               </div>
               <div v-if="channelResult.result.access_error">
-                <span>Access error</span>
-                <code>{{ channelResult.result.access_error }}</code>
+                <span>{{ t('settingsDetail.accessError') }}</span>
+                <code>{{ appErrorMessage(channelResult.result.access_error) }}</code>
               </div>
             </div>
             <div v-if="resultRows(channelResult.result.unsupported).length" class="channel-unsupported">
-              <strong>Unsupported</strong>
+              <strong>{{ t('settingsDetail.unsupported') }}</strong>
               <div
                 v-for="row in resultRows(channelResult.result.unsupported)"
                 :key="row.key"
@@ -343,7 +345,7 @@ onUnmounted(clearPoll)
               </div>
             </div>
             <div v-if="resultRows(channelResult.result.inconclusive).length" class="channel-unsupported">
-              <strong>Inconclusive / not tested</strong>
+              <strong>{{ t('settingsDetail.inconclusive') }}</strong>
               <div
                 v-for="row in resultRows(channelResult.result.inconclusive)"
                 :key="row.key"
@@ -357,29 +359,29 @@ onUnmounted(clearPoll)
               v-if="!resultRows(channelResult.result.unsupported).length && !resultRows(channelResult.result.inconclusive).length"
               class="all-supported"
             >
-              No unsupported or inconclusive tested attributes
+              {{ t('settingsDetail.noUnsupportedAttributes') }}
             </div>
           </article>
         </div>
 
         <div v-if="selectedProvider.model_discovery" class="channel-summary">
           <div>
-            <span>Model query</span>
-            <code>{{ selectedProvider.model_discovery.supported ? 'Succeeded' : 'Failed' }} · {{ selectedProvider.model_discovery.tested_at || '' }}</code>
+            <span>{{ t('settingsDetail.modelQuery') }}</span>
+            <code>{{ t(selectedProvider.model_discovery.supported ? 'settingsDetail.succeeded' : 'settingsDetail.failed') }} · {{ selectedProvider.model_discovery.tested_at || '' }}</code>
           </div>
           <div v-if="selectedProvider.model_discovery.endpoint">
-            <span>Endpoint</span>
+            <span>{{ t('settingsDetail.endpoint') }}</span>
             <code>{{ selectedProvider.model_discovery.endpoint }}</code>
           </div>
           <div v-if="selectedProvider.model_discovery.reason">
-            <span>Reason</span>
+            <span>{{ t('settingsDetail.reason') }}</span>
             <code>{{ selectedProvider.model_discovery.reason }}</code>
           </div>
         </div>
 
         <div v-if="selectedModelIds.length" class="model-list">
           <div class="model-list-head">
-            <strong>Models</strong>
+            <strong>{{ t('settingsDetail.models') }}</strong>
             <span>{{ selectedModelIds.length }}</span>
           </div>
           <div class="model-grid">
@@ -389,10 +391,10 @@ onUnmounted(clearPoll)
 
       </template>
 
-      <div v-else-if="loading || testing" class="empty-detail">Loading...</div>
-      <div v-else class="empty-detail">No provider selected</div>
+      <div v-else-if="loading || testing" class="empty-detail">{{ t('common.loading') }}</div>
+      <div v-else class="empty-detail">{{ t('settingsDetail.noProviderSelected') }}</div>
 
-      <div v-if="error" class="settings-error">{{ error }}</div>
+      <div v-if="error" class="settings-error">{{ appErrorMessage(error) }}</div>
     </section>
   </SettingsDetailLayout>
 </template>

@@ -3,7 +3,7 @@ import type { GroupDelivery, GroupEvent, GroupTask } from './groupApi'
 export function taskDelivery(task: GroupTask, events: GroupEvent[], deliveries: GroupDelivery[]) {
   if (!task.owner_id) return undefined
   const eventIds = new Set(events.filter(event => {
-    if (event.kind !== 'task_created' && event.kind !== 'task_updated') return false
+    if (!['task_created', 'task_updated', 'task_ready'].includes(event.kind)) return false
     const actions = event.payload.action_tasks as Record<string, string[]> | undefined
     return actions?.[task.owner_id!]?.includes(task.id)
   }).map(event => event.seq))
@@ -20,8 +20,7 @@ export function taskFeedback(task: GroupTask, tasks: GroupTask[], delivery?: Gro
   if (delivery?.state === 'pending') {
     if (delivery.started_at) return `${task.owner_id} 正在处理这条任务`
     if (ownerState === 'stop') return `已加入 ${task.owner_id} 的队列，成员暂停中，恢复后处理`
-    return ownerState === 'working' ? `已加入 ${task.owner_id} 的队列，等待当前工作结束`
-      : `已加入 ${task.owner_id} 的队列，等待开始`
+    return `已加入 ${task.owner_id} 的队列，等待开始`
   }
   if (delivery?.state === 'cancelled') return '此前通知已失效；请查看当前负责人和任务状态'
   if (task.status === 'in_progress') return `${task.owner_id} 已将任务标为进行中`

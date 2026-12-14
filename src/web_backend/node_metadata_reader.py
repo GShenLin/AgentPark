@@ -10,7 +10,7 @@ import uuid
 from copy import deepcopy
 from collections.abc import Callable
 
-from . import runtime_paths
+from src.node_storage import runtime_paths
 from .node_module_resolver import module_spec_kwargs
 from .node_module_resolver import resolve_node_module
 from .route_parser import NodeRouteParser

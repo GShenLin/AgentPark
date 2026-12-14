@@ -7,10 +7,11 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from src.workspace_settings import get_workspace_root
 from .request_access import is_local_request
@@ -19,9 +20,18 @@ from .interaction_windows import InteractionWindows
 from src.user_interaction_store import read_interaction_request
 
 
+PresenceId = Annotated[str, StringConstraints(strict=True, pattern=r'\S')]
+
+
+class FocusTarget(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    graph_id: PresenceId
+    node_id: PresenceId
+
+
 class FocusState(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    focused: StrictBool
+    target: FocusTarget | None
 
 
 class NodeWindowApi:
@@ -33,7 +43,7 @@ class NodeWindowApi:
     @staticmethod
     def _require_local(request: Request | WebSocket) -> int:
         if not is_local_request(request) or getattr(request.state, "peer_principal", None) is not None:
-            raise HTTPException(403, "节点悬浮窗只能在 AgentPark 所在电脑打开。")
+            raise HTTPException(403, "智能体悬浮窗只能在 AgentPark 所在电脑打开。")
         port = request.scope["server"][1]
         origin = request.headers.get("origin")
         if origin:
@@ -63,37 +73,38 @@ class NodeWindowApi:
         try:
             while True:
                 state = FocusState.model_validate(await websocket.receive_json())
-                self.alerts.set_focused(connection_id, state.focused)
-                await websocket.send_json({'focused': state.focused})
+                target = state.target
+                self.alerts.set_viewing(connection_id, (target.graph_id, target.node_id) if target else None)
+                await websocket.send_json(state.model_dump())
         except WebSocketDisconnect:
             pass  # Closing the browser releases foreground presence in finally.
         except (ValidationError, json.JSONDecodeError):
             await websocket.close(code=1008)
         finally:
-            self.alerts.set_focused(connection_id, False)
+            self.alerts.set_viewing(connection_id, None)
 
     def open(self, node_id: str, request: Request, graph_id: str = "") -> dict:
         return self.open_local(node_id, graph_id, self._require_local(request))
 
-    def open_local(self, node_id: str, graph_id: str, port: int) -> dict:
+    def open_local(self, node_id: str, graph_id: str, port: int, session_id: str = "") -> dict:
         graph, node, _, _ = self.core.node_ops._resolve_node_instance_folder(node_id, graph_id)
-        return self._launch(graph, node, port)
+        return self._launch(graph, node, port, session_id=session_id)
 
     def open_interaction(self, request_id: str, port: int) -> dict:
         interaction = read_interaction_request(request_id)
         if interaction["status"] != "pending":
             return {"ok": True, "status": interaction["status"]}
         agent = interaction["agent"]
-        return self._launch(agent["graph_id"] or self.core.default_graph_id, agent["node_id"], port, request_id)
+        return self._launch(agent["graph_id"] or self.core.default_graph_id, agent["node_id"], port, request_id=request_id)
 
-    def _launch(self, graph: str, node: str, port: int, request_id: str = "") -> dict:
+    def _launch(self, graph: str, node: str, port: int, *, request_id: str = "", session_id: str = "") -> dict:
         if os.name != "nt":
-            raise HTTPException(501, "当前节点悬浮窗宿主支持 Windows。")
+            raise HTTPException(501, "当前智能体悬浮窗宿主支持 Windows。")
         root = Path(get_workspace_root())
         host = root / "desktop" / "node-window"
         executable = host / "node_modules" / "electron" / "dist" / "electron.exe"
         if not executable.is_file():
-            raise HTTPException(503, "节点窗口运行环境尚未安装，请运行 npm ci --prefix desktop/node-window。")
+            raise HTTPException(503, "智能体窗口运行环境尚未安装，请运行 npm ci --prefix desktop/node-window。")
         receipts = root / ".runtime" / "node-windows"
         receipts.mkdir(parents=True, exist_ok=True)
         receipt_id = uuid.uuid4().hex
@@ -105,6 +116,7 @@ class NodeWindowApi:
                 subprocess.Popen(
                     [str(executable), str(host), f"--origin=http://127.0.0.1:{port}",
                      f"--graph={graph}", f"--node={node}", f"--receipt={receipt_id}",
+                     *([f"--session={session_id}"] if session_id else []),
                      *([f"--interaction={request_id}"] if request_id else [])],
                     cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
@@ -115,11 +127,11 @@ class NodeWindowApi:
                 if receipt.exists():
                     result = json.loads(receipt.read_text(encoding="utf-8"))
                     if result.get("ok") is not True:
-                        raise HTTPException(502, str(result.get("error") or "节点窗口未能加载。"))
+                        raise HTTPException(502, str(result.get("error") or "智能体窗口未能加载。"))
                     return {"ok": True, "graph_id": graph, "node_id": node}
                 time.sleep(0.1)
-            raise HTTPException(504, "节点窗口未在 25 秒内就绪，请查看 .runtime/node-windows/host.log。")
+            raise HTTPException(504, "智能体窗口未在 25 秒内就绪，请查看 .runtime/node-windows/host.log。")
         except OSError as exc:
-            raise HTTPException(500, f"启动节点窗口失败：{exc}") from exc
+            raise HTTPException(500, f"启动智能体窗口失败：{exc}") from exc
         finally:
             receipt.unlink(missing_ok=True)

@@ -1,11 +1,13 @@
 # 运行事件与主题
 
-[Settings 索引](README.md) · [节点预设](presets-companion.md)
+[Settings 索引](README.md) · [智能体预设](presets-companion.md)
+
+运行事件定义“执行中发生某件事后做什么”，主题定义界面呈现。前者与 Graph 连线、Group 任务分别配置，关系见[工作流与事件](../workflows.md)。
 
 <a id="runtime-events"></a>
 ## 1. 运行事件 / Runtime Events
 
-入口：**Settings → 运行事件**。全局配置在 `config/events.json`，节点/预设还可保存相应规则。表单修改后点击页顶 **应用**，而不是只切换 Enabled 就离开页面。
+入口：**Settings → 运行事件**。事件和预设配置需要所有者权限。全局配置在 `config/events.json`，智能体/预设还可保存相应规则。表单修改后点击页顶 **应用**，而不是只切换 Enabled 就离开页面。
 
 ### 全局上下文策略
 
@@ -27,7 +29,7 @@ TTL 选项：`current_run` 用于当前执行，`next_turn` 用于下一轮消�
 | ToolFailure | 工具失败后提供补充指引或通知 |
 | RuntimeNotice | 运行时产生提示时处理 |
 | NetError | 网络相关错误时通知或交给 Agent 处理 |
-| WorkPersisted | 结果已落盘后的通知与后处理 |
+| WorkPersisted（智能体落盘） | 智能体会话的输出落盘后触发，可用于通知与后处理 |
 | WorkFailed | 一次工作失败后的处理 |
 
 WorkPersisted 证明记录已保存，不自动证明业务目标已完成；它不应被当作独立测试通过信号。
@@ -40,25 +42,30 @@ WorkPersisted 证明记录已保存，不自动证明业务目标已完成；它
 | `context.append_file` | 读取指定文件并以配置角色附加上下文 |
 | `notice.write` | 调用 notice writer 写通知 |
 | `node.dispatch` | 使用指定推理预设或接收组派发 Agent 处理 |
+| `node.send` | 向选定图中的现有智能体发送消息，不创建临时 Agent |
 
-推荐先从一个节点的一条规则开始。打开节点的事件配置，为实际事件选择动作、有效目标和参数并保存；需要复用时通过 SaveToProfile 保存。全局页的 Node Event Handlers 用于查看已存在的路由和删除条目，不提供对所有复杂动作的完整表单创建功能。
+在智能体的**事件处理**中选择**交给其他智能体处理**，选定目标图和智能体后保存发送设置：
+
+- **指定对话内容**：将自定义消息发送给目标智能体；对于支持多会话的智能体，每次触发会新建独立会话并支持并行处理，避免消息堆积在同一会话排队。对于**智能体落盘**事件，可以附带来源智能体、会话、输出预览和落盘路径；文本留空时只发送落盘信息。
+- **触发输入框中的内容**：遍历目标 Agent/Codex 智能体的未归档会话，分别向对应会话发送已同步的非空文本草稿（含该草稿的附件和技能选择）。只有空白或只有附件的输入框不触发。成功入队后清空对应草稿；失败时保留。草稿在后端保存，事件执行时不需要保持目标会话窗口打开。
+
+推荐先从一个智能体的一条规则开始。打开智能体的事件配置，为实际事件选择动作、有效目标和参数并保存；需要复用时通过 SaveToProfile 保存。全局页的 Node Event Handlers 用于查看已存在的路由和删除条目，不提供对所有复杂动作的完整表单创建功能。
 
 需要高级编辑时使用 JSON，依据当前动作合同填写 `target` 和 `params`；不要把附加文件路径、接收者和预设名混放。规则错误会在应用结果/诊断中显示，先修复再测试，不通过重复触发掩盖失败。
 
-### Explicit Receivers
+### Profile 派发与 Explicit Receivers 的当前限制
 
-1. 点击 Add Receiver。
-2. 填接收 Graph ID 和 Node ID，确保实际存在且可处理消息。
-3. 删除无效接收者，应用配置。
-4. 在小任务中触发预期事件，查看接收节点与诊断。
+`node.dispatch` 要求规则中配置有效 Agent Profile，按所选预设创建临时处理智能体。接收组定义所在 Graph 与汇合目标；它不同于用户创建的协作组。
 
-空显式列表不等于不能派发：符合规则的 dispatch 可从指定 Agent Profile 建临时 Companion 节点。具体取决于 handler 的预设与接收组配置；不能靠空字段推断默认模型已配置。
+当前全局表单仍显示 Explicit Receivers / Add Receiver，但后端 `RuntimeEventRegistry` 拒绝非空 `receivers`，报错说明仅支持按 Profile 创建临时 Agent。因此不要按该控件配置固定接收智能体；保持显式列表为空，在智能体事件规则中选择有效推理预设，并核对汇合目标。
+
+固定目标智能体使用独立的 `node.send` 动作，不使用接收组中的 Explicit Receivers。配置后可以触发一次事件，在接收智能体的队列或对应会话中核对结果。
 
 ### Node Event Handlers
 
-列表按事件 → Graph → 节点分组，显示处理序号、动作、目标/预设/文件路径和启用状态。Delete 修改当前规则草稿，仍需应用。Refresh 只读取诊断，不保存草稿。
+列表按事件 → Graph → 智能体分组，显示处理序号、动作、目标/预设/文件路径和启用状态。Delete 修改当前规则草稿，仍需应用。Refresh 只读取诊断，不保存草稿。
 
-验证方法：应用成功 → 触发一次目标事件 → 检查节点过程/接收者 → 在统计审计中核对结果。派发 Agent 会产生模型调用；避免为普通进度事件无条件派发大量重复工作。
+验证方法：应用成功 → 触发一次目标事件 → 检查智能体过程/接收者 → 在统计审计中核对结果。派发 Agent 会产生模型调用；避免为普通进度事件无条件派发大量重复工作。
 
 源码依据：`RuntimeEventsSettingsForm.vue`、`webui/src/runtimeEventsConfig.ts`、`src/runtime_events/`。
 

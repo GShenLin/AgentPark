@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import type { GroupDelivery } from './groupApi'
 defineProps<{ deliveries: GroupDelivery[] }>()
 function label(item: GroupDelivery) {
@@ -11,7 +12,7 @@ function label(item: GroupDelivery) {
 <template>
   <ul class="group-message-status" aria-label="成员处理状态">
     <li v-for="item in deliveries" :key="item.node_id" :class="{ failed: !!item.last_error }">
-      <strong>{{ item.node_id }}</strong> · {{ label(item) }}<p v-if="item.last_error">{{ item.last_error }}</p>
+      <strong>{{ item.node_id }}</strong> · {{ label(item) }}<p v-if="item.last_error">{{ appErrorMessage(item.last_error) }}</p>
     </li>
   </ul>
 </template>

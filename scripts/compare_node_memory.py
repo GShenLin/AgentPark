@@ -1,6 +1,6 @@
 """Live, synthetic-history A/B comparison. No real user histories or credentials are exported.
 
-python -m scripts.compare_node_memory --provider GPT_Official --output artifacts/memory-comparison
+python -m scripts.compare_node_memory --profile DouBao --output artifacts/memory-comparison
 """
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from pathlib import Path
 from contextlib import nullcontext
 
 from src.long_term_memory.contracts import encode
-from src.long_term_memory.model import ProviderMemoryModel
+from src.long_term_memory.model import ProfileMemoryModel
 from src.long_term_memory.pipeline import MemoryPipeline
 from src.long_term_memory.prompts import READ_INSTRUCTIONS
 from src.long_term_memory.retrieval import MemoryReader
 from src.long_term_memory.settings import MemorySettings
 from src.long_term_memory.store import MemoryStore
-from src.web_backend.node_memory_records import write_jsonl_records
+from src.node_storage.node_memory_records import write_jsonl_records
 
 
 HISTORY = [
@@ -102,12 +102,12 @@ def grade(case, answer_text):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--provider", required=True)
+    parser.add_argument("--profile", default="DouBao")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    model = ProviderMemoryModel(args.provider, args.provider)
-    report = {"provider": args.provider, "created_at": datetime.now(timezone.utc).isoformat(),
+    model = ProfileMemoryModel(args.profile, args.profile)
+    report = {"profile_id": args.profile, "created_at": datetime.now(timezone.utc).isoformat(),
               "method": "same model and questions; 6 recent messages vs same messages plus node memory and bounded retrieval",
               "synthetic": True, "cases": []}
     start = time.monotonic()
@@ -153,7 +153,7 @@ def main():
     report["elapsed_seconds"] = round(time.monotonic() - start, 1)
     report["scores"] = {arm: sum(c[arm]["passed"] for c in report["cases"]) for arm in ("recent_only", "long_term_memory")}
     (args.output / "results.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    lines = ["# Node memory comparison", "", f"Provider: {args.provider}. Synthetic histories; one run, not a general benchmark.", "",
+    lines = ["# Node memory comparison", "", f"AgentProfile: {args.profile}. Synthetic histories; one run, not a general benchmark.", "",
              "| Case | Recent 6 messages | Node long-term memory |", "|---|---|---|"]
     for case in report["cases"]:
         lines.append(f"| {case['id']} | {case['recent_only']['passed']} | {case['long_term_memory']['passed']} |")

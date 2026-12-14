@@ -5,9 +5,9 @@ import os
 from typing import Any
 
 from src.providers.agent_collaboration_mode import is_collaboration_mode_text
-from src.providers.agent_environment_context import is_agent_environment_context_text
+from src.runtime_context.agent_environment_context import is_agent_environment_context_text
 from src.providers.agent_permissions_context import is_agent_permissions_context_text
-from src.providers.agent_project_instructions import is_agent_project_instructions_text
+from src.runtime_context.agent_project_instructions import is_agent_project_instructions_text
 
 
 def analyze_responses_payload_log(path: str) -> dict[str, Any]:

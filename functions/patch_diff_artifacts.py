@@ -8,7 +8,7 @@ from datetime import datetime
 from difflib import unified_diff
 from typing import Any
 
-from src.providers.agent_environment_context import resolve_agent_working_directory
+from src.runtime_context.agent_environment_context import resolve_agent_working_directory
 
 
 FULL_MODEL_RETURN_CHAR_LIMIT = 32000

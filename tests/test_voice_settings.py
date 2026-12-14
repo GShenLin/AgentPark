@@ -10,7 +10,7 @@ from nodes.agent_node_contract import AGENT_CONFIG_DEFAULTS, AGENT_CONFIG_SCHEMA
 from nodes.agent_node_schema import build_agent_config_schema
 from src.providers.curl_types import CurlResponse
 from src.voice_settings import VOICE_MODEL, node_voice_settings, voice_catalog
-from src.web_backend.node_config_service import NodeConfigService
+from src.node_storage.node_config_service import NodeConfigService
 from src.web_backend.node_voice import NodeVoiceApi
 
 
@@ -69,6 +69,7 @@ def test_saved_node_settings_reach_credentials_and_wire_request_independently(tm
         access_api=SimpleNamespace(message_access_metadata=lambda _: {"_access_client_id": "owner"}),
         node_ops=SimpleNamespace(require_node_visible=Mock(), get_node_instance_config=lambda node, *_, **__: {"node": configs[node]}),
         graph_runtime=SimpleNamespace(_sanitize_graph_id=lambda graph: graph,
+            _node_config_path=lambda node, *_: str(tmp_path / f"{node}.json"),
             _node_memory_path=lambda *_: str(tmp_path / "memory.md"),
             _node_messages_path=lambda *_: str(tmp_path / "messages.jsonl")),
     )

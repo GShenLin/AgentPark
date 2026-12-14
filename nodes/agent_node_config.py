@@ -4,7 +4,10 @@ from dataclasses import dataclass
 import os
 from typing import Any
 
-from src.web_backend.node_config_service import read_node_config_optional
+from src.companion.companion_config import CompanionPresetError, is_canonical_companion_config, read_companion_config
+from src.cron.schedule import CronWorkspace
+from src.remote_workspace.routing import remote_workspace_enabled
+from src.node_storage.node_config_service import read_node_config_optional
 
 
 class AgentNodeConfigError(ValueError):
@@ -33,6 +36,8 @@ class AgentNodeRunRequest:
     remote_worker_id: str
 
     def setting(self, name: str, default: object = None) -> object:
+        if name == "working_path" and isinstance(self.context.get("cron_workspace"), CronWorkspace):
+            return self.working_path
         if self.config_data is not None and name in self.config_data:
             return self.config_data.get(name, default)
         return self.context.get(name, default)
@@ -57,6 +62,13 @@ def load_agent_node_run_request(
     if not provider_id:
         raise AgentNodeConfigError("provider_id is required")
 
+    remote_enabled = remote_workspace_enabled(setting("remote_enabled", False))
+    remote_worker_id = str(setting("remote_worker_id", "") or "").strip()
+    working_path = str(setting("working_path", "") or "").strip()
+    workspace = ctx.get("cron_workspace")
+    if isinstance(workspace, CronWorkspace):
+        working_path = workspace.path_for(remote_enabled=remote_enabled, worker_id=remote_worker_id)
+
     return AgentNodeRunRequest(
         context=ctx,
         agent_id=agent_id,
@@ -73,23 +85,20 @@ def load_agent_node_run_request(
         reasoning_effort=setting("reasoning_effort"),
         reasoning_summary=setting("reasoning_summary"),
         public_base_url=setting("public_base_url"),
-        working_path=str(setting("working_path", "") or "").strip(),
-        remote_enabled=_bool_setting(setting("remote_enabled", False)),
-        remote_worker_id=str(setting("remote_worker_id", "") or "").strip(),
+        working_path=working_path,
+        remote_enabled=remote_enabled,
+        remote_worker_id=remote_worker_id,
     )
-
-
-def _bool_setting(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on", "enabled"}
 
 
 def _read_config_data(config_path: str) -> dict[str, Any] | None:
     if not config_path or not os.path.exists(config_path):
         return None
     try:
-        data = read_node_config_optional(config_path)
+        data = (read_companion_config(config_path) if is_canonical_companion_config(config_path)
+                else read_node_config_optional(config_path))
+    except CompanionPresetError as exc:
+        raise AgentNodeConfigError(str(exc)) from exc
     except Exception as exc:
         raise AgentNodeConfigError(f"failed to read agent config: {exc}") from exc
     if not isinstance(data, dict):

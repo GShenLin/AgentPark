@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 
-from src.providers.agent_environment_context import resolve_agent_relative_path
+from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 
 
 _NO_CHANGE_COMPARE_MAX_BYTES = 4 * 1024 * 1024

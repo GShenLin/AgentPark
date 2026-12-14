@@ -8,9 +8,10 @@ from fastapi import Request
 from src.clock_config import build_clock_interval_fields, parse_clock_interval_seconds
 from src.console_interactive_sessions import send_console_interactive_input
 
-from . import node_runtime, runtime_paths
+from . import node_runtime
+from src.node_storage import runtime_paths
 from .channel_api import call_channel_http
-from .node_state_machine import parse_node_state
+from src.node_storage.node_state_machine import parse_node_state
 from .service_host import HostBoundService
 from .shared import (
     HTTPException,
@@ -26,17 +27,20 @@ from .shared import (
     envelope_text,
     normalize_envelope,
 )
-from .node_memory_store import current_node_memory_paths
-from .node_memory_store import delete_node_memory_record
-from .node_memory_store import delete_node_memory_turn
-from .node_memory_store import load_latest_node_memory_turn
-from .node_memory_store import load_node_conversation
-from .node_memory_store import load_recent_node_memory_records
-from .node_memory_markdown import render_memory_markdown
-from .node_memory_store import read_node_memory_text
-from .node_memory_store import restore_node_memory_records
-from .node_live_output import build_live_output_payload
-from .node_execution_context import bind_node_storage_context
+from src.node_storage.node_memory_store import current_node_memory_paths
+from src.node_storage.node_memory_store import delete_node_memory_record
+from src.node_storage.node_memory_store import delete_node_memory_turn
+from src.node_storage.node_memory_store import load_latest_node_memory_turn
+from src.node_storage.node_memory_store import load_node_conversation
+from src.node_storage.node_memory_store import load_recent_node_memory_records
+from src.node_storage.node_memory_markdown import render_memory_markdown
+from src.node_storage.node_memory_store import read_node_memory_text
+from src.node_storage.node_memory_store import restore_node_memory_records
+from .node_live_payload import build_live_output_payload
+from .node_live_responses import response_payload
+from src.node_storage.node_execution_context import bind_node_storage_context, resolve_node_storage_paths
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID, live_target, resolve_implicit_session
+from src.node_storage.node_session_turns import inflight_sessions, session_state
 from .node_open_diagnostics import checkpoint
 
 
@@ -226,6 +230,10 @@ class NodeInstanceRuntime(HostBoundService):
         config_path = self.graph_runtime._node_config_path(safe_node_id, safe_graph_id)
         memory_path = self.graph_runtime._node_memory_path(safe_node_id, safe_graph_id)
         messages_path = self.graph_runtime._node_messages_path(safe_node_id, safe_graph_id)
+        session_id = resolve_implicit_session(config_path)["id"] if config_path else DEFAULT_SESSION_ID
+        if session_id != DEFAULT_SESSION_ID:
+            paths = resolve_node_storage_paths(config_path, session_id)
+            memory_path, messages_path = paths["memory_path"], paths["messages_path"]
         checkpoint("memory_paths_resolved")
         return self.get_node_instance_memory_from_paths(
             config_path,
@@ -237,6 +245,7 @@ class NodeInstanceRuntime(HostBoundService):
             messages_limit=messages_limit,
             history_mode=history_mode,
             turn_id=turn_id,
+            session_id=session_id,
         )
 
     def get_node_instance_memory_from_paths(
@@ -250,6 +259,7 @@ class NodeInstanceRuntime(HostBoundService):
         messages_limit: int | None = 400,
         history_mode: str = "recent",
         turn_id: str = "",
+        session_id: str = DEFAULT_SESSION_ID,
     ):
         cfg = _read_json_dict(config_path) if isinstance(config_path, str) and config_path and os.path.exists(config_path) else {}
         checkpoint("memory_config_read")
@@ -257,6 +267,9 @@ class NodeInstanceRuntime(HostBoundService):
             raise HTTPException(status_code=404, detail="node instance not found")
         if bool(cfg.get("_delete_requested")):
             raise HTTPException(status_code=409, detail="node is being deleted")
+        state = session_state(cfg, session_id)
+        turns = inflight_sessions(cfg)
+        other_session_active = bool(turns) and session_id not in turns
         safe_history_mode = str(history_mode or "recent").strip().lower()
         lazy_turn_modes = {"latest_turn", "latest_turn_progress", "latest_turn_metadata"}
         if safe_history_mode not in {"recent", "all", "conversation", "turn_details", *lazy_turn_modes}:
@@ -273,7 +286,7 @@ class NodeInstanceRuntime(HostBoundService):
             try:
                 records = load_node_conversation(
                     memory_path, messages_path,
-                    running=parse_node_state(cfg.get("state")) == "working",
+                    running=state == "working",
                     turn_id=turn_id,
                 )
             except KeyError:
@@ -314,7 +327,8 @@ class NodeInstanceRuntime(HostBoundService):
             latest_turn_records if safe_history_mode in lazy_turn_modes else records
         )
         current_paths = current_node_memory_paths(memory_path, messages_path)
-        live = self.core.node_live_outputs.get(graph_id, node_id) or {}
+        live_store, live_key = live_target(self.core, node_id, session_id)
+        live = live_store.get(graph_id, live_key) or {}
         checkpoint("memory_payload_ready", messages=len(messages), live_chars=len(str(live.get("text") or "")))
         return {
             "memory_path": current_paths.get("memory_path") or memory_path,
@@ -325,8 +339,9 @@ class NodeInstanceRuntime(HostBoundService):
             "latest_turn_progress_loaded": safe_history_mode in {"all", "recent", "latest_turn_progress"},
             "latest_turn_metadata_loaded": safe_history_mode in {"all", "recent", "latest_turn_metadata"},
             "latest_turn_progress_summary": progress_summary,
-            "state": parse_node_state(cfg.get("state")) if isinstance(cfg, dict) else "idle",
-            "last_message": str(cfg.get("last_message") or "") if isinstance(cfg, dict) else "",
+            "state": state,
+            "last_message": str(cfg.get("last_message") or "") if session_id == DEFAULT_SESSION_ID and not other_session_active else "",
+            **response_payload(live),
             "live_message": str(live.get("text") or ""),
             "thinking_message": str(live.get("thinking_text") or ""),
             "live_version": int(live.get("version") or 0),
@@ -545,7 +560,9 @@ class NodeInstanceRuntime(HostBoundService):
             raise HTTPException(status_code=404, detail="node instance not found")
         if bool(cfg.get("_delete_requested")):
             raise HTTPException(status_code=409, detail="node is being deleted")
-        live = self.core.node_live_outputs.get(safe_graph_id, safe_node_id) or {}
+        session_id = resolve_implicit_session(config_path)["id"]
+        store, key = live_target(self.core, safe_node_id, session_id)
+        live = store.get(safe_graph_id, key) or {}
         payload = build_live_output_payload(safe_graph_id, safe_node_id, live, snapshot=True)
         checkpoint("live_payload_ready", live_chars=len(payload.get("live_message", "")))
         return payload

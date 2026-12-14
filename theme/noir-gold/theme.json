@@ -1,0 +1,355 @@
+{
+  "schema_version": 1,
+  "panels": {
+    "nodeOutputRoutes": {
+      "background": {
+        "color": "#272727",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "border": {
+        "color": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "dangerBackground": "#4b3030",
+        "dangerText": "#ffb4a5"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252"
+      }
+    },
+    "nodeSideEditor": {
+      "background": {
+        "color": "#202020",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "text": {
+        "primary": "#f7f7f7",
+        "secondary": "#d6d6d6"
+      },
+      "border": {
+        "color": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252",
+        "focusBorder": "#ddbe80",
+        "fontSize": "13px"
+      }
+    },
+    "canvasContextMenu": {
+      "background": {
+        "color": "#272727",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "hoverBackground": "#343434"
+      }
+    },
+    "nodeContextMenu": {
+      "background": {
+        "color": "#272727",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "hoverBackground": "#343434"
+      }
+    },
+    "app": {
+      "background": {
+        "color": "#141414",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "text": {
+        "primary": "#f7f7f7",
+        "secondary": "#d6d6d6",
+        "muted": "#b5b5b5",
+        "accent": "#f0d39a"
+      },
+      "border": {
+        "subtle": "#333333",
+        "light": "#444444",
+        "medium": "#777777"
+      }
+    },
+    "topbar": {
+      "background": {
+        "color": "#181818",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "text": {
+        "primary": "#f7f7f7",
+        "secondary": "#d6d6d6",
+        "muted": "#b5b5b5"
+      },
+      "border": {
+        "color": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "hoverBackground": "#343434",
+        "hoverText": "#f2d7a1",
+        "activeBackground": "#403727",
+        "activeText": "#f2d7a1"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252"
+      }
+    },
+    "settingsPanel": {
+      "background": {
+        "color": "#272727",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "header": {
+        "background": "#303030",
+        "border": "#444444"
+      },
+      "tabs": {
+        "background": "#202020",
+        "border": "#444444",
+        "text": "#d6d6d6",
+        "hoverBackground": "#403727",
+        "hoverText": "#f7f7f7",
+        "activeBackground": "#444444",
+        "activeText": "#f2d7a1"
+      },
+      "editor": {
+        "background": "#272727",
+        "toolbarBackground": "#303030",
+        "text": "#f7f7f7",
+        "muted": "#bbbbbb",
+        "border": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "primaryBackground": "#e7c98e",
+        "primaryBorder": "#f5da9d",
+        "primaryText": "#2d211a"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252",
+        "focusBackground": "#303030"
+      },
+      "error": {
+        "background": "#4b3030",
+        "text": "#ffb4a5",
+        "border": "#8d5953"
+      }
+    },
+    "filePanel": {
+      "background": {
+        "color": "#202020",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "header": {
+        "background": "#303030",
+        "border": "#444444"
+      },
+      "border": {
+        "color": "#444444"
+      },
+      "text": {
+        "primary": "#f7f7f7",
+        "secondary": "#d6d6d6",
+        "muted": "#b5b5b5"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "hoverBackground": "#343434"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252",
+        "focusBorder": "#ddbe80"
+      },
+      "item": {
+        "text": "#ededed",
+        "hoverBackground": "#343434"
+      }
+    },
+    "memoryPanel": {
+      "background": {
+        "color": "#272727",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "header": {
+        "background": "#303030",
+        "border": "#444444"
+      },
+      "text": {
+        "primary": "#f7f7f7",
+        "secondary": "#ededed",
+        "muted": "#b5b5b5"
+      },
+      "font": {
+        "body": "11px",
+        "title": "14px",
+        "ui": "13px",
+        "meta": "11px",
+        "small": "11px",
+        "diff": "12px"
+      },
+      "border": {
+        "color": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "activeBackground": "#403727",
+        "activeBorder": "#e7c98e"
+      }
+    },
+    "graphPanel": {
+      "background": {
+        "color": "#202020",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "primaryBackground": "#e7c98e",
+        "primaryBorder": "#f5da9d",
+        "dangerBackground": "#4b3030",
+        "dangerBorder": "#8d5953",
+        "dangerText": "#ffb4a5"
+      },
+      "input": {
+        "background": "#272727",
+        "text": "#f7f7f7",
+        "border": "#525252",
+        "focusBorder": "#ddbe80"
+      },
+      "item": {
+        "background": "#272727",
+        "text": "#ededed",
+        "muted": "#bbbbbb",
+        "border": "#444444"
+      }
+    },
+    "nodeCard": {
+      "background": {
+        "color": "#2b2b2b",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "text": {
+        "title": "#f7f7f7",
+        "body": "#e4e4e4",
+        "muted": "#b5b5b5"
+      },
+      "border": {
+        "color": "#444444",
+        "selected": "#e7c98e"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252",
+        "hoverBackground": "#343434"
+      }
+    },
+    "nodePalette": {
+      "background": {
+        "color": "#202020",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      },
+      "item": {
+        "background": "#272727",
+        "text": "#ededed",
+        "border": "#444444"
+      },
+      "button": {
+        "background": "#272727",
+        "text": "#e4e4e4",
+        "border": "#525252"
+      }
+    },
+    "boardCanvas": {
+      "background": {
+        "color": "#141414",
+        "image": "",
+        "size": "cover",
+        "position": "center",
+        "repeat": "no-repeat",
+        "blendMode": "normal"
+      }
+    }
+  }
+}

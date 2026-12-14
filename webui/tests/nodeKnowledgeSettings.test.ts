@@ -12,7 +12,7 @@ describe('node knowledge selection', () => {
       { value: 'library-b', label: '论文', kind: 'knowledge', description: 'embedding-model' },
     ] } }
     expect(createNodeConfigFieldSections('agent_node', Object.keys(schema), schema, ['chat'])).toEqual([
-      { id: 'capability:knowledge_ids', label: 'Knowledge', collapsible: true, defaultOpen: false, keys: ['knowledge_ids'] },
+      { id: 'capability:knowledge_ids', label: 'Knowledge libraries', collapsible: true, defaultOpen: false, keys: ['knowledge_ids'] },
     ])
     const html = await renderToString(createSSRApp(NodeConfigFields, {
       typeId: 'agent_node', providers: [], availableTools: [], schema,

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Callable, TypeVar
 
 
+from src.skills.cache_hooks import register_discovery_cache_invalidator
+
 T = TypeVar("T")
 DEFAULT_DISCOVERY_CACHE_TTL_SECONDS = 2.0
 
@@ -21,6 +23,16 @@ class _CacheEntry:
 
 _CACHE: dict[tuple[str, str], _CacheEntry] = {}
 _LOCK = threading.Lock()
+_PRIMITIVE_TYPES = (str, int, float, bool, type(None))
+
+
+def _clone_cached_value(value: T) -> T:
+    if isinstance(value, list) and all(
+        isinstance(item, dict) and all(isinstance(val, _PRIMITIVE_TYPES) for val in item.values())
+        for item in value
+    ):
+        return [dict(item) for item in value]  # type: ignore[return-value]
+    return copy.deepcopy(value)
 
 
 def cached_discovery_value(
@@ -37,14 +49,14 @@ def cached_discovery_value(
     with _LOCK:
         entry = _CACHE.get(key)
         if entry and entry.marker == marker and entry.expires_at > now:
-            return copy.deepcopy(entry.value)
+            return _clone_cached_value(entry.value)  # type: ignore[arg-type]
 
     value = builder()
     with _LOCK:
         _CACHE[key] = _CacheEntry(
             marker=marker,
             expires_at=now + max(0.0, float(ttl_seconds)),
-            value=copy.deepcopy(value),
+            value=_clone_cached_value(value),
         )
     return value
 
@@ -68,3 +80,6 @@ def _root_marker(root: str) -> tuple[int, int]:
     except OSError:
         return (0, 0)
     return (int(getattr(stat, "st_mtime_ns", 0)), int(getattr(stat, "st_size", 0)))
+
+
+register_discovery_cache_invalidator(invalidate_discovery_cache)

@@ -14,9 +14,10 @@ from src.providers.agent_invocation import send_agent
 
 @pytest.fixture
 def profile_provider(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
     profiles = tmp_path / "agent"
     profiles.mkdir()
-    monkeypatch.setattr("src.web_backend.profile_storage.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.node_storage.profile_storage.get_workspace_root", lambda: str(tmp_path))
     calls = []
 
     def configure(kind="doubao", model="test-model"):
@@ -27,13 +28,17 @@ def profile_provider(monkeypatch, tmp_path):
 
         def transport(self, **kwargs):
             calls.append((self, kwargs))
+            from src.runtime_context.agent_runtime_context import get_agent_runtime_context
+            if get_agent_runtime_context(self).task_id == "memory:consolidate":
+                return '{"memory_summary":"synthetic result","source_ids":[]}'
             return '{"summary":"synthetic result"}'
 
         monkeypatch.setattr(cls, "_send_via_responses", transport, raising=False)
+        from src.local_model_bindings import save_creation_fields
+        save_creation_fields({"provider_id": "test-provider", "model": model})
         for profile_id in ("extract", "consolidate"):
             (profiles / f"{profile_id}.json").write_text(json.dumps({
                 "id": profile_id, "node_type_id": "agent_node", "fields": {
-                    "provider_id": "test-provider", "model": model,
                     "system_prompt": "Preset system", "instruction": "Preset instruction",
                     "thinking": "enabled", "reasoning_effort": "high", "reasoning_summary": "detailed",
                     "tools": ["system_tools"], "web_search": "enabled",
@@ -51,9 +56,12 @@ def test_internal_profile_paths_execute_real_send_without_foreign_parameters(pro
     if phase == "conversation":
         result = ConversationModel("extract", graph_id="g", node_id="n").complete("synthetic history")
     else:
+        payload = ({"sources": [], "previous_summary": "", "added": [], "changed": [], "deleted": []}
+                   if phase == "consolidate" else {"text": "synthetic history"})
         result = ProfileMemoryModel("extract", "consolidate", graph_id="g", node_id="n").complete(
-            phase, "Task-specific contract", {"text": "synthetic history"})
-    assert json.loads(result) == {"summary": "synthetic result"}
+            phase, "Task-specific contract", payload)
+    assert json.loads(result) == ({"memory_summary": "synthetic result", "source_ids": []}
+                                  if phase == "consolidate" else {"summary": "synthetic result"})
     assert len(calls) == 1
     agent, sent = calls[0]
     assert sent["run_tools"] is False
@@ -138,7 +146,8 @@ def test_goal_evaluator_uses_compiled_doubao_configuration(profile_provider, mon
         return '{"new_goal_state":"active","reason":"unfinished"}'
 
     monkeypatch.setattr(cls, "_send_via_responses", transport)
-    evaluator = NodeGoalRuntime(object())
+    from types import SimpleNamespace
+    evaluator = NodeGoalRuntime(SimpleNamespace())
     result = evaluator._run_goal_evaluator(
         provider_id="test", config={"reasoning_effort": "high"}, goal="synthetic goal", state={},
         input_message={"role": "user", "parts": [{"type": "text", "text": "synthetic input"}]},

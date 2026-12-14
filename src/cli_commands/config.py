@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from src.web_backend.node_config_service import node_config_service
+from src.node_storage.node_config_service import node_config_service
 
 from .common import node_config_path
 

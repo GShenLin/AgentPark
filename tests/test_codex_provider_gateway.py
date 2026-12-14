@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler
@@ -16,6 +17,7 @@ def test_cancelled_gateway_request_closes_without_error_response(monkeypatch):
     handler = object.__new__(handler_type)
     handler.server = SimpleNamespace(gateway=SimpleNamespace(
         provider_for_token=lambda token: "provider",
+        egress_origin_for_token=lambda token: (None, ""),
         cancellation_for_token=lambda token: threading.Event()))
     monkeypatch.setattr(handler, "_route_token", lambda: "token")
     monkeypatch.setattr(handler, "_read_payload", lambda: {})
@@ -24,7 +26,8 @@ def test_cancelled_gateway_request_closes_without_error_response(monkeypatch):
     def cancelled(*args):
         raise CancellationRequested("Process stopped")
     monkeypatch.setattr(handler, "_dispatch", cancelled)
-    handler.do_POST()
+    with socket.socket() as handler.connection:
+        handler.do_POST()
     assert handler.close_connection and responses == []
 
 
@@ -105,4 +108,3 @@ def test_gateway_transparently_forwards_responses_for_non_openai_provider_type(m
             },
         }
     ]
-

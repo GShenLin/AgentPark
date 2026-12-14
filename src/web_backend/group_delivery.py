@@ -6,12 +6,11 @@ import threading
 import time
 from pathlib import Path
 
-from src.agent_groups.delivery import DeliveryReference, GroupDelivery, render_notifications
+from src.agent_groups.delivery import TASK_EVENTS, DeliveryReference, GroupDelivery, render_notifications
 from src.agent_groups.repository import GroupRepository
 from src.message_protocol import build_text_envelope
 from src.message_resources import build_resource_part
-from . import runtime_paths
-
+from src.node_storage import runtime_paths
 logger = logging.getLogger(__name__)
 
 
@@ -61,19 +60,26 @@ class GroupDeliveryService:
         for batch in delivery.batches():
             if self.stop.is_set():
                 break
-            node_id, reference = batch["node_id"], batch["reference"]
-            request_id = delivery.request_id(node_id, reference)
+            node_id, reference, task_title = batch["node_id"], batch["reference"], batch["task_title"]
+            # A task event has exactly one recipient. Keep its identity when a queued node is renamed.
+            request_id = delivery.request_id(node_id if task_title is None else "", reference)
             retry_key = (graph_id, request_id)
             if time.monotonic() < self.retry_at.get(retry_key, 0):
                 continue
             envelope = build_text_envelope("Group updates are available.", role="user")
             envelope["parts"].append({"type": "meta", "meta": {"group_delivery": reference.model_dump()}})
-            try:
-                self.core.node_ops.enqueue_node_instance_pending(node_id, {
-                    "payload": envelope, "source": "group_notice",
+            item = {"payload": envelope, "source": "group_notice",
                     "trace_id": request_id, "idempotency_key": request_id,
-                    "_access_role": batch["access_role"],
-                }, graph_id=graph_id)
+                    "_access_role": batch["access_role"]}
+            try:
+                if batch["chat_title"] is not None:
+                    self.core.node_ops.enqueue_group_chat(node_id, item, graph_id=graph_id,
+                        group_id=reference.group_id, title=batch["chat_title"])
+                elif task_title is None:
+                    self.core.node_ops.enqueue_node_instance_pending(node_id, item, graph_id=graph_id)
+                else:
+                    self.core.node_ops.enqueue_session_task(node_id, item, graph_id=graph_id,
+                                                           title=f"组任务：{task_title}"[:120])
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 for seq in reference.event_seqs:
@@ -87,16 +93,20 @@ class GroupDeliveryService:
 
 
 class GroupNotificationRun:
-    def __init__(self, *, config_path: str, node_id: str, envelope: dict):
+    def __init__(self, *, config_path: str, node_id: str, envelope: dict, group_chat_id: str | None = None):
         references = [part["meta"]["group_delivery"] for part in envelope.get("parts", [])
                       if part.get("type") == "meta" and "group_delivery" in part.get("meta", {})]
         if len(references) != 1:
             raise ValueError("group notification requires exactly one delivery reference")
         reference = DeliveryReference.model_validate(references[0])
+        if group_chat_id is not None and group_chat_id != reference.group_id:
+            raise ValueError("group chat and delivery reference must match")
+        self.is_chat = group_chat_id is not None
         self.delivery = GroupDelivery(GroupRepository(Path(config_path).parent.parent))
         self.node_id = node_id
         self.group_id = reference.group_id
         self.events = self.delivery.resolve(node_id, reference)
+        self.is_task = bool(self.events and self.events[0]["kind"] in TASK_EVENTS)
         self.access_role = "nondeveloper" if any(event["payload"]["_access_role"] == "nondeveloper"
                                                 for event in self.events) else "developer"
         self.delivery.mark_started(node_id, self.events)
@@ -117,6 +127,8 @@ class GroupNotificationRun:
         return message
 
     def consume_followups(self):
+        if self.is_task or self.is_chat:
+            return []  # Task and chat turns each own a single queued delivery.
         from src.agent_groups.contracts import GroupNotFound, GroupPermissionError
         try:
             events = self.delivery.user_followups(self.node_id, self.group_id,

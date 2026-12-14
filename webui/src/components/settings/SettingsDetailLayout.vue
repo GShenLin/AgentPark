@@ -1,16 +1,19 @@
 <script setup lang="ts">
+import { inject } from 'vue'
 import ActionButton from '../ActionButton.vue'
 import { t } from '../../i18n'
+import { settingsNavigationKey } from './settingsNavigation'
 
 defineProps<{ detailOpen: boolean }>()
 defineEmits<{ back: [] }>()
+const settingsNavigation = inject(settingsNavigationKey, null)
 </script>
 
 <template>
   <div class="settings-detail-layout settings-split" :class="{ 'is-detail-open': detailOpen }">
     <slot name="list" />
     <div class="settings-detail-pane">
-      <div class="settings-detail-back">
+      <div v-if="!settingsNavigation" class="settings-detail-back">
         <ActionButton @click="$emit('back')">‹ {{ t('settings.backToList') }}</ActionButton>
       </div>
       <slot />

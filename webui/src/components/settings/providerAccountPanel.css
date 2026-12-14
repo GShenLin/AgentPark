@@ -1,0 +1,53 @@
+.oauth-status-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 7px;
+  container-type: inline-size;
+  color: var(--settings-ink, var(--text-primary));
+  font-size: 12px;
+}
+
+.oauth-status-card,
+.oauth-account-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  background: var(--ui-control-background, var(--bg-primary));
+}
+
+.oauth-status-card,
+.oauth-account-row {
+  flex-wrap: wrap;
+}
+
+.provider-account-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1 0 100%;
+}
+
+@container (max-width: 480px) {
+  .provider-account-actions { grid-template-columns: 1fr; }
+}
+
+.oauth-status-card small,
+.oauth-account-row > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.oauth-account-list {
+  display: grid;
+  gap: 5px;
+}
+
+.oauth-account-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

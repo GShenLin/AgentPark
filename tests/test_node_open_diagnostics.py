@@ -44,14 +44,14 @@ def test_browser_report_validates_target_and_uses_node_visibility_dependency(mon
     app = FastAPI()
     ApiRouteRegistry.register(app, core)
     payload = {
-        "trace_id": TRACE_ID, "graph_id": "XYJ", "node_id": "Package1",
+        "trace_id": TRACE_ID, "graph_id": "DemoGame", "node_id": "Package1",
         "started_at": "2026-09-07T00:00:00Z",
         "events": [{"stage": "scroll_layout", "at_ms": 150, "metrics": {"height_read_ms": 42.5}}],
     }
     with TestClient(app) as client:
-        url = "/api/nodes/instances/Package1/open-diagnostics?graph_id=XYJ"
+        url = "/api/nodes/instances/Package1/open-diagnostics?graph_id=DemoGame"
         assert client.post(url, json=payload).status_code == 200
-        assert visible == [("Package1", "XYJ")]
+        assert visible == [("Package1", "DemoGame")]
         payload["events"][0]["metrics"]["content"] = "must not accept log text"
         assert client.post(url, json=payload).status_code == 422
         del payload["events"][0]["metrics"]["content"]

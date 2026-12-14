@@ -41,6 +41,7 @@ def test_discovery_appends_missing_models_and_preserves_latest_raw_settings(monk
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return {
             "supported": True,
+            "source": "provider_api",
             "tested_at": "2026-09-17 12:00:00",
             "model_ids": ["new-model", "manual-model", "new-model"],
         }
@@ -91,6 +92,7 @@ def test_empty_or_failed_discovery_keeps_config(monkeypatch, provider_config, su
         "src.provider_model_discovery.discover_provider_models",
         lambda *args, **kwargs: {
             "supported": supported,
+            "source": "provider_api",
             "tested_at": "2026-09-17 12:00:00",
             "model_ids": [],
             "reason": "" if supported else "HTTP 401",

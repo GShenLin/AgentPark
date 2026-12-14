@@ -103,7 +103,7 @@ def test_agent_node_capability_schema_uses_registry_descriptors(monkeypatch):
         def get_all_providers(self):
             return {"test-chat": {"supportmode": ["chat"]}}
 
-    monkeypatch.setattr(schema_module, "CapabilityRegistry", lambda: DummyRegistry())
+    monkeypatch.setattr(schema_module, "CapabilityRegistry", lambda **_kwargs: DummyRegistry())
     monkeypatch.setattr(schema_module, "ConfigLoader", DummyConfigLoader)
 
     schema = agent_node_module.Node().get_config_schema(
@@ -153,7 +153,7 @@ def test_agent_node_schema_includes_selected_provider_features(monkeypatch):
                 }
             }
 
-    monkeypatch.setattr(schema_module, "CapabilityRegistry", lambda: DummyRegistry())
+    monkeypatch.setattr(schema_module, "CapabilityRegistry", lambda **_kwargs: DummyRegistry())
     monkeypatch.setattr(schema_module, "ConfigLoader", lambda: DummyConfigLoader())
 
     schema = agent_node_module.Node().get_config_schema({"provider_id": "zhipu"})
@@ -1231,14 +1231,14 @@ def test_agent_node_keeps_working_path_runtime_only(monkeypatch):
             "graph_id": "g_working_path_unit",
             "node_instance_id": "n_working_path_unit",
             "provider_id": "provider-stream",
-            "working_path": r"C:\Project\AgentPark\XYJ",
+            "working_path": r"C:\Project\AgentPark\DemoGame",
         },
     )
 
     assert str(result.get("display") or "") == "ok"
     system_messages = [item for item in created_agents[0].messages if item.get("role") == "system"]
-    assert not any("C:\\Project\\AgentPark\\XYJ" in str(item.get("content") or "") for item in system_messages)
-    assert created_agents[0]._agentpark_working_path == r"C:\Project\AgentPark\XYJ"
+    assert not any("C:\\Project\\AgentPark\\DemoGame" in str(item.get("content") or "") for item in system_messages)
+    assert created_agents[0]._agentpark_working_path == r"C:\Project\AgentPark\DemoGame"
     assert created_agents[0]._agentpark_node_directory.endswith(
         os.path.join("memories", "g_working_path_unit", "n_working_path_unit")
     )
@@ -1287,6 +1287,7 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
     from src.tool.base_tool import BaseTool
 
     created_agents = []
+    provider_requests = []
 
     class DummyAgent:
         def __init__(self):
@@ -1301,6 +1302,7 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
             self.messages.append({"role": role, "content": content, "persist": persist, **kwargs})
 
         def Send(self, **_kwargs):
+            provider_requests.append(list(self.messages))
             return "ok"
 
     monkeypatch.setattr(agent_node_module, "create_agent", lambda *_args, **_kwargs: configured_fake(DummyAgent(), _kwargs.get("agent_config")))
@@ -1341,12 +1343,53 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
         item for item in created_agents[0].messages if "<available_skill_activations>" in str(item.get("content") or "")
     )
     assert skill_system["role"] == "system"
+    assert "use it proactively without waiting for the user to name it" in provider_requests[0][0]["content"]
     assert "<state>inactive</state>" in skill_system["content"]
     assert "Use the test skill." not in skill_system["content"]
     created_agents[0]._agentpark_skill_runtime.change("ue5-cpp-gameplay", active=True)
     assert "Use the test skill." in created_agents[0].messages[0]["content"]
     assert "<name>ue5-cpp-gameplay</name>" in skill_system["content"]
-    assert not getattr(created_agents[1], "_agentpark_available_skills", {})
+    default_catalog = provider_requests[1][0]["content"]
+    assert "use it proactively without waiting for the user to name it" in default_catalog
+    assert "<name>user-interaction</name>" in default_catalog
+    assert "<name>ue5-cpp-gameplay</name>" not in default_catalog
+
+    context = {
+        "graph_id": "g_skill_unit", "node_instance_id": "n_with_skill", "provider_id": "provider-stream",
+        "skills": ["ue5-cpp-gameplay"], "access_role": "developer",
+    }
+    def message(skill):
+        return {"parts": [{"type": "text", "text": "hello"},
+                          {"type": "meta", "meta": {"requested_skills": [skill]}}]}
+
+    node.on_input(message("ue5-cpp-gameplay"), context)
+    assert "Use the test skill." in provider_requests[-1][0]["content"]
+    assert provider_requests[-1][-1]["content"] == "hello"
+    with pytest.raises(ValueError, match="not available"):
+        node.on_input(message("unconfigured"), context)
+    with pytest.raises(ValueError, match="developer access"):
+        node.on_input(message("ue5-cpp-gameplay"), {**context, "access_role": "nondeveloper"})
+    assert len(provider_requests) == 3
+
+    from src.web_backend.node_skill_selection import attach_node_skills
+
+    skill_dir = tmp_path / "category" / "new-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: named-differently\ndescription: Example managed skill\n---\nUse the new skill.\n",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "node" / "config.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps({"type_id": "agent_node", "skills": ["ue5-cpp-gameplay"]}), encoding="utf-8")
+    managed_context = {**context, "node_config_path": str(config_path),
+                       "attach_requested_skills": lambda references: attach_node_skills(str(config_path), references)}
+    for _ in range(2):
+        node.on_input(message("category/new-skill"), managed_context)
+        assert "Use the new skill." in provider_requests[-1][0]["content"]
+        assert json.loads(config_path.read_text(encoding="utf-8"))["skills"] == [
+            "ue5-cpp-gameplay", "category/new-skill",
+        ]
 
 
 def test_agent_node_preserves_system_prompt_with_skill_catalog(monkeypatch, tmp_path):
@@ -1495,12 +1538,7 @@ def test_agent_node_loads_structured_node_history(monkeypatch):
     instruction_messages = [
         item for item in created_agents[0].messages if item.get("role") not in {"user", "assistant"}
     ]
-    assert any(
-        item["content"].startswith(
-            "[Historical tool evidence: context only; never return this block as an answer]"
-        )
-        for item in instruction_messages
-    )
+    assert "call-1" not in json.dumps(instruction_messages)
 
 
 def test_agent_node_restores_full_conversation_within_budget(monkeypatch):
@@ -1596,6 +1634,7 @@ def test_agent_node_persists_assistant_progress_as_context_excluded_memory(monke
 
     monkeypatch.setattr(agent_node_module, "create_agent", lambda *_args, **_kwargs: configured_fake(DummyAgent(), _kwargs.get("agent_config")))
 
+    stream_events = []
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"
     result = agent_node_module.Node().on_input(
@@ -1606,6 +1645,7 @@ def test_agent_node_persists_assistant_progress_as_context_excluded_memory(monke
             "provider_id": "openai",
             "memory_path": str(memory_path),
             "messages_path": str(messages_path),
+            "stream_callback": stream_events.append,
         },
     )
 
@@ -1616,6 +1656,10 @@ def test_agent_node_persists_assistant_progress_as_context_excluded_memory(monke
         if line.strip()
     ]
     assert len(records) == 1
+    committed = [event for event in stream_events if event["type"] == "node_assistant_message_committed"]
+    assert len(committed) == 1
+    assert committed[0]["message_id"] == records[0]["id"]
+    assert committed[0]["stream_reset"] is True
     assert records[0]["role"] == "assistant_progress"
     assert records[0]["parts"][0] == {"type": "text", "text": "I will inspect README before answering."}
     assert records[0]["parts"][1]["type"] == "meta"
@@ -1840,10 +1884,14 @@ def test_graph_runner_updates_last_message_during_stream(monkeypatch, tmp_path):
     import src.web_backend as backend
     import nodes.agent_node as agent_node_module
     import src.providers as providers_module
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
     import src.web_backend.node_runtime as node_runtime_module
+    from nodes.agent_support import capability_setup
+    from src.web_backend import core as backend_core
 
     runtime_root = str(tmp_path)
+    monkeypatch.setattr(capability_setup, "get_workspace_root", lambda: runtime_root)
+    monkeypatch.setattr(backend_core, "get_workspace_root", lambda: runtime_root)
     original_get_runtime_root = backend._get_runtime_root
     original_get_resource_root = backend._get_resource_root
     original_runtime_paths_get_runtime_root = runtime_paths_module._get_runtime_root
@@ -2037,4 +2085,3 @@ def test_graph_runner_updates_last_message_during_stream(monkeypatch, tmp_path):
         runtime_paths_module._get_resource_root = original_runtime_paths_get_resource_root
         node_runtime_module._get_runtime_root = original_node_runtime_get_runtime_root
         node_runtime_module._get_resource_root = original_node_runtime_get_resource_root
-

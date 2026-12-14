@@ -16,11 +16,16 @@ vi.mock('../src/components/ActionButton.vue', () => ({
   default: { setup: (_: unknown, { attrs, slots }: Vue.SetupContext) => () => h('button', attrs, slots.default?.()) },
 }))
 import Panel from '../src/components/settings/HarnessSettingsPanel.vue'
+import CliCard from '../src/components/settings/HarnessCliInstallCard.vue'
 import Processes from '../src/components/settings/HarnessProcesses.vue'
 
 const { descriptor } = parse(readFileSync(new URL('../src/components/settings/HarnessSettingsPanel.vue', import.meta.url), 'utf8'))
 Panel.render = new Function('Vue', compile(descriptor.template!.content, {
   mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(descriptor, { id: 'harness-test' }).bindings,
+}).code)(Vue)
+const cardDescriptor = parse(readFileSync(new URL('../src/components/settings/HarnessCliInstallCard.vue', import.meta.url), 'utf8')).descriptor
+CliCard.render = new Function('Vue', compile(cardDescriptor.template!.content, {
+  mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(cardDescriptor, { id: 'cli-card-test' }).bindings,
 }).code)(Vue)
 const processDescriptor = parse(readFileSync(new URL('../src/components/settings/HarnessProcesses.vue', import.meta.url), 'utf8')).descriptor
 Processes.render = new Function('Vue', compile(processDescriptor.template!.content, {
@@ -123,10 +128,45 @@ it('reports unsupported installers and disables in-place upgrade', async () => {
   expect(button(root, 'install')).toBeUndefined()
 })
 
-it('shows the detected Termux distribution and its own release status', async () => {
-  const root = await mount(info({ id: 'codex', name: 'Codex', source: 'external',
-    package: '@mmmbuto/codex-cli-termux', version: 'codex-cli 0.153.3',
-    installed_version: '0.153.3', latest_version: '0.153.3', update_status: 'current' }))
+it('hides account-managed CLIs in HarnessSettingsPanel and offers shortcut to Model Provider Accounts', async () => {
+  const openModelProvider = vi.fn()
+  api.listHarnesses.mockResolvedValue({
+    harnesses: [
+      info({ id: 'pi', name: 'Pi' }),
+      info({ id: 'codex', name: 'Codex' }),
+      info({ id: 'codex_acp', name: 'Codex ACP adapter' }),
+      info({ id: 'deepseek_harness', name: 'DeepSeek Harness' }),
+      info({ id: 'ark_cli', name: '火山方舟 Ark CLI', node_type: 'provider_account_cli' }),
+    ],
+    jobs: [],
+  })
+  const root = node('root')
+  const app = renderer.createApp(Panel, { onOpenModelProvider: openModelProvider })
+  app.provide(Vue.ssrContextKey, { modules: new Set() })
+  app.mount(root)
+  unmount = () => app.unmount()
+  await settle()
+
+  expect(content(root)).toContain('Pi')
+  expect(content(root)).not.toContain('Codex')
+  expect(content(root)).not.toContain('DeepSeek Harness')
+  expect(content(root)).not.toContain('火山方舟 Ark CLI')
+  await click(root, 'openAccountManagement')
+  expect(openModelProvider).toHaveBeenCalledTimes(1)
+})
+
+it('shows the detected Termux distribution and its own release status on HarnessCliInstallCard', async () => {
+  const root = node('root')
+  const app = renderer.createApp(CliCard, {
+    item: info({ id: 'codex', name: 'Codex', source: 'external',
+      package: '@mmmbuto/codex-cli-termux', version: 'codex-cli 0.153.3',
+      installed_version: '0.153.3', latest_version: '0.153.3', update_status: 'current' }),
+    busy: false,
+  })
+  app.provide(Vue.ssrContextKey, { modules: new Set() })
+  app.mount(root)
+  unmount = () => app.unmount()
+  await settle()
   expect(content(root)).toContain('@mmmbuto/codex-cli-termux')
   expect(content(root)).toContain('harness.upToDate')
   expect(button(root, 'upgrade')).toBeUndefined()

@@ -1,7 +1,9 @@
 import json
+from typing import Mapping
 
 from src.providers.provider_errors import ProviderHttpError
 from src.providers.provider_errors import ProviderTransportError
+from src.providers.http_retry_advice import HttpRetryAdvice
 
 
 class OpenAIHttpError(ProviderHttpError):
@@ -13,6 +15,7 @@ class OpenAIHttpError(ProviderHttpError):
         provider_code: str = "",
         response_event_type: str = "",
         retry_scope: str = "stream",
+        headers: Mapping[str, str] | None = None,
     ):
         super().__init__(status_code, response_body)
         self.provider_code = (
@@ -21,12 +24,15 @@ class OpenAIHttpError(ProviderHttpError):
         )
         self.response_event_type = str(response_event_type or "").strip().lower()
         self.retry_scope = _retry_scope(retry_scope)
+        self.output_started = False
+        self.retry_advice = HttpRetryAdvice.from_headers(headers or {})
 
 
 class OpenAITransportError(ProviderTransportError):
     def __init__(self, message: str, *, retry_scope: str = "stream"):
         super().__init__(message)
         self.retry_scope = _retry_scope(retry_scope)
+        self.output_started = False
 
 
 class OpenAIResponseIncompleteError(OpenAITransportError):

@@ -1,4 +1,6 @@
 .group-board-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.3fr); overflow: hidden; }
+.group-chat-columns { grid-template-columns: minmax(0, 1fr); }
+.group-chat-columns .group-board-body { padding-top: 12px; }
 .group-tasks-column { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px; border-right: 1px solid var(--border-light); scrollbar-gutter: stable; }
 .group-activity-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .group-column-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border-light); }

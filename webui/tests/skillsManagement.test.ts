@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { moveTargets, skillView, type SkillEntry } from '../src/skillsApi'
 import { renderSkillDocument } from '../src/components/settings/skillMarkdown'
+import { localizedSkill } from '../src/i18n/skillCopy'
+import { setLocale } from '../src/i18n'
 
 const entry = (path: string, kind: 'folder' | 'skill', description = ''): SkillEntry => ({
   root_id: 'project', shadowed_by: '', path, parent: path.split('/').slice(0, -1).join('/'), kind, name: path.split('/').slice(-1)[0]!,
@@ -17,6 +19,28 @@ describe('skill organization views', () => {
     expect(skillView(entries, '', '战斗').map(e => e.path)).toEqual(['Game/Design/combat'])
     expect(skillView(entries, 'Game', 'MAIL').map(e => e.path)).toEqual(['mail'])
     expect(skillView(entries, '', 'design combat').map(e => e.path)).toEqual(['Game/Design/combat'])
+  })
+  it('searches Chinese descriptions while preserving source-specific skill names and original text', () => {
+    const docs = entry('openai-docs', 'skill', 'OpenAI API and model documentation')
+    setLocale('zh-CN')
+    try {
+      const localized = localizedSkill('project', docs.name, docs.description)
+      const codex = localizedSkill('codex', docs.name, docs.description)
+      const describe = () => `${localized.title} ${localized.description}`
+
+      expect(skillView([docs], '', '开发者文档', describe)).toEqual([docs])
+      expect(skillView([docs], '', '模型选型', describe)).toEqual([docs])
+      expect(skillView([docs], '', 'documentation', describe)).toEqual([docs])
+      expect(renderSkillDocument(localized.instructions!)).toContain('<h3>查阅官方资料</h3>')
+      expect(codex.title).toBe('Codex 使用与 API 入门')
+      expect(codex.description).toContain('首次接入')
+      expect(localizedSkill('custom', docs.name, docs.description)).toEqual({
+        title: docs.name, description: docs.description, instructions: undefined,
+      })
+    } finally {
+      setLocale('en-US')
+    }
+    expect(localizedSkill('project', docs.name, docs.description).description).toBe(docs.description)
   })
   it('never offers the source, descendants or skill bundles as move destinations', () => {
     expect(moveTargets(entries, 'Game')).toEqual([])

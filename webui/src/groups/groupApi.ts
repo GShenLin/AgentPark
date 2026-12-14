@@ -8,10 +8,13 @@ export type GroupTask = {
   id: string; title: string; description: string; status: TaskStatus; owner_id: string | null
   dependencies: string[]; evidence: string; revision: number; created_at: string; updated_at: string
 }
-export type AgentGroup = {
-  id: string; name: string; objective: string; bounds: GroupBounds; members: GroupMember[]
+type GroupDetails = {
+  knowledge_ids: string[]
+  id: string; name: string; objective: string; members: GroupMember[]
   leader_id: string | null; tasks: GroupTask[]; revision: number; private: boolean; dissolved: boolean; created_at: string; updated_at: string
 }
+export type AgentGroup = GroupDetails & { kind?: 'board'; bounds: GroupBounds }
+export type AgentGroupChat = GroupDetails & { kind: 'chat'; bounds: null }
 export type GroupEvent = {
   seq: number; group_id: string; kind: string; actor_id: string | null
   payload: Record<string, unknown>; created_at: string
@@ -28,9 +31,13 @@ function request<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
 export const groupApi = {
   list: (graph: string) => request<{ groups: AgentGroup[] }>(path(graph, '/groups')),
   get: (graph: string, group: string) => request<AgentGroup>(groupPath(graph, group)),
-  create: (graph: string, body: { name: string; objective: string; members: GroupMember[]; bounds: GroupBounds }) =>
+  create: (graph: string, body: { name: string; objective: string; members: GroupMember[]; bounds: GroupBounds; knowledge_ids?: string[] }) =>
     request<AgentGroup>(path(graph, '/groups'), 'POST', body),
-  configure: (graph: string, group: string, body: { expected_revision: number; name?: string; objective?: string; bounds?: GroupBounds }) =>
+  listChats: (graph: string) => request<{ chats: AgentGroupChat[] }>(path(graph, '/group-chats')),
+  getChat: (graph: string, group: string) => request<AgentGroupChat>(groupPath(graph, group)),
+  createChat: (graph: string, body: { name: string; members: GroupMember[] }) =>
+    request<AgentGroupChat>(path(graph, '/group-chats'), 'POST', body),
+  configure: (graph: string, group: string, body: { expected_revision: number; name?: string; objective?: string; bounds?: GroupBounds; knowledge_ids?: string[] }) =>
     request<AgentGroup>(groupPath(graph, group), 'PATCH', body),
   dissolve: (graph: string, group: string, revision: number) =>
     request<{ ok: boolean }>(groupPath(graph, group, `?expected_revision=${revision}`), 'DELETE'),

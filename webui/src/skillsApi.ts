@@ -6,7 +6,7 @@ export interface SkillEntry {
   version: string; error: string; skill_count: number; folder_count: number; used_by: string[]
 }
 export interface SkillSource {
-  id: string; path: string; kind: 'project' | 'user' | 'custom'; label: string
+  id: string; path: string; kind: 'project' | 'user' | 'custom' | 'codex'; label: string
   entries: SkillEntry[]; trash: { id: string; path: string }[]; exists: boolean; error: string
 }
 export interface SkillCatalog {
@@ -37,12 +37,15 @@ export const operateSkill = (operation: SkillOperation): Promise<{ ok: boolean }
   },
 )
 
-export function skillView(entries: SkillEntry[], folder: string, query: string): SkillEntry[] {
+export function skillView(
+  entries: SkillEntry[], folder: string, query: string, localizedDescription: (entry: SkillEntry) => string = () => '',
+): SkillEntry[] {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  return entries.filter(entry => words.length
-    ? words.every(word => `${entry.name} ${entry.description} ${entry.path}`.toLocaleLowerCase().includes(word))
-    : entry.parent === folder,
-  ).sort((a, b) => Number(a.kind === 'skill') - Number(b.kind === 'skill') || a.name.localeCompare(b.name))
+  return entries.filter(entry => {
+    if (!words.length) return entry.parent === folder
+    const text = `${entry.name} ${entry.description} ${entry.path} ${localizedDescription(entry)}`.toLocaleLowerCase()
+    return words.every(word => text.includes(word))
+  }).sort((a, b) => Number(a.kind === 'skill') - Number(b.kind === 'skill') || a.name.localeCompare(b.name))
 }
 
 export function moveTargets(entries: SkillEntry[], source: string): SkillEntry[] {

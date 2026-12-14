@@ -10,8 +10,10 @@ from src.message_protocol import build_text_envelope, envelope_preview, envelope
 from src.providers import create_agent
 from src.providers.agent_config import AgentConfig
 
-from .node_config_service import node_config_service
-from .node_event_sequence import bump_node_event_seq
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_event_sequence import bump_node_event_seq
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID
 from .node_goal_contract import ACTIVE_GOAL_STATUS
 from .node_goal_contract import BLOCKED_GOAL_STATUS
 from .node_goal_contract import COMPLETE_GOAL_STATUS
@@ -81,6 +83,8 @@ class NodeGoalRuntime(HostBoundService):
         trace_id: str,
         depth: int,
         wake_event,
+        session_id: str = DEFAULT_SESSION_ID,
+        delivery_chain: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         if str(node_type_id or "").strip() != "agent_node":
             return {"active": False, "should_continue": False}
@@ -103,6 +107,8 @@ class NodeGoalRuntime(HostBoundService):
                 trace_id=trace_id,
                 depth=depth,
                 wake_event=wake_event,
+                session_id=session_id,
+                delivery_chain=delivery_chain,
                 goal=goal,
                 reason="executor did not provide the required structured full-goal completion audit",
             )
@@ -186,6 +192,8 @@ class NodeGoalRuntime(HostBoundService):
                 trace_id=trace_id,
                 depth=depth,
                 wake_event=wake_event,
+                session_id=session_id,
+                delivery_chain=delivery_chain,
             )
         return {"active": True, "should_continue": should_continue, "goal_state": persisted}
 
@@ -201,6 +209,8 @@ class NodeGoalRuntime(HostBoundService):
         trace_id: str,
         depth: int,
         wake_event,
+        session_id: str,
+        delivery_chain: tuple[str, ...],
         goal: str,
         reason: str,
     ) -> dict[str, Any]:
@@ -229,6 +239,8 @@ class NodeGoalRuntime(HostBoundService):
             trace_id=trace_id,
             depth=depth,
             wake_event=wake_event,
+            session_id=session_id,
+            delivery_chain=delivery_chain,
         )
         return {"active": True, "should_continue": True, "goal_state": persisted}
 
@@ -336,7 +348,7 @@ class NodeGoalRuntime(HostBoundService):
             next_cfg[GOAL_STATE_FIELD] = next_state
             bump_node_event_seq(next_cfg)
 
-        node_config_service.update(config_path, mutate, effective="immediate")
+        runtime_state_memory_store.update(config_path, mutate)
         return next_state
 
     def _enqueue_goal_continuation(
@@ -350,6 +362,8 @@ class NodeGoalRuntime(HostBoundService):
         trace_id: str,
         depth: int,
         wake_event,
+        session_id: str,
+        delivery_chain: tuple[str, ...] = (),
     ) -> None:
         continuation = build_text_envelope(
             (
@@ -369,8 +383,12 @@ class NodeGoalRuntime(HostBoundService):
             "visited": [],
             "from": node_id,
             "source": "goal_continuation",
+            "session_id": session_id,
+            "uses_node_goal": True,
             "_runtime_owner_id": getattr(self.core, "runtime_owner_id", ""),
         }
+        if delivery_chain:
+            item["runtime_event_delivery_chain"] = delivery_chain
         _append_node_pending(config_path, item)
         self._ensure_graph_runner(graph_id)
         if wake_event is not None:

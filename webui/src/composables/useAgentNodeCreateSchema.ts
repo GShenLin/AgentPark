@@ -22,7 +22,7 @@ export const reasoningEffortOptions = [
 
 export const CODEX_NODE_TYPE = 'codex_node'
 export const CLAUDE_NODE_TYPE = 'claude_node'
-export const PROVIDER_HARNESS_NODE_TYPES = [CODEX_NODE_TYPE, CLAUDE_NODE_TYPE, 'openclaw_node', 'deepseek_harness_node', 'pi_node', 'hermes_agent_node', 'minimax_code_node', 'opencode_node', 'antigravity_node']
+export const PROVIDER_HARNESS_NODE_TYPES = [CODEX_NODE_TYPE, CLAUDE_NODE_TYPE, 'openclaw_node', 'deepseek_harness_node', 'pi_node', 'hermes_agent_node', 'minimax_code_node', 'opencode_node', 'antigravity_node', 'gemini_cli_node']
 export const AUDIO_GENERATION_MODE = 'audio_generation'
 
 export function dedupeStrings(values: unknown[]): string[] {
@@ -139,7 +139,7 @@ export function useAgentNodeCreateSchema(options: {
       ))
       .map((provider) => String(provider.id || '').trim())
       .filter(Boolean)
-    return dedupeStrings(ids).sort((a, b) => a.localeCompare(b))
+    return dedupeStrings(ids)
   })
 
   const toolOptions = computed(() => dedupeStrings(availableTools.value).sort((a, b) => a.localeCompare(b)))
@@ -177,7 +177,7 @@ export function useAgentNodeCreateSchema(options: {
     return selectedTypeId.value === 'agent_node' && key === 'reasoning_effort'
   }
 
-  function ensureCreateAgentSelections() {
+  function ensureCreateAgentSelections(options: { preserveThinking?: boolean } = {}) {
     if (
       selectedTypeId.value !== 'agent_node' &&
       !PROVIDER_HARNESS_NODE_TYPES.includes(selectedTypeId.value)
@@ -217,7 +217,7 @@ export function useAgentNodeCreateSchema(options: {
       selectedNodeFields.value.tools = normalizeToolSelection(selectedNodeFields.value.tools, toolOptions.value)
       selectedNodeFields.value.web_search = normalizeSwitch(selectedNodeFields.value.web_search, 'disabled')
       const thinkingDefault = providerThinkingDefault(selectedProvider)
-      selectedNodeFields.value.thinking = providerId !== lastAgentProviderId
+      selectedNodeFields.value.thinking = !options.preserveThinking && providerId !== lastAgentProviderId
         ? thinkingDefault
         : normalizeSwitch(selectedNodeFields.value.thinking, thinkingDefault)
       lastAgentProviderId = providerId

@@ -2,14 +2,15 @@ import { requestApiJson } from './api'
 import { supportedVoiceProtocols, type VoiceProtocol } from './voice/voiceProtocol'
 import type { VoiceComposerSnapshot } from './voice/voiceComposer'
 
-export type VoiceTarget = { base: string; node: string; graph: string }
+export type VoiceTarget = { base: string; node: string; graph: string; conversationId?: string }
 export type RtcConnection = { transport: 'volcengine-rtc'; app_id: string; room_id: string; user_id: string; bot_id: string; token: string }
 export type VoiceAnswer = { session_id: string; model: string; protocol: VoiceProtocol }
   & ({ transport: 'webrtc'; sdp: string } | RtcConnection)
 export type VoiceTaskResult = { status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; text: string }
 
 export function voiceRequest(target: VoiceTarget, suffix: string, init?: RequestInit) {
-  const path = `/api/nodes/instances/${encodeURIComponent(target.node)}/voice${suffix}${suffix.includes('?') ? '&' : '?'}graph_id=${encodeURIComponent(target.graph)}`
+  const conversation = !suffix && target.conversationId ? `&conversation_id=${encodeURIComponent(target.conversationId)}` : ''
+  const path = `/api/nodes/instances/${encodeURIComponent(target.node)}/voice${suffix}${suffix.includes('?') ? '&' : '?'}graph_id=${encodeURIComponent(target.graph)}${conversation}`
   return requestApiJson(target.base, path, init)
 }
 
@@ -76,7 +77,7 @@ export async function publishVoiceTaskUpdate(target: VoiceTarget, session: strin
   if (!['accepted', 'duplicate'].includes(result?.delivery)
       || !['queued', 'running', 'completed', 'failed', 'cancelled'].includes(result?.status)
       || typeof result?.text !== 'string') {
-    throw new Error('语音服务未确认节点状态的回传。')
+    throw new Error('语音服务未确认智能体状态的回传。')
   }
   return result
 }

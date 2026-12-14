@@ -7,13 +7,13 @@ import re
 import shutil
 from typing import Any
 
-from src.companion_paths import companion_node_config_path
+from src.companion.companion_paths import companion_node_config_path
 from src.config_loader import ConfigLoader
 from src.workspace_settings import load_workspace_settings
-from src.web_backend.graph_runtime_registry import GraphConfigReadError
-from src.web_backend import runtime_paths
-from src.web_backend.node_config_errors import NodeConfigReadError
-from src.web_backend.node_config_service import node_config_service
+from src.node_storage.graph_errors import GraphConfigReadError
+from src.node_storage import runtime_paths
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_config_service import node_config_service
 from nodes.agent_mcp_loader import MCP_SERVERS_CONFIG_KEYS
 from nodes.agent_plugin_loader import default_plugin_root, load_node_plugins
 from nodes.agent_plugin_manifest import first_manifest_filename, read_plugin_manifest
@@ -73,7 +73,7 @@ def _check_provider_config() -> dict[str, Any]:
 def _check_companion_config() -> dict[str, Any]:
     path = companion_node_config_path(runtime_paths._get_graphs_dir())
     try:
-        from src.companion_config import read_companion_config
+        from src.companion.companion_config import read_companion_config
         payload = read_companion_config(path)
     except (NodeConfigReadError, ValueError, RuntimeError) as exc:
         return {"name": "companion_config", "status": "error", "detail": str(exc), "path": path}

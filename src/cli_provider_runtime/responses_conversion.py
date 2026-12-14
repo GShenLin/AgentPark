@@ -10,6 +10,7 @@ from .contracts import CanonicalRequest
 from .contracts import CanonicalTool
 from .contracts import CanonicalToolCall
 from .contracts import CodexProtocolError
+from .responses_agent_messages import agent_message_to_canonical
 from .responses_wire import canonical_result_sse
 from .responses_wire import canonical_result_to_response
 from .responses_wire import message_item
@@ -147,6 +148,9 @@ def _append_input_items(
         if item_type == "reasoning":
             # Encrypted/native reasoning cannot be represented by Chat protocols.
             # Omitting it preserves the visible conversation and tool transcript.
+            continue
+        if item_type == "agent_message":
+            messages.append(agent_message_to_canonical(raw))
             continue
         if item_type != "message":
             raise CodexProtocolError(f"Unsupported Responses input item type for Chat conversion: {item_type}")

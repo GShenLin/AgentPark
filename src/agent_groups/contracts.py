@@ -3,11 +3,13 @@ from __future__ import annotations
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from src.knowledge_contracts import KnowledgeIds
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160, pattern=r"^[^/\\\x00-\x1f]+$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32000)]
 TaskStatus = Literal["todo", "in_progress", "blocked", "done"]
+GroupKind = Literal["board", "chat"]
 
 
 class Contract(BaseModel):
@@ -71,8 +73,10 @@ class GroupTask(Contract):
 class AgentGroup(Contract):
     id: Identifier
     name: Title
+    kind: GroupKind = "board"
     objective: str = Field(default="", max_length=32000)
-    bounds: GroupBounds
+    knowledge_ids: KnowledgeIds = Field(default_factory=list)
+    bounds: GroupBounds | None
     members: list[GroupMember] = Field(default_factory=list)
     leader_id: Identifier | None = None
     tasks: list[GroupTask] = Field(default_factory=list)
@@ -82,12 +86,16 @@ class AgentGroup(Contract):
     created_at: str
     updated_at: str
 
+    @model_validator(mode="after")
+    def validate_bounds(self):
+        if (self.kind == "board") != (self.bounds is not None):
+            raise ValueError("only board groups have bounds")
+        return self
 
-class CreateGroup(Contract):
+
+class GroupParticipants(Contract):
     name: Title
     members: list[GroupMember] = Field(min_length=1)
-    bounds: GroupBounds
-    objective: str = Field(default="", max_length=32000)
 
     @model_validator(mode="after")
     def unique_members(self):
@@ -95,6 +103,16 @@ class CreateGroup(Contract):
         if len(ids) != len(set(ids)):
             raise ValueError("group members must be unique")
         return self
+
+
+class CreateGroup(GroupParticipants):
+    bounds: GroupBounds
+    objective: str = Field(default="", max_length=32000)
+    knowledge_ids: KnowledgeIds = Field(default_factory=list)
+
+
+class CreateGroupChat(GroupParticipants):
+    members: list[GroupMember] = Field(min_length=2)
 
 
 class CreateTask(Contract):
@@ -161,6 +179,7 @@ class UpdateGroup(PatchContract):
     name: Title | None = None
     objective: str | None = Field(default=None, max_length=32000)
     bounds: GroupBounds | None = None
+    knowledge_ids: KnowledgeIds | None = None
 
 class MoveMember(Contract):
     target_group_id: Identifier | None

@@ -39,6 +39,7 @@ const emit = defineEmits<{
   background: var(--ui-danger-background, rgba(127, 29, 29, 0.2));
   color: var(--ui-danger-text, #fecaca);
   font: inherit;
+  font-size: var(--ui-button-font-size, inherit);
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
 }
@@ -56,7 +57,7 @@ const emit = defineEmits<{
 .danger-button.compact:not(.icon) {
   min-height: var(--ui-control-height-compact, 32px);
   padding-inline: 10px;
-  font-size: 12px;
+  font-size: var(--ui-button-font-size, 12px);
 }
 
 .danger-button.icon.compact {

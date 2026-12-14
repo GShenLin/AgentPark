@@ -40,3 +40,19 @@ def test_live_publisher_sends_completion_without_waiting_for_next_frame():
     assert completion["event_type"] == "node_message_done"
     assert completion["version"] == 2
     assert completion["stream_type"] == "snapshot"
+
+
+def test_committed_assistant_message_is_published_before_following_tools():
+    events = GraphEventStreamStore()
+    publisher = NodeLiveEventPublisher(events, interval_seconds=10.0)
+    live = NodeLiveOutputStore(on_change=publisher.publish)
+    try:
+        live.update("test", "Agent", "answer", delta="answer")
+        live.publish_event("test", "Agent", "node_assistant_message_committed", {"message_id": "a1"})
+        commit = events.get("test")["live"]
+        assert commit["stream_type"] == "snapshot"
+        assert commit["committed_message_id"] == "a1"
+        assert commit["live_message"] == ""
+        assert commit["is_streaming"] is True
+    finally:
+        publisher.close()

@@ -21,14 +21,14 @@ def api(tmp_path, monkeypatch):
         def list(self, kind):
             calls.append(('list', kind))
             return [{'harness_id': kind, 'node_id': 'node', 'graph_id': 'g', 'state': self.state, 'error': ''}]
-        def status(self, directory):
+        def status_tree(self, directory):
             assert Path(directory) == path.parent
             return {'state': self.state, 'error': ''}
         def execute(self, kind, context):
             assert kind == 'pi' and context.config_path == str(path)
             assert context.values['node_instance_id'] == 'node'
             self.state = 'ready'
-        def stop(self, directory):
+        def stop_under(self, directory):
             assert Path(directory) == path.parent
             self.state = 'stopped'
     manager = Manager()

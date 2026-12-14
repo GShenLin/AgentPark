@@ -3,6 +3,7 @@ import subprocess
 
 import pytest
 
+from src.provider_auth.credentials import ProviderRequestCredentials
 from src.provider_model_discovery import discover_provider_models
 from src.providers.curl_types import CurlResponse, CurlTransportError
 
@@ -10,12 +11,12 @@ from src.providers.curl_types import CurlResponse, CurlTransportError
 _CODEX_PROVIDER = {
     "type": "openai",
     "authMode": "codex",
-    "baseUrl": "https://chatgpt.com/backend-api/codex",
 }
 _REGISTRY = "https://registry.npmjs.org/@openai/codex/latest"
 
 
-def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch):
+@pytest.mark.parametrize("mode", ["codex", "oauth"])
+def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch, mode):
     versions = iter(["0.162.0", "0.163.0"])
     requested = []
     monkeypatch.setenv("CODEX_CLIENT_VERSION", "0.155.1")
@@ -34,7 +35,10 @@ def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch):
     monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport.request", registry_request)
     monkeypatch.setattr(
         "src.provider_model_discovery.resolve_provider_request_credentials",
-        lambda provider: type("Credentials", (), {"headers": {"Authorization": "Bearer test"}})(),
+        lambda provider: ProviderRequestCredentials(
+            base_url="https://chatgpt.com/backend-api/codex",
+            headers={"Authorization": "Bearer test"},
+        ),
     )
 
     def model_request(self, *, url, headers, timeout_sec, marker):
@@ -45,7 +49,7 @@ def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch):
     monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport._curl_get_text_once_raw", model_request)
     for _ in range(2):
         result = discover_provider_models(
-            {**_CODEX_PROVIDER, "codexClientVersion": "0.155.1"}, timeout_seconds=2,
+            {**_CODEX_PROVIDER, "authMode": mode, "authAccountId": "bound", "codexClientVersion": "0.155.1"}, timeout_seconds=2,
         )
         assert result["supported"] is True
         assert result["model_ids"] == ["gpt-6.1-sol"]

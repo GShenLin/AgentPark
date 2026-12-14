@@ -18,7 +18,7 @@ def voice_task_progress(live: dict) -> str:
             continue
         label = block.get("label")
         if not isinstance(label, str) or not label.strip():
-            raise ValueError("节点工具活动缺少有效名称。")
+            raise ValueError("智能体工具活动缺少有效名称。")
         if block["type"] == "web_search":
             activities.append("搜索网页")
         elif block["type"] == "file_search":

@@ -26,7 +26,7 @@ export function parseVoiceTool(name: unknown, id: string, raw: unknown): VoiceTo
       return { kind: 'composer-edit', id, text: args.text, expected_text: args.expected_text }
     }
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 32000
-        || Object.keys(args).some(key => key !== 'text')) throw new Error('节点工具参数无效，请只提供非空的 text 字符串，最多 32000 字符。')
+        || Object.keys(args).some(key => key !== 'text')) throw new Error('智能体工具参数无效，请只提供非空的 text 字符串，最多 32000 字符。')
     return { kind: name === 'read_composer_input' ? 'composer' : 'delegation', id, text: args.text }
   } catch (cause) {
     return { kind: 'tool-error', id, text: `本次工具未执行：${cause instanceof Error ? cause.message : String(cause)} 通话仍在继续，请修正本次请求后重试。` }

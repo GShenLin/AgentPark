@@ -6,7 +6,7 @@ import os
 from urllib.parse import quote
 
 from src.peer_network.contracts import PeerCall
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.tool.tool_json_response import tool_json_error, tool_json_payload
 
 

@@ -62,7 +62,7 @@ def test_receiver_loop_uses_persisted_name_config(tmp_path):
     import threading
 
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     config_path = tmp_path / "ChannelReceiver" / "config.json"
     state_store._write_json_dict(
@@ -133,7 +133,7 @@ def test_receiver_loop_uses_persisted_name_config(tmp_path):
 def test_receiver_active_state_accepts_followup_without_command(tmp_path, monkeypatch):
     from src.channels import service as service_module
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graph_dir = tmp_path / "graphs" / "default"
     config_path = graph_dir / "ReceiverA" / "config.json"
@@ -185,7 +185,7 @@ def test_receiver_runtime_config_rejects_invalid_poll_timeout(tmp_path, monkeypa
     from src.channels import service as service_module
     from src.channels.errors import ChannelConfigError
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graph_dir = tmp_path / "graphs" / "default"
     config_path = graph_dir / "ReceiverA" / "config.json"
@@ -225,7 +225,7 @@ def test_receiver_loop_broadcasts_plain_message_to_active_receivers_across_graph
 
     from src.channels import service as service_module
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graphs_root = tmp_path / "graphs"
     graph_a_path = graphs_root / "graphA" / "ReceiverAlpha" / "config.json"
@@ -306,7 +306,7 @@ def test_receiver_loop_broadcasts_plain_message_to_active_receivers_across_graph
 def test_start_receiver_uses_single_poller_per_account(tmp_path, monkeypatch):
     from src.channels import service as service_module
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graphs_root = tmp_path / "graphs"
     first_path = graphs_root / "graphA" / "ReceiverAlpha" / "config.json"
@@ -376,7 +376,7 @@ def test_start_receiver_uses_single_poller_per_account(tmp_path, monkeypatch):
 def test_receiver_command_switches_active_receiver_and_closes_others(tmp_path, monkeypatch):
     from src.channels import service as service_module
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graph_dir = tmp_path / "graphs" / "default"
     alpha_path = graph_dir / "ReceiverAlpha" / "config.json"
@@ -441,7 +441,7 @@ def test_receiver_command_switches_active_receiver_and_closes_others(tmp_path, m
 def test_receiver_switch_command_without_body_only_updates_state(tmp_path, monkeypatch):
     from src.channels import service as service_module
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graph_dir = tmp_path / "graphs" / "default"
     config_path = graph_dir / "ReceiverBeta" / "config.json"
@@ -494,7 +494,7 @@ def test_receiver_command_deactivates_same_account_receivers_across_graphs(tmp_p
     from src.channels import service as service_module
     from src.channels.receiver_models import ReceiverKey
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     graphs_root = tmp_path / "graphs"
     graph_a_dir = graphs_root / "graphA"

@@ -44,7 +44,7 @@ def test_system_tools_exposes_workspace_exec_instead_of_parallel_wrapper():
 
 def test_builtin_code_agent_prompts_use_the_workspace_program_contract():
     root = Path(__file__).resolve().parents[1]
-    for relative_path in ("agent/GPT.json", "agent/XYJProgrammer.json"):
+    for relative_path in ("agent/GPT.json", "agent/DemoGameProgrammer.json"):
         payload = json.loads((root / relative_path).read_text(encoding="utf-8"))
         prompt = payload["fields"]["system_prompt"]
         assert "workspace_exec" in prompt
@@ -64,6 +64,7 @@ def test_parallel_execution_tool_does_not_claim_subagent_capability():
     from src.web_backend.companion_capabilities import infer_node_can
 
     assert infer_node_can({"tools": ["system_tools"]})["spawn_sub_agents"] is False
+    assert infer_node_can({"tools": ["subagent_tools"]})["spawn_sub_agents"] is True
 
 
 def test_workspace_exec_declaration_has_kind_specific_strict_arguments():

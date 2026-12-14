@@ -4,9 +4,9 @@ import os
 import threading
 from typing import Any, Callable
 
-from src.companion_inbox import drain_companion_notices
-from src.companion_inbox import format_companion_notice
-from src.companion_cli_window import hide_companion_cli_window
+from src.companion.companion_inbox import drain_companion_notices
+from src.companion.companion_inbox import format_companion_notice
+from src.companion.companion_cli_window import hide_companion_cli_window
 from src.cli_commands.companion_debug import build_terminal_debug_text
 from src.cli_commands.companion_inbox_watcher import CompanionInboxWatcher
 from src.cli_commands.companion_restart import launch_restart_bat

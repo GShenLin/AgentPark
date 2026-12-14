@@ -24,6 +24,6 @@ const tab = ref<'sets' | 'prompts'>('sets')
 </template>
 
 <style scoped>
-.tool-settings { min-height: 0; overflow: auto; }
-.tool-settings-tabs { display: flex; gap: 8px; padding: 16px 20px 0; }
+.tool-settings { display: grid; gap: 14px; min-width: 0; }
+.tool-settings-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 </style>

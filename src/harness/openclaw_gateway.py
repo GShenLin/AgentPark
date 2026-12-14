@@ -18,6 +18,11 @@ from websockets.sync.client import connect
 
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 from .process import stop_process
+from .openclaw_continuation import OpenClawContinuation
+from .openclaw_inputs import OpenClawInputs
+
+
+STARTUP_TIMEOUT_SECONDS = 900
 
 
 class GatewayError(RuntimeError):
@@ -63,19 +68,21 @@ class OpenClawGateway:
     def is_alive(self) -> bool:
         return self.process.poll() is None
 
-    def _check(self, deadline: float, cancel_source) -> None:
+    def _check(self, deadline: float | None, cancel_source) -> None:
         raise_if_cancel_requested(cancel_source)
         if not self.is_alive():
             raise RuntimeError(f"OpenClaw exited with code {self.process.returncode}: "
                                + "".join(self.diagnostics)[-12000:])
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("OpenClaw Gateway request timed out.")
 
-    def _receive(self, ws, deadline, cancel_source) -> dict:
+    def _receive(self, ws, deadline, cancel_source, on_poll=None) -> dict:
         while True:
             self._check(deadline, cancel_source)
+            if on_poll is not None:
+                on_poll()
             try:
-                raw = ws.recv(timeout=min(0.1, max(0.001, deadline - time.monotonic())))
+                raw = ws.recv(timeout=0.1)
             except TimeoutError:
                 continue
             frame = json.loads(raw)
@@ -89,16 +96,21 @@ class OpenClawGateway:
         ws.send(json.dumps({"type": "req", "id": request_id, "method": method, "params": params}))
         return request_id
 
-    def _response(self, ws, request_id, deadline, cancel_source, on_event=None) -> dict:
+    def _response(self, ws, request_id, deadline, cancel_source, on_event=None, on_chat=None,
+                  on_poll=None, on_response=None) -> dict:
         while True:
-            frame = self._receive(ws, deadline, cancel_source)
+            frame = self._receive(ws, deadline, cancel_source, on_poll)
             if frame["type"] == "event":
                 if frame.get("event") == "agent" and on_event:
                     on_event(frame.get("payload"))
+                elif frame.get("event") == "chat" and on_chat:
+                    on_chat(frame.get("payload"))
                 elif frame.get("event") == "shutdown":
                     raise RuntimeError(f"OpenClaw is shutting down: {frame.get('payload')}")
                 continue
             if frame.get("id") != request_id:
+                if on_response is not None and on_response(frame):
+                    continue
                 raise ValueError("OpenClaw response does not match the active request.")
             if frame.get("ok") is False and isinstance(frame.get("error"), dict):
                 raise GatewayError(frame["error"])
@@ -131,6 +143,7 @@ class OpenClawGateway:
                     raise ValueError("OpenClaw requires Gateway protocol version 4.")
                 if "agent" not in hello.get("features", {}).get("methods", []):
                     raise ValueError("OpenClaw Gateway does not support agent requests.")
+                self.methods = frozenset(hello["features"]["methods"])
                 return ws
             except GatewayError as exc:
                 ws.close()
@@ -148,15 +161,15 @@ class OpenClawGateway:
                 ws.close()
                 raise
 
-    def _submit(self, ws, params, deadline, cancel_source, on_event):
+    def _submit(self, ws, params, cancel_source, on_event, on_chat=None):
         # The listener/hello can be ready while the selected agent's database
         # is still being inspected. This typed refusal is explicitly pre-admission.
         while True:
-            self._check(deadline, cancel_source)
+            self._check(None, cancel_source)
             request_id = self._send(ws, "agent", params)
             try:
-                return request_id, self._response(ws, request_id, deadline, cancel_source, on_event)
-            except (CancellationRequested, TimeoutError):
+                return request_id, self._response(ws, request_id, None, cancel_source, on_event, on_chat)
+            except CancellationRequested:
                 # The request may have been accepted even if cancellation won
                 # the race with reading its acknowledgement. OpenClaw uses the
                 # idempotency key as the run ID for this exact abort case.
@@ -169,45 +182,97 @@ class OpenClawGateway:
                         or error.get("details", {}).get("code") != "agent-database-inspection-pending"
                         or type(delay) is not int or not 0 < delay <= 10000):
                     raise
-                until = min(deadline, time.monotonic() + delay / 1000)
+                until = time.monotonic() + delay / 1000
                 while time.monotonic() < until:
-                    self._check(deadline, cancel_source)
+                    self._check(None, cancel_source)
                     time.sleep(min(0.1, max(0, until - time.monotonic())))
 
-    def prepare(self, *, timeout: float, cancel_source) -> None:
-        ws = self._connect(time.monotonic() + timeout, cancel_source)
+    def prepare(self, *, cancel_source) -> None:
+        ws = self._connect(time.monotonic() + STARTUP_TIMEOUT_SECONDS, cancel_source)
         ws.close()
 
-    def run(self, params: dict, *, timeout: float, cancel_source, on_event) -> dict:
-        deadline = time.monotonic() + timeout
-        ws = self._connect(deadline, cancel_source)
+    def run(self, params: dict, *, cancel_source, on_event, consume_user_inputs=None) -> dict:
+        # Startup has a readiness deadline; an admitted agent turn has no wall-clock limit.
+        ws = self._connect(time.monotonic() + STARTUP_TIMEOUT_SECONDS, cancel_source)
         accepted = None
         request_id = None
         settled = False
+        waiting = False
+        continuation = None
+        inputs = None
         try:
-            request_id, accepted = self._submit(ws, params, deadline, cancel_source, on_event)
+            session_key = params.get("sessionKey")
+            if session_key and "sessions.messages.subscribe" in self.methods:
+                continuation = OpenClawContinuation(session_key, params["idempotencyKey"], on_event)
+                subscribe_id = self._send(ws, "sessions.messages.subscribe", {"key": session_key})
+                self._response(ws, subscribe_id, None, cancel_source, continuation.agent, continuation.chat)
+            agent_event = continuation.agent if continuation else on_event
+            chat_event = continuation.chat if continuation else None
+            request_id, accepted = self._submit(ws, params, cancel_source, agent_event, chat_event)
             if accepted.get("status") != "accepted" or not isinstance(accepted.get("runId"), str):
                 raise ValueError(f"OpenClaw did not accept the turn: {accepted}")
-            result = self._response(ws, request_id, deadline, cancel_source, on_event)
+            if consume_user_inputs is not None and not {"chat.send", "sessions.messages.subscribe"} <= self.methods:
+                raise RuntimeError("OpenClaw live input requires chat.send and session message subscriptions.")
+            inputs = OpenClawInputs(self, ws, session_key, consume_user_inputs, on_event)
+
+            def chat(payload):
+                handled = inputs.chat(payload)
+                if handled and payload.get("yielded") is True:
+                    continuation.result = None
+                if not handled and chat_event:
+                    chat_event(payload)
+                    if continuation.result is not None:
+                        inputs.result = continuation.result
+
+            result = self._response(ws, request_id, None, cancel_source, agent_event, chat,
+                                    inputs.poll, inputs.response)
             settled = True
             if (result.get("runId") != accepted["runId"] or result.get("status") != "ok"
                     or not isinstance(result.get("result"), dict)):
                 raise RuntimeError(f"OpenClaw turn failed: {result}")
-            return result["result"]
+            yielded = result["result"].get("meta", {}).get("yielded") is True
+            # A steering-only receipt has no message. A real follow-up final
+            # owns its answer even if the original RPC response arrived late.
+            inputs.poll()
+            if yielded or inputs.busy or inputs.needs_continuation:
+                if continuation is None:
+                    raise RuntimeError("OpenClaw yielded but its Gateway lacks sessions.messages.subscribe.")
+                waiting = True
+                while ((yielded or inputs.needs_continuation) and continuation.result is None) or inputs.busy:
+                    frame = self._receive(ws, None, cancel_source, inputs.poll)
+                    if frame["type"] != "event":
+                        if inputs.response(frame):
+                            continue
+                        raise ValueError("Unexpected response while awaiting OpenClaw continuation.")
+                    if frame.get("event") == "agent":
+                        continuation.agent(frame["payload"])
+                    elif frame.get("event") == "chat":
+                        chat(frame["payload"])
+                    elif frame.get("event") == "shutdown":
+                        raise RuntimeError("OpenClaw shut down while awaiting continuation.")
+                waiting = False
+            return inputs.result or (continuation.result if yielded else None) or result["result"]
         except BaseException:
-            if accepted is not None and not settled:
+            pending_inputs = inputs is not None and inputs.busy
+            if accepted is not None and (not settled or waiting or pending_inputs):
                 # Let the native runtime settle its durable active-turn record
                 # before releasing the process. A hard kill alone races startup
                 # recovery against the next admitted turn.
-                self._abort(ws, request_id, accepted, params["sessionKey"])
+                self._abort(ws, request_id, accepted, params["sessionKey"],
+                    session_wide=waiting or pending_inputs, settled=settled,
+                    side_ids=frozenset(inputs.requests) if inputs is not None else frozenset())
             raise
         finally:
             ws.close()
 
-    def _abort(self, ws, turn_request_id: str, accepted: dict, session_key: str) -> None:
+    def _abort(self, ws, turn_request_id: str, accepted: dict, session_key: str, *,
+               session_wide=False, settled=False, side_ids=frozenset()) -> None:
         deadline = time.monotonic() + 5
-        abort_id = self._send(ws, "chat.abort", {"sessionKey": session_key, "runId": accepted["runId"]})
-        acknowledged = settled = False
+        params = {"sessionKey": session_key}
+        if not session_wide:
+            params["runId"] = accepted["runId"]
+        abort_id = self._send(ws, "chat.abort", params)
+        acknowledged = False
         while not (acknowledged and settled):
             frame = self._receive(ws, deadline, None)
             if frame.get("id") == turn_request_id:
@@ -221,6 +286,9 @@ class OpenClawGateway:
                 if type(payload.get("aborted")) is not bool:
                     raise ValueError("Invalid OpenClaw abort acknowledgement.")
                 acknowledged = True
+            elif frame.get("type") == "res":
+                if frame.get("id") not in side_ids or type(frame.get("ok")) is not bool:
+                    raise ValueError("Unexpected OpenClaw response while cancelling live input.")
 
     def close(self) -> None:
         if self.job:

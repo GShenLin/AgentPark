@@ -8,17 +8,6 @@ export type EdgeResizeSession = {
   startHeight: number
 }
 
-export type EdgeResizeBounds = {
-  minWidth: number
-  maxWidth: number
-  minHeight: number
-  maxHeight: number
-}
-
-export function clampResizeValue(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
-}
-
 export function edgeResizeCursor(handle: EdgeResizeHandle) {
   if (handle === 'bottom') return 'ns-resize'
   if (handle === 'left' || handle === 'right') return 'ew-resize'
@@ -26,7 +15,7 @@ export function edgeResizeCursor(handle: EdgeResizeHandle) {
   return 'nwse-resize'
 }
 
-export function edgeResizeSize(session: EdgeResizeSession, delta: PointerDragDelta, bounds: EdgeResizeBounds) {
+export function edgeResizeSize(session: EdgeResizeSession, delta: PointerDragDelta) {
   let nextWidth = session.startWidth
   let nextHeight = session.startHeight
 
@@ -41,7 +30,7 @@ export function edgeResizeSize(session: EdgeResizeSession, delta: PointerDragDel
   }
 
   return {
-    width: clampResizeValue(nextWidth, bounds.minWidth, bounds.maxWidth),
-    height: clampResizeValue(nextHeight, bounds.minHeight, bounds.maxHeight),
+    width: Math.max(1, Math.round(nextWidth)),
+    height: Math.max(1, Math.round(nextHeight)),
   }
 }

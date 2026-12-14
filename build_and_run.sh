@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
 set -eu
+export GOOGLE_CLOUD_LOCATION=US
 
 cd "$(dirname "$0")"
 

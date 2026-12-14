@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ActionButton from '../ActionButton.vue'
 import FormSelect from '../FormSelect.vue'
@@ -87,49 +89,49 @@ onBeforeUnmount(() => {
   <section class="settings-group">
     <div class="group-head">
       <div>
-        <h2>Paste Agent</h2>
-        <p>Choose the Agent Profile used when pasted clipboard text or images create a new Agent.</p>
+        <h2>{{ t('settingsDetail.pasteAgent') }}</h2>
+        <p>{{ t('settingsDetail.pasteAgentHelp') }}</p>
       </div>
       <div class="actions">
         <ActionButton compact :disabled="loading || saving" @click="reload">
-          {{ loading ? 'Loading...' : 'Reload' }}
+          {{ t(loading ? 'common.loading' : 'settings.reload') }}
         </ActionButton>
         <ActionButton variant="primary" compact :disabled="loading || saving || !dirty || !selectedProfileExists" @click="save">
-          {{ saving ? 'Saving...' : 'Save' }}
+          {{ t(saving ? 'common.saving' : 'common.save') }}
         </ActionButton>
       </div>
     </div>
 
     <label>
-      <span>Profile</span>
+      <span>{{ t('settingsDetail.profile') }}</span>
       <FormSelect v-model="selectedProfileId" :disabled="loading || saving || !agentProfiles.length">
         <option v-if="selectedProfileId && !selectedProfileExists" :value="selectedProfileId">
-          Missing Profile: {{ selectedProfileId }}
+          {{ t('settingsDetail.missingProfile', { id: selectedProfileId }) }}
         </option>
         <option v-for="profile in agentProfiles" :key="profile.id" :value="profile.id">
           {{ profileLabel(profile) }}
         </option>
       </FormSelect>
-      <small>The Profile owns provider, prompt, tools, runtime fields, and Runtime Events for the created Agent.</small>
+      <small>{{ t('settingsDetail.pasteAgentProfileHint') }}</small>
     </label>
 
     <p v-if="!loading && !agentProfiles.length" class="message error">
-      No agent_node presets are available. Add one in Node Presets first.
+      {{ t('settingsDetail.missingAgentPresets') }}
     </p>
     <p v-else-if="selectedProfileId && !selectedProfileExists" class="message error">
-      The configured Profile no longer exists. Select another Profile and save.
+      {{ t('settingsDetail.deletedPastePreset') }}
     </p>
-    <p v-if="error" class="message error">{{ error }}</p>
+    <p v-if="error" class="message error">{{ appErrorMessage(error) }}</p>
     <p v-else-if="status" class="message status">{{ status }}</p>
   </section>
 </template>
 
 <style scoped>
 .settings-group {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--settings-line, var(--border-subtle));
   border-radius: 8px;
   padding: 12px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .group-head {
@@ -147,7 +149,7 @@ h2 {
 
 .group-head p {
   margin: 0;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--settings-muted, var(--text-secondary));
   font-size: 12px;
   line-height: 1.45;
 }
@@ -161,12 +163,12 @@ label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--settings-ink, var(--text-primary));
   font-size: 12px;
 }
 
 label small {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--settings-muted, var(--text-secondary));
   line-height: 1.45;
 }
 
@@ -176,11 +178,11 @@ label small {
 }
 
 .message.error {
-  color: rgba(254, 202, 202, 0.96);
+  color: var(--accent-red);
 }
 
 .message.status {
-  color: rgba(134, 239, 172, 0.96);
+  color: var(--accent-green);
 }
 
 @media (max-width: 760px) {

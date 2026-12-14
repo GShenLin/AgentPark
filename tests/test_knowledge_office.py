@@ -339,7 +339,7 @@ def test_registered_path_cannot_escape_library_root(office):
     with store.connect() as db:
         db.execute("INSERT INTO documents(path,size,mtime_ns,seen) VALUES(?,?,?,1)",
                    ("../outside.txt", outside.stat().st_size, outside.stat().st_mtime_ns))
-    with pytest.raises(ValueError, match="超出知识库"):
+    with pytest.raises(ValueError, match="超出来源目录"):
         call(office, "read", document_id=1)
 
 

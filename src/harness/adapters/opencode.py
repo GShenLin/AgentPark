@@ -5,6 +5,7 @@ import json
 
 from src.harness.acp_client import AcpClient
 from src.harness.acp_events import AcpEvents
+from src.harness.acp_turn import run_acp_turn
 from .cli_session import string_field, write_json
 from .opencode_config import agent_mode, runtime_config, RUNTIME_MODEL, select_option
 
@@ -29,7 +30,7 @@ class Adapter(ResidentCliAdapter):
         env.update(OPENCODE_DB=str(request.state_dir / "sessions.db"),
                    OPENCODE_CONFIG_CONTENT=json.dumps(runtime_config(self.lease.base_url)))
         self.client = client = AcpClient([*argv, "acp"], cwd=request.cwd, env=env,
-            timeout=request.timeout, cancel_source=request.cancel_source, on_update=parser.handle)
+            cancel_source=request.cancel_source, on_update=parser.handle)
         initialized = client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
             "clientInfo": {"name": "agentpark", "version": "1"}})
         agent = initialized.get("agentCapabilities")
@@ -51,11 +52,4 @@ class Adapter(ResidentCliAdapter):
         self.session_id = parser.session_id
 
     def turn(self, text, request, events):
-        parser = AcpEvents(events)
-        parser.bind(self.session_id)
-        client = self.client
-        client.on_update = parser.handle
-        prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
-        result = client.request("session/prompt", {"sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": prompt}]})
-        return parser.finish(result)
+        return run_acp_turn(self.client, self.session_id, text, request, events)

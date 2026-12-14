@@ -3,7 +3,7 @@ import asyncio
 import json
 import uuid
 
-from src.provider_auth.credentials import resolve_provider_request_credentials
+from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.curl_transport import CurlHttpTransport
 from src.voice_settings import VOICE_MODEL, VoiceSettings, supports_openai_voice, voice_catalog
 from .voice_provider import VoiceCall, VoiceModel, VoiceOption, VoiceProvider
@@ -17,9 +17,15 @@ def voice_session(context: str, settings: VoiceSettings) -> dict:
         "output_modalities": ["audio"],
         "audio": {
             "input": {
+                "noise_reduction": {"type": "far_field"},
                 "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
-                "turn_detection": {"type": "server_vad", "create_response": True,
-                                   "interrupt_response": True, "silence_duration_ms": 650},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": 0.7,
+                    "create_response": True,
+                    "interrupt_response": True,
+                    "silence_duration_ms": 650,
+                },
             },
             "output": {"voice": settings.voice},
         },

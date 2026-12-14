@@ -1,5 +1,7 @@
 # Agent groups: implementation and acceptance
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[协作组指南](agent-groups-guide.md)。其他记录见[历史索引](history/README.md)。
+
 ## Requested outcome
 
 Groups are persistent task boards, not agents. Marquee-select nodes of any type and press G

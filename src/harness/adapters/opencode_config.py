@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from src.web_backend.node_config_service import read_node_config_optional
+from src.node_storage.node_config_service import read_node_config_optional
 
 RUNTIME_MODEL = "agentpark/selected"
 

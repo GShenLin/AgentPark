@@ -6,7 +6,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from src.capabilities.discovery_cache import invalidate_discovery_cache
+from src.skills.cache_hooks import invalidate_discovery_cache
 from src.file_transaction import atomic_write_text
 from src.skills.catalog import SkillCatalog, SkillCatalogError, is_link
 from src.skills.roots import root_id

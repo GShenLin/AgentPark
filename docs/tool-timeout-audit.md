@@ -1,5 +1,7 @@
 # Tool timer audit (2026-10-21)
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[工具任务合同](tool-task-reporting.md)。其他记录见[历史索引](history/README.md)。
+
 This is a source-level inventory of this checkout, not a claim that every tool was exercised against its real service. The built-in catalog has 53 callable references (52 distinct names: the two apply_patch contracts are separate). Three task controls are installed separately. Plugin and local script inventories are below. Dynamic MCP servers and future extensions cannot be certified by this snapshot.
 
 ## Contract and fixes

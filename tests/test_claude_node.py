@@ -113,6 +113,7 @@ def test_claude_node_uses_native_session_state_and_live_bridge(tmp_path, monkeyp
     assert captured["text"] == "Start this session"
     assert result["display"] == "done"
     assert [event["type"] for event in stream_events] == [
+        "node_response_started",
         "runtime_notice",
         "node_message_delta",
         "node_message_done",

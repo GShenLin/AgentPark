@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { groupApi, type AgentGroup } from './groupApi'
 
@@ -55,7 +56,7 @@ async function save() {
       <label>组名称<input v-model="name" :disabled="saving" required maxlength="240" /></label>
       <label>目标<textarea v-model="objective" :disabled="saving" rows="3" maxlength="32000" /></label>
       <p v-if="changedElsewhere" role="status">计划已有更新。当前草稿已保留，保存不会覆盖其他人的修改。</p>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="error" role="alert">{{ appErrorMessage(error) }}</p>
       <div><button type="submit" :disabled="saving || !dirty">{{ saving ? '保存中…' : '保存计划' }}</button>
         <button v-if="dirty || changedElsewhere || error" type="button" :disabled="saving" @click="reload">放弃草稿并载入最新计划</button></div>
     </form>

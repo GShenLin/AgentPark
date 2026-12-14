@@ -7,7 +7,7 @@ from src.message_protocol import build_text_envelope, envelope_text, normalize_e
 from src.node_capabilities import NODE_CAPABILITY_LIST
 
 try:
-    from src.web_backend import runtime_paths as _runtime_paths
+    from src.node_storage import runtime_paths as _runtime_paths
 
     _get_runtime_root = _runtime_paths._get_runtime_root
     _ORIGINAL_GET_RUNTIME_ROOT = _get_runtime_root
@@ -29,6 +29,7 @@ class BaseNode:
         "remote_enabled": False,
         "remote_worker_id": "",
         "working_path": "",
+        "completion_popup": "inherit",
     }
     common_config_schema: dict[str, dict[str, Any]] = {
         "plugins": {
@@ -48,6 +49,17 @@ class BaseNode:
             "label": "Working Path",
             "placeholder": "Select or enter the node working directory",
             "description": "The file explorer opens this directory when the node is selected. Agent nodes receive it as working-directory context.",
+        },
+        "completion_popup": {
+            "type": "select",
+            "label": "Completion Popup",
+            "default": "inherit",
+            "options": [
+                {"value": "inherit", "label": "Follow global default"},
+                {"value": "enabled", "label": "Always show popup"},
+                {"value": "disabled", "label": "Do not show popup"},
+            ],
+            "description": "Whether to show completion popup notifications after this node persists output (desktop window, in-page card, and browser notification). Does not affect unread badges or completion sound.",
         },
         "remote_enabled": {
             "type": "boolean",
@@ -146,7 +158,7 @@ class BaseNode:
         memory_path = self._resolve_memory_path(ctx)
         messages_path = self._resolve_messages_path(ctx)
         try:
-            from src.web_backend.node_memory_store import append_node_memory_entry
+            from src.node_storage.node_memory_store import append_node_memory_entry
 
             append_node_memory_entry(memory_path, messages_path, "user", envelope)
         except Exception:

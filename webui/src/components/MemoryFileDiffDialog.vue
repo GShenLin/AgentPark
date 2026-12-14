@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
+import { t } from '../i18n'
 import type { ParsedFilePatch } from '../utils/responseMetadataDiff'
 import DialogCloseButton from './DialogCloseButton.vue'
 import ResponseFileDiff from './ResponseFileDiff.vue'
@@ -29,13 +30,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
 <template>
   <Teleport to="body">
     <div v-if="open" class="diff-dialog-backdrop" @mousedown.self="emit('close')">
-      <section class="diff-dialog" role="dialog" aria-modal="true" aria-label="File diff">
+      <section class="diff-dialog" role="dialog" aria-modal="true" :aria-label="t('memory.file.diff')">
         <header class="diff-dialog-head">
           <div class="diff-dialog-title">
-            <strong>File diff</strong>
+            <strong>{{ t('memory.file.diff') }}</strong>
             <span :title="path">{{ path }}</span>
           </div>
-          <DialogCloseButton aria-label="Close file diff" @click="emit('close')" />
+          <DialogCloseButton :aria-label="t('memory.file.closeDiff')" @click="emit('close')" />
         </header>
         <div class="diff-dialog-body">
           <ResponseFileDiff :patches="patches" />
@@ -50,18 +51,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
   position: fixed;
   inset: 0;
   z-index: 1200;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: max(24px, calc(env(titlebar-area-height, 0px) + 16px)) 24px 24px;
   background: var(--ui-dialog-backdrop);
+  backdrop-filter: blur(4px);
 }
 
 .diff-dialog {
   display: flex;
   flex-direction: column;
   width: min(1400px, 96vw);
-  max-height: 92vh;
+  max-height: 100%;
   overflow: hidden;
   border: 1px solid var(--ui-dialog-border);
   border-radius: var(--ui-dialog-radius);
@@ -101,9 +104,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
   overflow: auto;
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .diff-dialog-backdrop { backdrop-filter: none; }
+}
+
 @media (max-width: 700px) {
-  .diff-dialog-backdrop { padding: 8px; }
-  .diff-dialog { width: 100%; max-height: 96vh; }
+  .diff-dialog-backdrop { padding: max(8px, calc(env(titlebar-area-height, 0px) + 8px)) 8px 8px; }
+  .diff-dialog { width: 100%; max-height: 100%; }
 }
 </style>
-

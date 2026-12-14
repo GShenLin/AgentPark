@@ -9,11 +9,14 @@ import { runVoiceTask } from '../voice/voiceTaskRunner'
 import { syncVoiceContext } from '../voice/voiceContextSync'
 import type { VoiceComposerEdit, VoiceComposerSnapshot } from '../voice/voiceComposer'
 import type { AnnotationDrawing } from '../voice/screenAnnotations'
+import { captureVoiceMicrophone, microphoneDiagnostic } from '../voice/voiceMicrophone'
 
 type Line = { role: 'user' | 'assistant'; text: string }
 export type VoiceMedia = {
   acquire: () => Promise<MediaStream>
   receive: (stream: MediaStream) => void
+  setPlaybackMuted?: (renderer: HTMLAudioElement, muted: boolean) => void
+  microphoneDiagnostic: () => string
   release: () => void
 }
 type Call = {
@@ -31,6 +34,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
   captureScreen?: (id: string, displayId: string) => Promise<string>;
   editComposer?: (target: VoiceTarget, edit: VoiceComposerEdit) => VoiceComposerSnapshot } = {}) {
   const active = ref(false), connected = ref(false), muted = ref(false)
+  const playbackMuted = ref(false)
   const stage = ref(''), error = ref(''), taskStatus = ref('')
   const lines = ref<Line[]>([])
   const userCaption = ref(''), assistantCaption = ref('')
@@ -110,6 +114,16 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     call.stream.getAudioTracks().forEach(track => { track.enabled = !muted.value })
   }
 
+  function togglePlayback() {
+    playbackMuted.value = !playbackMuted.value
+    if (call) applyPlaybackMute(call)
+  }
+
+  function applyPlaybackMute(candidate: Call) {
+    if (options.media?.setPlaybackMuted) options.media.setPlaybackMuted(candidate.audio, playbackMuted.value)
+    else candidate.audio.muted = playbackMuted.value
+  }
+
   function operationFailed(candidate: Call, text: string) {
     if (isCurrent(candidate)) error.value = text
   }
@@ -122,8 +136,8 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
       return
     }
     candidate.seen.set(event.id, identity)
-    if (!candidate.session) throw new Error('语音任务没有绑定节点会话。')
-    taskStatus.value = '正在提交节点任务…'
+    if (!candidate.session) throw new Error('语音任务没有绑定智能体会话。')
+    taskStatus.value = '正在提交智能体任务…'
     try {
       await runVoiceTask({ target: candidate.target, session: candidate.session, protocol: candidate.protocol!,
         signal: candidate.controller.signal, event, readComposer: options.readComposer, editComposer: options.editComposer,
@@ -175,8 +189,9 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
             text => { if (isCurrent(candidate)) contextStatus.value = text },
           ).catch(cause => { if (isCurrent(candidate)) contextStatus.value = `聊天同步失败：${String(cause)}` })
         }
-        if (candidate.session) void voiceRequest(candidate.target, `/${encodeURIComponent(candidate.session)}/events`, {
-          method: 'POST', body: JSON.stringify({ event: 'connected', stage: '通话中', detail: '' }),
+        if (candidate.session && candidate.stream) void voiceRequest(candidate.target, `/${encodeURIComponent(candidate.session)}/events`, {
+          method: 'POST', body: JSON.stringify({ event: 'connected', stage: '通话中',
+            detail: options.media ? options.media.microphoneDiagnostic() : microphoneDiagnostic(candidate.stream) }),
         }).catch(cause => { if (isCurrent(candidate)) error.value = `保存连接状态失败：${String(cause)}` })
       } else if (event.kind === 'transcript') {
         candidate.transcript.add(event)
@@ -195,7 +210,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     } catch (e) { operationFailed(candidate, `本次语音事件处理失败，通话继续：${e instanceof Error ? e.message : String(e)}`) }
   }
 
-  async function start(node: string, graph: string) {
+  async function start(node: string, graph: string, conversationId?: string) {
     if (active.value) return
     if (pendingRecord) {
       await saveRecord()
@@ -210,34 +225,25 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     }
     const candidate: Call = {
       transcript: new VoiceTranscript(),
-      target: { base: getActiveApiBase(), node, graph }, controller: new AbortController(),
+      target: { base: getActiveApiBase(), node, graph, ...(conversationId ? { conversationId } : {}) }, controller: new AbortController(),
       audio: new Audio(), seen: new Map(), partial: {},
     }
     call = candidate; active.value = true
+    candidate.audio.muted = playbackMuted.value
     candidate.audio.autoplay = true
     try {
-      const stream = await (options.media ? options.media.acquire() : navigator.mediaDevices.getUserMedia({ audio: {
-        echoCancellation: true, noiseSuppression: true, autoGainControl: true,
-      } }))
+      const stream = await (options.media ? options.media.acquire() : captureVoiceMicrophone())
       if (!isCurrent(candidate)) { stream.getTracks().forEach(track => track.stop()); return }
       candidate.stream = stream
       for (const track of stream.getAudioTracks()) track.onended = () => fail(candidate, '麦克风已断开或访问权限已撤回。')
       const receiveAudio = (incoming: MediaStream) => {
         if (!isCurrent(candidate)) return
-        if (options.media) {
-          try {
-            // Chromium must start the remote media renderer before Web Audio
-            // receives samples. The conference mixer owns audible playback.
-            candidate.audio.muted = true
-            candidate.audio.srcObject = incoming
-            void candidate.audio.play().catch(e => fail(candidate, `无法接收通话声音：${e.message}`))
-            options.media.receive(incoming)
-          }
-          catch (e) { fail(candidate, e instanceof Error ? e.message : String(e)) }
-          return
-        }
-        candidate.audio.srcObject = incoming
-        void candidate.audio.play().catch(e => fail(candidate, `无法播放通话声音：${e.message}`))
+        try {
+          candidate.audio.srcObject = incoming
+          void candidate.audio.play().catch(e => fail(candidate, `无法播放通话声音：${e.message}`))
+          options.media?.receive(incoming)
+          options.media?.setPlaybackMuted?.(candidate.audio, playbackMuted.value)
+        } catch (e) { fail(candidate, e instanceof Error ? e.message : String(e)) }
       }
       const description = await describeVoiceCall(candidate.target, candidate.controller.signal)
       if (!isCurrent(candidate)) return
@@ -313,6 +319,6 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
   }
   return { active, connected, muted, stage, error, taskStatus, lines, userCaption, assistantCaption,
     contextStatus, feedbackStatus,
-    supported, start, hangup, toggleMute, recordSaving, recordError, saveRecord,
+    supported, start, hangup, toggleMute, playbackMuted, togglePlayback, recordSaving, recordError, saveRecord,
     desktopSession }
 }

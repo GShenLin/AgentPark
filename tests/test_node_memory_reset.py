@@ -5,8 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import threading
 
-from src.task_direction_store import TaskDirectionStore
-from src.task_direction_store import task_direction_path
+from src.task_direction.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_store import task_direction_path
 from src.web_backend.node_cancellation import NodeCancellationRegistry
 from src.web_backend.node_memory_reset import reset_node_memory
 

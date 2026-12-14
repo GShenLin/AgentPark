@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from itertools import chain
 from typing import Any
 
@@ -8,16 +10,33 @@ from src.cli_provider_runtime.gateway_dispatch import dispatch_chat_completions
 from src.cli_provider_runtime.gateway_dispatch import dispatch_messages
 from src.cli_provider_runtime.gateway_dispatch import dispatch_responses
 from src.cli_provider_runtime.images_dispatch import dispatch_images
+from src.cli_provider_runtime.http_transport import UpstreamHttpError
+from src.peer_network.egress_origin import egress_origin_scope
+from src.provider_auth.codex_oauth import CodexOAuthError
+from src.provider_auth.credentials import resolve_provider_request_credentials, uses_openai_oauth
+from src.provider_auth.store import get_account
 
+from .access_log import PublicGatewayAccessLog
 from .store import PublicGatewayStore
-from .usage_stats import PublicGatewayUsageStore
+from .billing import daily_billing_records, monthly_billing
+from .usage_stats import BillingDevice, PublicGatewayUsageStore, UsageBreakdown
+from .usage_stats import GatewayUsageAccumulator
 from .protocols import IMAGE_PROTOCOLS
 
 
+@dataclass(frozen=True)
+class GatewayAuthorization:
+    allowed: bool
+    key_name: str | None = None
+    key_id: str | None = None
+    provider_id: str | None = None
+
+
 class PublicGatewayService:
-    def __init__(self, workspace_root: str | None = None) -> None:
+    def __init__(self, workspace_root: str | None = None, *, peer_service=None) -> None:
         self.store = PublicGatewayStore(workspace_root)
         self.usage_store = PublicGatewayUsageStore(self.store.workspace_root)
+        self.peer_service = peer_service
 
     @property
     def workspace_root(self) -> str:
@@ -26,8 +45,26 @@ class PublicGatewayService:
     def settings(self) -> dict[str, Any]:
         return self.store.snapshot()
 
-    def usage(self, date_text: str) -> dict[str, Any]:
-        return self.usage_store.aggregate(date_text)
+    def access(self) -> dict[str, Any]:
+        return {"requests": PublicGatewayAccessLog(self.workspace_root).recent_requests()}
+
+    def usage(self, date_text: str, breakdown: UsageBreakdown) -> dict[str, Any]:
+        return self.usage_store.aggregate(date_text, breakdown, device=self._billing_device(breakdown))
+
+    def billing(self, month: str | None, breakdown: UsageBreakdown) -> dict[str, Any]:
+        return monthly_billing(self.usage_store, month, breakdown, device=self._billing_device(breakdown))
+
+    def task_billing(self, day: str, breakdown: UsageBreakdown) -> list[dict[str, Any]]:
+        stats = self.usage_store.aggregate(day, breakdown, device=self._billing_device(breakdown), by_task=True)
+        return daily_billing_records(stats)
+
+    def _billing_device(self, breakdown: UsageBreakdown) -> BillingDevice | None:
+        if breakdown != "device":
+            return None
+        peer = self.peer_service() if self.peer_service is not None else None
+        if peer is None:
+            raise RuntimeError("The workspace device identity is unavailable.")
+        return BillingDevice(peer.identity.peer_id, peer.store.settings.display_name)
 
     def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.store.update_settings(payload)
@@ -41,21 +78,27 @@ class PublicGatewayService:
         created = self.store.create_key(payload)
         return {"created": created, "keys": self.store.list_keys()}
 
+    def update_key(self, key_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.store.update_key(key_id, payload)
+        return {"keys": self.store.list_keys()}
+
     def delete_key(self, key_id: str) -> dict[str, Any]:
         self.store.delete_key(key_id)
         return {"deleted": True, "keys": self.store.list_keys()}
 
-    def authorize(self, authorization: str, x_api_key: str) -> bool:
+    def authorize(self, authorization: str, x_api_key: str) -> GatewayAuthorization:
         config = self.store.load_config()
-        if not config["requireApiKey"]:
-            return True
         bearer = ""
         scheme, separator, value = str(authorization or "").partition(" ")
         if separator and scheme.lower() == "bearer":
             bearer = value.strip()
-        return self.store.authenticate(bearer or str(x_api_key or "").strip())
+        identity = self.store.authenticated_key(bearer or str(x_api_key or "").strip())
+        if identity is None:
+            return GatewayAuthorization(not config["requireApiKey"])
+        key_id, key_name, provider_id = identity
+        return GatewayAuthorization(True, key_name, key_id, provider_id)
 
-    def models(self) -> dict[str, Any]:
+    def models(self, provider_id: str | None = None) -> dict[str, Any]:
         return {
             "object": "list",
             "data": [
@@ -69,15 +112,20 @@ class PublicGatewayService:
                         "protocols": item["protocols"],
                     },
                 }
-                for item in self.store.list_public_models()
+                for item in self.store.list_public_models(provider_id)
             ],
         }
 
     def route_metadata(self, protocol: str, model_id: str) -> dict[str, Any]:
-        model, provider_config = self.store.resolve_model(model_id, protocol)
+        return self._route_metadata(*self.store.resolve_model(model_id, protocol))
+
+    @staticmethod
+    def _route_metadata(model: dict[str, Any], provider_config: dict[str, Any]) -> dict[str, Any]:
         return {
             "providerId": model["providerId"],
-            "accountId": model["accountId"] or None,
+            "accountId": provider_config.get("authAccountId") or None,
+            "resolvedAccountId": provider_config.get("resolvedAuthAccountId"),
+            "accountProvider": str(provider_config.get("authProvider") or provider_config.get("type") or "").strip().lower(),
             "upstreamModel": str(provider_config.get("model") or ""),
             "providerType": str(provider_config.get("type") or ""),
             "authMode": str(provider_config.get("authMode") or ""),
@@ -87,22 +135,54 @@ class PublicGatewayService:
         self,
         protocol: str,
         payload: dict[str, Any],
+        *,
+        provider_id: str | None = None,
+        on_route: Callable[[dict[str, Any]], None] | None = None,
     ) -> GatewayDispatchResult:
-        model_id = str(payload.get("model") or "").strip()
-        if not model_id:
-            raise ValueError("Gateway request requires a model.")
-        _model, provider_config = self.store.resolve_model(model_id, protocol)
-        if protocol == "responses":
-            result = dispatch_responses(provider_config, payload)
-        elif protocol == "chat_completions":
-            result = dispatch_chat_completions(provider_config, payload)
-        elif protocol == "messages":
-            result = dispatch_messages(provider_config, payload)
-        elif protocol in IMAGE_PROTOCOLS:
-            result = dispatch_images(provider_config, payload, protocol)
-        else:
-            raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
-        return _prime_stream(result)
+        model, provider_config = self.store.resolve_model(payload.get("model"), protocol, provider_id)
+        provider_config = {**provider_config, "providerId": model["providerId"]}
+        openai_oauth = uses_openai_oauth(provider_config) and protocol not in IMAGE_PROTOCOLS
+        if openai_oauth:
+            # Keep both attempts on the same account, even if its default changes.
+            account = get_account("openai", provider_config.get("authAccountId") or None)
+            if account is None:
+                raise CodexOAuthError("OpenAI OAuth account is missing. Reauthorize it in Model Providers.")
+            provider_config["authAccountId"] = account.id
+            provider_config["resolvedAuthAccountId"] = account.id
+        if on_route is not None:
+            on_route(self._route_metadata(model, provider_config))
+
+        def dispatch_once() -> GatewayDispatchResult:
+            if protocol == "responses":
+                result = dispatch_responses(provider_config, payload)
+            elif protocol == "chat_completions":
+                result = dispatch_chat_completions(provider_config, payload)
+            elif protocol == "messages":
+                result = dispatch_messages(provider_config, payload)
+            elif protocol in IMAGE_PROTOCOLS:
+                result = dispatch_images(provider_config, payload, protocol)
+            else:
+                raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
+            return _prime_stream(result)
+
+        with egress_origin_scope(self.peer_service() if self.peer_service else None, f"gateway/{protocol}"):
+            try:
+                return dispatch_once()
+            except UpstreamHttpError as exc:
+                if not openai_oauth or exc.status != 401 or exc.output_started or not exc.rejected_access_token:
+                    raise
+                try:
+                    resolve_provider_request_credentials(
+                        provider_config, rejected_access_token=exc.rejected_access_token,
+                    )
+                except CodexOAuthError as refresh_error:
+                    raise CodexOAuthError(
+                        f"Provider '{model['providerId']}' OpenAI OAuth authorization was rejected (HTTP 401) "
+                        "and could not be renewed. Reauthorize this account in Model Providers, then retry."
+                    ) from refresh_error
+                # Only an HTTP authentication rejection before output can reach here.
+                # A second failure and all errors during stream consumption propagate.
+                return dispatch_once()
 
     def test(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -131,9 +211,17 @@ class PublicGatewayService:
                 request["images"] = payload.get("images")
         else:
             raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
-        result = self.dispatch(protocol, request)
+        provider_id = payload.get("providerId")
+        if provider_id is not None and (not isinstance(provider_id, str) or not provider_id.strip()):
+            raise ValueError("Gateway test providerId must be a Provider ID or null.")
+        route: dict[str, Any] = {}
+        result = self.dispatch(protocol, request, provider_id=provider_id, on_route=route.update)
         if result.json_body is None:
             raise RuntimeError("Gateway test unexpectedly returned a stream.")
+        if 200 <= result.status < 300:
+            usage = GatewayUsageAccumulator(protocol)
+            usage.consume_json(result.json_body)
+            usage.record_provider_pressure(route["providerId"])
         return {
             "ok": 200 <= result.status < 300,
             "status": result.status,
@@ -152,12 +240,26 @@ def _prime_stream(result: GatewayDispatchResult) -> GatewayDispatchResult:
     except StopIteration:
         stream = ()
     else:
-        stream = chain((first,), iterator)
+        stream = _PrimedStream(first, iterator)
     return GatewayDispatchResult(
         status=result.status,
         content_type=result.content_type,
         stream=stream,
     )
+
+
+class _PrimedStream:
+    def __init__(self, first: bytes, iterator: Iterator[bytes]) -> None:
+        self._upstream = iterator
+        self._chunks = chain((first,), iterator)
+
+    def __iter__(self) -> Iterator[bytes]:
+        return self._chunks
+
+    def close(self) -> None:
+        close = getattr(self._upstream, "close", None)
+        if close is not None:
+            close()
 
 
 __all__ = ["PublicGatewayService"]

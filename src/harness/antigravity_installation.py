@@ -98,6 +98,7 @@ def mutate(root: Path, action: str) -> str:
         if not target.is_file():
             raise ValueError("Only installations owned by AgentPark can be uninstalled here.")
         target.unlink()
+        _clear_models_cache()
         return "Removed the workspace Antigravity executable. Native credentials and conversations were preserved."
     if action not in {"install", "upgrade"}:
         raise ValueError(f"Unknown Antigravity operation: {action}")
@@ -110,6 +111,7 @@ def mutate(root: Path, action: str) -> str:
         after = version(argv, Path(argv[0]).parent)
         if version_key(after) <= version_key(before):
             raise RuntimeError(f"Antigravity updater did not install a newer version (before {before}, after {after}). {output}")
+        _clear_models_cache()
         return output
     info = release()
     root.mkdir(parents=True, exist_ok=True)
@@ -127,4 +129,10 @@ def mutate(root: Path, action: str) -> str:
         if actual != info["version"]:
             raise ValueError(f"Antigravity binary version mismatch: expected {info['version']}, found {actual}.")
         os.replace(candidate, target)
+    _clear_models_cache()
     return f"Installed official Antigravity CLI {info['version']}; SHA512 verified."
+
+
+def _clear_models_cache() -> None:
+    from .adapters.antigravity_models import clear_antigravity_models_cache
+    clear_antigravity_models_cache()

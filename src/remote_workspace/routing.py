@@ -13,10 +13,16 @@ class RemoteWorkspaceTarget:
     working_path: str
 
 
+def remote_workspace_enabled(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+
+
 def remote_workspace_target(agent: object, tool_name: str) -> RemoteWorkspaceTarget | None:
     if str(tool_name or "").strip() not in REMOTE_WORKSPACE_TOOL_NAMES:
         return None
-    from src.providers.agent_runtime_context import get_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
     context = get_agent_runtime_context(agent)
     if not context.remote_enabled:

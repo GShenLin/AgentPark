@@ -8,6 +8,13 @@ Native Harnesses such as OpenCode and Antigravity retain their own login storage
 
 For the complete settings workflow, see [Model Provider and Harness](settings/models.md).
 
+The Model Provider editor uses one `ProviderAccountPanel` for account actions and lists.
+An account source supplies rows and supported commands (`add`, `sync`, `importLocal`);
+the panel owns their ordering, layout, errors, and select/remove controls. API-key sources
+such as Doubao and DeepSeek use the common key-account flow. Do not add OAuth, sync, or
+import buttons unless the source implements that operation. Native Antigravity accounts
+use the same panel but remain separate from Gemini API authorization.
+
 ## Storage contract
 
 All secrets are stored below the workspace `.auth` directory:
@@ -84,3 +91,17 @@ Import requires file-based credential storage, a valid ChatGPT OAuth login and a
 access token. Keyring-only storage, API-key logins, malformed or mismatched accounts and expired
 tokens fail explicitly. The browser's device or operating-system user is not the source.
 See `src/provider_auth/codex_credential_sync.py` for the import contract.
+
+## Antigravity native account (Windows)
+
+In local provider settings, select `type=gemini` to see the native account panel.
+It shows the email saved by the backend user's Antigravity CLI, not a live entitlement
+check. Login launches that CLI's `acp --login` in a separate console. All native
+Antigravity nodes under the same OS user share this login. No API key or Provider
+save is required. This does not add subscription authentication to Gemini HTTP requests.
+
+Add OAuth account saves the native credential after a successful CLI login. If already
+signed in outside AgentPark, use Import local account once; Sync local credentials
+updates an existing copy for that identity. Copies are scoped to this workspace in
+Windows Credential Manager. Select restores the saved login for the OS user, not
+just this provider. Remove deletes the workspace copy without signing out of the CLI.

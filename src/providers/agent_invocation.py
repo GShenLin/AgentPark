@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from src.provider_feature_matrix import build_provider_feature_matrix
+from src.tool_contracts import register_agent_sender
 
 from .agent_config import AgentConfig, AgentSendContext
 from .parameter_mapping import ProviderParameterMapping, PROVIDER_PARAMETER_MAPPINGS
@@ -87,3 +88,8 @@ def send_agent(agent, context: AgentSendContext | None = None):
     if not isinstance(invocation, AgentInvocation):
         raise TypeError("Agent must be created through create_agent before configured sends")
     return invocation.send(agent, context)
+
+
+register_agent_sender(lambda agent, *, tools=None, run_tools=None: send_agent(
+    agent, AgentSendContext(tools=tools, run_tools=run_tools),
+))

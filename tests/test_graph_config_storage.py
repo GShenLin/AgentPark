@@ -11,7 +11,7 @@ def test_graph_config_strips_nodes_field():
     graph_id = f"ut_strip_nodes_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     try:
         client = TestClient(app)
@@ -45,7 +45,7 @@ def test_graph_config_persists_working_path():
     graph_id = f"ut_graph_working_path_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     try:
         client = TestClient(app)
@@ -74,7 +74,7 @@ def test_graph_config_rejects_non_string_node_note():
 
     graph_id = f"ut_graph_bad_note_{uuid.uuid4().hex[:8]}"
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     try:
         response = TestClient(backend.create_app()).post(
@@ -103,7 +103,7 @@ def test_graph_copy_artifacts_retargets_node_configs_and_skips_runner_log():
     node_id = "Agent"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graphs_dir = _get_graphs_dir()
     source_dir = os.path.join(graphs_dir, source_graph_id)
@@ -149,11 +149,11 @@ def test_graph_copy_artifacts_retargets_node_configs_and_skips_runner_log():
 def test_graph_save_without_source_does_not_recopy_default_artifacts_after_node_delete():
     import src.web_backend as backend
 
-    target_graph_id = f"ut_xyj_{uuid.uuid4().hex[:8]}"
+    target_graph_id = f"ut_demoGame_{uuid.uuid4().hex[:8]}"
     node_id = "GPT2"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(app)
     graphs_dir = _get_graphs_dir()
@@ -203,7 +203,7 @@ def test_graph_load_supports_version_unchanged_response():
     graph_id = f"ut_graph_version_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     try:
         client = TestClient(app)
@@ -237,7 +237,7 @@ def test_graph_config_drops_links_without_conversion():
     graph_id = f"ut_drop_links_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     try:
         client = TestClient(app)
@@ -267,7 +267,7 @@ def test_node_rename_and_delete_keep_output_routes_consistent():
     graph_id = f"ut_routes_consistency_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_dir = os.path.join(_get_graphs_dir(), graph_id)
     client = TestClient(app)
@@ -301,19 +301,19 @@ def test_node_rename_and_delete_keep_output_routes_consistent():
 
         renamed = client.post(
             f"/api/nodes/instances/source/rename?graph_id={graph_id}",
-            json={"new_node_id": "renamed", "new_name": "renamed"},
+            json={"DisplayName": "renamed"},
         )
         assert renamed.status_code == 200
         after_rename = json.loads(open(os.path.join(graph_dir, "config.json"), "r", encoding="utf-8").read())
-        assert "source" not in after_rename["output_routes"]
-        assert after_rename["output_routes"]["renamed"][0]["targets"][0]["node_id"] == "target"
-        assert after_rename["node_notes"] == {"target": "target note", "renamed": "source note"}
+        assert "source" in after_rename["output_routes"]
+        assert after_rename["output_routes"]["source"][0]["targets"][0]["node_id"] == "target"
+        assert after_rename["node_notes"] == {"target": "target note", "source": "source note"}
 
         deleted = client.delete(f"/api/nodes/instances/target?graph_id={graph_id}")
         assert deleted.status_code == 200
         after_delete = json.loads(open(os.path.join(graph_dir, "config.json"), "r", encoding="utf-8").read())
-        assert after_delete["output_routes"]["renamed"][0]["targets"] == []
-        assert after_delete["node_notes"] == {"renamed": "source note"}
+        assert after_delete["output_routes"]["source"][0]["targets"] == []
+        assert after_delete["node_notes"] == {"source": "source note"}
         assert "links" not in after_delete
     finally:
         shutil.rmtree(graph_dir, ignore_errors=True)
@@ -325,7 +325,7 @@ def test_graph_load_rejects_non_object_config():
     graph_id = f"ut_graph_bad_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_dir = os.path.join(_get_graphs_dir(), graph_id)
     try:
@@ -343,7 +343,7 @@ def test_graph_load_rejects_non_object_config():
 
 def test_graph_list_includes_companion_and_marks_protected_graphs_readonly(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graphs_dir = tmp_path / "memories"
@@ -377,7 +377,7 @@ def test_graph_list_includes_companion_and_marks_protected_graphs_readonly(monke
 
 def test_companion_graph_load_uses_normal_graph_and_node_layout(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graphs_dir = tmp_path / "memories"
@@ -419,7 +419,7 @@ def test_companion_graph_load_uses_normal_graph_and_node_layout(monkeypatch, tmp
 
 def test_companion_node_configs_use_normal_node_layout(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graphs_dir = tmp_path / "memories"
@@ -443,7 +443,7 @@ def test_companion_node_configs_use_normal_node_layout(monkeypatch, tmp_path):
 
 def test_delete_graph_rejects_protected_graphs(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graphs_dir = tmp_path / "memories"
@@ -464,7 +464,7 @@ def test_delete_graph_stops_runner_before_removing_runner_log():
     graph_id = f"ut_delete_runner_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_dir = os.path.join(_get_graphs_dir(), graph_id)
     try:
@@ -486,7 +486,7 @@ def test_delete_graph_stops_runner_before_removing_runner_log():
 def test_delete_graph_resets_startup_graph_when_it_points_to_deleted_graph(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     runtime_root = tmp_path / "workspace"
@@ -527,7 +527,7 @@ def test_delete_graph_reports_runner_stop_timeout():
     facade = backend.WebBackendFacade()
     app = facade.build()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     stop_event = threading.Event()
     wake_event = threading.Event()
@@ -564,7 +564,7 @@ def test_delete_graph_reports_active_executor_task_timeout():
     facade = backend.WebBackendFacade()
     app = facade.build()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     release = threading.Event()
     runner_state = GraphRunnerState(
@@ -606,7 +606,7 @@ def test_graph_list_rejects_corrupt_config():
     graph_id = f"ut_graph_list_bad_{uuid.uuid4().hex[:8]}"
     app = backend.create_app()
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_dir = os.path.join(_get_graphs_dir(), graph_id)
     try:
@@ -625,7 +625,7 @@ def test_graph_list_rejects_corrupt_config():
 
 def test_runtime_graph_read_rejects_non_object_config(tmp_path, monkeypatch):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.graph_runtime_registry import GraphConfigReadError
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
@@ -646,7 +646,7 @@ def test_runtime_graph_read_rejects_non_object_config(tmp_path, monkeypatch):
 
 def test_private_graph_visibility_is_local_only(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graphs_dir = tmp_path / "memories"
@@ -701,7 +701,7 @@ def test_private_graph_visibility_is_local_only(monkeypatch, tmp_path):
 
 def test_graph_visibility_requires_boolean(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     import src.web_backend as backend
 
     graph_dir = tmp_path / "memories" / "work"

@@ -1,5 +1,7 @@
 # 测试、压力监控、统计与维护
 
+本章用于核对可编程流程的实际执行：输入是否送达、调用了哪个模型和工具、产物是否保存，以及失败发生在哪一层。任务完成标记仍需结合业务验收；运行与恢复边界见[状态合同](../runtime-state-machine.md)。
+
 [Settings 索引](README.md) · [模型配置](models.md)
 
 <a id="provider-test"></a>
@@ -19,7 +21,7 @@
 2. 需要查模型时点击 Models；需要探测协议参数时点击 Test all。
 3. 等待进度条的当前 Provider 和总数完成，避免同时重复发起。
 4. 左侧选择 Provider，逐个查看测试通道、Endpoint、Access error、Unsupported 和 Inconclusive。
-5. 按证据修复设置，再对实际节点执行最小任务。
+5. 按证据修复设置，再对实际智能体执行最小任务。
 
 测试会进行真实网络/模型请求，可能耗时和产生费用。对不支持探测的 Provider，查看具体原因，不能将没有测试项当作全部通过。
 
@@ -33,7 +35,7 @@
 | Inconclusive / not tested | 无法确认或未覆盖；不能视为支持，也不能简单视为永久不支持 |
 | Model discovery | 查看查询时间、地址、成功状态、失败原因和模型清单 |
 
-旧结果可能不反映账号、模型或协议变更后的实际能力。新增模型应在 Provider 中明确登记并保存，测试页显示目录不等于所有模型已被节点选用。
+旧结果可能不反映账号、模型或协议变更后的实际能力。新增模型应在 Provider 中明确登记并保存，测试页显示目录不等于所有模型已被智能体选用。
 
 <a id="pressure"></a>
 ## 2. 压力测试 / Pressure
@@ -64,19 +66,22 @@
 1. 选择 From / To 日期范围。
 2. 按需选择 Graph 和 Node，点击 Reload。
 3. 从左侧选择目标运行，核对 `trace_id` 和完整性标记。
-4. 右侧查看状态、耗时、模型轮数、工具数和文件变更。
+4. 右侧查看状态、耗时、模型轮数、输入与输出 Token 总量、工具数和文件变更。
 5. 沿 Timeline 展开 Raw details 和可读取的 artifact 内容，定位第一次出现异常的步骤。
 
 | 区域 | 能回答的问题 |
 | --- | --- |
 | Status / Duration | 运行如何结束、用了多久 |
 | Model rounds | 模型实际往返次数 |
+| Total input / output tokens | 所选运行中供应商实际返回的输入与输出 Token 分别累计；只统计已上报的数据，缺失不按零计算 |
 | Tool calls | 本地与服务端工具记录 |
 | Persisted file changes | 已记录的文件操作和路径 |
 | Timeline | 输入、模型、工具和落盘之间的先后关系 |
 | Completeness | 证据是否完整；部分记录不能当作完整执行链 |
 
 文件变更列表只覆盖运行记录能够提供的证据，不代表自动扫描了所有外部工具修改。过大的 artifact 会显示路径与超限提示，不在页面截成“完整内容”。
+
+全链路审计的列表摘要保存在 `.cache/turn_audit/`，重新打开时复用未变化的会话摘要；日志、消息或相关摘要附件变化后自动重建对应部分。完整工具参数、结果与附件仅在打开该条详情时读取。页面会先展示本次浏览期间上次成功加载的内容，再后台刷新；刷新失败会显示错误。首次建立缓存仍需扫描历史日志，之后重启后端也可复用磁盘缓存。该目录只含派生摘要，可删除后重建。
 
 ### Tool Statistics：按 Provider 诊断
 
@@ -91,9 +96,9 @@
 | Tools | 按工具的调用计数和最近状态 |
 | Recent Calls | 当前范围的近期调用，不是无限完整历史 |
 | Call / Failure Review | 调用参数、完整结果、错误与诊断 |
-| Model Turn Statistics | 一次节点执行中每个完成的模型响应及请求统计 |
+| Model Turn Statistics | 一次智能体执行中每个完成的模型响应及请求统计 |
 | Input / Output | 切换累计和单请求 Token 视图 |
-| Time scale | 缩放时间线；标号点表示完成响应，虚线表示节点运行结束 |
+| Time scale | 缩放时间线；标号点表示完成响应，虚线表示智能体运行结束 |
 
 `model turns` 是完整模型响应数，不等于用户消息数。一轮用户任务可包含多次模型请求与工具调用。usage 标为 missing / partial 时，缺失部分不算零；计数与时长也不自动证明任务结果正确。
 
@@ -104,14 +109,14 @@
 | --- | --- |
 | Tool Statistics → Reload | 重新读取统计 |
 | Tool Statistics → Clear | 清除全部工具统计并建立统计重置点，不只清当前筛选的一个 Provider |
-| Tool Statistics → Clear long-term memory | 清所有节点派生记忆与笔记，原始对话保留，可后续重新提取 |
+| Tool Statistics → Clear long-term memory | 清所有智能体派生记忆与笔记，原始对话保留，可后续重新提取 |
 | 默认设置 → Storage → Clear Logs | 删除维护脚本所列运行/响应/调试日志，不等于删聊天 |
 
 清理前先保留需要的诊断证据。原始聊天、工具统计、审计日志和派生长期记忆的用途不同，不要用其中一个清理按钮代替另一个。
 
 ### 离线诊断与配置检查
 
-使用安装依赖的 Python；示例中的节点 ID 替换为实际 ID：
+使用安装依赖的 Python；示例中的智能体 ID 替换为实际 ID：
 
 ```powershell
 python -m src.cli doctor --json
@@ -119,7 +124,7 @@ python -m src.cli config validate --graph default --node YOUR_NODE --json
 python -m src.cli capabilities list --graph default --node YOUR_NODE --refresh --json
 ```
 
-Doctor 检查工具链、Provider、MCP、Skill、插件、Graph 和节点配置。它不等于真实模型调用或完整外部依赖验收。查看 `checks[].name/status/detail/path`，按具体文件修复。
+Doctor 检查工具链、Provider、MCP、Skill、插件、Graph 和智能体配置。它不等于真实模型调用或完整外部依赖验收。查看 `checks[].name/status/detail/path`，按具体文件修复。
 
 ### 日志位置
 
@@ -128,19 +133,22 @@ Doctor 检查工具链、Provider、MCP、Skill、插件、Graph 和节点配置
 | `.runtime/startup-*.log` / `restart-worker-*.log` | Windows 构建、启动与重启交接 |
 | `.runtime/agentpark-server.log` / `.err.log` | 标准脚本启动的后端输出 |
 | `.runtime/startup-repair/` | 启动修复上下文与会话 |
-| `.runtime/node-windows/host.log` | Windows 节点小窗 |
+| `.runtime/node-windows/host.log` | Windows 智能体小窗 |
 | `.runtime/public-gateway-access.log` | 公共网关外部请求 |
-| 节点/Graph 目录的运行记录 | 具体节点任务和图调度 |
+| 智能体/Graph 目录的运行记录 | 具体智能体任务和图调度 |
 | `.cache/tool_stats/` | 工具统计及重置数据 |
+| `.cache/turn_audit/` | 全链路审计列表的派生摘要缓存 |
 
-自定义 Memories Directory 后，Graph/节点记录位于新的活动根目录。手动前台启动的服务输出在终端，不保证自动写入脚本日志文件。
+自定义 Memories Directory 后，Graph/智能体记录位于新的活动根目录。手动前台启动的服务输出在终端，不保证自动写入脚本日志文件。
+
+右键 **复制智能体路径** 可复制智能体记录目录；它不返回任务 Working path。当前 `state`、`pending`、`inflight` 在进程内，由配置/运行接口投影给界面，不应仅查磁盘 config.json 判断当前执行。受管理重启另查工作区缓存 `restart/` 中的检查点及恢复日志。
 
 <a id="exit"></a>
 ## 5. 退出 / Exit
 
 入口：**Settings → 退出 → Exit backend**。它请求结束当前后端，不只是关闭 Settings 或浏览器；其他连接到同一实例的页面会失去服务。
 
-执行前完成或停止需要保留结果的任务，再按界面确认退出。后端停止后浏览器无法自行恢复模型执行；重新运行原启动入口。返回 Board、关闭节点小窗与 Exit backend 是三个不同操作。
+执行前完成或停止需要保留结果的任务，再按界面确认退出。后端停止后浏览器无法自行恢复模型执行；重新运行原启动入口。返回 Board、关闭智能体小窗与 Exit backend 是三个不同操作。
 
 ### 重启
 

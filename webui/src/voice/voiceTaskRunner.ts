@@ -41,7 +41,7 @@ export async function runVoiceTask(options: {
     return
   }
   if (event.kind === 'composer-edit') {
-    if (!options.editComposer) throw new Error('当前页面未提供可修改的节点输入框。')
+    if (!options.editComposer) throw new Error('当前页面未提供可修改的智能体输入框。')
     const result = options.editComposer(target, { expected_text: event.expected_text, text: event.text })
     await deliverVoiceToolResult(options, event.id, { status: 'completed', text: JSON.stringify({
       source: 'unsent_composer_edit', text: result.text, attachment_count: result.resources.length,
@@ -52,7 +52,7 @@ export async function runVoiceTask(options: {
   }
   let composer: VoiceComposerSnapshot | undefined
   if (event.kind === 'composer') {
-    if (!options.readComposer) throw new Error('当前页面未提供节点输入框。')
+    if (!options.readComposer) throw new Error('当前页面未提供智能体输入框。')
     composer = options.readComposer(target)
     if (!composer.resources.length) {
       await deliverVoiceToolResult(options, event.id, { status: 'completed', text: JSON.stringify({
@@ -63,7 +63,7 @@ export async function runVoiceTask(options: {
       return
     }
   }
-  status(composer ? '正在读取输入框附件…' : '正在提交节点任务…')
+  status(composer ? '正在读取输入框附件…' : '正在提交智能体任务…')
   // The same delegation id and captured snapshot survive every transport retry.
   const id = await voiceRetry(() => composer
     ? submitVoiceTask(target, session, event.id, event.text, signal, composer)
@@ -83,10 +83,10 @@ export async function runVoiceTask(options: {
       previousFeedback = next
     }
     if (result.status === 'queued' || result.status === 'running') {
-      status(result.status === 'queued' ? '节点任务已排队，通话保持中' : '节点正在执行，通话保持中')
+      status(result.status === 'queued' ? '智能体任务已排队，通话保持中' : '智能体正在执行，通话保持中')
       await voiceDelay(signal, 800)
     } else {
-      status(result.status === 'completed' ? '节点任务已完成' : '节点任务未完成')
+      status(result.status === 'completed' ? '智能体任务已完成' : '智能体任务未完成')
       return
     }
   }

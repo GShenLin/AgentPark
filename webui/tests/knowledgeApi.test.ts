@@ -8,11 +8,17 @@ vi.mock('../src/api', async importOriginal => ({
 }))
 
 import { ApiHttpError } from '../src/api'
-import { emptyKnowledgeConfig, knowledgeCitation, saveKnowledge, type KnowledgeHit } from '../src/knowledgeApi'
+import { deleteKnowledge, emptyKnowledgeConfig, knowledgeCitation, saveKnowledge, type KnowledgeHit } from '../src/knowledgeApi'
 
 beforeEach(() => { request.mockReset() })
 
 describe('Knowledge configuration API', () => {
+  it('deletes the requested library using the shared API transport', async () => {
+    request.mockResolvedValue({ ok: true })
+    await expect(deleteKnowledge('target')).resolves.toEqual({ ok: true })
+    expect(request).toHaveBeenCalledExactlyOnceWith('http://localhost:8000', '/api/knowledge/target', { method: 'DELETE' })
+  })
+
   it('sends the selected shared key alias without a secret field', async () => {
     request.mockResolvedValue({ id: 'library' })
     await saveKnowledge({ ...emptyKnowledgeConfig(), api_key_alias: 'ark-key' })

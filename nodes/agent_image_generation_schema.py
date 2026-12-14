@@ -169,6 +169,12 @@ def materialize_image_generation_schema(schema: dict, provider_config: dict | No
         f"{capabilities.family}: {', '.join(capabilities.size_presets)} or exact '<width>x<height>'; "
         f"{capabilities.min_pixels}..{capabilities.max_pixels} pixels and aspect ratio 1/16..16."
     )
+    size_schema["description_i18n"] = {
+        "key": "nodeUi.imageLimits", "parameters": {
+            "family": capabilities.family, "presets": ", ".join(capabilities.size_presets),
+            "min": capabilities.min_pixels, "max": capabilities.max_pixels,
+        },
+    }
     output["image_size"] = size_schema
 
     references_schema = dict(output.get("image_references") or {})
@@ -176,6 +182,11 @@ def materialize_image_generation_schema(schema: dict, provider_config: dict | No
         f"Select optional input images from the project file tree. "
         f"{capabilities.family} accepts at most {capabilities.max_reference_images}."
     )
+    references_schema["description_i18n"] = {
+        "key": "nodeUi.imageReferences", "parameters": {
+            "family": capabilities.family, "count": capabilities.max_reference_images,
+        },
+    }
     output["image_references"] = references_schema
 
     optimize_schema = dict(output.get("image_optimize_prompt_mode") or {})

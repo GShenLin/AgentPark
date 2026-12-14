@@ -56,9 +56,109 @@ def test_mutation_uses_fixed_package_and_workspace_prefix(tmp_path, monkeypatch)
     manager.mutate_installation("pi", "install")
     assert called[0][-1] == "@earendil-works/pi-coding-agent@latest"
     assert "--engine-strict" in called[0]
+    assert "--install-strategy=nested" not in called[0]
     assert str(manager.install_root("pi")) in called[0]
     with pytest.raises(ValueError, match="Unknown Harness"):
         manager.mutate_installation("../../bad", "install")
+
+
+def _write_ark_package(prefix: Path, version: str) -> Path:
+    spec = descriptor("ark_cli")
+    package_root = prefix / "node_modules" / spec.package
+    package_root.mkdir(parents=True)
+    (package_root / "package.json").write_text(json.dumps({
+        "name": spec.package, "version": version, "bin": {spec.executable: "run.js"},
+    }), encoding="utf-8")
+    launcher = package_root / "run.js"
+    launcher.touch()
+    return launcher
+
+
+@pytest.fixture
+def managed_ark(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(manager, "npm_argv", lambda: ["node", "npm-cli.js"])
+    monkeypatch.setattr(manager.shutil, "which", lambda name: "/node" if name == "node" else None)
+    return manager.install_root("ark_cli")
+
+
+@pytest.mark.parametrize("action,existing,target", [
+    ("install", False, "latest"), ("install", True, "latest"), ("upgrade", True, "1.1.0"),
+])
+def test_managed_ark_installs_fresh_nested_optional_dependencies(managed_ark, monkeypatch, action, existing, target):
+    root = managed_ark
+    spec = descriptor("ark_cli")
+    relative_launcher = Path("node_modules") / spec.package / "run.js"
+    old_lock = root / "package-lock.json"
+    if existing:
+        _write_ark_package(root, "1.0.0")
+        old_lock.touch()
+    monkeypatch.setattr(manager, "latest_version", lambda package, cwd: "1.1.0")
+    probes = []
+    staged = None
+
+    def run(argv, *, cwd, timeout):
+        nonlocal staged
+        if argv[-1] == "--version":
+            launcher = Path(argv[-2])
+            probes.append(launcher)
+            if staged is None or launcher == staged / relative_launcher:
+                assert old_lock.exists() == existing
+            else:
+                assert not old_lock.exists()
+            return "arkcli version 1.0.0" if staged is None else "arkcli version 1.1.0"
+        staged = Path(cwd)
+        assert staged != root and staged.parent == root.parent
+        assert not list(staged.iterdir())
+        assert argv[2] == "install"
+        assert argv[argv.index("--prefix") + 1] == str(staged)
+        assert "--global=false" in argv
+        assert "--install-strategy=nested" in argv
+        assert "--include=optional" in argv
+        assert argv[-1] == f"{spec.package}@{target}"
+        _write_ark_package(staged, "1.1.0")
+        return "installed"
+
+    monkeypatch.setattr(manager, "run_process", run)
+    result = manager.mutate_installation("ark_cli", action)
+    assert result["harness"]["status"] == "ready"
+    assert result["harness"]["version"] == "arkcli version 1.1.0"
+    assert probes[-2:] == [staged / relative_launcher, root / relative_launcher]
+    assert sorted(path.name for path in root.parent.iterdir()) == ["ark_cli", "ark_cli.lock"]
+
+
+@pytest.mark.parametrize("failure", ["npm", "probe", "rename"])
+def test_managed_ark_reinstall_preserves_existing_package_on_failure(managed_ark, monkeypatch, failure):
+    root = managed_ark
+    launcher = _write_ark_package(root, "1.0.0")
+    original = (launcher.parent / "package.json").read_bytes()
+
+    def run(argv, *, cwd, timeout):
+        if argv[-1] == "--version":
+            if failure == "probe":
+                raise RuntimeError("platform binary unavailable")
+            return "arkcli version 1.1.0"
+        _write_ark_package(Path(cwd), "1.1.0")
+        if failure == "npm":
+            raise RuntimeError("npm failed")
+        return "installed"
+
+    monkeypatch.setattr(manager, "run_process", run)
+    if failure == "rename":
+        rename = Path.rename
+
+        def deny_promotion(path, target):
+            if target == root and not path.name.endswith(".previous"):
+                raise OSError("cannot promote candidate")
+            return rename(path, target)
+
+        monkeypatch.setattr(Path, "rename", deny_promotion)
+    errors = {"npm": "npm failed", "probe": "Installation verification failed: platform binary unavailable",
+              "rename": "cannot promote candidate"}
+    with pytest.raises((RuntimeError, OSError), match=errors[failure]):
+        manager.mutate_installation("ark_cli", "install")
+    assert (launcher.parent / "package.json").read_bytes() == original
+    assert sorted(path.name for path in root.parent.iterdir()) == ["ark_cli", "ark_cli.lock"]
 
 
 def test_management_requires_owner_and_payload_is_closed():

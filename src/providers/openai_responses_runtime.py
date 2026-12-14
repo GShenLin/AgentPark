@@ -6,6 +6,10 @@ from src.providers.responses_runtime import ResponsesRuntime
 
 class OpenAIResponsesRuntime(ResponsesRuntime):
     _REASONING_SUMMARY_VALUES = {"auto", "concise", "detailed", "disabled"}
+    _REQUEST_SERVICE_TIERS = {"fast": "priority", "ultrafast": "ultrafast"}
+
+    def _requested_service_tier(self) -> str | None:
+        return self._REQUEST_SERVICE_TIERS.get(self.config.get("serviceTier"))
 
     def _responses_payload_extra(self, **provider_options):
         payload = {}
@@ -14,10 +18,11 @@ class OpenAIResponsesRuntime(ResponsesRuntime):
         ).strip()
         if prompt_cache_key:
             payload["prompt_cache_key"] = prompt_cache_key
-        if str(self.config.get("authMode") or "api_key").strip().lower() == "codex":
+        if str(self.config.get("authMode") or "api_key").strip().lower() in {"codex", "chatgpt_plan"}:
             payload["store"] = False
-        if self.config.get("fastMode") is True:
-            payload["service_tier"] = "priority"
+        service_tier = self._requested_service_tier()
+        if service_tier:
+            payload["service_tier"] = service_tier
 
         thinking_mode = str(provider_options.get("thinking_mode") or "").strip().lower()
         reasoning_effort = str(provider_options.get("reasoning_effort") or "").strip()
@@ -58,10 +63,11 @@ class OpenAIResponsesRuntime(ResponsesRuntime):
         return summary
 
     def _emit_responses_service_tier_result(self, result) -> None:
-        if self.config.get("fastMode") is not True:
+        requested = self._requested_service_tier()
+        if not requested:
             return
         actual = str(result.get("service_tier") or "").strip().lower() if isinstance(result, dict) else ""
-        if actual == "priority":
+        if actual == requested or (requested == "priority" and actual == "fast"):
             outcome = "confirmed"
         elif actual:
             outcome = "fallback"
@@ -70,7 +76,7 @@ class OpenAIResponsesRuntime(ResponsesRuntime):
         self._emit_responses_runtime_notice(
             stage="openai_responses_service_tier",
             payload={
-                "requested_service_tier": "priority",
+                "requested_service_tier": requested,
                 "actual_service_tier": actual,
                 "outcome": outcome,
             },

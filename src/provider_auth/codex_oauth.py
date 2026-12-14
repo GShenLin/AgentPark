@@ -13,13 +13,15 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from src.file_transaction import run_with_interprocess_lock
+from .codex_accounts import (
+    CodexOAuthError, _decode_jwt, _token_profile, _validate_auth, _write_auth, auth_json_path, save_codex_login,
+)
+from .codex_credential_sync import local_recovery_credential
 from .store import (
     AuthStoreError,
     get_account,
     list_accounts,
     provider_auth_dir,
-    save_account,
-    update_account_credential,
 )
 
 
@@ -30,8 +32,12 @@ CALLBACK_PORTS = (1455, 1457)
 REFRESH_MARGIN_SECONDS = 300
 
 
-class CodexOAuthError(RuntimeError):
-    pass
+class CodexRefreshRejected(CodexOAuthError):
+    """The token endpoint rejected the refresh grant."""
+
+
+class CodexRecoveryError(CodexOAuthError):
+    """Safe to display when a rejected grant cannot be recovered locally."""
 
 
 @dataclass(frozen=True)
@@ -39,37 +45,6 @@ class CodexCredentials:
     access_token: str
     account_id: str
     expires_at: int | None
-
-
-def auth_json_path() -> str:
-    return provider_auth_dir("openai")
-
-
-def _decode_jwt(token: str) -> dict:
-    parts = str(token or "").split(".")
-    if len(parts) != 3 or not parts[1]:
-        raise CodexOAuthError("OAuth token is not a valid JWT.")
-    padded = parts[1] + "=" * (-len(parts[1]) % 4)
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CodexOAuthError("OAuth token contains invalid JWT claims.") from exc
-    if not isinstance(payload, dict):
-        raise CodexOAuthError("OAuth token JWT claims must be an object.")
-    return payload
-
-
-def _token_profile(id_token: str) -> dict:
-    claims = _decode_jwt(id_token)
-    profile = claims.get("https://api.openai.com/profile")
-    auth = claims.get("https://api.openai.com/auth")
-    profile = profile if isinstance(profile, dict) else {}
-    auth = auth if isinstance(auth, dict) else {}
-    return {
-        "email": str(claims.get("email") or profile.get("email") or "").strip(),
-        "plan_type": str(auth.get("chatgpt_plan_type") or "").strip(),
-        "account_id": str(auth.get("chatgpt_account_id") or "").strip(),
-    }
 
 
 def _read_auth(account_id: str | None = None) -> tuple[dict, str]:
@@ -85,29 +60,30 @@ def _read_auth(account_id: str | None = None) -> tuple[dict, str]:
     return payload, account.id
 
 
-def _validate_auth(payload: dict) -> tuple[dict, dict]:
-    if str(payload.get("auth_mode") or "").strip().lower() != "chatgpt":
-        raise CodexOAuthError("Codex auth.json does not contain ChatGPT OAuth authorization.")
-    tokens = payload.get("tokens")
-    if not isinstance(tokens, dict):
-        raise CodexOAuthError("Codex auth.json is missing OAuth tokens.")
-    for key in ("id_token", "access_token", "refresh_token"):
-        if not str(tokens.get(key) or "").strip():
-            raise CodexOAuthError(f"Codex auth.json is missing tokens.{key}.")
-    profile = _token_profile(str(tokens["id_token"]))
-    account_id = str(tokens.get("account_id") or profile["account_id"] or "").strip()
-    if not account_id:
-        raise CodexOAuthError("Codex auth.json is missing the ChatGPT account id.")
-    tokens["account_id"] = account_id
-    return tokens, profile
-
-
 def _expires_at(access_token: str) -> int | None:
     value = _decode_jwt(access_token).get("exp")
     try:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _refresh_grant_rejected(error: CurlHttpError) -> bool:
+    if error.status_code == 401:
+        return True
+    if error.status_code not in (400, 403):
+        return False
+    try:
+        body = json.loads(error.content)
+    except (ValueError, UnicodeError):
+        return False
+    code = body.get("error") if isinstance(body, dict) else None
+    if isinstance(code, dict):
+        code = code.get("code")
+    return code in (
+        "invalid_grant", "invalid_refresh_token", "refresh_token_invalidated",
+        "refresh_token_expired", "refresh_token_reused", "refresh_token_revoked", "token_revoked",
+    )
 
 
 def _request_json(url: str, *, data: dict, form: bool = False, timeout: float = 30) -> dict:
@@ -118,6 +94,8 @@ def _request_json(url: str, *, data: dict, form: bool = False, timeout: float = 
         response = CurlHttpTransport().request(**request, timeout_sec=timeout).raise_for_status()
         payload = json.loads(response.content.decode("utf-8"))
     except CurlHttpError as exc:
+        if data.get("grant_type") == "refresh_token" and _refresh_grant_rejected(exc):
+            raise CodexRefreshRejected(f"OpenAI 拒绝了续期请求（HTTP {exc.status_code}）。") from exc
         detail = exc.content.decode("utf-8", errors="replace")[:2000]
         raise CodexOAuthError(f"OpenAI authorization endpoint returned HTTP {exc.status_code}: {detail}") from exc
     except (CurlTransportError, TimeoutError, OSError, json.JSONDecodeError) as exc:
@@ -127,21 +105,9 @@ def _request_json(url: str, *, data: dict, form: bool = False, timeout: float = 
     return payload
 
 
-def _write_auth(payload: dict, *, account_id: str | None = None, activate: bool = True) -> str:
-    tokens, profile = _validate_auth(payload)
-    identity = str(profile.get("email") or tokens["account_id"])
-    if account_id:
-        return update_account_credential("openai", account_id, payload).id
-    return save_account(
-        "openai",
-        kind="oauth",
-        credential=payload,
-        identity=identity,
-        activate=activate,
-    ).id
-
-
-def refresh_authorization(*, force: bool = False, account_id: str | None = None) -> CodexCredentials:
+def refresh_authorization(
+    *, force: bool = False, account_id: str | None = None, rejected_access_token: str | None = None,
+) -> CodexCredentials:
     path = provider_auth_dir("openai")
 
     def refresh_locked() -> CodexCredentials:
@@ -150,16 +116,29 @@ def refresh_authorization(*, force: bool = False, account_id: str | None = None)
         attempted_access_token = str(tokens["access_token"])
         attempted_refresh_token = str(tokens["refresh_token"])
         expires_at = _expires_at(str(tokens["access_token"]))
-        if not force and (expires_at is None or expires_at > int(time.time()) + REFRESH_MARGIN_SECONDS):
+        fresh = expires_at is None or expires_at > int(time.time()) + REFRESH_MARGIN_SECONDS
+        already_replaced = rejected_access_token is not None and attempted_access_token != rejected_access_token
+        if fresh and (already_replaced or (not force and rejected_access_token is None)):
             return CodexCredentials(str(tokens["access_token"]), str(tokens["account_id"]), expires_at)
-        refreshed = _request_json(
-            f"{ISSUER}/oauth/token",
-            data={"client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": str(tokens["refresh_token"])},
-        )
-        for key in ("id_token", "access_token", "refresh_token"):
-            value = str(refreshed.get(key) or "").strip()
-            if value:
-                tokens[key] = value
+        try:
+            refreshed = _request_json(
+                f"{ISSUER}/oauth/token",
+                data={"client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": attempted_refresh_token},
+            )
+        except CodexRefreshRejected as rejection:
+            try:
+                payload = local_recovery_credential(
+                    payload, rejected_access_token=attempted_access_token if force else rejected_access_token,
+                )
+            except CodexOAuthError as recovery:
+                raise CodexRecoveryError(f"{rejection} 自动恢复失败。{recovery}") from recovery
+            tokens = payload["tokens"]
+        else:
+            for key in ("id_token", "access_token", "refresh_token"):
+                value = str(refreshed.get(key) or "").strip()
+                if value:
+                    tokens[key] = value
+            payload["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         current_payload, _ = _read_auth(selected_account_id)
         current_tokens, _current_profile = _validate_auth(current_payload)
         if (
@@ -172,8 +151,6 @@ def refresh_authorization(*, force: bool = False, account_id: str | None = None)
                 str(current_tokens["account_id"]),
                 current_expires_at,
             )
-        _validate_auth(payload)
-        payload["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         _write_auth(payload, account_id=selected_account_id, activate=False)
         return CodexCredentials(str(tokens["access_token"]), str(tokens["account_id"]), _expires_at(str(tokens["access_token"])))
 
@@ -205,6 +182,10 @@ class CodexOAuthLoginManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._session: dict | None = None
+
+    def login_pending(self) -> bool:
+        with self._lock:
+            return self._session is not None
 
     def start(self) -> dict:
         with self._lock:
@@ -269,13 +250,13 @@ class CodexOAuthLoginManager:
             profile = _token_profile(str(tokens["id_token"]))
             if not profile["account_id"]:
                 raise CodexOAuthError("OpenAI login token is missing the ChatGPT account id.")
-            _write_auth({
+            save_codex_login({
                 "auth_mode": "chatgpt", "OPENAI_API_KEY": None,
                 "tokens": {"id_token": str(tokens["id_token"]), "access_token": str(tokens["access_token"]), "refresh_token": str(tokens["refresh_token"]), "account_id": profile["account_id"]},
                 "last_refresh": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            })
+            }, activate=True)
             self._send_page(handler, 200, "OpenAI authorization completed. You can close this window.")
-        except CodexOAuthError as exc:
+        except (CodexOAuthError, AuthStoreError) as exc:
             self._send_page(handler, 400, f"OpenAI authorization failed: {exc}")
         finally:
             with self._lock:

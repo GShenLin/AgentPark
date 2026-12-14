@@ -1,4 +1,4 @@
-import type { MessageEnvelope } from '../api'
+import { getActiveApiBase, type MessageEnvelope } from '../api'
 import { extractResponseMetadataInsights } from '../utils/responseMetadataInsights'
 import type { ParsedFilePatch } from '../utils/responseMetadataDiff'
 import { isResponseMetadataPart, messageParts, responseMetadataPartData } from './memoryFeedTools'
@@ -6,7 +6,14 @@ import { isResponseMetadataPart, messageParts, responseMetadataPartData } from '
 export type LocalFileLink = {
   path: string
   href: string
+  location?: SourceLocation
 }
+
+/** 源码引用中的 1-based 行号，范围包含结束行。 */
+export type SourceLocation = { line: number; endLine?: number }
+
+const lineFragment = /^#L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?$/i
+const lineSuffix = /:(\d+)(?::\d+)?$/
 
 function safeDecode(value: string) {
   try {
@@ -16,51 +23,87 @@ function safeDecode(value: string) {
   }
 }
 
-function stripSourceLocation(path: string) {
-  return path
-    .replace(/#L\d+(?:C\d+)?$/i, '')
-    .replace(/:(\d+)(?::\d+)?$/, '')
+function sourceLocation(start: string | undefined, end?: string): SourceLocation | undefined {
+  const line = Number(start)
+  const endLine = end === undefined ? line : Number(end)
+  if (!Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(endLine) || endLine < line) return undefined
+  return endLine === line ? { line } : { line, endLine }
 }
 
-function fileUriPath(href: string) {
-  try {
-    const url = new URL(href)
-    let path = safeDecode(url.pathname)
-    if (url.hostname) path = `//${url.hostname}${path}`
-    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
-    return stripSourceLocation(path)
-  } catch {
-    return ''
+function fragmentLocation(hash: string) {
+  const match = hash.match(lineFragment)
+  return sourceLocation(match?.[1], match?.[2])
+}
+
+function pathReference(path: string, hash: string) {
+  const suffix = path.match(lineSuffix)
+  return {
+    path: safeDecode(suffix ? path.slice(0, suffix.index) : path).replace(/^\/(?=[A-Za-z]:\/)/, ''),
+    location: fragmentLocation(hash) || sourceLocation(suffix?.[1]),
   }
 }
 
 export function localFileLinkFromAnchor(anchor: HTMLAnchorElement): LocalFileLink | null {
-  const href = String(anchor.getAttribute('href') || '').trim()
+  if (anchor.hasAttribute?.('download')) return null
+  return localFileLinkFromHref(String(anchor.getAttribute('href') || ''))
+}
+
+export function localFileLinkFromHref(value: string): LocalFileLink | null {
+  let href = value.trim()
   if (!href || href.startsWith('#')) return null
-  if (/^(https?|mailto|tel|data|blob|javascript):/i.test(href)) return null
+  if (href.startsWith('//')) return null
+  if (/^https?:/i.test(href)) {
+    let url: URL
+    try { url = new URL(href) } catch { return null }
+    const apiOrigin = new URL(getActiveApiBase() || window.location.origin, window.location.origin).origin
+    if (url.origin !== window.location.origin && url.origin !== apiOrigin) return null
+    if (url.pathname === '/api/files/raw' || url.pathname.startsWith('/memories/')) href = url.pathname + url.search + url.hash
+    else if (!url.search && /\.[^/]+$/.test(url.pathname) && !url.pathname.startsWith('/api/')) {
+      // Browsers expand a conversation's relative file link against the UI origin.
+      href = url.pathname.slice(1) + url.hash
+    } else return null
+  }
+  if (/^(mailto|tel|data|blob|javascript):/i.test(href)) return null
 
   if (/^file:/i.test(href)) {
-    const path = fileUriPath(href)
-    return path ? { path, href } : null
-  }
-
-  if (href.startsWith('/api/files/raw')) {
     try {
-      const url = new URL(href, window.location.origin)
-      const path = String(url.searchParams.get('path') || '').trim()
-      return path ? { path, href } : null
+      const url = new URL(href)
+      const reference = pathReference(url.pathname, url.hash)
+      if (url.hostname) reference.path = `//${url.hostname}${reference.path}`
+      return reference.path ? { ...reference, href } : null
     } catch {
       return null
     }
   }
 
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href) && !/^[A-Za-z]:[\\/]/.test(href)) return null
-  const path = stripSourceLocation(safeDecode(href.split(/[?#]/, 1)[0] || ''))
-  return path ? { path, href } : null
+  if (/^\/api\/files\/raw(?:\?|$)/.test(href)) {
+    try {
+      const url = new URL(href, window.location.origin)
+      if (url.searchParams.get('download') === 'true' || url.searchParams.get('download') === '1') return null
+      const path = String(url.searchParams.get('path') || '').trim()
+      return path ? { path, href, location: fragmentLocation(url.hash) } : null
+    } catch {
+      return null
+    }
+  }
+
+  if (href.startsWith('/api/')) return null
+
+  const hashIndex = href.indexOf('#')
+  const rawPath = href.split(/[?#]/, 1)[0] || ''
+  // `example.cpp:12` 是同目录源码引用，不是 URL 协议。
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href) && !/^[A-Za-z]:[\\/]/.test(href) && !/^[^:]+\.[^:]+:\d+(?::\d+)?$/.test(rawPath)) return null
+  const reference = pathReference(rawPath, hashIndex < 0 ? '' : href.slice(hashIndex))
+  return reference.path ? { ...reference, href } : null
+}
+
+export function documentFilePath(path: string, document: string) {
+  if (/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)) return path
+  return document.replace(/[^\\/]+$/, '') + path
 }
 
 function normalizedPath(value: string) {
-  return stripSourceLocation(safeDecode(String(value || '').trim()))
+  return safeDecode(String(value || '').trim())
     .replace(/\\/g, '/')
     .replace(/^\.\//, '')
     .replace(/\/{2,}/g, '/')
@@ -111,4 +154,3 @@ export function matchingFilePatches(path: string, patches: ParsedFilePatch[]) {
   const basenameMatches = patches.filter((patch) => basename(patch.path) === targetBasename)
   return basenameMatches.length === 1 ? basenameMatches : []
 }
-

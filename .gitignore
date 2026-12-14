@@ -30,7 +30,8 @@ venv/
 .venv/
 env/
 .env
-AgnetPark_Linux_env/
+.auth/
+AgentPark_Linux_env/
 .runtime/
 .cache/
 
@@ -42,43 +43,68 @@ AgnetPark_Linux_env/
 
 # Config (Keep template, ignore local secrets)
 config/*.local.json
-# config/aitools.json
 
 # Node (Legacy)
 node_modules/
 /Scripts/
 !/scripts/
-# Runtime memories: ignore everything except the Companion config.
-memories/**
-!memories/
-!memories/companion/
-!memories/companion/config.json
+memories/
+.env.*
+*.jks
+*.keystore
+*.pem
+*.key
 resource/
+config/channel_state/openclaw-weixin/accounts/
+config/channel_state/
+
+codex/*
 screenshots/
 external/
-logs/
-/config/channel_state
-*.lock
-benchmarks/
-tmp/
-config/events.json
-.auth/
-
-# Local provider bindings and generated deployment trust data
-/config/modelProvider.json
-/config/pastagent.json
-/config/remote.json
-/deploy/peer-network/client-trust/*.crt
-/deploy/peer-network/client-trust/certificate-info.json
-
-# Local data excluded from the public application snapshot
-/.agents/*
-!/.agents/skills/
-/.codex-remote-attachments/
-/artifacts/
-/data/
-/IDENTITY.md
-/SOUL.md
-/USER.md
 /codex/
 /openclaw/
+logs/
+*.lock
+*.pre-grid
+config/events.json
+tmp/
+benchmarks/*
+!benchmarks/session_samples.json
+!benchmarks/acceptance/
+!benchmarks/acceptance/**
+!benchmarks/contexts/
+!benchmarks/contexts/**
+!benchmarks/manifests/
+!benchmarks/manifests/**
+!benchmarks/policies/
+!benchmarks/policies/**
+!benchmarks/profiles/
+!benchmarks/profiles/**
+!benchmarks/prompts/
+!benchmarks/prompts/**
+!benchmarks/verifiers/
+!benchmarks/verifiers/**
+.benchmark-logs/
+.benchmark-runs/
+.benchmark-inputs/
+data/
+.codex-remote-attachments/
+artifacts/
+config/modelProvider.json
+config/*.before-context-compaction-*
+config/.context-compaction-migration.json
+config/*.compaction.lock
+config/ProviderLimit.json
+.codex-attachments/
+config/
+
+# Local deployment trust, personal metadata and private workspaces
+/deploy/peer-network/client-trust/*.crt
+/deploy/peer-network/client-trust/certificate-info.json
+/.agents/*
+!/.agents/skills/
+/USER.md
+/android/local.properties
+*.p12
+*.pfx
+*.sqlite3

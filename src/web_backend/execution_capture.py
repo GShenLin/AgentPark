@@ -24,7 +24,7 @@ class ExecutionCapture:
         if not context.remote_enabled:
             return ExecutionTarget('local', '')
         if not context.remote_worker_id or not context.working_path:
-            raise ValueError('节点的远程执行设备或工作目录未配置完整，无法截图。')
+            raise ValueError('智能体的远程执行设备或工作目录未配置完整，无法截图。')
         return ExecutionTarget(context.remote_worker_id, context.working_path)
 
     def capture(self, target: ExecutionTarget, command: CaptureRequest):

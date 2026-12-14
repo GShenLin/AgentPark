@@ -24,7 +24,7 @@
     {
       "id": "result",
       "name": "Qwen Turbo 获取改图结果",
-      "description": "查询同一个 job_file 的状态，成功时把图片保存到当前节点并返回绝对 image_path；不会重新提交生成。",
+      "description": "查询同一个 job_file 的状态，成功时把图片保存到当前智能体并返回绝对 image_path；不会重新提交生成。",
       "entry": "scripts/comfy_edit.py",
       "cwd": ".",
       "timeoutSeconds": 120,

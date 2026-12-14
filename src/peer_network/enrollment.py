@@ -6,23 +6,22 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import HTTPException, Request, Response
 from pydantic import Field
 
 from src.file_transaction import atomic_write_text
 from .contracts import Contract
+from .device_installation import InstallationTime
 
 
 class Admission(Contract):
     peer_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     name: str = Field(min_length=1, max_length=100)
-    state: Literal["pending", "approved", "rejected"]
+    state: Literal["approved"]
     requested_at: int
     last_seen: int
-
-
-class Decision(Contract):
-    state: Literal["approved", "rejected"]
+    chat_supported: bool = False
+    installed_at_ms: InstallationTime | None = None
+    account_number: int | None = Field(default=None, ge=10001, le=99999)
 
 
 class DeviceAdmissions:
@@ -31,75 +30,102 @@ class DeviceAdmissions:
         self.records: dict[str, Admission] = {}
         self.attempts: dict[str, list[float]] = {}
         if path and path.exists():
-            records = [Admission.model_validate(row) for row in json.loads(path.read_text(encoding="utf-8"))]
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            migrated = False
+            for row in stored:
+                if row["state"] in {"pending", "rejected"}:
+                    row["state"] = "approved"
+                    migrated = True
+            records = [Admission.model_validate(row) for row in stored]
             self.records = {row.peer_id: row for row in records}
             if len(records) != len(self.records):
                 raise ValueError("Duplicate admitted device identity.")
+            numbers = [row.account_number for row in records if row.account_number is not None]
+            if len(numbers) != len(set(numbers)):
+                raise ValueError("Duplicate device account number.")
+            if migrated:
+                self.save()
 
     def save(self) -> None:
         if self.path:
             atomic_write_text(str(self.path), json.dumps([r.model_dump() for r in self.records.values()], ensure_ascii=False))
             self.path.chmod(0o600)
 
-    def prune(self) -> None:
-        now = time.time()
-        expired = [key for key, row in self.records.items() if row.state == "pending" and now - row.last_seen > 600]
-        for key in expired:
-            del self.records[key]
-
-    def request(self, identity: str, name: str, address: str) -> str:
-        self.prune()
+    def request(self, identity: str, name: str, address: str, *, installed_at_ms: int | None = None) -> str:
         now = int(time.time())
         existing = self.records.get(identity)
         if existing:
+            if installed_at_ms is not None and existing.installed_at_ms is None:
+                self.records[identity] = existing.model_copy(update={"installed_at_ms": installed_at_ms})
+                try:
+                    self.save()
+                except Exception:
+                    self.records[identity] = existing
+                    raise
+                existing = self.records[identity]
             existing.last_seen = now
             return existing.state
         self.attempts = {key: [t for t in values if now - t < 60] for key, values in self.attempts.items() if values and now - values[-1] < 60}
         if address not in self.attempts and len(self.attempts) >= 1000:
             raise ValueError("Device enrollment rate limit exceeded.")
         attempts = self.attempts.setdefault(address, [])
-        if len(attempts) >= 10 or len(self.records) >= 1000 or sum(row.state == "pending" for row in self.records.values()) >= 100:
+        if len(attempts) >= 10 or len(self.records) >= 1000:
             raise ValueError("Device enrollment limit exceeded.")
         attempts.append(now)
-        self.records[identity] = Admission(peer_id=identity, name=name, state="pending", requested_at=now, last_seen=now)
-        self.save()
-        return "pending"
+        self.records[identity] = Admission(peer_id=identity, name=name, state="approved", requested_at=now, last_seen=now,
+                                           installed_at_ms=installed_at_ms)
+        try:
+            self.save()
+        except Exception:
+            del self.records[identity]
+            raise
+        return "approved"
 
-    def decide(self, identity: str, state: Literal["approved", "rejected"]) -> None:
-        self.prune()
-        row = self.records.get(identity)
-        if row is None:
-            raise KeyError("Device enrollment expired or does not exist.")
-        updated = row.model_copy(update={"state": state})
-        self.records[identity] = updated
+    def device_account_id(self, identity: str) -> str:
+        target = self.records[identity]
+        if target.state != "approved":
+            raise ValueError("Only an approved device can receive an account ID.")
+        if target.account_number is None:
+            approved = [row for row in self.records.values() if row.state == "approved" and row.account_number is None]
+            approved.sort(key=lambda row: (row.installed_at_ms or row.requested_at * 1000, row.requested_at, row.peer_id))
+            last_number = max((row.account_number or 10000 for row in self.records.values()), default=10000)
+            if last_number + len(approved) > 99999:
+                raise ValueError("Device account IDs are exhausted.")
+            previous = self.records
+            self.records = {**previous, **{
+                row.peer_id: row.model_copy(update={"account_number": number})
+                for number, row in enumerate(approved, start=last_number + 1)
+            }}
+            try:
+                self.save()
+            except Exception:
+                self.records = previous
+                raise
+        return f"A{self.records[identity].account_number:05d}"
+
+    def disconnected(self, identity: str):
+        row = self.records[identity]
+        self.records[identity] = row.model_copy(update={"last_seen": int(time.time())})
         try:
             self.save()
         except Exception:
             self.records[identity] = row
             raise
 
-    def snapshot(self) -> list[dict]:
-        self.prune()
-        return [row.model_dump() for row in self.records.values()]
+    def directory(self, permissions: dict[str, bool]) -> list[dict]:
+        return [
+            {**row.model_dump(exclude={"chat_supported", "account_number", "installed_at_ms"}),
+             "read_only": permissions[row.peer_id]}
+            for row in self.records.values() if row.peer_id in permissions
+        ]
 
-
-def register_enrollment_routes(app, auth, admissions: DeviceAdmissions):
-    @app.get("/portal/api/enrollments")
-    async def listing(request: Request, response: Response):
-        auth.require_session(request)
-        response.headers["Cache-Control"] = "no-store"
-        return {"devices": admissions.snapshot()}
-
-    @app.put("/portal/api/enrollments/{device_id}")
-    async def decide(device_id: str, decision: Decision, request: Request):
-        auth.require_session(request)
-        auth.require_origin(request)
-        # This endpoint handles pending requests. Revoking live trust is a separate operation.
-        row = admissions.records.get(device_id)
-        if row and row.state == "approved":
-            raise HTTPException(409, "Device is already approved.")
+    def update_chat_support(self, identity: str, name: str, supported: bool) -> None:
+        row = self.records[identity]
+        if (row.chat_supported, row.name) == (supported, name):
+            return
+        self.records[identity] = row.model_copy(update={"chat_supported": supported, "name": name})
         try:
-            admissions.decide(device_id, decision.state)
-        except KeyError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        return {"peer_id": device_id, "state": decision.state}
+            self.save()
+        except Exception:
+            self.records[identity] = row
+            raise

@@ -55,7 +55,7 @@ def _write_agent_profile(tmp_path: Path, profile_id: str = "ue-crash-agent") -> 
 
 
 def _crash_test_facade(tmp_path, monkeypatch):
-    from src.web_backend import profile_storage, runtime_paths
+    from src.node_storage import profile_storage, runtime_paths
     from src.web_backend.facade import WebBackendFacade
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
@@ -73,7 +73,7 @@ def test_ue_crash_receiver_extracts_archive_and_preserves_raw_payload(tmp_path, 
         crash_id,
         [
             ("CrashContext.runtime-xml", b"<RuntimeProperties />"),
-            ("XYJ.log", b"fatal error"),
+            ("DemoGame.log", b"fatal error"),
         ],
     )
 
@@ -93,12 +93,12 @@ def test_ue_crash_receiver_extracts_archive_and_preserves_raw_payload(tmp_path, 
     assert node_dir.parent == tmp_path / "memories" / "default"
     assert (crash_dir / f"{crash_id}.uecrash").read_bytes() == payload
     assert (crash_dir / "files" / "CrashContext.runtime-xml").read_bytes() == b"<RuntimeProperties />"
-    assert (crash_dir / "files" / "XYJ.log").read_bytes() == b"fatal error"
+    assert (crash_dir / "files" / "DemoGame.log").read_bytes() == b"fatal error"
     manifest = json.loads((crash_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["file_count"] == 2
     assert manifest["query"]["UploadType"] == "crashreports"
     assert manifest["profile_id"] == "ue-crash-agent"
-    from src.web_backend.node_config_service import node_config_service
+    from src.node_storage.node_config_service import node_config_service
 
     config = node_config_service.read_strict(str(node_dir / "config.json"))
     assert config["type_id"] == "agent_node"
@@ -108,8 +108,45 @@ def test_ue_crash_receiver_extracts_archive_and_preserves_raw_payload(tmp_path, 
     assert str(crash_dir) in pending_text
 
 
+def test_crash_and_clone_share_occupied_rectangles_but_use_different_origins(tmp_path, monkeypatch):
+    from src import workspace_settings
+    from src.node_storage.node_config_service import node_config_service
+
+    monkeypatch.setattr(workspace_settings, 'load_workspace_settings', lambda: {
+        'boardLayout': {'gridCellWidth': 400, 'gridCellHeight': 500, 'nodeWidth': 650, 'nodeHeight': 600},
+    })
+    _write_agent_profile(tmp_path)
+    client = TestClient(_crash_test_facade(tmp_path, monkeypatch).build())
+
+    def upload(index):
+        result = client.post(
+            '/api/ue/crashes/ue-crash-agent?UploadType=crashreports',
+            content=_ue_crash_payload(f'UECC-Placement-{index}', [('Game.log', b'fatal')]),
+            headers={'Content-Type': 'application/octet-stream'},
+        )
+        assert result.status_code == 200, result.text
+        body = result.json()
+        config = node_config_service.read_strict(str(Path(body['node_path']) / 'config.json'))
+        assert config['pending_count'] == 1
+        return body['node_id'], config['ui']
+
+    source_id, first = upload(1)
+    copied = client.post(f'/api/nodes/instances/{source_id}/clone?graph_id=default', json={'new_node_id': 'copy'})
+    assert copied.status_code == 200, copied.text
+    _, second = upload(2)
+    next_copy = client.post(f'/api/nodes/instances/{source_id}/clone?graph_id=default', json={'new_node_id': 'next-copy'})
+    assert next_copy.status_code == 200, next_copy.text
+
+    assert first == {'grid_x': 0, 'grid_y': 0, 'width': 650, 'height': 600}
+    assert copied.json()['ui'] == {**first, 'grid_x': 2}
+    # Crash creation fills the next row after both 2x2 rectangles; copying
+    # continues on the source row, without moving or overlapping either crash.
+    assert second == {**first, 'grid_y': 2}
+    assert next_copy.json()['ui'] == {**first, 'grid_x': 4}
+
+
 def test_ue_crash_receiver_rejects_unsafe_archive_file_name(tmp_path, monkeypatch):
-    payload = _ue_crash_payload("UECC-Windows-BAD", [("../XYJ.log", b"bad")])
+    payload = _ue_crash_payload("UECC-Windows-BAD", [("../DemoGame.log", b"bad")])
 
     response = TestClient(_crash_test_facade(tmp_path, monkeypatch).build()).post(
         "/api/ue/crashes?UploadType=crashreports&ProfileID=ue-crash-agent",
@@ -125,7 +162,7 @@ def test_ue_crash_receiver_rejects_unsafe_archive_file_name(tmp_path, monkeypatc
 
 def test_ue_crash_receiver_rejects_duplicate_crash_id(tmp_path, monkeypatch):
     _write_agent_profile(tmp_path)
-    payload = _ue_crash_payload("UECC-Windows-DUPLICATE", [("XYJ.log", b"first")])
+    payload = _ue_crash_payload("UECC-Windows-DUPLICATE", [("DemoGame.log", b"first")])
     client = TestClient(_crash_test_facade(tmp_path, monkeypatch).build())
     first = client.post(
         "/api/ue/crashes?UploadType=crashreports&ProfileID=ue-crash-agent",
@@ -143,7 +180,7 @@ def test_ue_crash_receiver_rejects_duplicate_crash_id(tmp_path, monkeypatch):
 
 
 def test_ue_crash_receiver_requires_profile_id(tmp_path, monkeypatch):
-    payload = _ue_crash_payload("UECC-Windows-NO-PROFILE", [("XYJ.log", b"fatal")])
+    payload = _ue_crash_payload("UECC-Windows-NO-PROFILE", [("DemoGame.log", b"fatal")])
 
     response = TestClient(_crash_test_facade(tmp_path, monkeypatch).build()).post(
         "/api/ue/crashes?UploadType=crashreports",
@@ -156,7 +193,7 @@ def test_ue_crash_receiver_requires_profile_id(tmp_path, monkeypatch):
 
 
 def test_ue_crash_receiver_rejects_unsafe_profile_id_in_path(tmp_path, monkeypatch):
-    payload = _ue_crash_payload("UECC-Windows-BAD-PROFILE", [("XYJ.log", b"fatal")])
+    payload = _ue_crash_payload("UECC-Windows-BAD-PROFILE", [("DemoGame.log", b"fatal")])
 
     response = TestClient(_crash_test_facade(tmp_path, monkeypatch).build()).post(
         "/api/ue/crashes/bad.profile?UploadType=crashreports",
@@ -169,7 +206,7 @@ def test_ue_crash_receiver_rejects_unsafe_profile_id_in_path(tmp_path, monkeypat
 
 
 def test_ue_crash_receiver_rejects_missing_agent_profile_without_creating_node(tmp_path, monkeypatch):
-    payload = _ue_crash_payload("UECC-Windows-MISSING-PROFILE", [("XYJ.log", b"fatal")])
+    payload = _ue_crash_payload("UECC-Windows-MISSING-PROFILE", [("DemoGame.log", b"fatal")])
 
     response = TestClient(_crash_test_facade(tmp_path, monkeypatch).build()).post(
         "/api/ue/crashes?UploadType=crashreports&ProfileID=missing-profile",

@@ -35,9 +35,12 @@ class GroupMessages:
                 return row
             recipient_id = command.recipient_id
             if actor_id is None and command.intent == "action" and recipient_id is None and not command.broadcast_reason.strip():
-                if group.leader_id is None or group.leader_id not in members:
-                    raise GroupConflict("组内没有可接收消息的组长。")
-                recipient_id = group.leader_id
+                if group.kind == "board":
+                    if group.leader_id is None or group.leader_id not in members:
+                        raise GroupConflict("组内没有可接收消息的组长。")
+                    recipient_id = group.leader_id
+            if group.kind == "chat" and command.intent == "action" and not members:
+                raise GroupConflict("当前没有可接收消息的成员。")
             recipients = ([] if command.intent == "update" else
                           [recipient_id] if recipient_id else [m.node_id for m in group.members])
             event = self.repo.event(db, group, "update" if command.intent == "update" else "message", actor_id,

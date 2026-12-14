@@ -4,6 +4,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def isolated_owned_knowledge_catalog(monkeypatch, tmp_path):
+    """Graph/node lifecycle tests must never allocate libraries in the real workspace."""
+    from src.knowledge.catalog import Catalog
+    monkeypatch.setattr('src.knowledge.ownership.Catalog', lambda _workspace: Catalog(tmp_path))
+
+
+@pytest.fixture(autouse=True)
 def isolate_background_node_memory(monkeypatch):
     """Unrelated unit tests must not dispatch paid background model calls.
 

@@ -1,12 +1,14 @@
 import os
-import socket
 import uuid
 
 from fastapi import Request
 
 from .domain_base import DomainBase
 from .graph_runtime_registry import GraphConfigReadError
+from .mobile_project_entry import latest_project_conversation
 from .node_notes import NodeNotesDataError, normalize_node_notes
+from src.node_storage.node_session_store import live_target
+from .request_access import has_owner_access, is_local_desktop_request
 from .shared import (
     HTTPException,
     _get_runtime_root,
@@ -22,10 +24,7 @@ LOCAL_PC_ID = "local"
 
 class MobileApiDomain(DomainBase):
     def _local_pc_name(self) -> str:
-        name = socket.gethostname().strip()
-        if not name:
-            raise HTTPException(status_code=500, detail="failed to resolve local PC name")
-        return name
+        return self.core.peer_api.device_name
 
     def _runtime_instance(self) -> dict:
         runtime_root = _get_runtime_root()
@@ -69,6 +68,9 @@ class MobileApiDomain(DomainBase):
                     "readonly": bool(item.get("readonly")),
                     "deletable": bool(item.get("deletable", not item.get("readonly"))),
                     "editable": bool(item.get("editable", True)),
+                    "private": item["private"],
+                    "visibility_editable": item["visibility_editable"],
+                    "folder_openable": request is not None and os.name == "nt" and is_local_desktop_request(request),
                 }
             )
         return result
@@ -80,7 +82,7 @@ class MobileApiDomain(DomainBase):
             raise HTTPException(status_code=500, detail="node list item is missing node_id or type_id")
         return {
             "id": node_id,
-            "name": str(item.get("name") or node_id),
+            "name": str(item.get("DisplayName") or node_id),
             "type_id": type_id,
             "graph_id": graph_id,
             "note": node_notes.get(node_id, ""),
@@ -155,6 +157,11 @@ class MobileApiDomain(DomainBase):
             ]
         }
 
+    def get_mobile_device_directory(self, request: Request) -> dict[str, str | None]:
+        self.core.access_api.require_registered_user(request)
+        server_ip = self.core.peer_api.service.store.settings.server_ip
+        return {"server_ip": server_ip or None}
+
     def list_mobile_graphs(self, pc_id: str, request: Request = None):
         self._require_local_pc(pc_id)
         instance = self._runtime_instance()
@@ -175,6 +182,17 @@ class MobileApiDomain(DomainBase):
             "pc_id": LOCAL_PC_ID,
             "graph_id": safe_graph_id,
             "nodes": self._list_mobile_nodes_for_graph(safe_graph_id, request),
+        }
+
+    def get_mobile_project_entry(self, pc_id: str, graph_id: str, request: Request):
+        self._require_local_pc(pc_id)
+        safe_graph_id = self._require_graph(graph_id, request)
+        nodes = self._list_mobile_nodes_for_graph(safe_graph_id, request)
+        return {
+            "nodes": nodes,
+            "conversation": latest_project_conversation(
+                self.graph_runtime, safe_graph_id, nodes, owner_access=has_owner_access(request),
+            ),
         }
 
     def get_mobile_node_conversation(
@@ -293,27 +311,16 @@ class MobileApiDomain(DomainBase):
                 "visited": [],
                 "from": safe_node_id,
                 "source": "emit",
-                **self.core.access_api.message_access_metadata(request),
             },
             graph_id=safe_graph_id,
+            request=request,
         )
         duplicate = bool(result.get("duplicate"))
         if not duplicate:
-            config_path = self.graph_runtime._node_config_path(safe_node_id, safe_graph_id)
-            _set_node_config_last_message(config_path, text_full or text_preview)
-            try:
-                self.graph_runtime._append_node_memory_entry(safe_graph_id, safe_node_id, "user", message)
-            except Exception as exc:
-                self.graph_runtime._log_graph_event(
-                    safe_graph_id,
-                    "mobile_emit_memory_persistence_error",
-                    trace_id=trace_id,
-                    from_id=safe_node_id,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-            self.core.node_live_outputs.publish_event(
+            store, key = live_target(self.core, safe_node_id, result["session_id"])
+            store.publish_event(
                 safe_graph_id,
-                safe_node_id,
+                key,
                 "node_input",
                 {"type": "node_input", "text": text_full or text_preview},
                 trace_id=trace_id,

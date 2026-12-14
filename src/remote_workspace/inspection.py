@@ -7,8 +7,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.providers.agent_environment_context import build_agent_environment_context
-from src.providers.agent_project_instructions import build_agent_project_instructions_context
+from src.runtime_context.agent_environment_context import build_agent_environment_context
+from src.runtime_context.agent_project_instructions import build_agent_project_instructions_context
 from src.runtime_environment import get_runtime_environment
 
 

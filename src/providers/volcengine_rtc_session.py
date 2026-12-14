@@ -92,7 +92,7 @@ class VolcengineRtcSession(VoiceSession):
                 return "duplicate"
             text = result.text[:8000]
             if len(result.text) > 8000:
-                text += "\n（结果过长，此处为前 8000 字符；完整结果已保存在原节点。）"
+                text += "\n（结果过长，此处为前 8000 字符；完整结果已保存在原智能体。）"
             content = json.dumps({"task_id": result.task_id, "status": result.status, "text": text}, ensure_ascii=False)
             if previous is None:
                 await self._request("UpdateVoiceChat", Command="function", Message=json.dumps({
@@ -105,7 +105,7 @@ class VolcengineRtcSession(VoiceSession):
                     if self.closed:
                         raise ValueError("火山语音会话已结束。")
                 await self._request("UpdateVoiceChat", Command="ExternalTextToLLM", InterruptMode=2,
-                    Message="原节点后台任务的真实状态更新。请简短转述给用户，不能因此再次提交任务：\n" + content)
+                    Message="原智能体后台任务的真实状态更新。请简短转述给用户，不能因此再次提交任务：\n" + content)
             self.last_updates[delegation_id] = result
             self.last_progress[delegation_id] = time.monotonic()
             return "accepted"

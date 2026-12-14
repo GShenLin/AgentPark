@@ -10,5 +10,5 @@ dependencies:
     - type: "mcp"
       value: "openaiDeveloperDocs"
       description: "OpenAI Developer Docs MCP server"
-      transport: "streamable_http"
+      transport: "streamable-http"
       url: "https://developers.openai.com/mcp"

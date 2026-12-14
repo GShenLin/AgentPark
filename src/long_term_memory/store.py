@@ -9,6 +9,9 @@ from pathlib import Path
 from .contracts import Source, encode
 from .privacy import redact
 from .artifacts import prune_generations
+from src.conversation_import.store import SCHEMA as IMPORTED_CONVERSATIONS_SCHEMA
+from src.memory_contracts import register_memory_store_factory
+from src.sqlite_runtime import connect_sqlite
 
 
 class MemoryStore:
@@ -26,6 +29,7 @@ class MemoryStore:
         self.graph_id, self.node_id = graph_id, node_id
         with self.connect() as db:
             db.executescript(SCHEMA)
+            db.executescript(IMPORTED_CONVERSATIONS_SCHEMA)
             db.execute("INSERT OR IGNORE INTO owner VALUES(1,?,?,1,0,NULL)", (graph_id, node_id))
             owner = db.execute("SELECT graph_id,node_id,schema_version FROM owner").fetchone()
             if tuple(owner) != (graph_id, node_id, 1):
@@ -33,11 +37,8 @@ class MemoryStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
+        db = connect_sqlite(self.path, timeout=30.0, foreign_keys=True, row_factory=sqlite3.Row)
         try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
         finally:
@@ -138,7 +139,7 @@ def invalidate_node_memory(node_dir: str, *, reset: bool = False) -> None:
     path = Path(node_dir) / "long_term_memory" / "state.sqlite3"
     if not path.exists():
         return
-    db = sqlite3.connect(path, timeout=30)
+    db = connect_sqlite(path, timeout=30.0)
     try:
         with db:
             db.execute("UPDATE owner SET revision=revision+1,publication=NULL")
@@ -166,3 +167,6 @@ CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY,token TEXT NOT NULL,lease_
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,started_at REAL NOT NULL,finished_at REAL,
  status TEXT NOT NULL,details TEXT NOT NULL DEFAULT '{}');
 """
+
+
+register_memory_store_factory(MemoryStore)

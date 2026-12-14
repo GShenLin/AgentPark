@@ -10,7 +10,7 @@ import pytest
 from src.harness.config import load_cli_request
 from src.harness.contracts import HarnessContext
 from src.harness.provider_binding import ProviderBinding
-from src.harness.registry import DESCRIPTORS, HARNESS_NODE_TYPES, create_adapter
+from src.harness.registry import DESCRIPTORS, PROVIDER_HARNESS_NODE_TYPES, create_adapter
 from src.harness.responses_gateway import HarnessResponsesGateway
 from nodes.claude_node.runtime.provider_gateway import ClaudeProviderGateway
 from src.cli_provider_runtime.gateway_dispatch import GatewayDispatchResult
@@ -62,7 +62,7 @@ def test_gateway_keeps_node_reasoning_per_lease_and_preserves_other_fields(provi
     (HarnessResponsesGateway, "src.harness.responses_gateway.dispatch_responses", "/responses"),
     (HarnessResponsesGateway, "src.harness.responses_gateway.dispatch_chat_completions", "/chat/completions"),
     (HarnessResponsesGateway, "src.harness.responses_gateway.dispatch_chat_completions", "/v1/chat/completions"),
-    (ClaudeProviderGateway, "nodes.claude_node.runtime.provider_gateway.dispatch_messages", "/v1/messages"),
+    (ClaudeProviderGateway, "nodes.claude_node.runtime.provider_gateway_http.dispatch_messages", "/v1/messages"),
 ])
 def test_gateway_binds_model_per_lease_and_revokes_access(provider, monkeypatch, gateway_class, patch_path, endpoint):
     captured = []
@@ -94,17 +94,21 @@ def test_gateway_binds_model_per_lease_and_revokes_access(provider, monkeypatch,
 
 
 def test_all_registered_nodes_have_concrete_adapters():
-    assert len(DESCRIPTORS) == 9
+    assert len(DESCRIPTORS) == 10
     for item in DESCRIPTORS:
         assert callable(create_adapter(item.id).run)
 
 
-@pytest.mark.parametrize("module", sorted(HARNESS_NODE_TYPES))
-def test_harness_node_schema_exposes_selected_provider_models(provider, module):
+@pytest.mark.parametrize("module", sorted(PROVIDER_HARNESS_NODE_TYPES))
+def test_harness_node_schema_exposes_selected_provider_models(provider, module, monkeypatch):
     from importlib import import_module
+
+    metadata = {key: provider[key] for key in ("type", "model", "models", "supportmode")}
+    monkeypatch.setattr("src.config_loader.ConfigLoader.get_provider_catalog", lambda self: {"p": metadata})
     Node = import_module("nodes." + module).Node
     schema = Node().get_config_schema({"provider_id": "p"})
     assert list(schema)[:2] == ["provider_id", "model"]
+    assert "timeout_seconds" not in schema
     assert schema["model"]["options"] == [{"value": "first", "label": "first"}, {"value": "second", "label": "second"}]
 
 
@@ -136,12 +140,11 @@ def test_cli_state_survives_binding_changes_and_rejects_invalid_access(provider,
         load_cli_request("pi", context)
 
 
-def test_cli_timeout_contract(provider, tmp_path):
-    for invalid in [False, 0, -1, "900", float("nan"), 86401]:
-        context = HarnessContext(str(tmp_path / "config.json"), str(tmp_path),
-                                 {"provider_id": "p", "timeout_seconds": invalid})
-        with pytest.raises(ValueError, match="timeout_seconds"):
-            load_cli_request("pi", context)
+def test_cli_request_has_no_wall_clock_budget(provider, tmp_path):
+    # Previously saved node configs must not reintroduce a request deadline.
+    (tmp_path / "config.json").write_text(json.dumps({"provider_id": "p", "timeout_seconds": 900}), encoding="utf-8")
+    context = HarnessContext(str(tmp_path / "config.json"), str(tmp_path), {})
+    assert "timeout" not in load_cli_request("pi", context).__dataclass_fields__
 
 
 def test_minimax_permission_mode_is_explicit_and_validated(provider, tmp_path):

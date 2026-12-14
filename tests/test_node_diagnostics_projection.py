@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from src.web_backend.node_config_store import NodeConfigStore
-from src.web_backend.node_diagnostics_projection import (
+from src.node_storage.node_config_store import NodeConfigStore
+from src.node_storage.node_diagnostics_projection import (
     DIAGNOSTICS_PROJECTION_FILENAME,
     NodeDiagnosticsProjectionError,
     NodeDiagnosticsProjectionStore,
 )
-from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
 
 def _tool_start(call_id: str) -> dict:
@@ -118,7 +118,7 @@ def test_runtime_event_update_does_not_copy_unrelated_large_runtime_fields(monke
             copied_completed_requests = True
         return original_deepcopy(value, *args, **kwargs)
 
-    monkeypatch.setattr("src.web_backend.runtime_state_memory_store.copy.deepcopy", track_deepcopy)
+    monkeypatch.setattr("src.node_storage.runtime_state_memory_store.copy.deepcopy", track_deepcopy)
     NodeConfigStore().set_runtime_event(config_path, _tool_start("call-1"))
 
     assert copied_completed_requests is False

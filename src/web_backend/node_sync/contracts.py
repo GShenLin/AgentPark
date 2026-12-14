@@ -27,7 +27,7 @@ class SyncRequest(Contract):
     @model_validator(mode="after")
     def matching_scope(self):
         if bool(self.source.node_id) != bool(self.target.node_id):
-            raise ValueError("两边都选节点，或两边都不选节点（同步整个 Graph）。")
+            raise ValueError("两边都选智能体，或两边都不选智能体（同步整个 Graph）。")
         if self.source == self.target:
             raise ValueError("来源与目标不能相同。")
         return self

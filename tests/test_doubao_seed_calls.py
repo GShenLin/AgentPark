@@ -8,7 +8,7 @@ from src.cli_provider_runtime.doubao_seed_response import SeedResponseNormalizer
 from src.cli_provider_runtime.doubao_seed_tools import SeedToolRegistry
 
 
-COMMAND = r"Get-ChildItem -Path 'D:\Project\Dev_Intergration' | Select-Object Mode, Name"
+COMMAND = r"Get-ChildItem -Path 'D:\Project\DemoIntegration' | Select-Object Mode, Name"
 FUNCTION = {
     "type": "function", "name": "exec_command",
     "parameters": {
@@ -45,7 +45,7 @@ def test_observed_seed_dialects_preserve_command_bytes(opening):
 def test_multiple_functions_in_one_seed_block_get_distinct_ids():
     functions = "".join(
         f'<function name="exec_command"><parameter name="cmd" string">{command}</parameter></function>'
-        for command in [COMMAND, "Test-Path 'D:\\Project\\Dev_Intergration\\XYJ.uproject'"]
+        for command in [COMMAND, "Test-Path 'D:\\Project\\DemoIntegration\\DemoGame.uproject'"]
     )
     result = SeedResponseNormalizer(SeedToolRegistry({"tools": [FUNCTION]})).response(
         response("先确认路径。<seed:tool_call>" + functions + "</seed:tool_call>")

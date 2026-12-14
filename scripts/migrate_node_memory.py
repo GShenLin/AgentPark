@@ -46,12 +46,12 @@ def migrate(value):
             "- Treat failed schema or asset-path experiments as attempts. Record a reusable rule only after a follow-up call confirms it, with the supporting evidence.",
         )
     if result.get("id") == "Companion" and isinstance(result.get("description"), str):
-        result["description"] = "审阅节点的持久化运行记录与失败通知，基于证据提出改进；各节点独立维护长期记忆。"
+        result["description"] = "审阅智能体的持久化运行记录与失败通知，基于证据提出改进；各智能体独立维护长期记忆。"
     return result
 
 
 def main():
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()

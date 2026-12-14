@@ -7,17 +7,26 @@ from src.doubao_reasoning_effort import require_doubao_reasoning_effort
 from src.deepseek_provider_config import validate_deepseek_provider_config
 from src.grok_reasoning_effort import require_grok_reasoning_effort
 from src.provider_api_key_store import api_key_store_path, resolve_provider_credential_references
-from src.provider_auth.store import get_account
+from src.provider_auth.store import get_account, get_active_account_id
 from src.provider_auth.kimi_oauth import refresh_authorization as refresh_kimi_authorization
 from src.provider_auth.xai_oauth import refresh_authorization as refresh_xai_authorization
 from src.provider_auth.anthropic_oauth import refresh_authorization as refresh_anthropic_authorization
+from src.provider_auth.deepseek_oauth import read_account_credential as read_deepseek_account_credential
+from src.provider_auth.ark_oidc_credentials import resolve_doubao_oauth_api_key
 from src.responses_provider_config import validate_responses_provider_config
+from src.provider_order import provider_ids_in_display_order
 from src.provider_models import provider_model_ids
 from src.alpha_matting_contract import (
     ALPHA_MATTING_PROVIDER_TYPE,
     validate_alpha_matting_provider_config,
 )
 from .workspace_settings import get_workspace_root
+
+
+class ProviderNotFoundError(ValueError):
+    def __init__(self, provider_id: str):
+        self.provider_id = provider_id
+        super().__init__(f"Provider '{provider_id}' not found in configuration")
 
 
 class ConfigLoader:
@@ -142,10 +151,10 @@ class ConfigLoader:
             modes.append(text)
         return modes
 
-    def _validate_timeout_ms(self, provider_name, value):
+    def _validate_timeout_ms(self, provider_name, value, field_name="timeoutMs"):
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise ValueError(
-                f"Provider '{provider_name}' has invalid timeoutMs; expected a positive integer."
+                f"Provider '{provider_name}' has invalid {field_name}; expected a positive integer."
             )
         return value
 
@@ -223,10 +232,13 @@ class ConfigLoader:
             validate_deepseek_provider_config(provider_name, provider)
 
         auth_mode = str(provider.get("authMode") or "api_key").strip().lower()
-        if auth_mode not in {"api_key", "codex", "oauth", "none"}:
+        if auth_mode not in {"api_key", "codex", "oauth", "chatgpt_plan", "none", "vertex_adc"}:
             raise ValueError(
-                f"Provider '{provider_name}' has invalid authMode; expected 'api_key', 'oauth', 'codex', or 'none'."
+                f"Provider '{provider_name}' has invalid authMode; "
+                "expected 'api_key', 'oauth', 'codex', 'chatgpt_plan', 'vertex_adc', or 'none'."
             )
+        if auth_mode == "vertex_adc" and provider_type != "gemini":
+            raise ValueError(f"Provider '{provider_name}' can use authMode 'vertex_adc' only with type 'gemini'.")
         if auth_mode == "none" and provider_type != ALPHA_MATTING_PROVIDER_TYPE:
             raise ValueError(
                 f"Provider '{provider_name}' can use authMode 'none' only with type '{ALPHA_MATTING_PROVIDER_TYPE}'."
@@ -237,7 +249,7 @@ class ConfigLoader:
             )
         if auth_mode == "codex" and provider_type != "openai":
             raise ValueError(f"Provider '{provider_name}' can use authMode 'codex' only with type 'openai'.")
-        if auth_mode == "oauth" and provider_type not in {"openai", "claude", "kimi", "grok"}:
+        if auth_mode == "oauth" and provider_type not in {"openai", "claude", "kimi", "grok", "deepseek", "doubao"}:
             raise ValueError(
                 f"Provider '{provider_name}' does not have an OAuth protocol implementation; use an API-key account."
             )
@@ -262,13 +274,24 @@ class ConfigLoader:
             provider["timeoutMs"] = self._validate_timeout_ms(
                 provider_name, provider.get("timeoutMs")
             )
+        if "firstByteTimeoutMs" in provider:
+            provider["firstByteTimeoutMs"] = self._validate_timeout_ms(
+                provider_name, provider.get("firstByteTimeoutMs"), "firstByteTimeoutMs"
+            )
         if "xApiKey" in provider:
             if not isinstance(provider.get("xApiKey"), str):
                 raise ValueError(
                     f"Provider '{provider_name}' has invalid xApiKey; expected a string."
                 )
             provider["xApiKey"] = provider["xApiKey"].strip()
-        for speech_key in ("speechAccessKeyId", "speechSecretAccessKey", "rtcAppId"):
+        for speech_key in (
+            "speechAccessKeyId",
+            "speechSecretAccessKey",
+            "rtcAppId",
+            "vertexProject",
+            "vertexLocation",
+            "googleCredentialsPath",
+        ):
             if speech_key not in provider:
                 continue
             if not isinstance(provider.get(speech_key), str):
@@ -295,16 +318,6 @@ class ConfigLoader:
             raise ValueError(
                 f"Provider '{provider_name}' has invalid responsesWebSocket; expected a boolean."
             )
-        if "fastMode" in provider and not isinstance(provider.get("fastMode"), bool):
-            raise ValueError(
-                f"Provider '{provider_name}' has invalid fastMode; expected a boolean."
-            )
-        if provider.get("fastMode") is True and (
-            provider_type != "openai" or provider.get("responsesApi") is not True
-        ):
-            raise ValueError(
-                f"Provider '{provider_name}' can enable fastMode only with type 'openai' and responsesApi=true."
-            )
         if provider_type == "kimi" and provider.get("responsesApi") is True:
             raise ValueError(
                 f"Provider '{provider_name}' has type 'kimi' but responsesApi=true; Kimi uses chat completions."
@@ -318,6 +331,8 @@ class ConfigLoader:
         validate_responses_provider_config(provider_name, provider, provider_type)
 
         provider.pop("apiKeyEnv", None)
+        provider.pop("resolvedAuthAccountId", None)
+        stored_account = None
         if auth_mode == "none":
             forbidden_auth_fields = [
                 key
@@ -333,14 +348,33 @@ class ConfigLoader:
             provider.pop("apiKey", None)
             provider.pop("authProvider", None)
             provider.pop("authAccountId", None)
+        elif auth_mode == "chatgpt_plan":
+            from src.provider_auth.chatgpt_plan import RESOURCE
+            if (provider_type != "openai" or not provider.get("authAccountId")
+                    or provider.get("apiKey") or provider.get("authProvider")
+                    or provider.get("baseUrl", RESOURCE).rstrip("/") != RESOURCE
+                    or provider["supportmode"] != ["chat"] or provider.get("responsesApi") is not True
+                    or provider.get("responsesWebSocket") or not provider["streamEnabled"]):
+                raise ValueError(f"Provider '{provider_name}' requires a ChatGPT account and the streaming OpenAI Responses endpoint.")
+            provider["baseUrl"] = RESOURCE
+            provider["authMode"] = auth_mode
         elif auth_mode in {"codex", "oauth"}:
             if str(provider.get("apiKey") or "").strip():
                 raise ValueError(f"Provider '{provider_name}' with authMode '{auth_mode}' must not contain apiKey.")
             provider["authMode"] = auth_mode
             provider["authProvider"] = str(provider.get("authProvider") or provider_type).strip().lower()
+            account_id = str(provider.get("authAccountId") or "").strip() or get_active_account_id(provider["authProvider"])
+            if account_id:
+                provider["authAccountId"] = account_id
+                provider["resolvedAuthAccountId"] = account_id
             provider.pop("apiKey", None)
             if provider_type == "openai":
                 provider["baseUrl"] = "https://chatgpt.com/backend-api/codex"
+        elif auth_mode == "vertex_adc":
+            provider["authMode"] = "vertex_adc"
+            provider.pop("apiKey", None)
+            provider.pop("authProvider", None)
+            provider.pop("authAccountId", None)
         else:
             provider["authMode"] = "api_key"
             provider["apiKey"] = str(provider.get("apiKey") or "").strip()
@@ -351,6 +385,8 @@ class ConfigLoader:
             ) if auth_provider_id else None
             if stored_account and stored_account.kind == "api_key":
                 provider["apiKey"] = str(stored_account.credential.get("apiKey") or "").strip()
+                provider["authAccountId"] = stored_account.id
+                provider["resolvedAuthAccountId"] = stored_account.id
         if require_api_key and auth_mode == "oauth" and provider_type == "kimi":
             oauth_credential = refresh_kimi_authorization(
                 account_id=str(provider.get("authAccountId") or "").strip() or None
@@ -366,21 +402,21 @@ class ConfigLoader:
                 account_id=str(provider.get("authAccountId") or "").strip() or None
             )
             provider["apiKey"] = str(oauth_credential["accessToken"])
+        if require_api_key and auth_mode == "oauth" and provider_type == "deepseek":
+            oauth_credential = read_deepseek_account_credential(
+                account_id=str(provider.get("authAccountId") or "").strip() or None
+            )
+            provider["apiKey"] = str(oauth_credential["accessToken"])
+        if require_api_key and auth_mode == "oauth" and provider_type == "doubao":
+            provider["apiKey"] = resolve_doubao_oauth_api_key(
+                account_id=str(provider.get("authAccountId") or "").strip() or None
+            )
         if provider_type == ALPHA_MATTING_PROVIDER_TYPE:
             validate_alpha_matting_provider_config(provider_name, provider)
         provider["features"] = build_provider_feature_matrix(provider)
 
-        auth_provider_id = str(provider.get("authProvider") or provider_type).strip().lower()
-        stored_api_key = (
-            get_account(
-                auth_provider_id,
-                str(provider.get("authAccountId") or "").strip() or None,
-            )
-            if auth_mode == "api_key" and auth_provider_id
-            else None
-        )
         if require_api_key and auth_mode == "api_key" and not provider["apiKey"] and not (
-            stored_api_key and stored_api_key.kind == "api_key"
+            stored_account and stored_account.kind == "api_key"
         ):
             raise ValueError(
                 f"Provider '{provider_name}' requires a non-empty apiKey."
@@ -418,7 +454,8 @@ class ConfigLoader:
         if not isinstance(providers, dict):
             raise ValueError("modelProvider.json 'providers' must be an object.")
 
-        return provider_config_path, payload, providers
+        provider_ids = provider_ids_in_display_order(payload, providers)
+        return provider_config_path, payload, {provider_id: providers[provider_id] for provider_id in provider_ids}
 
     def _load_config(self):
         provider_config_path, _, providers = self._load_provider_document()
@@ -453,7 +490,7 @@ class ConfigLoader:
 
         _, _, providers = self._load_provider_document()
         if provider_id not in providers:
-            raise ValueError(f"Provider '{provider_id}' not found in configuration")
+            raise ProviderNotFoundError(provider_id)
 
         resolved_providers = resolve_provider_credential_references(
             {provider_id: providers[provider_id]},
@@ -466,8 +503,9 @@ class ConfigLoader:
             require_api_key=True,
         )
 
-    def get_provider_catalog(self):
+    def get_provider_catalog(self, *, include_discovery_binding=False):
         """Return validated Provider metadata without resolving local credentials."""
+        from src.provider_models import account_discovery_binding
         from src.providers.voice_registry import provider_voice_catalog
         _, _, providers = self._load_provider_document()
         catalog = {}
@@ -495,6 +533,8 @@ class ConfigLoader:
             }
             if declares_model_allowlist:
                 catalog_entry["models"] = provider_model_ids(provider)
+            if include_discovery_binding:
+                catalog_entry["discovery_binding"] = account_discovery_binding(provider)
             catalog[provider_name] = catalog_entry
         return catalog
 

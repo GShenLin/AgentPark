@@ -1,10 +1,18 @@
+import time
+
 from .domain_base import DomainBase
 from .shared import *
 from .graph_api_storage import GraphApiStorage
+from .graph_configuration import GraphConfiguration
 from .graph_visibility import GraphVisibilityService
 from .node_visibility import NodeVisibilityService
 from .graph_runtime_registry import GraphConfigReadError
-from .node_state_machine import parse_node_state
+from src.node_storage.node_state_machine import parse_node_state
+from src.node_storage.node_session_drafts import DraftConflict, SessionDraftStore, publish_draft_change
+from src.node_storage.node_session_store import SESSION_NODE_TYPES, SessionArchived, SessionNotFound, live_target, read_session, session_id_for_item
+from .node_skill_selection import read_skill_selection, validate_skill_selection
+from .request_access import has_owner_access
+from src.node_storage.state_store import NodeDeletingError
 from fastapi import Request, Response
 from fastapi.responses import StreamingResponse
 from ..workspace_settings import (
@@ -36,7 +44,7 @@ class GraphApiDomain(DomainBase):
         except AttributeError:
             cached = None
         if cached is None:
-            cached = (GraphVisibilityService(self), NodeVisibilityService(self), GraphApiStorage(self))
+            cached = (GraphVisibilityService(self), NodeVisibilityService(self), GraphApiStorage(self), GraphConfiguration(self))
             object.__setattr__(self, "_service_targets_cache", cached)
         return cached
 
@@ -70,49 +78,6 @@ class GraphApiDomain(DomainBase):
         except Exception:
             raise HTTPException(status_code=500, detail="failed to write .cache/startup_graph.json")
         return {"ok": True, "graph_id": safe_graph_id, "graph_name": graph_name or safe_graph_id}
-
-    def _enqueue_external_event_tasks(self, source_graph_id: str, trace_id: str, tasks: list[dict]) -> int:
-        safe_source_graph_id = self.graph_runtime._sanitize_graph_id(source_graph_id)
-        enqueued = 0
-        for task in tasks:
-            if not isinstance(task, dict):
-                continue
-            target_cfg_path = str(task.get("target_cfg_path") or "").strip()
-            if not target_cfg_path:
-                continue
-            target_graph_id = self.graph_runtime._sanitize_graph_id(task.get("target_graph_id") or safe_source_graph_id)
-            from_node = str(task.get("from_node") or "__external_event__").strip() or "__external_event__"
-            route_output_index = NodeRouteParser.parse_port_index(task.get("route_output_index"))
-            if route_output_index is None:
-                route_output_index = 0
-            to_input_index = NodeRouteParser.parse_port_index(task.get("to_input_index"))
-            if to_input_index is None:
-                to_input_index = 0
-            next_depth = int(task.get("next_depth") or 0)
-            route_payload = normalize_envelope(task.get("route_payload"), default_role="assistant")
-            next_visited_raw = task.get("next_visited")
-            next_visited = [str(v) for v in next_visited_raw if v is not None][-50:] if isinstance(next_visited_raw, list) else []
-
-            next_item = {
-                "payload": route_payload,
-                "trace_id": trace_id,
-                "depth": next_depth,
-                "visited": next_visited,
-                "from": from_node,
-                "from_output_index": route_output_index,
-                "to_input_index": to_input_index,
-                "source": "event_dispatch_external",
-                "_runtime_owner_id": getattr(self.core, "runtime_owner_id", ""),
-            }
-            link_id = str(task.get("link_id") or "").strip()
-            if link_id:
-                next_item["link_id"] = link_id
-
-            _append_node_pending(target_cfg_path, next_item)
-            self.graph_runtime._ensure_graph_runner(target_graph_id)
-            self.graph_runtime._wake_graph_runner(target_graph_id)
-            enqueued += 1
-        return enqueued
 
     def emit_event_by_key(self, payload: dict):
         event_key = str((payload or {}).get("event_key") or "").strip()
@@ -151,7 +116,11 @@ class GraphApiDomain(DomainBase):
             )
             return {"ok": True, "queued": 0, "trace_id": trace_id, "event_key": event_key}
 
-        enqueued = self._enqueue_external_event_tasks(source_graph_id, trace_id, tasks)
+        for task in tasks:
+            task["source"] = "event_dispatch_external"
+        enqueued = self.graph_runtime._enqueue_graph_tasks(
+            tasks, source_graph_id, "__external_event__", trace_id, next_visited,
+        )
         self.graph_runtime._log_graph_event(
             source_graph_id,
             "external_event_emit_enqueued",
@@ -221,11 +190,13 @@ class GraphApiDomain(DomainBase):
         def encode_event(item: dict) -> str:
             return f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
 
-        def events():
+        async def events():
             last_version = self.core.graph_events.get_global_version()
             yield encode_event({"event": "stream_snapshot", "stream_snapshot": True, "global_version": last_version})
             while True:
-                item = self.core.graph_events.wait_for_global_change(last_version, timeout=15.0)
+                if request is not None and await request.is_disconnected():
+                    break
+                item = await self.core.graph_events.wait_for_global_change_async(last_version, timeout=15.0)
                 if not isinstance(item, dict):
                     yield ": keep-alive\n\n"
                     continue
@@ -236,7 +207,9 @@ class GraphApiDomain(DomainBase):
                 graph_id = self.graph_runtime._sanitize_graph_id(item.get("graph_id") or self.default_graph_id)
                 try:
                     self.require_graph_visible(graph_id, request)
-                    if str(item.get("event") or "").strip() == "node_live":
+                    if str(item.get("event") or "").strip() in {"node_live", "node_session_draft_changed"}:
+                        if item.get("event") == "node_session_draft_changed" and not has_owner_access(request):
+                            continue
                         node_id = str(item.get("node_instance_id") or item.get("node_id") or "").strip()
                         self.core.node_ops.require_node_visible(node_id, graph_id, request)
                 except HTTPException as exc:
@@ -259,6 +232,29 @@ class GraphApiDomain(DomainBase):
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     def emit_graph(self, graph_id: str, payload: dict, request: Request = None):
+        if "draft_revision" not in payload:
+            return self._emit_graph_input(graph_id, payload, request)
+        revision, session_id, node_id = (payload.get(key) for key in ("draft_revision", "session_id", "from_id"))
+        if not all(isinstance(value, str) and value for value in (revision, session_id, node_id)) or "payload" in payload:
+            raise HTTPException(422, "draft sends require a session, node and revision instead of a payload")
+        graph, node, path = self.core.node_ops._session_context(node_id, graph_id, request)
+        self.require_graph_visible(graph, request)
+        self.core.node_ops.require_node_visible(node, graph, request)
+        try:
+            result, next_revision = SessionDraftStore(path, session_id).send(
+                revision, lambda message: self._emit_graph_input(graph, {**payload, "payload": message}, request),
+            )
+        except SessionNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (SessionArchived, DraftConflict) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        publish_draft_change(self.core, graph, node, session_id, next_revision)
+        return {**result, "draft_revision": next_revision}
+
+    def _emit_graph_input(self, graph_id: str, payload: dict, request: Request | None, *,
+                          delivery_chain: tuple[str, ...] = (),
+                          new_session_title: str | None = None):
+        admitted_from = time.perf_counter()
         safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
         self.require_graph_visible(safe_graph_id, request)
         trace_id = (payload or {}).get("trace_id")
@@ -290,6 +286,17 @@ class GraphApiDomain(DomainBase):
         if not isinstance(cfg, dict) or not cfg:
             raise HTTPException(status_code=404, detail="node instance not found")
         type_id = str(cfg.get("type_id") or "").strip()
+        actor = self.core.access_api.message_access_metadata(request)
+        selected_skills = read_skill_selection(message)
+        validate_skill_selection(selected_skills, type_id=type_id, access_role=actor["_access_role"])
+        session_id = (payload or {}).get("session_id")
+        if session_id is not None and new_session_title is not None:
+            raise ValueError("cannot specify both session_id and new_session_title")
+        if session_id is not None:
+            if not has_owner_access(request):
+                raise HTTPException(403, "node sessions require owner access")
+            if type_id not in SESSION_NODE_TYPES or not isinstance(session_id, str) or not session_id:
+                raise HTTPException(422, "invalid session target for this node")
         config_trigger_message = self._resolve_config_trigger_message(type_id, cfg, text_full)
         if config_trigger_message is not None:
             message = build_text_envelope(str(config_trigger_message), role="user")
@@ -316,26 +323,35 @@ class GraphApiDomain(DomainBase):
             "from": safe_from_id,
             "source": "emit",
             "_runtime_owner_id": getattr(self.core, "runtime_owner_id", ""),
-            **self.core.access_api.message_access_metadata(request),
+            **actor,
         }
-        _set_node_config_last_message(config_path, text_full or text_preview)
-        _append_node_pending(config_path, item)
-        self.graph_runtime._ensure_graph_runner(safe_graph_id)
-        # Write the user message to node memory so the Memory panel reflects it immediately.
+        if delivery_chain:
+            item["runtime_event_delivery_chain"] = delivery_chain
+        from src.node_storage.node_message_delivery import prepare_queued_message
+        prepare_queued_message(item)
+        if session_id is not None:
+            item["session_id"] = session_id
         try:
-            self.graph_runtime._append_node_memory_entry(safe_graph_id, safe_from_id, 'user', message)
-        except Exception as exc:
-            self.graph_runtime._log_graph_event(
-                safe_graph_id,
-                'emit_memory_persistence_error',
-                trace_id=trace_id,
-                from_id=safe_from_id,
-                error=f'{type(exc).__name__}: {exc}',
-            )
-        # Publish a live event so the SSE stream triggers a memory refresh in the frontend.
-        self.core.node_live_outputs.publish_event(
+            if selected_skills:
+                self.core.node_ops.validate_node_skill_selection(
+                    selected_skills, {**cfg, "graph_id": safe_graph_id}, message, config_path, session_id or "",
+                )
+            _append_node_pending(config_path, item, new_session_title=new_session_title)
+            admission_ms = round((time.perf_counter() - admitted_from) * 1000, 3)
+        except SessionNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (SessionArchived, NodeDeletingError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        self.graph_runtime._ensure_graph_runner(safe_graph_id)
+        if new_session_title is not None and "session_id" in item:
+            self.core.graph_events.publish(safe_graph_id, {
+                "event": "node_session_enqueued", "node_instance_id": safe_from_id, "session_id": item["session_id"],
+            })
+        # Pending content is not conversation history until claimed for delivery.
+        live_store, live_key = live_target(self.core, safe_from_id, session_id_for_item(item))
+        live_store.publish_event(
             safe_graph_id,
-            safe_from_id,
+            live_key,
             'node_input',
             {'type': 'node_input', 'text': text_full or text_preview},
             trace_id=trace_id,
@@ -346,8 +362,19 @@ class GraphApiDomain(DomainBase):
             "emit_enqueued",
             trace_id=trace_id,
             from_id=safe_from_id,
+            session_id=session_id_for_item(item),
+            message_id=item["queue_id"],
+            at_epoch_ms=item["_enqueued_at_epoch_ms"],
+            admission_ms=admission_ms,
             input_preview=_preview_text(text_preview),
         )
-        return {"ok": True, "queued": True, "trace_id": trace_id, "request_id": trace_id}
+        result = {"ok": True, "queued": True, "trace_id": trace_id, "request_id": trace_id}
+        if new_session_title is not None and "session_id" in item:
+            result["session_id"] = item["session_id"]
+        if session_id:
+            session = read_session(config_path, session_id)
+            if session.get("title_source") == "automatic":
+                result["session_title"] = session["title"]
+        return result
 
 __all__ = ["GraphApiDomain"]

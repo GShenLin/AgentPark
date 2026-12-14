@@ -3,8 +3,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .node_config_service import RESERVED_NODE_CONFIG_FIELDS, RUNTIME_STATE_FIELDS
-from .profile_storage import ProfileValidationError
+from src.node_storage.node_config_service import RESERVED_NODE_CONFIG_FIELDS, RUNTIME_STATE_FIELDS
+from src.node_storage.profile_storage import ProfileValidationError
 
 
 PROFILE_EXCLUDED_NODE_FIELDS = {
@@ -36,7 +36,7 @@ def node_profile_config(config: dict[str, Any]) -> dict[str, Any]:
         "node_id": node_id,
         "graph_id": str(config.get("graph_id") or "").strip(),
         "type_id": type_id,
-        "name": str(config.get("name") or node_id).strip() or node_id,
+        "name": str(config.get("DisplayName") or node_id).strip() or node_id,
         "fields": node_fields_from_config(config),
     }
     ui = config.get("ui")
@@ -64,7 +64,7 @@ def node_config_from_profile(profile_node: dict[str, Any], *, target_graph_id: s
     payload: dict[str, Any] = {
         "node_id": node_id,
         "type_id": type_id,
-        "name": str(profile_node.get("name") or node_id).strip() or node_id,
+        "DisplayName": str(profile_node.get("name") or node_id).strip() or node_id,
         "graph_id": target_graph_id,
     }
     ui = profile_node.get("ui")

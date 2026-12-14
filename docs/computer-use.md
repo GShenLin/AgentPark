@@ -109,9 +109,25 @@ and checking both drag endpoints. Image labels identify overlays as tool feedbac
 ## Configuration and runtime
 
 Requires an interactive Windows desktop and the dependencies in `pyproject.toml`:
-`pywinauto`, `windows-capture`, and their native dependencies. Install with
+`comtypes`, `pywin32` (Win32 window/input APIs only), `windows-capture`, and their
+native dependencies. Install with
 `python -m pip install -e .`. The backend imports lazily, allowing other AgentPark
 features to run on other platforms. Computer Use itself reports unsupported there.
+
+UI Automation calls go directly through `comtypes` to Windows `UIAutomationCore.dll`.
+`windows_uia_native.py` owns COM initialization, pattern interfaces, property decoding
+and cleanup; `windows_uia_runtime.py` runs those operations on one dedicated MTA
+thread and checks that only plain data crosses back to callers. `windows_uia.py`
+owns observation traversal, identity/focus checks and guarded actions. COM pointers
+and original worker tracebacks must never escape that thread. The comtypes library
+is imported on the requesting thread before starting the explicitly initialized MTA.
+
+This path does not import `pywinauto` or Pythonwin's `win32ui`. The latter's static
+type initialization raced with another thread's garbage collection in the
+2026-10-31 backend crash. Removing that import path addresses the observed cause;
+GC is not disabled and there is no legacy backend fallback. The frozen executable
+also excludes both retired modules. Unsupported UIA patterns are reported explicitly;
+provider disconnection, timeout and interface-contract failures remain errors.
 
 Computer Use can access all applications discoverable by the Windows backend.
 Use `aumid:` IDs returned by `list_apps` to launch installed applications, or a
@@ -156,7 +172,28 @@ cancellation, configured timeout cleanup and cross-service observation invalidat
 window and exercises actual WGC, UIA and SendInput through registered tools. It
 closes only its own fixture window. This is opt-in because it moves focus/cursor.
 It does not claim coverage of every external application or multiple-monitor DPI.
+It additionally checks UIA document/selection text, password masking, toggle,
+list selection and combo-box expansion/collapse, and rejects retired backend imports.
+If Windows denies foreground activation, use `--wait-for-activation` and activate
+the disposable fixture within 60 seconds. This only coordinates the test; it does
+not bypass or relax the production foreground guards.
 It also verifies automatic action refresh, a multi-image observation containing an
 untitled non-activating popup, and clicking/closing that popup followed by parent refresh.
 `tests/test_computer_use_observation_loop.py` covers these contracts with deterministic
 scenes, including refresh errors, cancellation, image forwarding and capture bounds.
+
+`python -X utf8 scripts/check_uia_gc_stress.py --output .runtime/uia-gc-stress.json`
+starts ten fresh Python processes. Each performs twenty MTA initialization/cleanup
+cycles and 160 queries while another thread collects garbage. Four pooled callers
+race their first request and must share one runtime. Import hooks reject
+`pywinauto`/`win32ui`; the probe also checks the native DLL is absent and UIA worker
+threads have exited. It does not move focus or manipulate user windows. This is
+a bounded regression for the identified race, not proof against every native crash.
+
+Validated on 2026-10-31 with Windows x64, CPython 3.12.8, comtypes 1.4.16 and
+pywin32 312: the complete disposable-window smoke test passed, and all ten cold
+GC-stress processes exited normally (200 MTA lifecycles, 1,600 queries). The
+computer-use and tool-reporting suites passed 108 tests; the HTTP transport
+boundary check passed separately. The installed pywin32 files were not patched.
+The frozen build exclusion is configured here but a full frozen executable was
+not built as part of this validation.

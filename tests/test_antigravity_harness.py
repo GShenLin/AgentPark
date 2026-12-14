@@ -27,9 +27,15 @@ def provider_config(monkeypatch):
         "models": ["selected-model", "other"], "baseUrl": "http://localhost:9/v1", "apiKey": "unused"})
 
 
-def test_shared_provider_schema_and_reset_preserve_workspace(tmp_path):
+def test_shared_provider_schema_and_reset_preserve_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr("nodes.antigravity_node.discover_antigravity_models",
+                        lambda: [{"value": "test-model", "label": "Test"}])
     schema = Node().get_config_schema({"provider_id": "test-provider"})
-    assert "provider_id" in schema and "model" in schema and "native_model" not in schema
+    assert "provider_id" in schema and "model" in schema and "auth_mode" in schema
+    assert schema["native_model"]["type"] == "select"
+    assert schema["native_model"]["options"][0] == {"value": "", "label": "CLI 默认模型"}
+    assert len(schema["native_model"]["options"]) > 1
+    assert schema["native_model"]["visible_when"] == {"field": "auth_mode", "equals": "native"}
     request = load_cli_request("antigravity", context(tmp_path))
     assert request.binding.model_id == "selected-model"
     assert load_cli_request("antigravity", context(tmp_path, model="other")).state_dir == request.state_dir
@@ -41,7 +47,6 @@ def test_shared_provider_schema_and_reset_preserve_workspace(tmp_path):
 
 @pytest.mark.parametrize("values", [
     {"provider_id": ""}, {"access_role": "nondeveloper"},
-    {"timeout_seconds": False}, {"timeout_seconds": float("nan")},
     {"working_path": "Z:/missing-harness-workspace"},
 ])
 def test_invalid_request_never_launches(tmp_path, values):
@@ -86,7 +91,7 @@ def test_stream_deltas_tool_error_and_headless_denial_are_not_success():
     with pytest.raises(RuntimeError, match="permission required"):
         value.finish()
     assert saved == ["session-one"]
-    assert [e["type"] for e in output] == ["node_message_delta", "tool_call_start", "tool_call_end"]
+    assert [e["type"] for e in output] == ["node_message_delta", "node_assistant_message_committed", "tool_call_start", "tool_call_end"]
     assert output[-1]["status"] == "failed"
 
 
@@ -130,7 +135,7 @@ class FakeResidentAntigravity:
     def receive(self):
         return self.frames.pop(0)
 
-    def reset(self, timeout, cancel_source):
+    def set_cancel_source(self, cancel_source):
         pass
 
     def is_alive(self):
@@ -209,3 +214,139 @@ def test_external_native_install_is_not_removed(tmp_path, monkeypatch):
 def test_invalid_permissions(values, tmp_path):
     with pytest.raises(ValueError):
         execution_options(context(tmp_path, **values))
+
+
+def test_antigravity_native_auth_strips_gateway_and_syncs_workspace_mcp(tmp_path, monkeypatch):
+    FakeResidentAntigravity.instances = []
+    captured_envs = []
+
+    class CapturingFakeAntigravity(FakeResidentAntigravity):
+        def __init__(self, argv, **kwargs):
+            super().__init__(argv, **kwargs)
+            captured_envs.append(dict(kwargs.get("env") or {}))
+
+    monkeypatch.setenv("AGY_LLM_GATEWAY_URL", "http://stale-gateway.local")
+    monkeypatch.setenv("AGY_LLM_GATEWAY_API_KEY", "stale-key")
+    monkeypatch.setattr("src.harness.adapters.resident.command_argv", lambda _: ["agy"])
+    monkeypatch.setattr("src.harness.adapters.antigravity.JsonlProcess", CapturingFakeAntigravity)
+
+    existing_mcp = tmp_path / ".agents" / "mcp_config.json"
+    existing_mcp.parent.mkdir(parents=True, exist_ok=True)
+    existing_mcp.write_text(json.dumps({"mcpServers": {"custom": {"serverUrl": "http://127.0.0.1:9000/mcp"}}}), encoding="utf-8")
+
+    adapter = Adapter()
+    ctx = HarnessContext(
+        str(tmp_path / "config.json"),
+        str(tmp_path),
+        {
+            "auth_mode": "native",
+            "native_model": "",
+            "connect_agentpark_mcp": True,
+            "working_path": str(tmp_path),
+            "graph_id": "g1",
+            "node_instance_id": "agy_1",
+        },
+    )
+    assert adapter.run("use subscription", ctx).text == "hello"
+    assert adapter.lease is None
+    child_env = captured_envs[0]
+    assert "AGY_LLM_GATEWAY_URL" not in child_env
+    assert "AGY_LLM_GATEWAY_API_KEY" not in child_env
+    assert child_env.get("AGY_CLI_DISABLE_AUTO_UPDATE") == "1"
+    assert "--model" not in CapturingFakeAntigravity.instances[0].argv
+
+    saved_mcp = json.loads(existing_mcp.read_text(encoding="utf-8"))
+    assert "custom" in saved_mcp["mcpServers"]
+    assert "agentpark" in saved_mcp["mcpServers"]
+    adapter.close()
+    assert adapter.run("again", ctx).text == "hello"
+
+    # Disabling connect_agentpark_mcp cleans only the agentpark entry and preserves custom entries.
+    adapter.close()
+    ctx_off = HarnessContext(
+        str(tmp_path / "config.json"),
+        str(tmp_path),
+        {"auth_mode": "native", "connect_agentpark_mcp": False, "working_path": str(tmp_path)},
+    )
+    assert adapter.run("off", ctx_off).text == "hello"
+    saved_after = json.loads(existing_mcp.read_text(encoding="utf-8"))
+    assert "custom" in saved_after["mcpServers"]
+    assert "agentpark" not in saved_after["mcpServers"]
+    adapter.close()
+
+
+def test_antigravity_native_model_discovery_and_cache(monkeypatch, tmp_path):
+    from src.harness.adapters import antigravity_models as models_mod
+
+    models_mod.clear_antigravity_models_cache()
+    parsed_text = models_mod.parse_antigravity_models_output(
+        "\x1b[1mMODEL                   LABEL\x1b[0m\n"
+        "-----------------------------------\n"
+        "* gemini-4-neon-high    Gemini 4 Neon (High)\n"
+        "  gemini-4-hydrogen-low Gemini 4 Hydrogen (Low)\n"
+        "  orchestrator          Orchestrator\n"
+    )
+    assert [item["value"] for item in parsed_text] == [
+        "gemini-4-neon-high",
+        "gemini-4-hydrogen-low",
+        "orchestrator",
+    ]
+    assert parsed_text[0]["label"] == "Gemini 4 Neon (High) (gemini-4-neon-high)"
+
+    parsed_json = models_mod.parse_antigravity_models_output(
+        json.dumps({"models": [{"id": "gemini-4-carbon-medium", "displayName": "Gemini 4 Carbon"}]})
+    )
+    assert parsed_json == [{"value": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (gemini-4-carbon-medium)"}]
+
+    captured_calls = []
+    monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
+    monkeypatch.setenv("AGY_LLM_GATEWAY_URL", "http://stale-gateway.local")
+    monkeypatch.setenv("AGY_LLM_GATEWAY_API_KEY", "stale-secret")
+    exe = tmp_path / "agy"
+    exe.touch()
+    monkeypatch.setattr(models_mod, "antigravity_command", lambda _root: [str(exe)])
+
+    def fake_run_process(argv, *, cwd, env, timeout):
+        captured_calls.append((argv, env))
+        return "* gemini-4-neon-medium   Gemini 4 Neon (Medium)\n"
+
+    monkeypatch.setattr(models_mod, "run_process", fake_run_process)
+    opts = Node().get_config_schema({"native_model": "custom-preview-model"})["native_model"]["options"]
+    assert [item["value"] for item in opts] == ["", "gemini-4-neon-medium", "custom-preview-model"]
+    assert "AGY_LLM_GATEWAY_URL" not in captured_calls[0][1]
+    assert "AGY_LLM_GATEWAY_API_KEY" not in captured_calls[0][1]
+    assert captured_calls[0][0][-1] == "models"
+    assert captured_calls[0][1]["LC_ALL"] == "zh_CN.UTF-8"
+
+    # Cached response avoids re-spawning CLI until cache cleared.
+    models_mod.discover_antigravity_models()
+    assert len(captured_calls) == 1
+    models_mod.clear_antigravity_models_cache()
+    models_mod.discover_antigravity_models()
+    assert len(captured_calls) == 2
+
+
+@pytest.mark.parametrize("first_result,reason", [(RuntimeError("login required"), "login required"),
+                                                ("", "未返回可识别的模型列表")])
+def test_native_model_discovery_retries_after_error(tmp_path, monkeypatch, first_result, reason):
+    from src.harness.adapters import antigravity_models as models_mod
+
+    exe = tmp_path / "agy"
+    exe.touch()
+    monkeypatch.setattr(models_mod, "antigravity_command", lambda _: [str(exe)])
+    results = iter([first_result, "new-model\tNew Model\n"])
+
+    def run(*args, **kwargs):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(models_mod, "run_process", run)
+    node = Node()
+    field = node.get_config_schema({"native_model": "saved"})["native_model"]
+    assert reason in field["description"]
+    assert [item["value"] for item in field["options"]] == ["", "saved"]
+    field = node.get_config_schema()["native_model"]
+    assert [item["value"] for item in field["options"]] == ["", "new-model"]
+    assert reason not in field["description"]

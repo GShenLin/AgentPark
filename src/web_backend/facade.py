@@ -3,26 +3,32 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from nodes.agent_plugin_api_loader import register_installed_plugin_apis
 from nodes.agent_plugin_loader import default_plugin_root
 from src.public_gateway.routes import register_public_gateway_routes
 from src.runtime_supervision import runtime_supervisor
 
+from src.mcp.bridge_endpoint import clear_local_mcp_endpoint, register_local_mcp_endpoint
 from .companion_mcp import build_companion_mcp
 from .core import BackendCore
 from .network_diagnostics import NetworkDiagnosticsMiddleware
 from .node_open_diagnostics import NodeOpenDiagnosticsMiddleware
 from .memory_static_files import VisibilityAwareMemoriesStaticFiles
-from . import runtime_paths
+from .webui_static_files import WebUiStaticFiles
+from src.node_storage import runtime_paths
 from .private_network_cors import PrivateNetworkCORSMiddleware
 from .route_registry import ApiRouteRegistry
 from .peer_api import register_peer_routes
 from .knowledge_api import register_knowledge_routes
 from .local_model_api import register_local_model_routes
 from .group_api import register_group_routes
+from .node_knowledge_api import register_node_knowledge_routes
+from .graph_knowledge_api import register_graph_knowledge_routes
 from .node_sync.routes import register_node_sync_routes
+from .conversation_import_api import register_conversation_import_routes
+from .retired_chat_nodes import remove_retired_chat_nodes
+from .workspace_account_api import WorkspaceAccountMiddleware, register_workspace_accounts
 
 
 class WebBackendFacade:
@@ -45,10 +51,19 @@ class WebBackendFacade:
         )
         self.app.add_middleware(NetworkDiagnosticsMiddleware)
         self.app.add_middleware(NodeOpenDiagnosticsMiddleware)
+        self.app.add_middleware(WorkspaceAccountMiddleware)
 
     def register_routes(self) -> None:
+        def device_registration() -> tuple[str | None, str]:
+            device = self.core.peer_api.service
+            return device.device_account_id, device.enrollment_state
+
+        register_workspace_accounts(self.app, device_registration=device_registration)
         ApiRouteRegistry.register(self.app, self.core)
         register_group_routes(self.app, self.core)
+        register_node_knowledge_routes(self.app, self.core)
+        register_conversation_import_routes(self.app, self.core)
+        register_graph_knowledge_routes(self.app, self.core)
         self.node_sync_jobs = register_node_sync_routes(self.app, self.core)
         register_knowledge_routes(self.app, self.core.knowledge_service)
         self.local_model_service = register_local_model_routes(self.app)
@@ -94,15 +109,22 @@ class WebBackendFacade:
                 runtime_supervisor.record("application_lifespan_stopped")
 
     def _startup_services(self) -> None:
+        from pathlib import Path
+        from src.knowledge.ownership import provision_existing
+        graphs_dir = Path(runtime_paths._get_graphs_dir())
+        remove_retired_chat_nodes(self.core, graphs_dir)
+        provision_existing(self.core.knowledge_service.catalog.workspace, graphs_dir)
         from src.user_interaction_store import interrupt_pending_interactions
         interrupt_pending_interactions()
         if os.name == 'nt' and self.server_port is not None:
             self.core.node_windows.alerts.start(self.server_port)
             self.core.node_windows.interactions.start(self.server_port)
+        if self.server_port is not None:
+            register_local_mcp_endpoint(f"http://127.0.0.1:{self.server_port}/mcp")
         self.core.knowledge_service.start()
         self.core.group_delivery.start()
         try:
-            recovery = self.core.graph_runtime._recover_node_runtime_state_on_startup()
+            recovery = self.core.graph_runtime._recover_node_runtime_state_on_startup(wake_pending=False)
             if isinstance(recovery, dict):
                 print(
                     "[GraphRuntime] startup recovery "
@@ -120,6 +142,10 @@ class WebBackendFacade:
                     f"temporary_receivers_cleaned={int(companion.get('temporary_receivers_cleaned', 0))}"
                 )
             self._recover_restart_checkpoints()
+            # Merge controlled-restart checkpoints before waiting messages run.
+            for graph_id in recovery.get("pending_graph_ids", []):
+                self.core.graph_runtime._ensure_graph_runner(graph_id)
+                self.core.graph_runtime._wake_graph_runner(graph_id)
             self.core.graph_runtime._ensure_timer_trigger_scheduler()
             channels = self.core.channel_service.start_autostart_receivers()
             if isinstance(channels, dict):
@@ -145,6 +171,7 @@ class WebBackendFacade:
             print(f"[RestartRecovery] startup failed; checkpoint retained: {e}")
 
     def _shutdown_services(self) -> None:
+        clear_local_mcp_endpoint()
         from src.harness.process_manager import HarnessProcesses
         if HarnessProcesses._instance is not None:
             HarnessProcesses._instance.close_all()
@@ -188,6 +215,6 @@ class WebBackendFacade:
         ]
         dist_dir = next((p for p in dist_candidates if os.path.isdir(p)), "")
         if dist_dir:
-            self.app.mount("/", StaticFiles(directory=dist_dir, html=True), name="webui")
+            self.app.mount("/", WebUiStaticFiles(directory=dist_dir, html=True), name="webui")
 
         return self.app

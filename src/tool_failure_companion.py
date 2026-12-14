@@ -3,9 +3,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from src.companion_inbox import deliver_companion_notice
-from src.companion_notice_settings import companion_tool_failure_memory_enabled
-from src.companion_paths import COMPANION_GRAPH_ID
+from src.companion.companion_inbox import deliver_companion_notice
+from src.companion.companion_notice_settings import companion_tool_failure_memory_enabled
+from src.companion.companion_paths import COMPANION_GRAPH_ID
 
 
 TOOL_FAILURE_RESULT_PREVIEW_CHARS = 1600
@@ -29,7 +29,7 @@ def notify_companion_about_tool_failure_memory(
 
 
 def build_tool_failure_memory_notice(agent: object, failures: list[dict[str, Any]]) -> dict[str, Any]:
-    from src.providers.agent_runtime_context import get_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
     context = get_agent_runtime_context(agent)
     memory_path = str(getattr(agent, "current_memory_path", "") or "").strip()
@@ -127,7 +127,7 @@ def _is_companion_self_notice(notice: dict[str, Any]) -> bool:
 
 
 def _is_agent_node(agent: object) -> bool:
-    from src.providers.agent_runtime_context import get_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
     context = get_agent_runtime_context(agent)
     return str(context.node_type_id or "").strip() == AGENT_NODE_TYPE_ID

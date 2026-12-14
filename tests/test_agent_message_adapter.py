@@ -2,6 +2,17 @@ from nodes.agent_message_adapter import build_agent_output_message
 from nodes.agent_message_adapter import build_response_metadata_message
 
 
+def test_metadata_only_output_keeps_empty_assistant_and_linked_tools():
+    result = {"response": "", "response_metadata": {"runtime_tool_calls": [{"call_id": "t1"}]}}
+    message = build_agent_output_message(result)
+    assert message["role"] == "assistant"
+    assert message["parts"] == [{"type": "text", "text": ""}]
+    sidecar = build_response_metadata_message(result, scope="final_assistant", target_message_id=message["id"])
+    data = sidecar["parts"][0]["data"]
+    assert data["target"]["message_id"] == message["id"]
+    assert data["response_metadata"] == result["response_metadata"]
+
+
 def test_build_agent_output_message_preserves_responses_metadata():
     message = build_agent_output_message(
         {

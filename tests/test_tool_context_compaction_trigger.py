@@ -1,7 +1,7 @@
 import pytest
 
-from src.tool_context_compaction_trigger import ToolContextCompactionLimits
-from src.tool_context_compaction_trigger import ToolContextCompactionWindow
+from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionLimits
+from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
 
 
 def _limits(

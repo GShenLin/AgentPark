@@ -1,4 +1,3 @@
-import mimetypes
 import os
 import shutil
 import subprocess
@@ -6,17 +5,26 @@ import uuid
 from urllib.parse import unquote
 
 from fastapi import File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict
+
 
 from src.file_transaction import atomic_write_text
 from src.message_protocol import build_resource_part
 from src.native_path_picker import NativePathPickerError, select_native_path
 
-from .request_access import has_owner_access
-from .runtime_paths import _get_graphs_dir, _get_runtime_root
+from .system_file_read_api import FileReadApiMixin
+from .request_access import has_owner_access, is_local_desktop_request
+from src.node_storage.runtime_paths import _get_runtime_root, _get_uploads_dir
 
 
-class FileSystemApiMixin:
+class OpenContainingFolderRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    path: str
+    node_id: str = ''
+    graph_id: str = ''
+
+
+class FileSystemApiMixin(FileReadApiMixin):
     _MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 
     def _sanitize_upload_trace_id(self, value: object) -> str:
@@ -27,7 +35,7 @@ class FileSystemApiMixin:
         return safe[:64] or uuid.uuid4().hex
 
     def _upload_root_dir(self, trace_id: str) -> str:
-        path = os.path.join(_get_graphs_dir(), "uploads", trace_id)
+        path = os.path.join(_get_uploads_dir(), trace_id)
         os.makedirs(path, exist_ok=True)
         return path
 
@@ -45,7 +53,7 @@ class FileSystemApiMixin:
             resolved_path = os.path.abspath(raw_path)
         else:
             resolved_path = os.path.abspath(os.path.join(self._file_api_root(), raw_path))
-        return resolved_path
+        return self._public_file_path(resolved_path)
 
     def _normalize_local_path(self, raw_path: str) -> str:
         if raw_path.startswith("file://"):
@@ -236,48 +244,6 @@ class FileSystemApiMixin:
             print(f"Unhandled error in list_files: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
-    def read_file(self, path: str):
-        try:
-            resolved_path = self._resolve_file_api_path(path)
-            if not resolved_path or not os.path.exists(resolved_path):
-                raise HTTPException(status_code=404, detail="File not found")
-            if not os.path.isfile(resolved_path):
-                raise HTTPException(status_code=400, detail="Not a file")
-
-            max_size = 1024 * 1024
-            size = os.path.getsize(resolved_path)
-            if size > max_size:
-                with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read(max_size)
-                    content += "\n\n... (File truncated due to size limit) ..."
-            else:
-                with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read()
-
-            return {"content": content, "path": resolved_path}
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
-
-    def raw_file(self, path: str, download: bool = False):
-        resolved_path = self._resolve_file_api_path(path)
-        if not resolved_path:
-            raise HTTPException(status_code=400, detail="path is required")
-        if not os.path.exists(resolved_path):
-            raise HTTPException(status_code=404, detail="file not found")
-        if not os.path.isfile(resolved_path):
-            raise HTTPException(status_code=400, detail="path is not a file")
-
-        media_type, _ = mimetypes.guess_type(resolved_path)
-        if not media_type:
-            media_type = "application/octet-stream"
-
-        filename = os.path.basename(resolved_path)
-        if bool(download):
-            return FileResponse(resolved_path, media_type=media_type, filename=filename)
-        return FileResponse(resolved_path, media_type=media_type)
-
     def open_file(self, payload: dict | None = None, request: Request = None):
         if not has_owner_access(request):
             raise HTTPException(status_code=403, detail="opening local files is only available from the server machine")
@@ -301,6 +267,21 @@ class FileSystemApiMixin:
         if os.name != "nt":
             raise RuntimeError("opening local files is only supported on Windows")
         os.startfile(os.path.normpath(path))
+
+    def open_containing_folder(self, payload: OpenContainingFolderRequest, request: Request):
+        if not is_local_desktop_request(request):
+            raise HTTPException(status_code=403, detail="Opening a containing folder requires the local AgentPark WebUI")
+        if not hasattr(os, 'startfile'):
+            raise HTTPException(status_code=501, detail="Opening a containing folder is only supported on Windows")
+
+        resolved = self._resolve_read_path(payload.path, payload.node_id, payload.graph_id, request)
+        if not resolved or not os.path.isfile(resolved):
+            raise HTTPException(status_code=404, detail=f'File not found: {resolved or payload.path}')
+        try:
+            os.startfile(os.path.dirname(resolved), 'explore')
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f'Failed to open containing folder: {exc}') from exc
+        return {'ok': True}
 
     def select_folder(self, payload: dict | None = None):
         initial_path = str((payload or {}).get("initial_path") or "").strip()

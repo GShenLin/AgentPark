@@ -5,9 +5,11 @@ import json
 import time
 from collections.abc import Callable
 from typing import Any
+from src.assistant_message_stream import AssistantMessageStream
 
 from claude_agent_sdk import AssistantMessage
 from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import SystemMessage
 from claude_agent_sdk import StreamEvent
 from claude_agent_sdk import TextBlock
 from claude_agent_sdk import ThinkingBlock
@@ -39,6 +41,8 @@ class ClaudeLiveBridge:
         self.tool_event_callback = tool_event_callback if callable(tool_event_callback) else None
         self.provider_id = str(provider_id or "").strip() or "claude"
         self.text = ""
+        self._message_text = ""
+        self.messages = AssistantMessageStream(self._emit)
         self.thinking_text = ""
         self.provider_requests: list[dict[str, Any]] = []
         self.provider_gateway_requests: list[dict[str, Any]] = []
@@ -62,6 +66,11 @@ class ClaudeLiveBridge:
             self._user_message(message)
         elif isinstance(message, ResultMessage):
             self._result_message(message)
+        elif isinstance(message, SystemMessage) and message.subtype in {
+                "task_started", "task_progress", "task_updated", "task_notification"}:
+            self._emit({"type": "runtime_notice", "source": "claude_agent_sdk",
+                        "stage": "claude_" + message.subtype, "provider": self.provider_id,
+                        "message": json.dumps(message.data, ensure_ascii=False)})
 
     def observe_gateway_request(self, payload: dict[str, Any]) -> None:
         observation = dict(payload)
@@ -84,6 +93,8 @@ class ClaudeLiveBridge:
             self.text = text
             self._emit(build_node_message_delta(delta, text, force=not starts_with_stream))
         structured = self.structured_result(text)
+        if message_id := self.messages.final_id(text):
+            structured["assistant_message_id"] = message_id
         self._emit(
             build_node_message_done(
                 text,
@@ -161,6 +172,11 @@ class ClaudeLiveBridge:
         self._saw_text_delta = False
         self._saw_thinking_delta = False
         self._provider_request_completed(message.usage, message.message_id, message.model)
+        text = "".join(block.text for block in message.content if isinstance(block, TextBlock))
+        if text.strip():
+            self.messages.commit(text, stream_reset=True)
+            self._message_text = ""
+            self.thinking_text = ""
 
     def _user_message(self, message: UserMessage) -> None:
         content = message.content
@@ -175,6 +191,13 @@ class ClaudeLiveBridge:
 
     def _result_message(self, message: ResultMessage) -> None:
         self.session_id = str(message.session_id or self.session_id)
+        if message.terminal_reason in {"aborted_streaming", "aborted_tools"}:
+            for call_id in list(self._tool_started_at):
+                self._tool_end(call_id, content="Claude turn interrupted.", is_error=True)
+            self._emit({"type": "runtime_notice", "source": "claude_agent_sdk",
+                        "stage": "turn_interrupted", "provider": self.provider_id,
+                        "message": "Claude turn interrupted."})
+            return
         if message.is_error:
             details = list(message.errors or [])
             if message.result:
@@ -192,7 +215,8 @@ class ClaudeLiveBridge:
     def _message_delta(self, delta: str) -> None:
         if not delta:
             return
-        self.text += delta
+        self._message_text += delta
+        self.text = self._message_text
         self._emit(build_node_message_delta(delta, self.text))
 
     def _thinking_delta(self, delta: str) -> None:

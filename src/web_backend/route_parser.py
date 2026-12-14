@@ -10,7 +10,7 @@ class NodeRouteParser:
             number = int(float(value))
         except Exception:
             number = default
-        if number <= 0:
+        if number < 0:
             return default
         return number
 

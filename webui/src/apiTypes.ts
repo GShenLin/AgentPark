@@ -17,15 +17,26 @@ export type AccessStatus = {
   client_id: string
   username: string
   role: 'developer' | 'nondeveloper'
+  device_read_only?: boolean
   is_developer: boolean
   is_local_client: boolean
+  is_direct_desktop?: boolean
   username_required: boolean
+  managed_account?: boolean
+  account_login_required?: boolean
   ip: string
+}
+
+export type DesktopConversationLocation = {
+  graph_id: string
+  node_id: string
+  session_id: string | null
 }
 
 export type WorkspaceBootstrap = {
   access: AccessStatus
   startup_graph: GraphConfig
+  desktop_conversation: DesktopConversationLocation | null
   remote_status: RemoteStatus
   remotes: RemoteEndpoint[]
   providers: ProviderInfo[]
@@ -83,6 +94,7 @@ export type ProviderInfo = {
 
 export type NodeInfo = {
   id: string
+  creation_requirement?: 'external_agent_runtime'
   name: string
   description?: string
   input_num?: number
@@ -93,6 +105,7 @@ export type NodeInfo = {
 }
 
 export type NodeTemplate = {
+  creation_default_fields?: string[]
   type_id: string
   name: string
   description?: string
@@ -106,7 +119,13 @@ export type NodeTemplate = {
 }
 
 export type NodeTemplateContext = {
+  forPreset?: boolean
+  forCreationDefaults?: boolean
   providerId?: string
+  nodeId?: string
+  graphId?: string
+  workingPath?: string
+  remoteEnabled?: boolean
 }
 
 export type PasteAgentConfig = {
@@ -164,6 +183,7 @@ export type GraphNode = {
 }
 
 export type GraphConfig = {
+  knowledge_ids?: string[]
   id: string
   name: string
   working_path?: string
@@ -195,6 +215,7 @@ export type GraphInfo = {
 
 export type AgentProfile = {
   id: string
+  folder?: string
   name: string
   description?: string
   node_type_id: string
@@ -225,6 +246,7 @@ export type AgentProfileMetadata = {
 
 export type AgentProfileListResponse = {
   version: number
+  folders: string[]
   profiles: AgentProfile[]
 }
 
@@ -244,6 +266,7 @@ export type AgentProfileLoadResponse = {
 export type AgentProfileEditorPayload = {
   node_preset: {
     name: string
+    folder?: string | null
     description?: string
     node_type_id: string
     source_graph_id?: string
@@ -361,6 +384,7 @@ export type UserInteractionRequest = {
     title: string
     description?: string
     confirm_label?: string
+    cancel_label?: string
     fields: UserInteractionField[]
   }
   agent?: {
@@ -438,7 +462,8 @@ export type ProviderRequestTotals = {
 export type NodeInstanceConfig = {
   node_id: string
   type_id: string
-  name?: string
+  skills?: string[]
+  DisplayName?: string
   graph_id?: string
   private?: boolean
   last_message?: string
@@ -522,6 +547,13 @@ export type MessageEnvelope = {
   created_at?: string
   trace_id?: string
   turn_summary?: MemoryTurnSummary
+  token_usage?: TurnTokenUsage
+}
+
+export type TurnTokenUsage = {
+  input_tokens: { total: number | null; reported_rounds: number }
+  output_tokens: { total: number | null; reported_rounds: number }
+  model_round_count: number
 }
 
 export type MemoryTurnSummary = LatestTurnProgressSummary & {
@@ -529,6 +561,11 @@ export type MemoryTurnSummary = LatestTurnProgressSummary & {
   revision: string
   running: boolean
   has_metadata: boolean
+  progress_segments: MemoryProgressSegmentSummary[]
+}
+
+export type MemoryProgressSegmentSummary = LatestTurnProgressSummary & {
+  after_message_id: string | null
 }
 
 export type LoadMemoryTurnDetails = (turnId: string) => Promise<MessageEnvelope[]>
@@ -595,7 +632,6 @@ export type MobilePc = {
 export type MobileGraph = {
   id: string
   name: string
-  display_name: string
   instance_id: string
   instance_name: string
   instance_path: string
@@ -603,6 +639,9 @@ export type MobileGraph = {
   readonly?: boolean
   deletable?: boolean
   editable?: boolean
+  private: boolean
+  visibility_editable: boolean
+  folder_openable: boolean
 }
 
 export type MobileGraphInstance = MobilePcInstance & {
@@ -631,7 +670,7 @@ export type MobileNode = {
   readonly?: boolean
 }
 
-export type MobileNodeConversation = {
+export type MobileNodeConversation = import('./liveResponses').LiveResponseState & {
   memory_path: string | null
   messages_path?: string | null
   text: string
@@ -654,6 +693,7 @@ export type LiveActivityBlock = {
   type: string
   label: string
   status: string
+  response_id?: string
   text?: string
   provider?: string
   call_id?: string

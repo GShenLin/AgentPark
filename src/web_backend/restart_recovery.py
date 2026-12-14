@@ -12,20 +12,21 @@ from typing import Any
 from src.file_transaction import atomic_write_text, run_with_interprocess_lock
 from src.workspace_settings import get_workspace_cache_dir
 
-from . import runtime_paths
-from .node_config_service import node_config_service
-from .node_event_sequence import bump_node_event_seq
-from .node_state_machine import parse_node_state
+from src.node_storage import runtime_paths
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_event_sequence import bump_node_event_seq
+from src.node_storage.node_state_machine import parse_node_state
+from src.node_storage.node_session_turns import inflight_sessions
 from .restart_recovery_contract import (
     RESTART_RECOVERY_SCHEMA_VERSION,
     RESTART_TAG_KIND,
     RESTORED_RUNTIME_FIELDS,
     RestartRecoveryError,
     build_restart_checkpoint,
-    build_restart_model_state,
     validate_restart_checkpoint,
 )
-from .runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+from .restart_pending_messages import build_restart_pending_messages
 
 
 RESTART_CACHE_DIRNAME = "restart"
@@ -59,6 +60,14 @@ class RestartRecoveryCoordinator:
             tag = self._read_json_object(tag_path, required=False)
             if not tag or str(tag.get("restart_id") or "").strip() != restart_id:
                 return {"matched": False, "removed": False}
+            remaining = tag.get("remaining_session_ids")
+            if remaining is not None:
+                session_id = reference.get("session_id")
+                if session_id not in remaining:
+                    return {"matched": False, "removed": False}
+                if len(remaining) > 1:
+                    self._write_json(tag_path, {**tag, "remaining_session_ids": [key for key in remaining if key != session_id]})
+                    return {"matched": True, "removed": False, "restart_id": restart_id}
             state_path = self._resolve_state_path(tag)
             completed_tag = dict(tag)
             completed_tag["status"] = "completed"
@@ -78,8 +87,7 @@ class RestartRecoveryCoordinator:
             snapshot = runtime_state_memory_store.snapshot(config_path, include_defaults=False)
             if parse_node_state(snapshot.get("state")) != "working":
                 continue
-            inflight = snapshot.get("inflight")
-            if not isinstance(inflight, dict):
+            if not inflight_sessions(snapshot):
                 if type_id != "clock_node":
                     unsafe.append(f"{graph_id}/{node_id}")
                 continue
@@ -166,6 +174,7 @@ class RestartRecoveryCoordinator:
         recovered = 0
         already_claimed = 0
         completed_cleaned = 0
+        recovered_graphs: set[str] = set()
         failures: list[dict[str, str]] = []
         for tag_path in sorted(Path(restart_dir).glob("*.json"), key=lambda item: item.name.lower()):
             try:
@@ -183,8 +192,18 @@ class RestartRecoveryCoordinator:
                 validate_restart_checkpoint(checkpoint, tag)
                 self._claim_and_enqueue(str(tag_path), tag, checkpoint, owner_id)
                 recovered += 1
+                recovered_graphs.add(str(tag["graph_id"]))
             except Exception as exc:
                 failures.append({"tag_path": str(tag_path), "error": f"{type(exc).__name__}: {exc}"})
+        # A graph runner can execute every node in its graph. Restore every
+        # checkpoint before waking any graph, so followers cannot overtake a
+        # different node's interrupted task during startup.
+        for graph_id in sorted(recovered_graphs):
+            try:
+                self.core.graph_runtime._ensure_graph_runner(graph_id)
+                self.core.graph_runtime._wake_graph_runner(graph_id)
+            except Exception as exc:
+                failures.append({"graph_id": graph_id, "error": f"{type(exc).__name__}: {exc}"})
         return {
             "ok": not failures,
             "recovered": recovered,
@@ -209,29 +228,18 @@ class RestartRecoveryCoordinator:
         claimed_tag["status"] = "claimed"
         claimed_tag["claimed_at"] = self._now()
         claimed_tag["claimed_by_runtime_owner_id"] = owner_id
+        snapshot = checkpoint["runtime_state"]
+        turns = inflight_sessions(snapshot)
+        remaining = tag.get("remaining_session_ids", list(turns))
+        if (not isinstance(remaining, list) or not remaining
+                or any(not isinstance(key, str) or key not in turns for key in remaining)
+                or len(set(remaining)) != len(remaining)):
+            raise RestartRecoveryError("restart checkpoint contains invalid remaining session IDs")
+        if snapshot.get("inflight_sessions"):
+            claimed_tag["remaining_session_ids"] = remaining
         self._write_json(tag_path, claimed_tag)
         try:
-            snapshot = checkpoint["runtime_state"]
-            inflight = copy.deepcopy(snapshot["inflight"])
-            inflight["_runtime_owner_id"] = owner_id
-            inflight["_restart_recovery"] = {
-                "schema_version": RESTART_RECOVERY_SCHEMA_VERSION,
-                "restart_id": str(tag["restart_id"]),
-                "graph_id": graph_id,
-                "node_id": node_id,
-                "model_state": build_restart_model_state(checkpoint),
-            }
-            pending = [inflight]
-            for item in snapshot.get("pending") or []:
-                if not isinstance(item, dict):
-                    raise RestartRecoveryError("restart checkpoint pending items must be objects")
-                next_item = copy.deepcopy(item)
-                next_item["_runtime_owner_id"] = owner_id
-                pending.append(next_item)
-            for item in current.get("pending") or []:
-                if not isinstance(item, dict):
-                    raise RestartRecoveryError("current pending items must be objects")
-                pending.append(copy.deepcopy(item))
+            pending = build_restart_pending_messages(config_path, tag, checkpoint, remaining, current, owner_id)
 
             def restore(payload: dict[str, Any]) -> None:
                 for field in RESTORED_RUNTIME_FIELDS:
@@ -241,6 +249,7 @@ class RestartRecoveryCoordinator:
                 payload["pending"] = pending
                 payload["pending_count"] = len(pending)
                 payload.pop("inflight", None)
+                payload.pop("inflight_sessions", None)
                 payload.pop("inflight_at", None)
                 payload.pop("_stop_requested", None)
                 payload["node_event_seq"] = max(
@@ -250,13 +259,11 @@ class RestartRecoveryCoordinator:
                 bump_node_event_seq(payload)
 
             runtime_state_memory_store.update(config_path, restore)
-            self.core.graph_runtime._ensure_graph_runner(graph_id)
-            self.core.graph_runtime._wake_graph_runner(graph_id)
             self.core.graph_runtime._log_graph_event(
                 graph_id,
                 "restart_recovery_enqueued",
                 node_instance_id=node_id,
-                trace_id=str(inflight.get("trace_id") or ""),
+                trace_id=str(turns[remaining[0]].get("trace_id") or ""),
                 restart_id=str(tag["restart_id"]),
                 recovered_pending_count=len(pending),
             )

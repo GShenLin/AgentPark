@@ -10,7 +10,7 @@ import pytest
 from src.peer_network.channel import PeerChannel
 from src.peer_network.connections import Link
 from src.peer_network.contracts import BoardHttpRequest, DeviceSetup, PeerCall, WireRequest
-from src.public_gateway.request_diagnostics import register_request_diagnostics
+from src.public_gateway.request_diagnostics import GatewayRequestDiagnostics
 from src.web_backend.peer_api import PeerApiDomain, register_peer_routes
 from src.peer_network.service import PeerNetworkService
 from src.peer_network.store import PeerStore
@@ -48,7 +48,7 @@ def test_remote_settings_finish_when_they_close_their_own_channel(tmp_path, enab
 
         if through_http:
             app = FastAPI()
-            register_request_diagnostics(app, None)
+            app.add_middleware(GatewayRequestDiagnostics, log=None, authorize=lambda *_: None)
 
             core = SimpleNamespace()
             core.peer_api = PeerApiDomain(core)

@@ -3,32 +3,39 @@ import {
   boardPointToGridPosition,
   findAvailableGridOrigin,
   gridRectangleCellKeys,
+  normalizeBoardGridSettings,
   normalizeBoardLayoutDefaults,
   occupiedGridCellKeys,
   sanitizeNodeGridUi,
+  serializeBoardGridSettings,
 } from '../src/components/agent-board/boardGrid'
 
 const grid = { cellWidth: 300, cellHeight: 320 }
 
 describe('board grid', () => {
-  it('normalizes workspace board layout defaults', () => {
+  it('preserves workspace dimensions outside the old bounds', () => {
     expect(normalizeBoardLayoutDefaults({
       boardLayout: {
-        gridCellWidth: 400,
-        gridCellHeight: 500,
-        nodeWidth: 50,
-        nodeHeight: 50,
+        gridCellWidth: 80,
+        gridCellHeight: 2400,
+        nodeWidth: 24,
+        nodeHeight: 2500,
       },
-    })).toEqual({ cellWidth: 400, cellHeight: 500, nodeWidth: 50, nodeHeight: 50 })
+    })).toEqual({ cellWidth: 80, cellHeight: 2400, nodeWidth: 24, nodeHeight: 2500 })
   })
 
-  it('preserves node sizes below the default card dimensions', () => {
-    expect(sanitizeNodeGridUi({ grid_x: 1, grid_y: 2, width: 24, height: 16 })).toEqual({
-      grid_x: 1,
-      grid_y: 2,
-      width: 24,
-      height: 16,
-    })
+  it('round-trips grid sizes without clamping', () => {
+    const layout = { grid: { cell_width: 3000, cell_height: 120 } }
+    expect(serializeBoardGridSettings(normalizeBoardGridSettings(layout))).toEqual(layout)
+  })
+
+  it('preserves node sizes outside the old bounds', () => {
+    const ui = { grid_x: 1, grid_y: 2, width: 2400, height: 16 }
+    expect(sanitizeNodeGridUi(ui)).toEqual(ui)
+  })
+
+  it.each([0, -1, 2.5, true, '120', null, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects an invalid dimension: %s', (gridCellHeight) => {
+    expect(() => normalizeBoardLayoutDefaults({ boardLayout: { gridCellHeight } })).toThrow('boardLayout.gridCellHeight')
   })
 
   it('snaps a canvas point to the nearest grid origin', () => {

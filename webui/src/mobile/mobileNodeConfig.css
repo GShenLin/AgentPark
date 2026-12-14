@@ -1,0 +1,187 @@
+.config-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  background: var(--ui-dialog-backdrop);
+}
+
+.config-sheet {
+  --config-inset: 14px;
+  --config-action-gap: 10px;
+  --ui-control-height: 44px;
+  --ui-control-height-compact: 44px;
+  width: 100%;
+  max-height: min(92dvh, 760px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ui-dialog-border);
+  border-width: 1px 0 0;
+  border-radius: var(--ui-dialog-radius) var(--ui-dialog-radius) 0 0;
+  background: var(--ui-dialog-background);
+  color: var(--ui-dialog-text);
+  box-shadow: var(--ui-dialog-shadow);
+  font-family: var(--desktop-ui-font);
+}
+
+.config-sheet-head {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--config-action-gap);
+  padding: 12px var(--config-inset);
+  border-bottom: 1px solid var(--ui-dialog-divider);
+}
+
+.config-title-wrap {
+  min-width: 0;
+}
+
+.config-head-actions, .config-preset-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--config-action-gap);
+}
+
+.config-head-actions { grid-column: 1 / -1; }
+.config-head-actions .action-button, .config-preset-actions .action-button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.config-sheet-head .config-close { width: 44px; height: 44px; }
+
+.config-title-input {
+  width: 100%;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-subtitle {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.config-body {
+  --form-control-font-size: var(--mobile-form-control-size);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  grid-auto-rows: max-content;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px var(--config-inset) calc(22px + env(safe-area-inset-bottom));
+}
+
+.config-preset-actions { padding: 12px; }
+.config-body :deep(.memory-settings) { margin: 0; }
+.config-body :deep(.config-field-group-summary) { min-height: 44px; }
+.config-body :deep(.node-cron .actions) { gap: var(--config-action-gap); }
+.config-body :deep(.node-cron .actions > button) {
+  flex: 1 1 70px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.config-fields-section,
+.output-routes-section {
+  min-width: 0;
+}
+
+.config-note-body {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+.node-note-hint {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.output-routes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+}
+
+.config-empty {
+  padding: 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.route-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--config-action-gap);
+}
+.route-copy { min-width: 0; overflow-wrap: anywhere; }
+
+.route-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.route-subtitle,
+.route-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.route-empty {
+  padding: 10px 0;
+}
+
+.route-add-btn {
+  min-width: 64px;
+}
+
+.route-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.route-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+  gap: var(--config-action-gap);
+  align-items: end;
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+.route-row .route-target { grid-column: 1 / -1; }
+.route-row .form-select, .route-row .danger-button { min-height: 44px; }
+.route-row .danger-button { width: 44px; }
+
+.route-row label {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.route-row span {
+  color: var(--text-secondary);
+  font-size: 11px;
+}

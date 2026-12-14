@@ -64,7 +64,6 @@ def test_forwards_image_request_and_response_without_chat_conversion(gateway, en
     assert request["headers"]["Authorization"] == "Bearer upstream-secret"
     assert request["headers"]["Accept"] == "application/json"
     assert request["policy"].timeout_seconds == 180
-    assert request["policy"].max_retries == 0
     log = open(service.workspace_root + "/.runtime/public-gateway-access.log", encoding="utf-8").read()
     assert result.headers["x-request-id"] in log
     assert '"upstreamModel":"public-image"' in log

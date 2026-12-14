@@ -10,7 +10,7 @@ from typing import Any
 
 from pathlib import Path
 from src.long_term_memory.store import MemoryStore
-from src.web_backend.state_store import _preview_text
+from src.node_storage.state_store import _preview_text
 
 from .action_results import context_fragment, notice, truncate_text
 from .companion_startup_recovery import CompanionStartupRecovery
@@ -19,11 +19,13 @@ from .diagnostics import RuntimeEventDiagnostics
 from .event_models import CompiledRule, RuntimeEventEnvelope
 from .event_registry import EventConfigError, RuntimeEventRegistryManager
 from .event_schema import runtime_event_schema
+from .existing_node_dispatch import ACTION as SEND_ACTION
 from .file_context import read_node_context_file
 from .metrics import RuntimeEventMetrics
 from .notice_aggregation import RuntimeNoticeContextAggregator
 from .node_dispatch import RuntimeEventNodeDispatch
 from .temporary_receiver_cleanup import TemporaryReceiverCleanup
+from .workspace_changes import format_changed_files_lines
 
 
 class RuntimeEventDomain:
@@ -115,8 +117,16 @@ class RuntimeEventDomain:
                 "context.append_file": [],
                 "notice.write": list(active.notice_index.keys()),
                 "node.dispatch": list(active.receiver_group_index.keys()),
+                SEND_ACTION: [],
             },
         }
+
+    def has_enabled_rules(self, *, event: str, graph_id: str, node_id: str) -> bool:
+        active = self.registry.active()
+        if not active.enabled:
+            return False
+        key = (str(graph_id or "").strip(), str(node_id or "").strip(), str(event or "").strip())
+        return bool(active.rule_index.get(key))
 
     def emit(
         self,
@@ -127,6 +137,7 @@ class RuntimeEventDomain:
         node_type_id: str,
         trace_id: str | None = "",
         payload: dict | None = None,
+        delivery_chain: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         active = self.registry.active()
         if not active.enabled:
@@ -147,6 +158,7 @@ class RuntimeEventDomain:
             source_node_type_id=str(node_type_id or "").strip(),
             trace_id=str(trace_id or "").strip(),
             payload=_bounded_payload(payload or {}),
+            delivery_chain=delivery_chain,
         )
         self.metrics.inc("event_emitted", event=event_name)
         if self._is_deduped(envelope, active.config):
@@ -164,6 +176,9 @@ class RuntimeEventDomain:
         artifacts = 0
         executed = 0
         for rule in rules:
+            if rule.only_when_files_changed and not _envelope_has_file_changes(envelope):
+                self.metrics.inc("rule_skipped", event=event_name, action=rule.action)
+                continue
             try:
                 result = self._execute_rule(rule, envelope)
                 executed += 1
@@ -217,6 +232,14 @@ class RuntimeEventDomain:
                 level="info",
                 title="事件已触发",
             )
+        if rule.action == SEND_ACTION:
+            if not envelope.payload.get("suppress_dispatch"):
+                if rule.delivery is None:
+                    raise ValueError("missing compiled node delivery")
+                count = rule.delivery.send(self.core, envelope)
+                for _ in range(count):
+                    self.metrics.inc("existing_node_message_queued", event=envelope.event)
+            return None
         if rule.action == "node.dispatch":
             group = self.registry.active().receiver_group_index.get(rule.target)
             if group is None:
@@ -382,6 +405,10 @@ class RuntimeEventDomain:
                 "status": payload.get("status"),
                 "error": payload.get("error"),
                 "message": payload.get("message"),
+                "turn_message_id": (
+                    payload.get("message_id") or envelope.trace_id
+                    if envelope.event in {"OnInput", "WorkPersisted"} else None
+                ),
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -433,9 +460,23 @@ class RuntimeEventDomain:
         if failed:
             return f"Previous work failed: {str(payload.get('error') or payload.get('message') or '')[:2000]}"
         preview = str(payload.get("final_message_preview") or "").strip()
-        if not preview:
-            return ""
-        return f"Previous work was persisted. Final output preview: {preview[:2000]}"
+        changed_lines = format_changed_files_lines(payload)
+        parts: list[str] = []
+        if preview:
+            parts.append(f"Previous work was persisted. Final output preview: {preview[:2000]}")
+        elif changed_lines:
+            parts.append("Previous work was persisted.")
+        if changed_lines:
+            parts.append("\n".join(changed_lines))
+        return "\n".join(parts)
+
+
+def _envelope_has_file_changes(envelope: RuntimeEventEnvelope) -> bool:
+    payload = envelope.payload
+    changed_files = payload.get("changed_files")
+    if isinstance(changed_files, list) and any(str(item or "").strip() for item in changed_files):
+        return True
+    return payload.get("has_file_changes") is True
 
 
 def _bounded_payload(payload: dict[str, Any]) -> dict[str, Any]:

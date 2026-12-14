@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from src.task_direction_store import TaskDirectionStore
-from src.task_direction_store import TaskDirectionRevisionConflict
+from src.task_direction.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_store import TaskDirectionRevisionConflict
 from src.tool.workspace_exec_tools import workspace_exec
 from src.workspace_execution import WorkspaceExecutionContractError
 from src.workspace_patch_requirements import WorkspacePatchRequirementError

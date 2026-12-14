@@ -23,7 +23,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-right: 4px;
 }
 
 .detail-head {

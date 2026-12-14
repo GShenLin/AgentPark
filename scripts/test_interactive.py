@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-交互输入测试脚本 - 用于测试 AgentPark ConsoleCommand 节点的交互输入功能
+交互输入测试脚本 - 用于测试 AgentPark ConsoleCommand 智能体的交互输入功能
 
 使用方法:
-  在 ConsoleCommand 节点里执行: python scripts/test_interactive.py
+  在 ConsoleCommand 智能体里执行: python scripts/test_interactive.py
   然后在右侧 Live 输出区的交互输入栏依次回答问题
 """
 import sys

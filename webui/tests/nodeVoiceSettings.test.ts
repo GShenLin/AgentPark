@@ -18,10 +18,10 @@ describe('node voice settings', () => {
     const details = html.match(/<details\b([^>]*)>([\s\S]*?)<\/details>/)
     expect(details).not.toBeNull()
     expect(details![1]).not.toMatch(/\bopen(?:\s|=|$)/)
-    expect(details![2]).toContain('语音设置')
-    expect(details![2]).toContain('语音 Provider')
-    expect(details![2]).toContain('语音模型')
-    expect(details![2]).toContain('音色')
+    expect(details![2]).toContain('Voice settings')
+    expect(details![2]).toContain('Voice provider')
+    expect(details![2]).toContain('Voice model')
+    expect(details![2]).toContain('Voice')
     expect(details![2].match(/<select\b/g)).toHaveLength(3)
     expect(details![2]).not.toContain('role="combobox"')
     expect(details![2]).toContain('value="custom-live-model"')
@@ -32,7 +32,7 @@ describe('node voice settings', () => {
     for (const modes of [[], ['chat'], ['image_generation']]) {
       const sections = createNodeConfigFieldSections('agent_node', keys, {}, modes)
       expect(sections.find(section => section.id === 'voice')).toEqual({
-        id: 'voice', label: '语音设置', collapsible: true, defaultOpen: false,
+        id: 'voice', label: 'Voice settings', collapsible: true, defaultOpen: false,
         keys: ['voice_provider_id', 'voice_model', 'voice'],
       })
       expect(sections.find(section => section.id === 'common')?.keys).toEqual(['provider_id', 'model'])

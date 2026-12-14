@@ -1,3 +1,4 @@
+import { t } from '../../i18n'
 import type { ToolCallStatRecord } from '../../settingsApi'
 
 export function callKey(call: ToolCallStatRecord) {
@@ -10,7 +11,7 @@ export function shortText(value: string, fallback = '-') {
 }
 
 export function statusLabel(call: ToolCallStatRecord) {
-  return call.success ? 'success' : shortText(call.status, 'failed')
+  return call.success ? t('settingsDetail.succeeded') : shortText(call.status, t('settingsDetail.failed'))
 }
 
 export function formatStructuredValue(value: unknown, fallback = '-') {
@@ -33,8 +34,8 @@ export function formatStructuredValue(value: unknown, fallback = '-') {
 
 export function invocationLabel(call: ToolCallStatRecord) {
   return Object.prototype.hasOwnProperty.call(call.tool_call_arguments || {}, 'command')
-    ? 'Exact command'
-    : 'Invocation arguments'
+    ? t('settingsDetail.command')
+    : t('settingsDetail.invocationArgs')
 }
 
 export function invocationText(call: ToolCallStatRecord) {
@@ -47,12 +48,12 @@ export function invocationText(call: ToolCallStatRecord) {
 }
 
 export function failureReason(call: ToolCallStatRecord) {
-  if (call.success) return 'This call was recorded as successful.'
+  if (call.success) return t('settingsDetail.successfulCall')
   const errorText = String(call.error || '').trim()
   if (errorText) return errorText
   const diagnostics = Array.isArray(call.diagnostics)
     ? call.diagnostics.map((item) => String(item || '').trim()).filter(Boolean)
     : []
   if (diagnostics.length) return diagnostics.join('\n')
-  return `No explicit error message was recorded. Runtime status: ${shortText(call.status, 'failed')}. Inspect the complete result below.`
+  return t('settingsDetail.failureWithoutError', { status: statusLabel(call) })
 }

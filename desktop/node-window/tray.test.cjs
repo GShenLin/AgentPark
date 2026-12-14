@@ -9,11 +9,13 @@ test('tray launches and forwarded launches validate local origin and capability'
   const args = ['--tray', '--origin=http://127.0.0.1:8788', `--token=${'a'.repeat(64)}`]
   const target = parseHostLaunch(args)
   assert.deepEqual(forwardedLaunch(target), target)
+  assert.equal(target.openWorkspace, false)
+  assert.equal(forwardedLaunch(parseHostLaunch([...args, '--open-workspace'])).openWorkspace, true)
   assert.throws(() => parseHostLaunch(args.slice(0, 2)))
   assert.throws(() => forwardedLaunch({ ...target, origin: 'https://evil.example' }))
 })
 
-const node = { graph_id: '画布', node_id: 'n', name: 'A&B', state: 'working', saved_at_ns: 123 }
+const node = { graph_id: '画布', node_id: 'n', name: 'A&B', note: '', state: 'working', saved_at_ns: 123 }
 test('Working and Recent have independent node identities and actions', () => {
   const calls = []
   const menu = trayMenu({ recent: [node], working: [{ ...node, graph_id: 'other' }] }, {
@@ -23,9 +25,19 @@ test('Working and Recent have independent node identities and actions', () => {
   assert.equal(items.length, 2)
   items.forEach(item => item.click())
   assert.deepEqual(calls.map(item => item.graph_id), ['other', '画布'])
-  menu.find(item => item.label?.startsWith('NewNode')).click()
+  menu.find(item => item.label?.startsWith('New agent')).click()
   assert.equal(calls.at(-1), 'new')
   assert.throws(() => trayMenu({ recent: [null], working: [] }, {}))
+})
+
+test('both sections show notes, preserve empty labels and escape native menu characters', () => {
+  const annotated = { ...node, note: '  负责 UI & 动画\n第二行\t说明  ' }
+  const menu = trayMenu({ recent: [annotated, node], working: [annotated] }, {})
+  assert.equal(menu.filter(item => item.label === '  A&&B  ·  负责 UI && 动画 第二行 说明  ·  画布').length, 2)
+  assert.ok(menu.some(item => item.label === '  A&&B  ·  画布'))
+  for (const note of [undefined, null, 42, {}]) {
+    assert.throws(() => trayMenu({ recent: [{ ...node, note }], working: [] }, {}), /Invalid tray node/)
+  }
 })
 
 class Socket extends EventEmitter {

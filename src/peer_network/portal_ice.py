@@ -33,6 +33,19 @@ class PortalIceCandidate(Contract):
 PORTAL_SIGNAL = TypeAdapter(Annotated[Signal | PortalIceCandidate, Field(discriminator="kind")])
 
 
+class PortalFailure(Contract):
+    kind: Literal["board_failure"] = "board_failure"
+    session_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    target: str = Field(pattern=r"^[0-9a-f]{64}$")
+    public_key: str = Field(min_length=40, max_length=60)
+    expires_at: int
+    signature: str = Field(min_length=80, max_length=100)
+    code: Literal["negotiation_failed", "negotiation_timeout"]
+
+
+DEVICE_SIGNAL = TypeAdapter(Annotated[Signal | PortalFailure, Field(discriminator="kind")])
+
+
 class PortalIceOrder:
     """Reject out-of-session, duplicate, reordered and post-completion updates."""
     def __init__(self):
@@ -55,14 +68,6 @@ class PortalIceOrder:
 
 
 async def apply_candidate(pc, signal: PortalIceCandidate):
-    from aiortc.sdp import candidate_from_sdp
-    if signal.candidate is None:
-        await pc.addIceCandidate(None)
-        return
-    try:
-        candidate = candidate_from_sdp(signal.candidate.removeprefix("candidate:"))
-    except (ValueError, IndexError, AssertionError) as exc:
-        raise ValueError("Malformed browser ICE candidate.") from exc
-    candidate.sdpMid = signal.sdp_mid
-    candidate.sdpMLineIndex = signal.sdp_mline_index
-    await pc.addIceCandidate(candidate)
+    from .rtc_backend import get_rtc_backend
+
+    await get_rtc_backend().add_ice_candidate(pc, signal.candidate, signal.sdp_mid, signal.sdp_mline_index)

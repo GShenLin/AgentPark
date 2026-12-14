@@ -3,8 +3,8 @@ import os
 from dataclasses import dataclass
 from typing import Callable
 
-from .node_runtime_fields import RUNTIME_STATE_FIELDS
-from .runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_runtime_fields import RUNTIME_STATE_FIELDS
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
 
 SCHEDULED_NODE_TYPES = {"clock_node", "timer_trigger_node"}

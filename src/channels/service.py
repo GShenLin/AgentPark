@@ -12,9 +12,7 @@ from src.channels.weixin import WeixinChannelDriver
 from src.channels.weixin.storage import CHANNEL_ID, resolve_account_id
 from src.message_protocol import envelope_preview
 from src.value_parsing import parse_optional_int_value
-from src.web_backend import runtime_paths, state_store
-
-
+from src.node_storage import runtime_paths, state_store
 class ChannelService:
     def __init__(self, core: object) -> None:
         self.core = core

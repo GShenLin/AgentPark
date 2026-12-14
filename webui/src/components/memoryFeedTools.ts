@@ -1,5 +1,6 @@
 import { computed, type Ref } from 'vue'
 import type { MessageEnvelope } from '../api'
+import { t } from '../i18n'
 
 export type FeedMessageEntry = {
   type: 'message'
@@ -23,9 +24,10 @@ export type FeedTurnEntry = {
   type: 'turn'
   key: string
   userMessage: MessageEnvelope
+  bodyMessages: MessageEnvelope[]
   progressMessages: MessageEnvelope[]
-  finalResponse: MessageEnvelope | null
-  finalMessages: MessageEnvelope[]
+  dialogueMessages: MessageEnvelope[]
+  metadataMessages: MessageEnvelope[]
   startIndex: number
 }
 
@@ -53,16 +55,15 @@ export function normalizeMemoryRole(role: string) {
 }
 
 export function memoryRoleLabel(roleKey: string, rawRole: string) {
-  if (rawRole === 'voice') return '语音通话'
-  if (roleKey === 'user') return 'User'
-  if (roleKey === 'assistant') return 'Assistant'
-  if (roleKey === 'progress') return 'Progress'
-  if (roleKey === 'system') return 'System'
-  if (roleKey === 'commentary') return 'Commentary'
-  if (roleKey === 'metadata') return 'Metadata'
-  if (roleKey === 'tool') return 'Tool'
+  if (rawRole === 'voice') return t('memory.role.voice')
+  if (roleKey === 'user') return t('memory.user')
+  if (roleKey === 'assistant' || roleKey === 'progress') return t('memory.role.assistant')
+  if (roleKey === 'system') return t('memory.role.system')
+  if (roleKey === 'commentary') return t('memory.role.commentary')
+  if (roleKey === 'metadata') return t('memory.metadata')
+  if (roleKey === 'tool') return t('memory.role.tool')
   const text = String(rawRole || '').trim()
-  return text || 'Other'
+  return text || t('memory.role.other')
 }
 
 export function feedRoleClass(role: string) {
@@ -347,24 +348,20 @@ export function useMemoryTurnEntries(messages: Ref<MessageEnvelope[]>) {
         bodyEnd += 1
       }
 
-      let finalResponseIndex = -1
-      for (let candidate = bodyEnd - 1; candidate >= bodyStart; candidate -= 1) {
-        const role = normalizeMemoryRole(String((source[candidate] as any)?.role || ''))
-        if (role === 'assistant' || role === 'system') {
-          finalResponseIndex = candidate
-          break
-        }
-      }
-
       const progressMessages: MessageEnvelope[] = []
-      const finalMessages: MessageEnvelope[] = []
+      const dialogueMessages: MessageEnvelope[] = []
+      const metadataMessages: MessageEnvelope[] = []
       for (let bodyIndex = bodyStart; bodyIndex < bodyEnd; bodyIndex += 1) {
-        if (bodyIndex === finalResponseIndex) continue
         const message = source[bodyIndex]
         if (!message) continue
         if (message.role === 'voice') continue
-        if (finalResponseIndex >= 0 && bodyIndex > finalResponseIndex) {
-          finalMessages.push(message)
+        const role = normalizeMemoryRole(String(message.role || ''))
+        if (role === 'assistant' || role === 'progress' || role === 'system') {
+          dialogueMessages.push(message)
+          continue
+        }
+        if (role === 'metadata') {
+          metadataMessages.push(message)
         } else {
           progressMessages.push(message)
         }
@@ -373,9 +370,10 @@ export function useMemoryTurnEntries(messages: Ref<MessageEnvelope[]>) {
         type: 'turn',
         key: `turn-${stableMessageKey(userMessage, index)}`,
         userMessage,
+        bodyMessages: source.slice(bodyStart, bodyEnd).filter(message => message.role !== 'voice'),
         progressMessages,
-        finalResponse: finalResponseIndex >= 0 ? (source[finalResponseIndex] || null) : null,
-        finalMessages,
+        dialogueMessages,
+        metadataMessages,
         startIndex: index,
       })
       for (let bodyIndex = bodyStart; bodyIndex < bodyEnd; bodyIndex += 1) {

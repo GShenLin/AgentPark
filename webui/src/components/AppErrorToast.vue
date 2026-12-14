@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { onBeforeUnmount, watch } from 'vue'
 import DialogCloseButton from './DialogCloseButton.vue'
 
@@ -49,7 +50,7 @@ onBeforeUnmount(clearDismissTimer)
       aria-atomic="true"
     >
       <span class="app-error-toast-icon" aria-hidden="true">!</span>
-      <span class="app-error-toast-message">{{ message }}</span>
+      <span class="app-error-toast-message">{{ appErrorMessage(message) }}</span>
       <DialogCloseButton class="app-error-toast-close" aria-label="关闭错误提示" @click="dismiss" />
     </aside>
   </Transition>

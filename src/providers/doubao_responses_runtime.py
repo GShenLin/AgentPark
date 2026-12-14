@@ -5,9 +5,17 @@ from src.doubao_reasoning_effort import require_doubao_reasoning_effort
 
 class DoubaoResponsesRuntime(ResponsesRuntime):
     def _responses_request_target(self) -> tuple[str, dict[str, str]]:
-        base_url = self.config["baseUrl"].rstrip("/")
+        auth_mode = str(self.config.get("authMode") or "api_key").strip().lower()
+        if auth_mode != "api_key":
+            from src.provider_auth_contracts import resolve_provider_request_credentials
+
+            credentials = resolve_provider_request_credentials(self.config)
+            base_url = credentials.base_url
+            headers = {"Content-Type": "application/json", **credentials.headers}
+        else:
+            base_url = self.config["baseUrl"].rstrip("/")
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.config['apiKey']}"}
         url = base_url if base_url.endswith("/responses") else f"{base_url}/responses"
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.config['apiKey']}"}
         return url, headers
 
     def _responses_payload_extra(self, **provider_options):
@@ -74,4 +82,3 @@ class DoubaoResponsesRuntime(ResponsesRuntime):
 
     def _responses_requires_response_id_for_tool_followup(self) -> bool:
         return True
-

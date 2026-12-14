@@ -11,9 +11,11 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from src.file_transaction import atomic_write_text
-from .node_memory_store import append_node_memory_entry_once
-from .node_memory_transaction import run_memory_transaction
+from src.node_storage.node_memory_store import append_node_memory_entry_once
+from src.node_storage.node_memory_transaction import run_memory_transaction
 from .node_voice_records import VoiceFinish, build_voice_record
+from .node_voice_context import voice_history_paths
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID
 from .shared import now_text
 
 
@@ -27,6 +29,7 @@ class VoiceReceipt(BaseModel):
     ended_at: str = ""
     payload_hash: str = ""
     node_owned_dialogue: bool = False
+    conversation_id: str = DEFAULT_SESSION_ID
 
 
 class VoiceReceiptStore:
@@ -38,9 +41,10 @@ class VoiceReceiptStore:
         filename = hashlib.sha256(session_id.encode("utf-8")).hexdigest() + ".json"
         return directory / ".voice-calls" / filename
 
-    def register(self, node_id, graph_id, session_id, owner, started_at, *, node_owned_dialogue=False):
+    def register(self, node_id, graph_id, session_id, owner, started_at, *, node_owned_dialogue=False,
+                 conversation_id=DEFAULT_SESSION_ID):
         receipt = VoiceReceipt(node_id=node_id, graph_id=graph_id, owner=owner, started_at=started_at,
-                               node_owned_dialogue=node_owned_dialogue)
+                               node_owned_dialogue=node_owned_dialogue, conversation_id=conversation_id)
         self._write(self._path(node_id, graph_id, session_id), receipt)
 
     @staticmethod
@@ -65,8 +69,8 @@ class VoiceReceiptStore:
         self._write(path, receipt)
 
     def finish(self, node_id, graph_id, session_id, owner, payload: VoiceFinish):
-        memory = self.runtime._node_memory_path(node_id, graph_id)
-        messages = self.runtime._node_messages_path(node_id, graph_id)
+        _, initial_receipt = self._read(node_id, graph_id, session_id, owner)
+        memory, messages = voice_history_paths(self.runtime, node_id, graph_id, initial_receipt.conversation_id)
 
         def save():
             path, receipt = self._read(node_id, graph_id, session_id, owner)

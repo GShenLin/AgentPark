@@ -13,7 +13,7 @@ from src.long_term_memory.store import MemoryStore
 @pytest.fixture
 def clone_api(tmp_path, monkeypatch):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.runtime_events import event_config_store
 
     root = tmp_path / "memories"
@@ -79,13 +79,34 @@ def test_clone_rejects_wrong_owner_and_removes_partial_node(clone_api):
     assert source.state()["node_id"] == "wrong-node"
 
 
+def test_clone_does_not_copy_the_original_waiting_messages(clone_api):
+    from src.node_storage.pending_message_store import pending_message_store
+    from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+    client, root = clone_api
+    source = str(root / "source" / "original" / "config.json")
+    runtime_state_memory_store.update(source, lambda state: state.update(pending=[{
+        "queue_id": "original-only", "payload": {"role": "user", "parts": [{"type": "text", "text": "wait"}]},
+    }]))
+    response = client.post("/api/nodes/instances/original/clone?graph_id=source", json={"new_node_id": "copied"})
+    assert response.status_code == 200, response.text
+    copied = str(root / "source" / "copied" / "config.json")
+    assert not pending_message_store.path(copied).exists()
+    assert runtime_state_memory_store.snapshot(copied)["pending_count"] == 0
+    assert runtime_state_memory_store.snapshot(source)["pending_count"] == 1
+
+
 def test_clone_without_memory_database_starts_with_new_owner(clone_api):
     client, root = clone_api
+    from src.knowledge.deposit_marker import ensure_epoch, read_epoch
+    original_epoch = ensure_epoch(root / 'source' / 'original')
     response = client.post("/api/nodes/instances/original/clone?graph_id=source", json={"new_node_id": "copied"})
     assert response.status_code == 200, response.text
     copied = MemoryStore(root / "source" / "copied", "source", "copied")
     assert copied.notes() == []
     assert not (root / "source" / "original" / "long_term_memory").exists()
+    assert read_epoch(root / 'source' / 'original') == original_epoch
+    assert read_epoch(root / 'source' / 'copied') is None
+    assert ensure_epoch(root / 'source' / 'copied') != original_epoch
 
 
 def test_clone_missing_publication_fails_without_damaging_source(clone_api):

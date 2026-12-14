@@ -22,6 +22,12 @@ _CLI_FORMATS = {
     "minimax_code": rf"(?P<version>{_SEMVER})",
     "opencode": rf"opencode v(?P<version>{_SEMVER})",
     "pi": rf"(?P<version>{_SEMVER})",
+    "gemini_cli": rf"(?P<version>{_SEMVER})",
+    "qwen_code": rf"(?P<version>{_SEMVER})",
+    "kimi_cli": rf"(?:kimi(?:-cli)?\s+v?)?(?P<version>{_SEMVER})",
+    "ark_cli": rf"(?:arkcli\s+v?)?(?P<version>{_SEMVER})",
+    "doubao_cli": rf"(?:doubao(?:-cli)?\s+v?)?(?P<version>{_SEMVER})",
+    "workbuddy_cli": rf"(?P<version>{_SEMVER})",
 }
 
 

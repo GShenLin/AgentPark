@@ -13,13 +13,14 @@ from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from typing import Any, Iterator
 
-from src.cli_provider_runtime.http_transport import UpstreamHttpError
+from src.cli_provider_runtime.http_transport import UpstreamHttpError, UpstreamTransportError, primed_stream
 from src.cli_provider_runtime.gateway_dispatch import dispatch_responses, dispatch_chat_completions
 from src.cli_provider_runtime.http_transport import upstream_cancellation_scope
 from src.cli_provider_runtime.provider_adapter import provider_protocol
 from src.cli_provider_runtime.responses_conversion import stream_failed
 from src.config_loader import ConfigLoader
 from src.provider_models import resolve_provider_model
+from src.peer_network.egress_origin import capture_egress_origin, egress_origin_scope
 from src.runtime_cancellation import CancellationRequested
 
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
@@ -42,6 +43,7 @@ class HarnessResponsesGateway:
         self._models: dict[str, str] = {}
         self._reasoning_efforts: dict[str, str] = {}
         self._leases: dict[str, str] = {}
+        self._egress_origins: dict[str, tuple[object | None, str]] = {}
         self._cancellations: dict[str, threading.Event] = {}
         self._request_indices: dict[str, int] = {}
         self._request_observers: dict[str, Callable[[dict[str, Any]], None]] = {}
@@ -75,6 +77,7 @@ class HarnessResponsesGateway:
             self._models[token] = selected_model
             self._reasoning_efforts[token] = reasoning_effort
             self._leases[token] = safe_provider_id
+            self._egress_origins[token] = capture_egress_origin()
             self._cancellations[token] = threading.Event()
             self._request_indices[token] = 0
         host, port = self._server.server_address
@@ -91,6 +94,7 @@ class HarnessResponsesGateway:
             if cancellation is not None:
                 cancellation.set()
             self._leases.pop(normalized_token, None)
+            self._egress_origins.pop(normalized_token, None)
             self._models.pop(normalized_token, None)
             self._reasoning_efforts.pop(normalized_token, None)
             self._request_indices.pop(normalized_token, None)
@@ -130,6 +134,10 @@ class HarnessResponsesGateway:
         with self._lock:
             return self._cancellations[token]
 
+    def egress_origin_for_token(self, token: str) -> tuple[object | None, str]:
+        with self._lock:
+            return self._egress_origins[token]
+
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
@@ -139,6 +147,7 @@ class HarnessResponsesGateway:
                 cancellation.set()
             self._cancellations.clear()
             self._leases.clear()
+            self._egress_origins.clear()
             self._models.clear()
             self._reasoning_efforts.clear()
             self._request_indices.clear()
@@ -188,7 +197,9 @@ class HarnessResponsesGateway:
                     token = self._route_token()
                     provider_id = self.server.gateway.provider_for_token(token)  # type: ignore[attr-defined]
                     payload = self._read_payload()
-                    with upstream_cancellation_scope(self.server.gateway.cancellation_for_token(token)):
+                    with (upstream_cancellation_scope(self.server.gateway.cancellation_for_token(token),
+                                                     client_socket=self.connection),
+                          egress_origin_scope(*self.server.gateway.egress_origin_for_token(token))):
                         self._dispatch(token, provider_id, payload)
                 except CancellationRequested:
                     # The owning process was stopped and its lease cancelled;
@@ -198,10 +209,13 @@ class HarnessResponsesGateway:
                     self._send_error(404, str(exc))
                 except UpstreamHttpError as exc:
                     if not self._response_started:
-                        self._raw_error(exc.status, exc.body, exc.headers.get("content-type", "application/json"))
+                        self._raw_error(exc.status, exc.body,
+                                        exc.headers.get("content-type", "application/json"), exc.retry_headers)
                     else:
                         self._send_error(exc.status, str(exc))
-                except (ValueError, RuntimeError) as exc:
+                except UpstreamTransportError as exc:
+                    self._send_error(502, str(exc))
+                except ValueError as exc:
                     self._send_error(400, str(exc))
                 except Exception as exc:
                     self._send_error(500, f"{type(exc).__name__}: {exc}")
@@ -214,10 +228,14 @@ class HarnessResponsesGateway:
                     response_id = self._stream_response_id or f"resp_agentpark_{uuid.uuid4().hex}"
                     try:
                         if self._chat:
-                            body = {"error": {"message": message, "type": "agentpark_gateway_error"}}
+                            body = {"error": {
+                                "message": message, "code": status,
+                                "type": "server_error" if status >= 500 else "invalid_request_error",
+                            }}
                             self.wfile.write(("data: " + json.dumps(body) + "\n\n").encode())
                         else:
-                            self.wfile.write(stream_failed(response_id, message))
+                            self.wfile.write(stream_failed(
+                                response_id, message, code="server_error" if status >= 500 else str(status)))
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                         return
@@ -279,16 +297,13 @@ class HarnessResponsesGateway:
                 dispatch = dispatch_chat_completions if self._chat else dispatch_responses
                 result = dispatch(config, payload)
                 if result.stream is not None:
-                    response_id = f"resp_agentpark_{uuid.uuid4().hex}"
-                    self._streaming = True
-                    self._stream_response_id = response_id
-                    self._start_stream(result.content_type)
-                    try:
-                        for chunk in result.stream:
+                    with primed_stream(result.stream) as chunks:
+                        self._streaming = True
+                        self._stream_response_id = f"resp_agentpark_{uuid.uuid4().hex}"
+                        self._start_stream(result.content_type)
+                        for chunk in chunks:
                             self.wfile.write(chunk)
                             self.wfile.flush()
-                    except Exception as exc:
-                        self._send_error(500, str(exc))
                     return
                 if result.json_body is None:
                     raise RuntimeError("Gateway dispatch returned no JSON body.")
@@ -313,13 +328,18 @@ class HarnessResponsesGateway:
                 self.wfile.write(body)
 
             def _json_error(self, status: int, message: str) -> None:
-                self._json_response(status, {"error": {"message": str(message), "type": "agentpark_gateway_error"}})
+                self._json_response(status, {"error": {
+                    "message": str(message),
+                    "type": "server_error" if status >= 500 else "invalid_request_error",
+                }})
 
-            def _raw_error(self, status: int, body: bytes, content_type: str) -> None:
+            def _raw_error(self, status: int, body: bytes, content_type: str, headers: dict[str, str]) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Connection", "close")
+                for key, value in headers.items():
+                    self.send_header(key, value)
                 self.end_headers()
                 self._response_started = True
                 self.wfile.write(body)

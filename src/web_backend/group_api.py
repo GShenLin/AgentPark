@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from src.agent_groups.contracts import (
-    CreateGroup, CreateTask, GroupConflict, GroupError, GroupNotFound,
+    CreateGroup, CreateGroupChat, CreateTask, GroupConflict, GroupError, GroupNotFound,
     GroupPermissionError, MoveMember, PublishMessage, UpdateGroup, UpdateTask, UpdateMemberRole, UpdatePlan, UpdateLeader,
 )
 from src.agent_groups.membership import GroupMembership
@@ -16,9 +16,21 @@ from src.agent_groups.repository import GroupRepository
 from src.agent_groups.tasks import GroupTasks
 from src.agent_groups.delivery import GroupDelivery
 from .request_access import has_owner_access
-from .graph_grid_layout import graph_layout_lock
+from src.node_storage.graph_grid_layout import graph_layout_lock
+from src.node_storage.node_config_errors import NodeConfigNotFoundError, NodeConfigReadError
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_session_store import SESSION_NODE_TYPES
 from .group_spatial_layout import read_group_layout
 from src.agent_groups.spatial_membership import covered
+from src.knowledge.node_access import validate_selection_update
+from src.workspace_settings import get_workspace_root
+
+
+def validate_knowledge_selection(ids: list[str], previous: list[str] | None = None) -> None:
+    try:
+        validate_selection_update(Path(get_workspace_root()), ids, previous if previous is not None else [])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @contextmanager
@@ -71,8 +83,44 @@ class GroupApi:
         repo = self.repository(graph_id, request)
         return self.require_group(repo, graph_id, group_id, request)
 
+    def list_chats(self, graph_id: str, request: Request):
+        repo = self.repository(graph_id, request)
+        return {"chats": [chat.model_dump() for chat in repo.list(kind="chat")
+                          if self.visible(graph_id, chat, request)]}
+
+    def create_chat(self, graph_id: str, payload: CreateGroupChat, request: Request):
+        repo = self.repository(graph_id, request, write=True)
+
+        def validate_members() -> bool:
+            return self.validate_chat_members(graph_id, payload, request)
+
+        with group_errors():
+            return GroupMembership(repo).create(payload, validate_members=validate_members)
+
+    def validate_chat_members(self, graph_id: str, payload: CreateGroupChat, request: Request) -> bool:
+        private = False
+        for member in payload.members:
+            node_id = self.core.graph_runtime._sanitize_node_id(member.node_id)
+            if node_id != member.node_id:
+                raise HTTPException(400, "invalid node id")
+            self.core.node_ops.require_node_visible(node_id, graph_id, request)
+            if self.core.graph_runtime._resolve_existing_node_id(graph_id, node_id) != node_id:
+                raise HTTPException(400, "group chat requires a canonical node id")
+            config_path = self.core.graph_runtime._node_config_path(node_id, graph_id)
+            try:
+                config = node_config_service.read_persistent_strict(config_path)
+            except NodeConfigNotFoundError as exc:
+                raise HTTPException(404, "node instance not found") from exc
+            except NodeConfigReadError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            if config.get("type_id") not in SESSION_NODE_TYPES:
+                raise HTTPException(422, f"此智能体不支持群聊：{node_id}")
+            private = private or config.get("private") is True
+        return private
+
     def create_group(self, graph_id: str, payload: CreateGroup, request: Request):
         repo = self.repository(graph_id, request, write=True)
+        validate_knowledge_selection(payload.knowledge_ids)
         for member in payload.members:
             self.core.node_ops.require_node_visible(member.node_id, graph_id, request)
         private = any(self.core.node_ops._node_is_private(graph_id, m.node_id) for m in payload.members)
@@ -81,7 +129,9 @@ class GroupApi:
 
     def update_group(self, graph_id: str, group_id: str, payload: UpdateGroup, request: Request):
         repo = self.repository(graph_id, request, write=True)
-        self.require_group(repo, graph_id, group_id, request)
+        group = self.require_group(repo, graph_id, group_id, request)
+        if payload.knowledge_ids is not None:
+            validate_knowledge_selection(payload.knowledge_ids, group.knowledge_ids)
         with group_errors():
             if payload.bounds is not None:
                 directory = self.core.graph_runtime._graph_dir(graph_id)
@@ -92,9 +142,11 @@ class GroupApi:
                         if covered(payload.bounds, node):
                             self.core.node_ops.require_node_visible(node.node_id, graph_id, request)
                     return GroupMembership(repo).configure(group_id, payload.expected_revision,
-                        name=payload.name, objective=payload.objective, bounds=payload.bounds, layout=layout)
+                        name=payload.name, objective=payload.objective, bounds=payload.bounds, layout=layout,
+                        knowledge_ids=payload.knowledge_ids)
             return GroupMembership(repo).configure(group_id, payload.expected_revision,
-                name=payload.name, objective=payload.objective, bounds=payload.bounds)
+                name=payload.name, objective=payload.objective, bounds=payload.bounds,
+                knowledge_ids=payload.knowledge_ids)
 
     def update_plan(self, graph_id: str, group_id: str, payload: UpdatePlan, request: Request):
         repo = self.repository(graph_id, request, write=True)
@@ -175,6 +227,8 @@ def register_group_routes(app, core):
     router = APIRouter(prefix="/api/graphs/{graph_id}", tags=["groups"])
     router.add_api_route("/groups", api.list_groups, methods=["GET"])
     router.add_api_route("/groups", api.create_group, methods=["POST"])
+    router.add_api_route("/group-chats", api.list_chats, methods=["GET"])
+    router.add_api_route("/group-chats", api.create_chat, methods=["POST"])
     router.add_api_route("/groups/{group_id}", api.get_group, methods=["GET"])
     router.add_api_route("/groups/{group_id}", api.update_group, methods=["PATCH"])
     router.add_api_route("/groups/{group_id}/plan", api.update_plan, methods=["PATCH"])

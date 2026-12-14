@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from src.task_direction_models import TaskDirectionContractError
-from src.task_direction_store import TaskDirectionRevisionConflict
-from src.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_models import TaskDirectionContractError
+from src.task_direction.task_direction_store import TaskDirectionRevisionConflict
+from src.task_direction.task_direction_store import TaskDirectionStore
 from src.tool.task_direction_tools import replace_task_direction
 from src.tool.task_direction_tools import update_task_direction
 

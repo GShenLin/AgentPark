@@ -3,12 +3,12 @@ import base64
 import json
 import mimetypes
 import os
-import random
-import time
 import urllib.parse
 from datetime import datetime
 
+from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.provider_pressure import acquire_provider_pressure
+from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.service_host import HostBoundService
 
@@ -61,7 +61,10 @@ class GeminiImageGeneration(ProviderRuntimeEventMixin, HostBoundService):
             self.config = read_provider_config()
         _ = response_format
         _ = watermark
-        base_url = self.config["baseUrl"].rstrip("/")
+        auth_config = {**self.config, "type": str(self.config.get("type") or "gemini")}
+        auth_mode = str(auth_config.get("authMode") or "api_key").strip().lower()
+        creds = resolve_provider_request_credentials(auth_config)
+        base_url = creds.base_url.rstrip("/")
         use_model = self.config.get("model")
         if not use_model:
             raise ValueError("Gemini model is required for image generation.")
@@ -91,19 +94,22 @@ class GeminiImageGeneration(ProviderRuntimeEventMixin, HostBoundService):
         }
         headers = {
             "Content-Type": "application/json",
-            "x-goog-api-key": self.config["apiKey"],
+            **creds.headers,
         }
         req = dict(url=url, body=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
 
         max_retries = int(self.config.get("maxRetries", 2))
         retry_delay = float(self.config.get("retryDelaySec", 1))
         timeout = self.config.get("timeoutMs", 60000) / 1000
+        refreshed_auth = False
 
         last_error = None
         for attempt in range(max_retries + 1):
             try:
                 with acquire_provider_pressure(self):
-                    response = CurlHttpTransport().request(**req, timeout_sec=timeout).raise_for_status()
+                    response = CurlHttpTransport().request(
+                        **req, timeout_sec=timeout, cancel_event=cancel_source_from_agent(self)
+                    ).raise_for_status()
                     response_data = response.content.decode("utf-8")
                     if response.status_code != 200:
                         last_error = f"Error: {response.status_code} - {response_data}"
@@ -142,18 +148,27 @@ class GeminiImageGeneration(ProviderRuntimeEventMixin, HostBoundService):
                     "status": "success",
                 }
             except CurlHttpError as e:
-                error_content = e.content.decode("utf-8")
+                if e.status_code == 401 and auth_mode == "vertex_adc" and not refreshed_auth:
+                    refreshed_auth = True
+                    creds = resolve_provider_request_credentials(auth_config, force_refresh=True)
+                    req["headers"] = {"Content-Type": "application/json", **creds.headers}
+                    continue
+                error_content = e.content.decode("utf-8", errors="replace")
                 last_error = f"HTTP Error: {e.status_code} - {error_content}"
+            except CancellationRequested:
+                raise
             except Exception as e:
                 last_error = str(e)
 
             if attempt < max_retries:
-                self._emit_retry_notice(
+                self._wait_for_retry_with_jitter(
                     error=last_error,
-                    delay=retry_delay,
+                    base_delay=retry_delay,
                     stage="gemini_image_generation_retry",
+                    attempt=attempt + 1,
+                    max_retries=max_retries,
+                    headers=req["headers"],
                 )
-                time.sleep(retry_delay + random.uniform(0, 0.5))
                 retry_delay *= 2
                 continue
 

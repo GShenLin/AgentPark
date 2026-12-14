@@ -4,10 +4,14 @@ import copy
 import os
 import shutil
 from typing import Any
+from uuid import uuid4
 
-from .node_config_service import node_config_service
+from src.local_model_bindings import runtime_profile_fields
+from src.node_storage.node_config_service import node_config_service
+from .agent_profile_editor import profile_from_editor_payload
+from .agent_profile_folders import create_profile_folder, list_profile_folders
 from .profile_node_config import PROFILE_EXCLUDED_NODE_FIELDS, node_fields_from_config
-from .profile_storage import (
+from src.node_storage.profile_storage import (
     AGENT_PROFILE_DIR,
     ProfileValidationError,
     delete_profile,
@@ -28,7 +32,31 @@ class AgentProfileApi:
 
     def list_agent_profiles(self):
         try:
-            return read_profile_document(self._agent_profile_dir())
+            directory = self._agent_profile_dir()
+            document = read_profile_document(directory)
+            return {**document, "folders": list_profile_folders(directory, document["profiles"])}
+        except Exception as exc:
+            raise self._profile_error(exc)
+
+    def create_agent_profile_folder(self, payload: dict):
+        try:
+            return {"name": create_profile_folder(self._agent_profile_dir(), payload.get("name"))}
+        except Exception as exc:
+            raise self._profile_error(exc)
+
+    def create_agent_profile(self, payload: dict):
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise HTTPException(status_code=400, detail="name must be non-empty text")
+        profile = {
+            "id": f"preset-{uuid4().hex}",
+            "name": name.strip(),
+            "node_type_id": "agent_node",
+            "fields": {},
+            "event_rules": {},
+        }
+        try:
+            return {"ok": True, "profile": upsert_profile(self._agent_profile_dir(), profile)}
         except Exception as exc:
             raise self._profile_error(exc)
 
@@ -40,95 +68,13 @@ class AgentProfileApi:
             existing = get_profile(self._agent_profile_dir(), safe_profile_id)
             if existing is None:
                 raise HTTPException(status_code=404, detail="agent profile not found")
-            profile = self._profile_from_editor_payload(safe_profile_id, existing, payload)
+            profile = profile_from_editor_payload(safe_profile_id, existing, payload)
             saved = upsert_profile(self._agent_profile_dir(), profile)
             return {"ok": True, "profile": saved}
         except HTTPException:
             raise
         except Exception as exc:
             raise self._profile_error(exc)
-
-    @staticmethod
-    def _profile_from_editor_payload(
-        profile_id: str,
-        existing: dict[str, Any],
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        allowed_payload_keys = {"node_preset", "instruction", "system_prompt"}
-        unknown_payload_keys = sorted(set(payload) - allowed_payload_keys)
-        if unknown_payload_keys:
-            raise ProfileValidationError(
-                f"unknown editor payload fields: {', '.join(unknown_payload_keys)}"
-            )
-
-        node_preset = payload.get("node_preset")
-        if not isinstance(node_preset, dict):
-            raise ProfileValidationError("node_preset must be an object")
-        allowed_profile_keys = {
-            "name",
-            "description",
-            "node_type_id",
-            "source_graph_id",
-            "source_node_id",
-            "node_name",
-            "fields",
-            "event_rules",
-        }
-        unknown_profile_keys = sorted(set(node_preset) - allowed_profile_keys)
-        if unknown_profile_keys:
-            raise ProfileValidationError(
-                f"unknown node_preset fields: {', '.join(unknown_profile_keys)}"
-            )
-
-        name = str(node_preset.get("name") or "").strip()
-        description = node_preset.get("description")
-        node_type_id = str(node_preset.get("node_type_id") or "").strip()
-        fields = node_preset.get("fields")
-        event_rules = node_preset.get("event_rules", {})
-        instruction = payload.get("instruction")
-        system_prompt = payload.get("system_prompt")
-        if not name:
-            raise ProfileValidationError("node_preset.name is required")
-        if description is not None and not isinstance(description, str):
-            raise ProfileValidationError("node_preset.description must be a string")
-        if not node_type_id:
-            raise ProfileValidationError("node_preset.node_type_id is required")
-        if not isinstance(fields, dict):
-            raise ProfileValidationError("node_preset.fields must be an object")
-        if "instruction" in fields or "system_prompt" in fields:
-            raise ProfileValidationError(
-                "instruction and system_prompt must use their dedicated editor fields"
-            )
-        if not isinstance(event_rules, dict):
-            raise ProfileValidationError("node_preset.event_rules must be an object")
-        if not isinstance(instruction, str):
-            raise ProfileValidationError("instruction must be a string")
-        if not isinstance(system_prompt, str):
-            raise ProfileValidationError("system_prompt must be a string")
-
-        next_fields = copy.deepcopy(fields)
-        next_fields["instruction"] = instruction
-        next_fields["system_prompt"] = system_prompt
-        next_profile: dict[str, Any] = {
-            "id": profile_id,
-            "name": name,
-            "node_type_id": node_type_id,
-            "fields": next_fields,
-            "event_rules": copy.deepcopy(event_rules),
-            "created_at": existing.get("created_at"),
-        }
-        if isinstance(description, str) and description.strip():
-            next_profile["description"] = description.strip()
-        if "profile_metadata" in existing:
-            next_profile["profile_metadata"] = copy.deepcopy(existing["profile_metadata"])
-        for key in ("source_graph_id", "source_node_id", "node_name"):
-            value = node_preset.get(key)
-            if value is None:
-                continue
-            if not isinstance(value, str):
-                raise ProfileValidationError(f"node_preset.{key} must be a string")
-            next_profile[key] = value
-        return next_profile
 
     def delete_agent_profile(self, profile_id: str):
         try:
@@ -158,7 +104,7 @@ class AgentProfileApi:
             type_id = str(cfg.get("type_id") or "").strip()
             if not type_id:
                 raise ProfileValidationError("node config is missing type_id")
-            node_name = str(cfg.get("name") or node_id).strip() or node_id
+            node_name = str(cfg.get("DisplayName") or node_id).strip() or node_id
             profile_name = str(payload.get("profile_name") or node_name or profile_id).strip() or profile_id
             profile = {
                 "id": profile_id,
@@ -172,7 +118,7 @@ class AgentProfileApi:
             }
             existing = get_profile(self._agent_profile_dir(), profile_id)
             if existing is not None:
-                for key in ("description", "profile_metadata"):
+                for key in ("description", "profile_metadata", "folder"):
                     if key in existing:
                         profile[key] = copy.deepcopy(existing[key])
             saved = upsert_profile(self._agent_profile_dir(), profile)
@@ -181,6 +127,12 @@ class AgentProfileApi:
             raise self._profile_error(exc)
 
     def create_agent_node_from_profile(self, profile_id: str, payload: dict):
+        return self._instantiate_agent_profile(profile_id, payload)
+
+    def create_agent_node_from_draft(self, profile_id: str, node: dict, draft: dict):
+        return self._instantiate_agent_profile(profile_id, node, draft)
+
+    def _instantiate_agent_profile(self, profile_id: str, payload: dict, draft: dict | None = None):
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="payload must be object")
         try:
@@ -192,6 +144,17 @@ class AgentProfileApi:
             raise self._profile_error(exc)
         if profile is None:
             raise HTTPException(status_code=404, detail="agent profile not found")
+        if payload.get("project_starter") is True:
+            if draft is not None or profile.get("node_type_id") != "agent_node":
+                raise HTTPException(400, "Project starters require a saved Agent preset")
+            # Starter agents inherit creation defaults except the preset's tools and local model.
+            fields = profile["fields"]
+            profile = {**profile, "fields": {key: fields[key] for key in ("tools",) if key in fields}, "event_rules": {}}
+        if draft is not None:
+            try:
+                profile = profile_from_editor_payload(safe_profile_id, profile, draft)
+            except ProfileValidationError as exc:
+                raise self._profile_error(exc)
         return self._create_agent_node_from_profile(
             safe_profile_id,
             profile,
@@ -249,7 +212,7 @@ class AgentProfileApi:
             before_events = self.runtime_events.export_source_event_rules(graph_id, node_id)
             result = node_config_service.apply_webui_payload(
                 config_path,
-                {"fields": copy.deepcopy(fields)},
+                {"fields": runtime_profile_fields(profile)},
                 init_clock=lambda type_id, cfg: self.graph_runtime._try_init_node_config(
                     type_id, cfg, graph_id, node_id
                 ),
@@ -312,10 +275,10 @@ class AgentProfileApi:
         if ui is not None and not isinstance(ui, dict):
             raise ProfileValidationError("ui must be an object")
         node_dir = self.graph_runtime._node_dir(graph_id, node_id)
-        if os.path.exists(node_dir):
+        try:
+            os.makedirs(node_dir, exist_ok=False)
+        except FileExistsError:
             raise HTTPException(status_code=409, detail="target node id already exists")
-
-        created = False
         try:
             result = self.node_ops.create_node_instance(
                 {
@@ -326,10 +289,9 @@ class AgentProfileApi:
                     "ui": copy.deepcopy(ui) if isinstance(ui, dict) else None,
                 }
             )
-            created = True
             config_path = str(result.get("config_path") or "")
             cfg = node_config_service.read_strict(config_path)
-            for key, value in fields.items():
+            for key, value in runtime_profile_fields(profile).items():
                 if isinstance(key, str) and key.strip() and key not in PROFILE_EXCLUDED_NODE_FIELDS:
                     cfg[key] = copy.deepcopy(value)
             if isinstance(extra_config, dict):
@@ -339,12 +301,10 @@ class AgentProfileApi:
             self.graph_runtime._refresh_scheduled_node(graph_id, node_id)
             return {**result, "profile_id": profile_id, "event_rules": event_result}
         except HTTPException:
-            if created:
-                self._rollback_profile_node(graph_id, node_id, node_dir)
+            self._rollback_profile_node(graph_id, node_id, node_dir)
             raise
         except Exception as exc:
-            if created:
-                self._rollback_profile_node(graph_id, node_id, node_dir)
+            self._rollback_profile_node(graph_id, node_id, node_dir)
             raise self._profile_error(exc)
 
     def _rollback_profile_node(self, graph_id: str, node_id: str, node_dir: str) -> None:

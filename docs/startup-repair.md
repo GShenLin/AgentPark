@@ -8,6 +8,17 @@ The worker stops the previous workspace processes and launches the canonical
 recovery and up to three repair attempts, so direct launches get the same recovery
 as restarts. The worker never runs a second recovery loop.
 
+After repository sync, a source restart can reuse the last successful build.
+The launcher checks the WebUI sources and outputs, package manifests, installed
+Python package versions and the Node and Python runtimes against its local build
+record. A missing record or changed input triggers the full build. A direct
+`build_and_run.bat` launch and a repair retry always run the full preparation.
+
+In a Windows portable release, double-click `AgentPark.exe` to launch the
+workspace. To restart a running installation, double-click `deploy/Restart.bat`.
+It saves a checkpoint, requests a replacement on the active port, and exits
+successfully after the replacement answers the status check.
+
 The launcher always retains a startup transcript under `.runtime/` (or the explicit
 `AGENTPARK_STARTUP_LOG` path). Startup and repair output are captured separately
 from the interactive Companion console, preserving terminal handles. A failed
@@ -23,8 +34,12 @@ The canonical Companion configuration stores a `profile_id` referencing an Agent
 Preset in `agent/`. Settings > Companion selects that Preset; its provider, explicit
 model, instructions and capabilities are edited in Node Preset Editor. The bundled
 `Companion` Preset is shared by regular conversations and recovery. Identity, session
-state and the local working directory remain on the Companion node. Preset changes
-are loaded on the next turn; missing/invalid Presets or models fail explicitly.
+state and the local working directory remain on the Companion node. If the default
+interactive Companion starts without a valid Preset, it waits for a valid selection
+in Settings > Companion and opens chat when the selection is saved. Preset changes
+are loaded on the next turn. One-shot chat and startup repair require a valid Preset.
+An unresolved Preset skips automatic repair and preserves the original startup
+exit code. The transcript records which setting needs attention.
 Recovery snapshots the resolved model settings and overrides the execution directory
 and capabilities for a standalone local repair. It does not alter the selected Preset.
 

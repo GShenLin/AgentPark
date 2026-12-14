@@ -37,9 +37,14 @@ class _ProviderPressureState:
         self.peak_input_tpm_used = 0
         self.peak_output_tpm_used = 0
         self.last_started_at: float | None = None
-        self.last_interval_sec: float | None = None
+        self.request_starts: deque[float] = deque()
         self.token_window = ProviderRollingTokenWindow()
-        self.last_limits = ProviderPressureLimits()
+
+    def requests_in_window(self, now: float) -> int:
+        cutoff = now - RPM_INTERVAL_BASE_SEC
+        while self.request_starts and self.request_starts[0] <= cutoff:
+            self.request_starts.popleft()
+        return len(self.request_starts)
 
 
 class ProviderPressureManager:
@@ -72,7 +77,6 @@ class ProviderPressureManager:
             and limits.tpm_limit is None
         ):
             with state.condition:
-                state.last_limits = limits
                 now = time.monotonic()
                 self._record_request_start_locked(state, now)
                 state.in_flight += 1
@@ -89,7 +93,6 @@ class ProviderPressureManager:
         waiter = object()
         acquired = False
         with state.condition:
-            state.last_limits = limits
             state.waiters.append(waiter)
             state.queued += 1
             self._record_peaks_locked(state)
@@ -149,12 +152,8 @@ class ProviderPressureManager:
         if normalized_input_tokens is None and normalized_output_tokens is None:
             return
         safe_provider_id = str(provider_id or "").strip() or "<unknown>"
-        limits = self._load_limits(safe_provider_id)
-        if limits.tpm_limit is None:
-            return
         state = self._state_for(safe_provider_id)
         with state.condition:
-            state.last_limits = limits
             usage = state.token_window.record(
                 completed_at=time.monotonic(),
                 input_tokens=normalized_input_tokens or 0,
@@ -166,6 +165,16 @@ class ProviderPressureManager:
             state.peak_output_tpm_used = max(state.peak_output_tpm_used, usage.output_tokens)
             state.condition.notify_all()
 
+    def current_load(self) -> tuple[int, int]:
+        with self._states_lock:
+            states = tuple(self._states.values())
+        active = queued = 0
+        for state in states:
+            with state.condition:
+                active += state.in_flight
+                queued += state.queued
+        return active, queued
+
     def snapshot(self) -> dict[str, Any]:
         providers = self._configured_providers()
         provider_ids = set(providers)
@@ -174,7 +183,6 @@ class ProviderPressureManager:
             states = dict(self._states)
 
         rows: list[dict[str, Any]] = []
-        now = time.monotonic()
         for provider_id in sorted(provider_ids):
             config = providers.get(provider_id) if isinstance(providers.get(provider_id), dict) else {}
             limits = self._limits_from_config(config)
@@ -183,7 +191,8 @@ class ProviderPressureManager:
                 rows.append(self._empty_snapshot_row(provider_id, config, limits))
                 continue
             with state.condition:
-                state.last_limits = limits
+                now = time.monotonic()
+                rpm_used = state.requests_in_window(now)
                 rpm_next_available_in_sec = self._rpm_next_available_in_sec_locked(state, limits, now)
                 tpm_usage = state.token_window.usage(now=now, window_seconds=TPM_WINDOW_SEC)
                 tpm_next_available_in_sec = self._tpm_next_available_in_sec_locked(
@@ -202,7 +211,7 @@ class ProviderPressureManager:
                         "tpm_limit": limits.tpm_limit,
                         "in_flight": state.in_flight,
                         "queued": state.queued,
-                        "rpm_used": 1 if rpm_next_available_in_sec > 0 else 0,
+                        "rpm_used": rpm_used,
                         "rpm_interval_sec": self._rpm_interval_sec(limits),
                         "rpm_next_available_in_sec": rpm_next_available_in_sec,
                         "tpm_used": tpm_usage.total_tokens,
@@ -220,7 +229,7 @@ class ProviderPressureManager:
                         "peak_output_tpm_used": state.peak_output_tpm_used,
                         "rpm_remaining": None
                         if limits.rpm_limit is None
-                        else (0 if rpm_next_available_in_sec > 0 else 1),
+                        else max(0, limits.rpm_limit - rpm_used),
                     }
                 )
         return {
@@ -281,14 +290,9 @@ class ProviderPressureManager:
 
     @staticmethod
     def _record_request_start_locked(state: _ProviderPressureState, now: float) -> None:
-        if state.last_started_at is not None:
-            state.last_interval_sec = max(0.0, now - state.last_started_at)
-            if state.last_interval_sec > 0:
-                state.peak_rpm_used = max(
-                    state.peak_rpm_used,
-                    int(round(RPM_INTERVAL_BASE_SEC / state.last_interval_sec)),
-                )
         state.last_started_at = now
+        state.request_starts.append(now)
+        state.peak_rpm_used = max(state.peak_rpm_used, state.requests_in_window(now))
 
     @staticmethod
     def _rpm_interval_sec(limits: ProviderPressureLimits) -> float | None:

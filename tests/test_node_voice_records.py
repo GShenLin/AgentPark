@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from src.web_backend.node_voice import NodeVoiceApi, VoiceDelegation, VoiceLease
 from src.web_backend.node_voice_records import VoiceFinish
 from nodes.agent_voice_history import voice_history_envelopes
-from src.web_backend.node_memory_store import (
+from src.node_storage.node_memory_store import (
     append_node_memory_entry, clear_node_memory, delete_node_memory_turn,
     load_node_conversation, load_recent_node_memory_records,
 )

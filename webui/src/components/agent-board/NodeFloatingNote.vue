@@ -23,11 +23,11 @@ const text = computed(() => String(props.note || '').trim())
   max-height: 112px;
   overflow: hidden;
   padding: 9px 11px;
-  border: 1px solid rgba(250, 204, 21, 0.45);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 30%, var(--border-light));
   border-radius: 9px;
-  background: rgba(66, 52, 15, 0.94);
-  color: rgba(254, 249, 195, 0.98);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
+  background: color-mix(in srgb, var(--accent-amber) 9%, var(--bg-primary));
+  color: var(--text-primary);
+  box-shadow: var(--shadow-md);
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;

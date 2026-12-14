@@ -3,8 +3,8 @@ import os
 
 from src.file_transaction import atomic_write_text
 
-from . import runtime_paths
-from .profile_storage import (
+from src.node_storage import runtime_paths
+from src.node_storage.profile_storage import (
     AGENT_PROFILE_DIR,
     get_profile,
     profile_category_dir,

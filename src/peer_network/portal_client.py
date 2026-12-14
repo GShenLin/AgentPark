@@ -5,7 +5,6 @@ import asyncio
 import base64
 import json
 import logging
-import ssl
 import uuid
 
 import tempfile
@@ -14,9 +13,11 @@ from src.providers.curl_transport import CurlHttpTransport
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
 
+from .coordinator_tls import coordinator_pin, coordinator_ws_options
 from .channel import PeerChannel
 from .contracts import BoardHttpRequest, PeerCall, Signal
 from .ice import IceLease
+from .portal_ice import DEVICE_SIGNAL, PortalFailure
 from .identity import DeviceIdentity, verify_signal
 
 LOGGER = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ class PortalBoardConnection:
                 cookie = CurlHttpTransport.cookie_header(client.cookie_file, client.origin + "/portal/connect")
                 connection.socket = await connect(url, origin=client.origin,
                     additional_headers={"Cookie": cookie},
-                    ssl=client.tls if url.startswith("wss:") else None, proxy=None, max_size=100000)
+                    proxy=None, max_size=100000, **coordinator_ws_options(url))
                 socket = connection.socket
                 challenge = json.loads(await socket.recv())
                 if set(challenge) != {"kind", "challenge"} or challenge["kind"] != "challenge":
@@ -73,10 +74,14 @@ class PortalBoardConnection:
                     raise ConnectionError(packet["error"])
                 if packet.get("kind") != "signal":
                     raise ValueError("Invalid portal answer.")
-                signal = Signal.model_validate(packet["signal"])
+                signal = DEVICE_SIGNAL.validate_python(packet["signal"])
                 if (verify_signal(signal, identity.peer_id) != device["peer_id"]
-                        or signal.session_id != session_id or signal.kind != "answer"):
+                        or signal.session_id != session_id):
                     raise ValueError("Device answer identity or session mismatch.")
+                if isinstance(signal, PortalFailure):
+                    raise ConnectionError(f"Device Board negotiation failed: {signal.code}")
+                if signal.kind != "answer":
+                    raise ValueError("Expected a device answer.")
                 await pc.setRemoteDescription(RTCSessionDescription(sdp=signal.sdp, type="answer"))
                 await connection.rpc.ready.wait()
                 if connection.rpc.closed:
@@ -121,7 +126,6 @@ class PortalBoardConnection:
 class PortalClient:
     def __init__(self, origin: str):
         self.origin = origin
-        self.tls = ssl.create_default_context()  # Includes the installed Windows trust roots.
         self.http = CurlHttpTransport()
         self.cookie_dir = tempfile.TemporaryDirectory(prefix="agentpark-portal-")
         self.cookie_file = str(Path(self.cookie_dir.name) / "cookies")
@@ -135,7 +139,7 @@ class PortalClient:
                 body=json.dumps(payload).encode("utf-8") if payload is not None else None,
                 headers={"Origin": self.origin, "Content-Type": "application/json"},
                 trust_env=False, follow_redirects=False, timeout_sec=20, cookie_file=self.cookie_file,
-                revocation_best_effort=True)
+                revocation_best_effort=True, pinned_spki_sha256=coordinator_pin(self.origin))
 
     async def login(self, password: str):
         response = await self._request("POST", "/portal/api/login", {"password": password})
@@ -149,7 +153,7 @@ class PortalClient:
             raise ValueError(f"云端设备中心请求失败（HTTP {response.status_code}）。")
 
     async def devices(self):
-        response = await self._request("GET", "/portal/api/devices")
+        response = await self._request("GET", "/portal/api/admin/devices")
         self.check(response)
         return response.json()["devices"]
 
@@ -177,7 +181,7 @@ class PortalClient:
                 headers={"content-type": "application/json"}, body=body)))
             raw = base64.b64decode(result["body"], validate=True)
             if result["status"] in {404, 405}:
-                raise ValueError("远程设备尚不支持节点同步，请更新并重启该设备。")
+                raise ValueError("远程设备尚不支持智能体同步，请更新并重启该设备。")
             if not result["headers"].get("content-type", "").startswith("application/json"):
                 raise ValueError("远程设备返回了非同步协议内容。")
             data = json.loads(raw)

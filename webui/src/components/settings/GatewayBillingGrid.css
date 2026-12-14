@@ -1,0 +1,26 @@
+.billing-grid-wrap { max-height: 34rem; min-width: 0; overflow: auto; border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.billing-grid-wrap:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
+.billing-grid { width: 100%; border-spacing: 0; text-align: end; font-size: 13px; font-variant-numeric: tabular-nums; }
+.billing-grid :is(th, td) { padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+.billing-grid thead th { position: sticky; top: 0; z-index: 1; color: var(--text-secondary); background: var(--bg-secondary); font-weight: 550; }
+.billing-dimension, .billing-grid :is(.group-row, tfoot) th:first-child, .pivot-grid :is(th, td):first-child { text-align: start; }
+.billing-grid button { border: 0; padding: 1px 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.billing-grid button:hover { color: var(--text-accent); text-decoration: underline; }
+.billing-grid button:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+.group-row { background: color-mix(in srgb, var(--bg-secondary) 68%, var(--bg-primary)); }
+.group-row > th { font-weight: 650; }
+.billing-grid .date-column, .billing-grid .date-row > th, .pivot-grid tbody th { font-weight: 400; }
+.group-controls { max-width: clamp(10rem, 45vw, 32rem); }
+.group-button, .task-cell { overflow: hidden; text-overflow: ellipsis; text-align: start; }
+.group-button { max-width: 100%; }
+.task-cell { max-width: 26rem; }
+.billing-grid .group-toggle { min-width: 1.25rem; margin-inline-end: 4px; text-align: center; }
+.billing-grid .date-task-button { color: var(--text-accent); }
+.group-button span { margin-inline-end: 5px; }
+.billing-grid tbody tr:hover:not(.group-row) { background: var(--bg-hover); }
+.billing-grid tfoot :is(th, td) { position: sticky; bottom: 0; border-top: 1px solid var(--border-subtle); border-bottom: 0; font-weight: 650; background: var(--bg-secondary); }
+.billing-grid .empty-grid { padding-block: 16px; border-bottom: 0; color: var(--text-secondary); text-align: start; }
+.pivot-grid :is(th, td):first-child { position: sticky; left: 0; background: var(--bg-primary); }
+.pivot-grid thead th:first-child { z-index: 2; background: var(--bg-secondary); }
+.pivot-grid tfoot th:first-child { z-index: 1; background: var(--bg-secondary); }
+.pivot-grid td button { color: var(--text-accent); }

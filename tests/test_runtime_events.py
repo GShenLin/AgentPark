@@ -9,15 +9,16 @@ import pytest
 
 from src.web_backend.core import BackendCore
 from src.web_backend.graph_node_execution import GraphNodeExecution
-from src.web_backend.node_config_service import node_config_service
-from src.web_backend.node_memory_store import append_node_memory_entry, load_recent_node_memory_records
+from src.web_backend.node_cancellation import NodeCancellationRegistry
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_memory_store import append_node_memory_entry, load_recent_node_memory_records
 from src.long_term_memory.store import MemoryStore
 from src.message_protocol import build_text_envelope
 
 
 def _patch_workspace(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
-    from src.web_backend import profile_storage
+    from src.node_storage import runtime_paths
+    from src.node_storage import profile_storage
 
     monkeypatch.setattr(runtime_paths, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
@@ -147,14 +148,6 @@ class _NoopLiveOutputs:
         return None
 
 
-class _NoopCancellations:
-    def begin(self, _config_path):
-        return threading.Event()
-
-    def end(self, _config_path, _cancel_event):
-        return None
-
-
 class _GraphExecutionHost:
     def __init__(self, tmp_path):
         self.tmp_path = tmp_path
@@ -163,7 +156,8 @@ class _GraphExecutionHost:
         self.core = SimpleNamespace(
             runtime_events=self.runtime_events,
             node_live_outputs=_NoopLiveOutputs(),
-            node_cancellations=_NoopCancellations(),
+            session_live_outputs=_NoopLiveOutputs(),
+            node_cancellations=NodeCancellationRegistry(),
         )
 
     def _parse_pending_node_item(self, _pending_item):
@@ -566,13 +560,16 @@ def test_append_file_reads_absolute_path_outside_node(tmp_path, monkeypatch):
     assert fragments == [{"role": "user", "content": f"Context file: {os.path.normpath(str(external_file))}\n\nShared user context."}]
 
 
-def test_graph_execution_emits_work_persisted_after_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("additional_session", [False, True])
+def test_graph_execution_emits_work_persisted_after_success(tmp_path, monkeypatch, additional_session):
     import src.web_backend.graph_node_execution as graph_node_execution
+    from src.node_storage.node_session_store import create_session, read_session, unread_completion
 
     node_dir = _write_graph_node(tmp_path, "Test", "Agent")
     config_path = node_dir / "config.json"
+    session_id = create_session(str(config_path), None)["id"] if additional_session else "default"
 
-    def fake_run_node_logic(_nodes_dir, _type_id, _pending_message, _context):
+    def fake_run_node_logic(_nodes_dir, _type_id, _pending_message, _context, *, persist_input):
         return {"message": build_text_envelope("done", role="assistant"), "routes": []}
 
     monkeypatch.setattr(graph_node_execution, "_run_node_logic_with_routes", fake_run_node_logic)
@@ -583,7 +580,7 @@ def test_graph_execution_emits_work_persisted_after_success(tmp_path, monkeypatc
         entry="Agent",
         cfg={},
         config_path=str(config_path),
-        pending_item={},
+        pending_item={"session_id": session_id} if session_id != "default" else {},
         outgoing={},
         nodes_dir=str(tmp_path),
         wake_event=threading.Event(),
@@ -597,6 +594,8 @@ def test_graph_execution_emits_work_persisted_after_success(tmp_path, monkeypatc
     alert = next(item for item in host.graph_events if item["event"] == "work_persisted_alert")
     assert alert["graph_id"] == "Test"
     assert alert["node_instance_id"] == "Agent"
+    assert alert["session_id"] == session_id
+    assert unread_completion(read_session(str(config_path), session_id))
     assert alert["node_name"] == "Agent"
     assert alert["message"] == "done"
 
@@ -610,7 +609,7 @@ def test_graph_execution_emits_work_failed_after_error_persistence(tmp_path, mon
     monkeypatch.setattr(graph_node_execution, "schedule_agent_history_compaction",
                         lambda **kwargs: scheduled.append(kwargs))
 
-    def fake_run_node_logic(_nodes_dir, _type_id, _pending_message, _context):
+    def fake_run_node_logic(_nodes_dir, _type_id, _pending_message, _context, *, persist_input):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(graph_node_execution, "_run_node_logic_with_routes", fake_run_node_logic)
@@ -790,8 +789,9 @@ def test_node_dispatch_profile_receiver_restores_and_triggers_profile_event_rule
     while time.time() < deadline and not receiver_node_id:
         for item in companion_dir.iterdir():
             if item.is_dir() and item.name != "Companion" and (item / "config.json").exists():
-                receiver_node_id = item.name
-                break
+                if ("Companion", item.name, "OnInput") in core.runtime_events.registry.active().rule_index:
+                    receiver_node_id = item.name
+                    break
         time.sleep(0.02)
 
     assert receiver_node_id
@@ -1166,7 +1166,7 @@ def test_events_apply_api_validates_writes_and_keeps_diagnostics(tmp_path, monke
     import src.web_backend as backend
     from fastapi.testclient import TestClient
 
-    client = TestClient(backend.create_app())
+    client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
     config = _event_config()
     applied = client.post("/api/events/apply", json={"config": config})
     invalid = client.post(
@@ -1211,7 +1211,7 @@ def test_events_apply_without_config_reloads_existing_file(tmp_path, monkeypatch
     import src.web_backend as backend
     from fastapi.testclient import TestClient
 
-    client = TestClient(backend.create_app())
+    client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
     response = client.post("/api/events/apply", json={})
 
     assert response.status_code == 200
@@ -1249,7 +1249,7 @@ def test_event_delete_api_removes_only_selected_event_from_invalid_config(tmp_pa
     import src.web_backend as backend
     from fastapi.testclient import TestClient
 
-    client = TestClient(backend.create_app())
+    client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
     response = client.post(
         "/api/events/delete",
         json={"event": "OnInput", "graph_id": "Test", "node_id": "Agent"},

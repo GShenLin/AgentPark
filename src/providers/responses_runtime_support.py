@@ -3,6 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 from src.providers.mid_turn_user_inputs import consume_mid_turn_user_messages
+from src.providers.responses_tool_recovery import RecoveredToolResults
+from src.providers.tool_call_execution import ToolCallItem, execute_tool_call_items_parallel
+from src.tool.tool_call_protocol import ToolCallExecution
 
 
 class ResponsesStructuredResultAccumulator:
@@ -88,6 +91,8 @@ class ResponsesStreamCallbacks:
 
 def consume_responses_mid_turn_input_items(runtime: object) -> list[dict[str, Any]]:
     messages = consume_mid_turn_user_messages(runtime)
+    for message in messages:
+        runtime.Message("user", message.get("content"), persist=False)
     items = runtime._build_responses_input(messages)
     if items:
         runtime._emit_responses_notice(
@@ -116,6 +121,35 @@ def emit_responses_turn_debug(
 def close_responses_item_tool_runner(runner: object) -> None:
     if runner is not None:
         runner.close()
+
+
+def finish_responses_tools(
+    runtime, runner, function_calls: list[ToolCallItem], *, response_id: str, stream: bool,
+    recovered: RecoveredToolResults | None, headers: dict[str, str],
+) -> tuple[list[ToolCallExecution], list[dict[str, Any]]]:
+    if recovered is not None:
+        executions = recovered.executions
+    elif runner is not None:
+        executions = runner.wait_for_executions(function_calls)
+    else:
+        executions = execute_tool_call_items_parallel(
+            tool_call_items=function_calls,
+            execute_tool_call_envelopes=runtime._execute_tool_call_envelopes_parallel,
+        )
+    runtime._emit_responses_tool_results_ready(
+        response_id=response_id, function_call_count=len(function_calls),
+        execution_count=len(executions), stream=stream,
+    )
+    try:
+        # Persist each result before a cancellable wait. The continuation sends
+        # these outputs as input and never restarts the already dispatched calls.
+        followup = runtime._build_responses_followup_items(executions)
+    finally:
+        close_responses_item_tool_runner(runner)
+    if recovered is not None:
+        followup.append(recovered.notice)
+        recovered.wait_for_model(runtime, headers)
+    return executions, followup
 
 
 def abort_responses_item_tool_runner(
@@ -169,4 +203,5 @@ __all__ = [
     "consume_responses_mid_turn_input_items",
     "emit_responses_turn_debug",
     "finish_responses_message",
+    "finish_responses_tools",
 ]

@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from .node_config_service import node_config_service
-from .node_state_machine import parse_node_state
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_state_machine import parse_node_state
 
 
 REQUEST_HISTORY_LIMIT = 20
@@ -39,7 +39,7 @@ def record_node_request_completion(
         next_cfg["completed_requests"] = history[-REQUEST_HISTORY_LIMIT:]
         next_cfg["last_completed_request"] = record
 
-    node_config_service.update(config_path, mutate, effective="immediate")
+    runtime_state_memory_store.update(config_path, mutate)
 
 
 def record_node_request_completion_or_log(

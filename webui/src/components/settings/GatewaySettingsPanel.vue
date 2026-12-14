@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   createGatewayKey,
   deleteGatewayKey,
   testGateway,
+  updateGatewayKey,
+  type GatewayModel,
   type GatewayProtocol,
 } from '../../gatewayApi'
 import ActionButton from '../ActionButton.vue'
@@ -12,17 +15,20 @@ import FormCheckbox from '../FormCheckbox.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 import { t } from '../../i18n'
-import GatewayUsagePanel from './GatewayUsagePanel.vue'
+import GatewayAccessPanel from './GatewayAccessPanel.vue'
+import GatewayEgressPanel from './GatewayEgressPanel.vue'
 import GatewayModelsEditor from './GatewayModelsEditor.vue'
 import { gatewayProtocolOptions as protocolOptions } from './gatewayModelEditor'
 import { useGatewaySettingsEditor } from './gatewaySettingsEditor'
 
 const editor = useGatewaySettingsEditor()
 const { settings, enabled, requireApiKey, models, dirty, loading, error, status, discard } = editor
-const emit = defineEmits<{ dirty: [value: boolean] }>()
+const emit = defineEmits<{ dirty: [value: boolean]; busy: [value: boolean] }>()
 watch(dirty, value => emit('dirty', value), { immediate: true })
 const actionBusy = ref(false)
+const keySelectVersion = ref(0)
 const saving = computed(() => editor.saving.value || actionBusy.value)
+watch(saving, value => emit('busy', value), { immediate: true })
 const createdKey = ref('')
 const keyName = ref('')
 const customKey = ref('')
@@ -33,15 +39,17 @@ const testResult = ref('')
 const testImageUrl = ref('')
 const testImages = ref<string[]>([])
 
+const testModelValue = (model: GatewayModel) => JSON.stringify([model.providerId, model.id])
 const selectedModel = computed(() => (
-  settings.value?.models.find((item) => item.id === testModel.value) || null
+  settings.value?.models.find((item) => testModelValue(item) === testModel.value) || null
 ))
 const enabledModels = computed(() => settings.value?.models.filter((model) => model.enabled) || [])
 const availableTestProtocols = computed(() => selectedModel.value?.protocols || [])
 const endpointBase = computed(() => `${window.location.origin}/v1`)
 function syncSavedModels() {
-  if (!enabledModels.value.some((model) => model.id === testModel.value)) {
-    testModel.value = enabledModels.value[0]?.id || ''
+  if (!enabledModels.value.some((model) => testModelValue(model) === testModel.value)) {
+    const firstModel = enabledModels.value[0]
+    testModel.value = firstModel ? testModelValue(firstModel) : ''
   }
   testResult.value = ''
   testImages.value = []
@@ -59,7 +67,7 @@ async function saveSettings() {
 
 async function addKey() {
   if (!keyName.value.trim()) {
-    error.value = 'Key name is required.'
+    error.value = t('gateway.keyNameRequired')
     return
   }
   actionBusy.value = true
@@ -73,7 +81,7 @@ async function addKey() {
     createdKey.value = response.created.key
     keyName.value = ''
     customKey.value = ''
-    status.value = 'Endpoint Key created'
+    status.value = t('gateway.keyCreated')
   } catch (e: any) {
     error.value = String(e?.message || e)
   } finally {
@@ -81,14 +89,31 @@ async function addKey() {
   }
 }
 
+async function assignProvider(id: string, providerId: string) {
+  actionBusy.value = true
+  error.value = ''
+  status.value = ''
+  try {
+    const response = await updateGatewayKey(id, providerId || null)
+    if (settings.value) settings.value.keys = response.keys
+    status.value = t('gateway.keyProviderSaved')
+  } catch (e: unknown) {
+    error.value = e instanceof Error ? e.message : String(e)
+    // Replace the rendered select so it reflects the persisted assignment.
+    keySelectVersion.value++
+  } finally {
+    actionBusy.value = false
+  }
+}
+
 async function removeKey(id: string, name: string) {
-  if (!window.confirm(`Delete Endpoint Key "${name}"? Clients using it will stop working.`)) return
+  if (!window.confirm(t('gateway.deleteKeyConfirm', { name }))) return
   actionBusy.value = true
   error.value = ''
   try {
     const response = await deleteGatewayKey(id)
     if (settings.value) settings.value.keys = response.keys
-    status.value = `Endpoint Key ${name} deleted`
+    status.value = t('gateway.keyDeleted', { name })
   } catch (e: any) {
     error.value = String(e?.message || e)
   } finally {
@@ -99,7 +124,7 @@ async function removeKey(id: string, name: string) {
 async function copyCreatedKey() {
   if (!createdKey.value) return
   await navigator.clipboard.writeText(createdKey.value)
-  status.value = 'Endpoint Key copied'
+  status.value = t('gateway.keyCopied')
 }
 
 function syncTestProtocol() {
@@ -110,8 +135,9 @@ function syncTestProtocol() {
 }
 
 async function runTest() {
-  if (!testModel.value) {
-    error.value = 'Create and select a public model first.'
+  const model = selectedModel.value
+  if (!model) {
+    error.value = t('gateway.selectPublicModelFirst')
     return
   }
   actionBusy.value = true
@@ -120,7 +146,8 @@ async function runTest() {
   testImages.value = []
   try {
     const response = await testGateway({
-      model: testModel.value,
+      model: model.id,
+      providerId: model.providerId,
       protocol: testProtocol.value,
       prompt: testPrompt.value,
       ...(testProtocol.value === 'images_edits' ? { images: [{ image_url: testImageUrl.value }] } : {}),
@@ -131,7 +158,7 @@ async function runTest() {
         ? [`data:image/${body.output_format || 'png'};base64,${item.b64_json}`] : typeof item.url === 'string' ? [item.url] : [])
       testResult.value = JSON.stringify({ ...body, data: body.data.map((item: Record<string, unknown>) => ({ ...item, ...(item.b64_json ? { b64_json: '[shown below]' } : {}) })) }, null, 2)
     } else testResult.value = JSON.stringify(body, null, 2)
-    status.value = `Gateway test returned HTTP ${response.status}`
+    status.value = `Model relay test returned HTTP ${response.status}`
   } catch (e: any) {
     error.value = String(e?.message || e)
   } finally {
@@ -145,17 +172,14 @@ onMounted(load)
 <template>
   <div class="gateway-page">
     <header class="gateway-toolbar">
-      <div class="gateway-toolbar-title">
-        <strong>{{ t('settings.gateway') }}</strong>
-        <span v-if="dirty" class="gateway-dirty">{{ t('settings.unsaved') }}</span>
-      </div>
+      <span v-if="dirty" class="gateway-dirty">{{ t('settings.unsaved') }}</span>
       <div class="gateway-toolbar-actions">
         <ActionButton compact :disabled="loading || saving || !dirty" @click="discard">{{ t('gateway.discardModels') }}</ActionButton>
         <ActionButton variant="primary" compact :disabled="loading || saving || !settings || !dirty" @click="saveSettings">
           {{ saving ? t('common.saving') : t('gateway.saveOptions') }}
         </ActionButton>
       </div>
-      <div v-if="error" class="gateway-feedback error" role="alert">{{ error }}</div>
+      <div v-if="error" class="gateway-feedback error" role="alert">{{ appErrorMessage(error) }}</div>
       <div v-else-if="status && !dirty" class="gateway-feedback success" role="status">{{ status }}</div>
     </header>
     <div class="gateway-panel">
@@ -176,7 +200,7 @@ onMounted(load)
           <label><FormCheckbox v-model="requireApiKey" :disabled="loading || saving" /> {{ t('gateway.requireKey') }}</label>
         </div>
         <div v-for="sourceError in settings?.sourceErrors || []" :key="sourceError.id" class="notice error">
-          {{ sourceError.id }} unavailable: {{ sourceError.error }}
+          {{ t('settingsDetail.sourceUnavailable', { name: sourceError.id, error: sourceError.error }) }}
         </div>
       </section>
 
@@ -211,7 +235,25 @@ onMounted(load)
               <span>{{ key.prefix }}</span>
               <small>{{ new Date(key.createdAt).toLocaleString() }}</small>
             </div>
-            <DangerButton :disabled="saving" @click="removeKey(key.id, key.name)">{{ t('common.delete') }}</DangerButton>
+            <div class="key-row-actions">
+              <label>
+                {{ t('gateway.keyProvider') }}
+                <FormSelect
+                  :key="keySelectVersion"
+                  :model-value="key.providerId || ''"
+                  :disabled="saving || loading"
+                  @change="assignProvider(key.id, $event)"
+                >
+                  <option value="">{{ t('gateway.unassignedProvider') }}</option>
+                  <option v-if="key.providerId && !settings?.providers.some(provider => provider.id === key.providerId)"
+                    :value="key.providerId" disabled>{{ key.providerId }} · {{ t('gateway.providerUnavailable') }}</option>
+                  <option v-for="provider in settings?.providers || []" :key="provider.id" :value="provider.id">
+                    {{ provider.id }}
+                  </option>
+                </FormSelect>
+              </label>
+              <DangerButton :disabled="saving" @click="removeKey(key.id, key.name)">{{ t('common.delete') }}</DangerButton>
+            </div>
           </article>
           <p v-if="settings && !settings.keys.length" class="empty">{{ t('gateway.emptyKeys') }}</p>
         </div>
@@ -226,22 +268,25 @@ onMounted(load)
         </div>
         <div class="test-form">
           <FormSelect v-model="testModel" @change="syncTestProtocol">
-            <option v-for="model in enabledModels" :key="model.id" :value="model.id">{{ model.id }}</option>
+            <option v-for="model in enabledModels" :key="testModelValue(model)" :value="testModelValue(model)">
+              {{ model.id }} · {{ model.providerId }}
+            </option>
           </FormSelect>
           <FormSelect v-model="testProtocol">
             <option v-for="protocol in availableTestProtocols" :key="protocol" :value="protocol">
-              {{ protocolOptions.find((item) => item.id === protocol)?.label || protocol }}
+              {{ t(protocolOptions.find((item) => item.id === protocol)?.labelKey || protocol) }}
             </option>
           </FormSelect>
           <FormTextInput v-model="testPrompt" :placeholder="t('gateway.testPrompt')" />
-          <FormTextInput v-if="testProtocol === 'images_edits'" v-model="testImageUrl" placeholder="Reference image URL or data URL" />
+          <FormTextInput v-if="testProtocol === 'images_edits'" v-model="testImageUrl" :placeholder="t('settingsDetail.referenceImage')" />
           <ActionButton variant="primary" compact :disabled="saving || !testModel" @click="runTest">{{ t('common.test') }}</ActionButton>
         </div>
         <pre v-if="testResult" class="test-result">{{ testResult }}</pre>
-        <img v-for="(image, index) in testImages" :key="index" :src="image" alt="Gateway test image" style="max-width: 100%; max-height: 480px" />
+        <img v-for="(image, index) in testImages" :key="index" :src="image" :alt="t('settingsDetail.testImage')" style="max-width: 100%; max-height: 480px" />
       </section>
 
-      <GatewayUsagePanel />
+      <GatewayAccessPanel />
+      <GatewayEgressPanel />
 
     </div>
   </div>

@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .runtime_paths import _get_runtime_root
+from src.node_storage.runtime_paths import _get_runtime_root
 
 Metric = Annotated[float, Field(allow_inf_nan=False)]
 

@@ -5,7 +5,7 @@ import os
 import signal
 import subprocess
 
-from .executable import CodexExecutable
+from src.harness.codex_executable import CodexExecutable
 
 
 class ServerProcess:

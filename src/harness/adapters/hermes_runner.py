@@ -50,6 +50,16 @@ def flush_history(agent, messages: list[dict]) -> None:
         raise RuntimeError("Hermes could not persist conversation messages to its session database.")
 
 
+def tool_failed(result: object) -> bool:
+    # Native Hermes tool results are normally serialized JSON, including errors.
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except json.JSONDecodeError:
+            return False  # Plain text is also a valid native tool output.
+    return isinstance(result, dict) and bool(result.get("error"))
+
+
 def main() -> None:
     wire = sys.stdout
     lock = threading.Lock()
@@ -60,24 +70,34 @@ def main() -> None:
             wire.flush()
 
     try:
+        from hermes_protocol import PROTOCOL_VERSION
         request = json.loads(sys.stdin.readline())
         if not isinstance(request, dict) or request.get("type") != "initialize":
             raise ValueError("Hermes runner input must be an object.")
+        if type(request.get("protocol_version")) is not int or request["protocol_version"] != PROTOCOL_VERSION:
+            raise ValueError(f"Hermes bridge protocol mismatch: runner={PROTOCOL_VERSION}, host={request.get('protocol_version')}")
         for key in ("model", "base_url", "instruction", "state_dir", "reasoning_effort"):
             if not isinstance(request.get(key), str):
                 raise ValueError(f"Hermes runner requires string {key}.")
         state_path = Path(request["state_dir"]) / "conversation.json"
         history = []
+        receipts = []
         session_id = "agentpark-" + uuid.uuid4().hex
         if state_path.exists():
             state = json.loads(state_path.read_text(encoding="utf-8"))
-            if (not isinstance(state, dict) or state.get("schema") != 1
+            if (not isinstance(state, dict) or state.get("schema") not in (1, 2)
                     or not isinstance(state.get("session_id"), str) or not state["session_id"]
                     or not isinstance(state.get("messages"), list)
                     or not all(isinstance(message, dict) and isinstance(message.get("role"), str)
                                for message in state["messages"])):
                 raise ValueError("Invalid Hermes conversation snapshot.")
             history, session_id = state["messages"], state["session_id"]
+            # Schema 1 predates background delivery receipts. Preserve its native
+            # conversation while upgrading at the next successful atomic save.
+            if state["schema"] == 2:
+                receipts = state.get("completion_receipts")
+                if not isinstance(receipts, list) or not all(isinstance(item, str) and item for item in receipts):
+                    raise ValueError("Invalid Hermes completion receipts.")
 
         def text_delta(text):
             if text is not None:
@@ -90,17 +110,28 @@ def main() -> None:
                 raise ValueError("Hermes reasoning delta must be a string.")
             emit({"type": "thinking", "text": text})
 
+        def assistant_message(text, *, already_streamed=False):
+            if not isinstance(text, str):
+                raise ValueError("Hermes assistant message must be a string.")
+            if not text.strip():
+                return ""
+            message_id = uuid.uuid4().hex
+            emit({"type": "assistant_message", "id": message_id, "text": text})
+            return message_id
+
         def tool_start(call_id, name, arguments):
             emit({"type": "tool_start", "id": call_id, "name": name, "arguments": arguments})
 
         def tool_end(call_id, name, arguments, result):
             emit({"type": "tool_end", "id": call_id, "name": name, "output": result,
-                  "error": isinstance(result, dict) and bool(result.get("error"))})
+                  "error": tool_failed(result)})
 
         # Hermes diagnostics and imports must never mix with our structured stdout.
         with redirect_stdout(sys.stderr):
             from hermes_state import SessionDB
             from run_agent import AIAgent
+            from hermes_completion import CompletionInbox
+            from hermes_input import HermesInput
             # One database handle per runner, shared by inference and native recall.
             # The runner owns the handle; the SDK owns transcript serialization/dedup.
             with closing(SessionDB(db_path=Path(request["state_dir"]) / "home" / "state.db")) as session_db:
@@ -122,8 +153,9 @@ def main() -> None:
                                        if request["reasoning_effort"] else None),
                     ephemeral_system_prompt="\n\n".join(filter(None, [request["instruction"], CONVERSATION_INSTRUCTION])),
                     stream_delta_callback=text_delta, reasoning_callback=thinking,
+                    interim_assistant_callback=assistant_message,
                     tool_start_callback=tool_start, tool_complete_callback=tool_end,
-                    skip_background_review=True, run_budget_seconds=request["timeout"],
+                    skip_background_review=True,
                 )
                 try:
                     agent.session_cwd = os.getcwd()
@@ -133,26 +165,75 @@ def main() -> None:
                         # Restore any snapshot messages not yet in native storage before
                         # Hermes treats conversation_history as already durable.
                         flush_history(agent, history)
-                    emit({"type": "ready"})
-                    for line in sys.stdin:
-                        turn = json.loads(line)
-                        if (not isinstance(turn, dict) or turn.get("type") != "turn"
-                                or not isinstance(turn.get("text"), str)):
-                            raise ValueError("Hermes requires a typed turn with string text.")
-                        result = agent.run_conversation(user_message=turn["text"], conversation_history=history, task_id=session_id)
-                        final, messages = completed_turn(result)
-                        flush_history(agent, messages)
-                        # Context compression may rotate Hermes's native session identity.
-                        session_id = agent.session_id
-                        if not isinstance(session_id, str) or not session_id:
-                            raise ValueError("Hermes returned an invalid session identity.")
-                        state_path.parent.mkdir(parents=True, exist_ok=True)
-                        temporary = state_path.with_suffix(".tmp")
-                        temporary.write_text(json.dumps({"schema": 1, "session_id": session_id, "messages": messages},
-                                                        ensure_ascii=False), encoding="utf-8")
-                        os.replace(temporary, state_path)
-                        history = messages
-                        emit({"type": "result", "text": final})
+                    completions = CompletionInbox(session_db, session_id)
+                    inputs = HermesInput(sys.stdin, agent, emit)
+                    emit({"type": "ready", "protocol_version": PROTOCOL_VERSION})
+                    while (prompt := inputs.next_turn()) is not None:
+                        delivery = None
+                        while True:
+                            try:
+                                result = inputs.run(user_message=prompt, conversation_history=history, task_id=session_id)
+                                final, messages = completed_turn(result)
+                                flush_history(agent, messages)
+                                session_id = agent.session_id
+                                if not isinstance(session_id, str) or not session_id:
+                                    raise ValueError("Hermes returned an invalid session identity.")
+                                completions.bind(session_id)
+                                next_receipts = list(receipts)
+                                if delivery and delivery.receipt and delivery.receipt not in next_receipts:
+                                    next_receipts.append(delivery.receipt)
+                                temporary = state_path.with_suffix(".tmp")
+                                temporary.write_text(json.dumps({"schema": 2, "session_id": session_id,
+                                    "messages": messages, "completion_receipts": next_receipts},
+                                    ensure_ascii=False), encoding="utf-8")
+                                os.replace(temporary, state_path)
+                                history, receipts = messages, next_receipts
+                                final_message_id = assistant_message(final)
+                                # Commit the receipt with the conversation BEFORE the ledger
+                                # ack. A crash between these writes replays only the ack.
+                                if delivery:
+                                    completions.acknowledge(delivery)
+                                    delivery = None
+                            except BaseException:
+                                if delivery:
+                                    completions.release(delivery)
+                                raise
+                            prompt = inputs.take_pending()
+                            if prompt is not None:
+                                continue
+                            wait_id = "completion-" + uuid.uuid4().hex
+                            waiting = False
+
+                            def show_wait():
+                                nonlocal waiting
+                                if not waiting:
+                                    emit({"type": "tool_start", "id": wait_id, "name": "delegate_task_completion",
+                                          "arguments": {"session_id": session_id, "phase": "waiting"}})
+                                    waiting = True
+
+                            delivery = completions.take(show_wait, has_input=inputs.has_pending)
+                            while delivery and delivery.receipt in receipts:
+                                try:
+                                    completions.acknowledge(delivery)
+                                except BaseException:
+                                    completions.release(delivery)
+                                    raise
+                                delivery = completions.take(show_wait, has_input=inputs.has_pending)
+                            if waiting:
+                                emit({"type": "tool_end", "id": wait_id, "name": "delegate_task_completion",
+                                      "output": {"status": "received" if delivery else "resumed" if inputs.has_pending() else "settled",
+                                        "delegation_id": delivery.event.get("delegation_id") if delivery else None,
+                                        "process_id": delivery.event.get("session_id") if delivery else None}, "error": False})
+                            if delivery is None:
+                                prompt = inputs.take_pending() or inputs.finish()
+                                if prompt is not None:
+                                    continue
+                                # Every native message is already committed. The result
+                                # selects the final one for routing, without appending it twice.
+                                inputs.completed()
+                                emit({"type": "result", "text": final, "message_id": final_message_id})
+                                break
+                            prompt = delivery.text
                 finally:
                     agent.close()
     except Exception as exc:

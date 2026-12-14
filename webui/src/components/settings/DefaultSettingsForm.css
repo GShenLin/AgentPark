@@ -1,37 +1,24 @@
 .defaults-form {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-right: 4px;
 }
 
 .settings-group {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--settings-line, var(--border-subtle));
   border-radius: 8px;
   padding: 12px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
-.settings-group h2,
-.form-head h3 {
+.settings-group h2 {
   margin: 0 0 10px;
   font-size: 15px;
 }
 
-.group-head,
-.form-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -39,64 +26,30 @@ label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--settings-ink, var(--text-primary));
   font-size: 12px;
 }
 
 label small {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--settings-muted, var(--text-secondary));
   line-height: 1.45;
 }
 
 label small.pending-path {
-  color: rgba(250, 204, 21, 0.92);
+  color: var(--accent-amber);
 }
 
-.mcp-add {
-  display: flex;
-  gap: 6px;
+label.toggle-field {
+  justify-content: flex-start;
+  cursor: pointer;
 }
 
-.mcp-layout {
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 12px;
-}
-
-.mcp-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-height: 0;
-  max-height: 360px;
-  overflow: auto;
-}
-
-.mcp-item {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  text-align: left;
-}
-
-.mcp-item.active {
-  border-color: rgba(56, 189, 248, 0.66);
-  background: rgba(14, 165, 233, 0.18);
-}
-
-.mcp-item small {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: rgba(148, 163, 184, 0.9);
-  font-size: 11px;
+.toggle-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 1120px) {
-  .form-grid,
-  .mcp-layout {
-    grid-template-columns: 1fr;
-  }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
 }

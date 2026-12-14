@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { computed, ref, watch } from 'vue'
 import type { TurnTokenProviderStats, TurnTokenStat } from '../../settingsApi'
 import FormSelect from '../FormSelect.vue'
@@ -276,14 +278,14 @@ function shortTrace(value: string) {
   <section class="turn-stats-panel">
     <div class="turn-stats-head">
       <div>
-        <div class="turn-stats-title">Model Turn Statistics</div>
-        <p>{{ providerId || 'No provider selected' }} · every dot is one completed model response</p>
+        <h2 class="turn-stats-title">{{ t('settingsDetail.turnStatistics') }}</h2>
+        <p>{{ providerId || t('settingsDetail.noProviderSelected') }} · {{ t('settingsDetail.turnDots') }}</p>
       </div>
       <FormSelect
         v-if="providerStats?.recent_turns.length"
         v-model="selectedTraceId"
         class="turn-selector"
-        aria-label="Select turn"
+        :aria-label="t('settingsDetail.selectTurn')"
       >
         <option v-for="turn in providerStats.recent_turns" :key="turn.trace_id" :value="turn.trace_id">
           {{ turn.completed_at }} · {{ turn.status }} · {{ shortTrace(turn.trace_id) }}
@@ -294,43 +296,42 @@ function shortTrace(value: string) {
     <template v-if="selectedTurn">
       <div class="turn-token-metrics">
         <div>
-          <span>First model turn input</span>
+          <span>{{ t('settingsDetail.firstModelInput') }}</span>
           <strong>{{ selectedTurn.first_response ? formatOptionalTokens(selectedTurn.first_response.usage.input_tokens) : '—' }}</strong>
         </div>
         <div>
-          <span>First model turn output</span>
+          <span>{{ t('settingsDetail.firstModelOutput') }}</span>
           <strong>{{ selectedTurn.first_response ? formatOptionalTokens(selectedTurn.first_response.usage.output_tokens) : '—' }}</strong>
         </div>
         <div>
-          <span>Accumulated API usage</span>
+          <span>{{ t('settingsDetail.accumulatedUsage') }}</span>
           <strong>{{ hasServerUsage ? formatTokens(selectedTurn.accumulated_usage.total_tokens) : '—' }}</strong>
         </div>
         <div>
-          <span>Model turns with usage</span>
+          <span>{{ t('settingsDetail.modelTurnsWithUsage') }}</span>
           <strong>{{ selectedTurn.usage_request_count }} / {{ selectedTurn.model_turn_count }}</strong>
         </div>
       </div>
 
       <div v-if="selectedTurn.usage_status === 'missing' || selectedTurn.usage_status === 'partial'" class="turn-usage-warning">
-        Server usage is {{ selectedTurn.usage_status }}: {{ selectedTurn.missing_usage_request_count }} of
-        {{ selectedTurn.model_turn_count }} completed model turns did not return token usage. Missing usage is not counted as zero.
+        {{ t('settingsDetail.missingTurnUsage', { missing: selectedTurn.missing_usage_request_count, total: selectedTurn.model_turn_count }) }}
       </div>
 
       <div class="model-turn-explanation">
-        <strong>{{ selectedTurn.model_turn_count }} model turns</strong>
-        <span>One numbered dot per complete provider response. The green dashed line marks node-run completion.</span>
-        <span v-if="selectedTurn.incomplete_request_count">{{ selectedTurn.incomplete_request_count }} request attempts did not complete.</span>
+        <strong>{{ t('settingsDetail.modelTurns', { count: selectedTurn.model_turn_count }) }}</strong>
+        <span>{{ t('settingsDetail.turnTimelineHint') }}</span>
+        <span v-if="selectedTurn.incomplete_request_count">{{ t('settingsDetail.incompleteRequests', { count: selectedTurn.incomplete_request_count }) }}</span>
       </div>
 
       <template v-if="hasServerUsage">
-      <div class="turn-token-kind-switch" role="group" aria-label="Token type">
+      <div class="turn-token-kind-switch" role="group" :aria-label="t('settingsDetail.tokenType')">
         <button
           type="button"
           :class="{ active: selectedTokenKind === 'input' }"
           :aria-pressed="selectedTokenKind === 'input'"
           @click="selectedTokenKind = 'input'"
         >
-          Input
+          {{ t('settingsDetail.input') }}
         </button>
         <button
           type="button"
@@ -338,15 +339,15 @@ function shortTrace(value: string) {
           :aria-pressed="selectedTokenKind === 'output'"
           @click="selectedTokenKind = 'output'"
         >
-          Output
+          {{ t('settingsDetail.output') }}
         </button>
       </div>
 
-      <div class="turn-chart-zoom" aria-label="Timeline scale controls">
-        <span>Time scale</span>
+      <div class="turn-chart-zoom" :aria-label="t('settingsDetail.timelineScale')">
+        <span>{{ t('settingsDetail.timeScale') }}</span>
         <button
           type="button"
-          aria-label="Zoom out"
+          :aria-label="t('settingsDetail.zoomOut')"
           :disabled="pixelsPerMinute <= minimumPixelsPerMinute"
           @click="changeTimeScale(-pixelsPerMinuteStep)"
         >−</button>
@@ -356,11 +357,11 @@ function shortTrace(value: string) {
           :min="minimumPixelsPerMinute"
           :max="maximumPixelsPerMinute"
           :step="pixelsPerMinuteStep"
-          aria-label="Timeline pixels per minute"
+          :aria-label="t('settingsDetail.timelineDensity')"
         >
         <button
           type="button"
-          aria-label="Zoom in"
+          :aria-label="t('settingsDetail.zoomIn')"
           :disabled="pixelsPerMinute >= maximumPixelsPerMinute"
           @click="changeTimeScale(pixelsPerMinuteStep)"
         >+</button>
@@ -370,23 +371,23 @@ function shortTrace(value: string) {
           type="button"
           class="turn-chart-zoom-reset"
           @click="pixelsPerMinute = 80"
-        >Reset</button>
+        >{{ t('settingsDetail.reset') }}</button>
       </div>
 
       <div class="turn-chart-scroll">
         <div class="turn-chart-stack" :style="{ width: `${width}px` }">
           <section class="turn-chart-section">
             <div class="turn-chart-section-head">
-              <strong>Cumulative {{ selectedTokenKind }} token usage</strong>
+              <strong>{{ t('settingsDetail.cumulativeTokenUsage', { kind: t('settingsDetail.' + selectedTokenKind) }) }}</strong>
               <div class="turn-chart-legend" aria-hidden="true">
-                <span :class="selectedTokenKind">Cumulative {{ selectedTokenKind }}</span>
+                <span :class="selectedTokenKind">{{ t('settingsDetail.cumulativeTokens', { kind: t('settingsDetail.' + selectedTokenKind) }) }}</span>
               </div>
             </div>
             <svg
               class="turn-chart"
               :viewBox="`0 0 ${width} ${cumulativeHeight}`"
               role="img"
-              :aria-label="`Cumulative ${selectedTokenKind} token growth chart`"
+              :aria-label="t('settingsDetail.cumulativeTokenUsage', { kind: t('settingsDetail.' + selectedTokenKind) })"
               @mousemove="updateHoveredPoint($event, 'cumulative')"
               @mouseleave="hoveredCumulativeIndex = null"
             >
@@ -415,7 +416,7 @@ function shortTrace(value: string) {
                 <g :transform="`translate(${tooltipX(hoveredCumulativePoint.x)}, ${tooltipY(hoveredCumulativePoint.y, cumulativeHeight)})`">
                   <rect width="214" height="54" rx="6" />
                   <text x="10" y="18">{{ hoveredCumulativePoint.label }} · +{{ formatElapsed(hoveredCumulativePoint.elapsed_ms) }}</text>
-                  <text class="tooltip-value" x="10" y="38">Cumulative {{ selectedTokenKind }}: {{ formatTokens(hoveredCumulativePoint.value) }}</text>
+                  <text class="tooltip-value" x="10" y="38">{{ t('settingsDetail.cumulativeTokens', { kind: t('settingsDetail.' + selectedTokenKind) }) }}: {{ formatTokens(hoveredCumulativePoint.value) }}</text>
                 </g>
               </g>
             </svg>
@@ -423,16 +424,16 @@ function shortTrace(value: string) {
 
           <section class="turn-chart-section request-chart-section">
             <div class="turn-chart-section-head">
-              <strong>Current request {{ selectedTokenKind }} token usage</strong>
+              <strong>{{ t('settingsDetail.requestTokenUsage', { kind: t('settingsDetail.' + selectedTokenKind) }) }}</strong>
               <div class="turn-chart-legend request" aria-hidden="true">
-                <span :class="selectedTokenKind">Request {{ selectedTokenKind }}</span>
+                <span :class="selectedTokenKind">{{ t('settingsDetail.requestTokens', { kind: t('settingsDetail.' + selectedTokenKind) }) }}</span>
               </div>
             </div>
             <svg
               class="turn-chart"
               :viewBox="`0 0 ${width} ${requestHeight}`"
               role="img"
-              :aria-label="`Current request ${selectedTokenKind} token usage chart`"
+              :aria-label="t('settingsDetail.requestTokenUsage', { kind: t('settingsDetail.' + selectedTokenKind) })"
               @mousemove="updateHoveredPoint($event, 'request')"
               @mouseleave="hoveredRequestIndex = null"
             >
@@ -462,7 +463,7 @@ function shortTrace(value: string) {
                 <g :transform="`translate(${tooltipX(hoveredRequestPoint.x)}, ${tooltipY(hoveredRequestPoint.y, requestHeight)})`">
                   <rect width="214" height="54" rx="6" />
                   <text x="10" y="18">{{ hoveredRequestPoint.label }} · +{{ formatElapsed(hoveredRequestPoint.elapsed_ms) }}</text>
-                  <text class="tooltip-value" x="10" y="38">Request {{ selectedTokenKind }}: {{ formatTokens(hoveredRequestPoint.value) }}</text>
+                  <text class="tooltip-value" x="10" y="38">{{ t('settingsDetail.requestTokens', { kind: t('settingsDetail.' + selectedTokenKind) }) }}: {{ formatTokens(hoveredRequestPoint.value) }}</text>
                 </g>
               </g>
             </svg>
@@ -475,23 +476,23 @@ function shortTrace(value: string) {
         <div v-for="request in selectedTurn.requests" :key="request.request_index" class="model-turn-record">
           <strong>R{{ request.request_index }}</strong>
           <span>+{{ elapsedFromStart(request.received_at) }}</span>
-          <span>in {{ formatOptionalTokens(request.usage.input_tokens) }}</span>
-          <span>out {{ formatOptionalTokens(request.usage.output_tokens) }}</span>
+          <span>{{ t('settingsDetail.input') }} {{ formatOptionalTokens(request.usage.input_tokens) }}</span>
+          <span>{{ t('settingsDetail.output') }} {{ formatOptionalTokens(request.usage.output_tokens) }}</span>
         </div>
       </div>
 
       <div class="turn-stats-foot">
         <span>{{ selectedTurn.graph_id }} / {{ selectedTurn.node_id }}</span>
-        <span>{{ selectedTurn.model_turn_count }} model turns</span>
-        <span>Started {{ selectedTurn.started_at || '-' }}</span>
-        <span>Duration {{ formatElapsed(timeline.duration) }}</span>
+        <span>{{ t('settingsDetail.modelTurns', { count: selectedTurn.model_turn_count }) }}</span>
+        <span>{{ t('settingsDetail.turnStarted', { time: selectedTurn.started_at || '—' }) }}</span>
+        <span>{{ t('settingsDetail.turnDuration', { duration: formatElapsed(timeline.duration) }) }}</span>
         <span>{{ selectedTurn.status }} {{ selectedTurn.completed_at }}</span>
-        <span v-if="selectedTurn.error" class="turn-error">{{ selectedTurn.error }}</span>
+        <span v-if="selectedTurn.error" class="turn-error">{{ appErrorMessage(selectedTurn.error) }}</span>
       </div>
     </template>
 
     <div v-else class="turn-stats-empty">
-      No terminal turn for {{ providerId || 'this provider' }} in the selected scope.
+      {{ t('settingsDetail.noTerminalTurn', { provider: providerId || t('settingsDetail.currentProvider') }) }}
     </div>
   </section>
 </template>

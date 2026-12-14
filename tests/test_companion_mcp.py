@@ -8,7 +8,7 @@ def _write_json(path, payload):
 
     path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(payload, dict) and payload.get("node_id"):
-        from src.web_backend.state_store import _write_json_dict
+        from src.node_storage.state_store import _write_json_dict
 
         _write_json_dict(str(path), payload)
         return
@@ -41,7 +41,7 @@ def test_companion_mcp_decodes_non_ascii_caller_headers():
 
 def test_companion_mcp_tools_operate_on_backend_domains(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -95,7 +95,7 @@ def test_companion_mcp_link_tools_manage_graph_links(monkeypatch, tmp_path):
     import json
 
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp_links import CompanionMcpLinkTools
 
     graphs_dir = tmp_path / "memories"
@@ -194,7 +194,7 @@ def test_companion_mcp_link_tools_manage_graph_links(monkeypatch, tmp_path):
 
 def test_companion_mcp_connect_node_validates_ports(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp_links import CompanionMcpLinkTools
 
     graphs_dir = tmp_path / "memories"
@@ -225,7 +225,7 @@ def test_companion_mcp_connect_node_validates_ports(monkeypatch, tmp_path):
 
 def test_companion_mcp_aggregate_tools_propagate_structured_errors(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -252,7 +252,7 @@ def test_companion_mcp_aggregate_tools_propagate_structured_errors(monkeypatch, 
 
 def test_companion_mcp_marks_self_and_blocks_unintentional_self_send(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -310,7 +310,7 @@ def test_companion_mcp_marks_self_and_blocks_unintentional_self_send(monkeypatch
 
 def test_companion_mcp_send_waits_for_node_result(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -377,7 +377,7 @@ def test_companion_mcp_send_waits_for_node_result(monkeypatch, tmp_path):
 
 def test_companion_mcp_send_wait_matches_request_id_when_node_keeps_working(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -452,7 +452,7 @@ def test_companion_mcp_real_worker_records_completed_request(monkeypatch, tmp_pa
     import os
 
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -493,7 +493,7 @@ def test_companion_mcp_real_worker_records_completed_request(monkeypatch, tmp_pa
 
 def test_companion_mcp_returns_structured_timeout_next_action(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -530,7 +530,7 @@ def test_companion_mcp_returns_structured_timeout_next_action(monkeypatch, tmp_p
 
 def test_companion_mcp_list_graph_adds_agent_facing_metadata(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -561,7 +561,7 @@ def test_companion_mcp_list_graph_adds_agent_facing_metadata(monkeypatch, tmp_pa
 
 def test_companion_meta_self_is_stable_identity_only(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -598,7 +598,7 @@ def test_companion_meta_self_is_stable_identity_only(monkeypatch, tmp_path):
 
 def test_companion_mcp_rejects_non_editable_config_fields(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
     from src.web_backend.companion_mcp_payloads import EDITABLE_NODE_CONFIG_FIELDS
 
@@ -632,7 +632,7 @@ def test_companion_mcp_wait_timeout_has_no_artificial_170_second_cap():
 
 def test_companion_mcp_reports_truncated_last_message_hint(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -664,7 +664,7 @@ def test_companion_mcp_reports_truncated_last_message_hint(monkeypatch, tmp_path
 
 def test_companion_mcp_reports_last_error(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -695,7 +695,7 @@ def test_companion_mcp_reports_last_error(monkeypatch, tmp_path):
 
 def test_companion_mcp_get_node_memory_supports_pagination(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -745,7 +745,7 @@ def test_companion_capabilities_web_search_requires_exact_name():
 
 def test_companion_mcp_stop_node_clears_pending(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import CompanionMcpTools
 
     graphs_dir = tmp_path / "memories"
@@ -780,7 +780,7 @@ def test_companion_mcp_stop_node_clears_pending(monkeypatch, tmp_path):
 
 
 def test_node_event_seq_increments_on_last_message(tmp_path):
-    from src.web_backend.state_store import _read_json_dict, _set_node_config_last_message
+    from src.node_storage.state_store import _read_json_dict, _set_node_config_last_message
 
     config_path = tmp_path / "config.json"
     _write_json(config_path, {"schemaVersion": 1, "node_id": "n1", "node_event_seq": 2})
@@ -793,7 +793,7 @@ def test_node_event_seq_increments_on_last_message(tmp_path):
 
 
 def test_last_output_resources_follow_the_last_message_contract(tmp_path):
-    from src.web_backend.state_store import (
+    from src.node_storage.state_store import (
         _read_json_dict,
         _set_node_config_last_message,
         _set_node_config_last_output,
@@ -840,7 +840,7 @@ def test_last_output_resources_follow_the_last_message_contract(tmp_path):
 
 def test_companion_mcp_endpoint_exposes_requested_tools(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.companion_mcp import build_companion_mcp
 
     graphs_dir = tmp_path / "memories"
@@ -882,7 +882,7 @@ def test_companion_mcp_filters_terminating_none_session_noise():
 
 def test_graph_event_store_receives_logged_runtime_events(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     graphs_dir = tmp_path / "memories"
     _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})
@@ -905,7 +905,7 @@ def test_runtime_log_appends_without_stream_publish(monkeypatch, tmp_path):
     import json
 
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     graphs_dir = tmp_path / "memories"
     _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})

@@ -11,6 +11,7 @@ from src.peer_network.contracts import NetworkSettings, PeerCall
 from src.peer_network.enrollment import DeviceAdmissions
 from src.peer_network.remote_contracts import RemoteRequest
 from src.peer_network.service import PeerNetworkService
+from src.peer_network.pairing import PairBook
 from src.peer_network.signaling import create_signaling_app
 from src.remote_worker.cloud import CloudRemoteWorker
 from src.remote_workspace.operations import WorkspaceOperationRegistry
@@ -29,10 +30,11 @@ def test_shared_remote_directory_execution_and_cancellation_without_pairing(tmp_
 
     async def scenario():
         admissions = DeviceAdmissions()
+        pairs = PairBook(None)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_signaling_app(admissions=admissions), log_level="error"))
+        server = uvicorn.Server(uvicorn.Config(create_signaling_app(admissions=admissions, pairs=pairs), log_level="error"))
         server_task = asyncio.create_task(server.serve(sockets=[sock]))
         async def denied(grant, call):
             raise PermissionError("ordinary peer operations are not granted")
@@ -47,11 +49,13 @@ def test_shared_remote_directory_execution_and_cancellation_without_pairing(tmp_
         # No external STUN is needed for this real local WebRTC exchange.
         remote.service.store.settings = remote.service.store.settings.model_copy(update={"stun_urls": []})
         services = [a, b, remote.service]
+        for i, first in enumerate(services):
+            for second in services[i + 1:]:
+                pairs.admin(first.identity.peer_id, second.identity.peer_id, True)
         try:
             await wait_for(lambda: server.started)
             for service in services:
                 admissions.request(service.identity.peer_id, "test", "127.0.0.1")
-                admissions.decide(service.identity.peer_id, "approved")
             settings = NetworkSettings(enabled=True, signaling_url=f"ws://127.0.0.1:{port}/connect", stun_urls=[])
             await a.configure(settings)
             await b.configure(settings)

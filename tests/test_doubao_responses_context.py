@@ -350,8 +350,8 @@ def test_doubao_send_keeps_chat_completions_when_responses_api_disabled():
 def test_doubao_responses_plain_chat_context_matches_openai_responses_context(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_runtime_context import AgentRuntimeContext
-    from src.providers.agent_runtime_context import bind_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import AgentRuntimeContext
+    from src.runtime_context.agent_runtime_context import bind_agent_runtime_context
     from src.providers.doubao_agent import DouBaoAgent
     from src.providers.openai_agent import OpenAIAgent
     from src.tool.base_tool import BaseTool
@@ -472,8 +472,8 @@ def test_doubao_responses_plain_chat_context_matches_openai_responses_context(tm
 def test_doubao_responses_persists_runtime_context_between_sends(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_runtime_context import AgentRuntimeContext
-    from src.providers.agent_runtime_context import bind_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import AgentRuntimeContext
+    from src.runtime_context.agent_runtime_context import bind_agent_runtime_context
     from src.providers.doubao_agent import DouBaoAgent
     from src.tool.base_tool import BaseTool
 

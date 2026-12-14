@@ -35,6 +35,7 @@ COMMON_FIELDS = frozenset({
     "provider_id",
     "instruction",
     "system_prompt",
+    "completion_popup",
 })
 
 CHAT_FIELDS = frozenset({

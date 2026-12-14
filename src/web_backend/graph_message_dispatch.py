@@ -1,8 +1,8 @@
 import os
 import uuid
 
-from . import runtime_paths, state_store
-from .node_state_machine import parse_node_state
+from src.node_storage import runtime_paths, state_store
+from src.node_storage.node_state_machine import parse_node_state
 from .service_host import HostBoundService
 from .shared import _append_node_pending, envelope_preview, normalize_envelope
 from .route_parser import NodeRouteParser
@@ -203,10 +203,18 @@ class GraphMessageDispatch(HostBoundService):
             value = task.get(key)
             if isinstance(value, str) and value.strip():
                 next_item[key] = value.strip()
+        if task.get("runtime_event_delivery_chain"):
+            next_item["runtime_event_delivery_chain"] = task["runtime_event_delivery_chain"]
         link_id = str(task.get("link_id") or "")
         if link_id:
             next_item["link_id"] = link_id
-        _append_node_pending(task["target_cfg_path"], next_item)
+        preview = envelope_preview(next_item["payload"], limit=48)
+        title = f"来自 {from_node_for_task} · {preview}" if preview else f"来自 {from_node_for_task}"
+        _append_node_pending(task["target_cfg_path"], next_item, new_session_title=title[:120])
+        if "session_id" in next_item:
+            self.core.graph_events.publish(target_graph_id, {
+                "event": "node_session_enqueued", "node_instance_id": task["to_id"], "session_id": next_item["session_id"],
+            })
         self._ensure_graph_runner(target_graph_id)
         if target_graph_id == safe_graph_id:
             if hasattr(wake_event, "set"):

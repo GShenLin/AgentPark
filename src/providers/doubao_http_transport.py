@@ -1,16 +1,15 @@
 import json
 import os
-import random
-import time
 from datetime import datetime
 
 from src.memory_root import get_memories_root
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
 from src.providers.doubao_agent_common import _CurlHTTPError, _CurlTransportError, format_doubao_http_error
+from src.providers.doubao_agent_common import raise_doubao_chat_error
+from src.providers.model_recovery import ModelRecovery
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.provider_stream_emit import ProviderStreamEmitMixin
 from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import sleep_with_cancel
 from src.service_host import HostBoundService
 
 
@@ -138,19 +137,30 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
         max_retries,
         retry_delay,
         timeout_ms=None,
+        dump_bad_request=True,
     ):
         configured_timeout_ms = self.config.get("timeoutMs", 60000) if timeout_ms is None else timeout_ms
         timeout = float(configured_timeout_ms) / 1000
         if timeout <= 0:
             raise ValueError("Doubao HTTP timeout_ms must be greater than zero.")
         current_delay = float(retry_delay)
+        recovery = ModelRecovery() if endpoint in {"chat/completions", "responses"} else None
+
+        def post_once():
+            result = self._curl_post_json_once(url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout)
+            if recovery is not None:
+                raise_doubao_chat_error(result)
+            return result
+
         for attempt in range(max_retries + 1):
             try:
-                return self._curl_post_json_once(url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout)
+                if recovery is not None:
+                    return recovery.run(self, post_once, headers=headers)
+                return post_once()
             except _CurlHTTPError as e:
                 status_code = int(e.status_code or 0)
                 response_body = str(e.response_body or "")
-                if status_code == 400:
+                if status_code == 400 and dump_bad_request:
                     self._dump_http_400_request(
                         endpoint=endpoint,
                         url=url,
@@ -163,16 +173,28 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
                 error_str = format_doubao_http_error(status_code, response_body)
                 retryable = self._http_status_retryable(status_code)
                 if retryable and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="post_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="post_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(error_str)
             except _CurlTransportError as e:
                 error_str = str(e)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="post_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="post_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
@@ -181,8 +203,14 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             except Exception as e:
                 error_str = str(e)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="post_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="post_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
@@ -199,8 +227,13 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             except Exception as e:
                 error_str = str(e)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="get_bytes_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="get_bytes_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"Error after {max_retries} retries: {error_str}") from e
@@ -218,16 +251,28 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
                 error_str = format_doubao_http_error(status_code, response_body)
                 retryable = self._http_status_retryable(status_code)
                 if retryable and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="get_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="get_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: {error_str}")
             except _CurlTransportError as e:
                 error_str = str(e)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="get_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="get_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}")
@@ -236,8 +281,14 @@ class DoubaoHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             except Exception as e:
                 error_str = str(e)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="get_json_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="get_json_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from e

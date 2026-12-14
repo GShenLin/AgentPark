@@ -8,7 +8,7 @@ from src.provider_options import (
 )
 
 
-def test_build_provider_options_for_support_modes_filters_and_sorts():
+def test_build_provider_options_for_support_modes_filters_in_configured_order():
     providers = {
         "beta": {"supportmode": ["chat", "model_generation"]},
         "alpha": {"supportmode": ["image_generation"]},
@@ -22,7 +22,7 @@ def test_build_provider_options_for_support_modes_filters_and_sorts():
         providers,
     )
 
-    assert [item["value"] for item in options] == ["alpha", "audio", "beta"]
+    assert [item["value"] for item in options] == ["beta", "alpha", "audio"]
 
 
 def test_build_provider_options_for_support_modes_handles_loader_failure(monkeypatch):
@@ -94,8 +94,8 @@ def test_provider_option_builders_hide_private_providers_when_requested():
     )
 
     assert [item["value"] for item in local_options] == [
-        "private-provider",
         "public-provider",
+        "private-provider",
     ]
     assert [item["value"] for item in remote_options] == ["public-provider"]
     assert [item["id"] for item in remote_support] == ["public-provider"]
@@ -113,11 +113,13 @@ def test_provider_and_node_template_apis_hide_private_providers_from_remote_clie
     tmp_path,
 ):
     import json
+    from types import SimpleNamespace
 
     from fastapi.testclient import TestClient
 
     import src.web_backend as backend
     from src.config_loader import ConfigLoader
+    from src.web_backend.settings_api import SettingsApiDomain
 
     config_path = tmp_path / "modelProvider.json"
     config_path.write_text(
@@ -167,6 +169,7 @@ def test_provider_and_node_template_apis_hide_private_providers_from_remote_clie
         encoding="utf-8",
     )
     monkeypatch.setenv("AGENTPARK_CONFIG_PATH", str(config_path))
+    monkeypatch.setattr("src.config_loader.api_key_store_path", lambda _root: str(tmp_path / "missing-aliases.json"))
     ConfigLoader._instance = None
 
     try:
@@ -174,19 +177,19 @@ def test_provider_and_node_template_apis_hide_private_providers_from_remote_clie
         local_client = TestClient(app, client=("127.0.0.1", 12345))
         remote_client = TestClient(app, client=("192.0.2.10", 12345))
 
-        local_provider_ids = {
+        local_provider_ids = [
             item["id"] for item in local_client.get("/api/providers").json()["providers"]
-        }
+        ]
         remote_provider_ids = {
             item["id"] for item in remote_client.get("/api/providers").json()["providers"]
         }
-        assert local_provider_ids == {
-            "public-audio",
+        assert local_provider_ids == [
             "public-image",
+            "public-audio",
             "public-multi",
-            "private-image",
             "unconfigured",
-        }
+            "private-image",
+        ]
         assert remote_provider_ids == {
             "public-audio",
             "public-image",
@@ -245,6 +248,28 @@ def test_provider_and_node_template_apis_hide_private_providers_from_remote_clie
         assert "tools" in chat_schema
         assert "audio_operation" not in chat_schema
         assert "image_model" not in chat_schema
+
+        harness_template = local_client.get(
+            "/api/nodes/templates/codex_node",
+            params={"provider_id": "public-multi"},
+        )
+        assert harness_template.status_code == 200
+        assert harness_template.json()["schema"]["model"]["options"] == [
+            {"value": "public-multi-model", "label": "public-multi-model"},
+        ]
+
+        settings = SettingsApiDomain(SimpleNamespace())
+        document = settings.get_settings_section("model-provider")
+        assert document["provider_ids"] == local_provider_ids
+        edited = {**document["data"], "providerOrder": ["private-image", "public-multi", "public-image"]}
+        settings.update_settings_section("model-provider", {"content": json.dumps(edited)})
+        assert settings.get_settings_section("model-provider")["data"]["providerOrder"] == edited["providerOrder"]
+        assert [
+            item["id"] for item in local_client.get("/api/providers").json()["providers"]
+        ] == ["private-image", "public-multi", "public-image", "public-audio", "unconfigured"]
+        assert [
+            item["id"] for item in remote_client.get("/api/providers").json()["providers"]
+        ] == ["public-multi", "public-image", "public-audio", "unconfigured"]
 
         non_agent = local_client.get("/api/nodes/templates/echo_node")
         non_agent_with_agent_context = local_client.get(

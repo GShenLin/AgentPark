@@ -8,8 +8,8 @@ from pathlib import Path
 
 from src.cron.repository import CronRepository
 from src.cron.message import run_message
-from . import runtime_paths
-from .node_config_service import node_config_service
+from src.node_storage import runtime_paths
+from src.node_storage.node_config_service import node_config_service
 
 logger = logging.getLogger(__name__)
 
@@ -61,18 +61,19 @@ class CronService:
             if time.monotonic() < self.retry_at.get(key, 0):
                 continue
             try:
-                config = node_config_service.read_strict(str(directory / run["node_id"] / "config.json"))
+                path = self.core.graph_runtime._node_config_path(run["node_id"], directory.name)
+                config = node_config_service.read_persistent_strict(path)
                 if config.get("type_id") != "agent_node":
-                    raise ValueError("Cron target is no longer an agent_node")
-                self.core.node_ops.enqueue_node_instance_pending(run["node_id"], {
+                    raise ValueError("Cron target is no longer an Agent node")
+                self.core.node_ops.enqueue_session_task(run["node_id"], {
                     "payload": run_message(run), "source": "cron", "trace_id": run["id"],
                     "idempotency_key": run["id"], "_access_role": run["access_role"],
-                }, graph_id=directory.name)
+                }, graph_id=directory.name, title=f"定时任务：{run['name']}"[:120])
             except Exception as exc:
                 repo.delivery_error(run["id"], f"{type(exc).__name__}: {exc}")
                 self.retry_at[key] = time.monotonic() + 10
                 logger.exception("Cron enqueue failed: graph=%s node=%s", directory.name, run["node_id"])
             else:
                 self.retry_at.pop(key, None)
-                # The normal pending queue is memory-only. Acknowledge the durable
-                # run only at the node execution boundary, never on enqueue.
+                # Keep the schedule's execution receipt at the node execution
+                # boundary, separate from the durable waiting-message queue.

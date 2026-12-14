@@ -164,14 +164,16 @@ def test_resolve_local_client_host_maps_wildcard_to_loopback():
 
     assert workspace_settings.resolve_local_client_host("0.0.0.0") == "127.0.0.1"
     assert workspace_settings.resolve_local_client_host("::") == "127.0.0.1"
-    assert workspace_settings.resolve_local_client_host("10.231.113.79") == "10.231.113.79"
+    assert workspace_settings.resolve_local_client_host("10.0.0.79") == "10.0.0.79"
 
 
-def test_fast_api_main_uses_workspace_server_defaults(monkeypatch):
+@pytest.mark.parametrize("flag, open_workspace", [("--no-browser", False), ("--open-workspace", True)])
+def test_fast_api_main_uses_workspace_server_defaults(monkeypatch, flag, open_workspace):
     import src.fast_api as fast_api
 
     captured = {}
     fake_app = object()
+    monkeypatch.setattr("src.context_compaction_migration.migrate_workspace_compaction", lambda: [])
 
     monkeypatch.setattr(fast_api, "read_server_settings", lambda: {"host": "127.0.0.1", "port": 9101})
     monkeypatch.setattr(
@@ -186,23 +188,25 @@ def test_fast_api_main_uses_workspace_server_defaults(monkeypatch):
     )
     monkeypatch.setattr(fast_api, "find_available_server_port", lambda host, port: 9103)
     monkeypatch.setattr(fast_api, "install_server_pid_file", lambda host, port: captured.update({"pid_host": host, "pid_port": port}) or "pid-file")
-    monkeypatch.setattr(fast_api, "create_app", lambda: fake_app)
+    monkeypatch.setattr(fast_api, "create_app", lambda **kwargs: fake_app)
     monkeypatch.setattr(
         fast_api,
         "_run_server",
-        lambda app, host, port, log_config: captured.update(
+        lambda app, host, port, log_config, open_workspace: captured.update(
             {
                 "app": app,
                 "host": host,
                 "port": port,
                 "log_config": log_config,
+                "open_workspace": open_workspace,
             }
         ),
     )
 
-    fast_api.main(["--no-browser"])
+    fast_api.main([flag])
 
     assert captured["app"] is fake_app
+    assert captured["open_workspace"] is open_workspace
     assert captured["host"] == "127.0.0.1"
     assert captured["port"] == 9103
     assert captured["pid_host"] == "127.0.0.1"

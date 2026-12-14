@@ -5,7 +5,7 @@ from typing import Any
 from src.config_loader import ConfigLoader
 from src.capabilities.registry import CapabilityRegistry, FIELD_BY_KIND
 from src.provider_options import build_provider_options_for_support_modes
-from src.companion_config import update_companion_fields
+from src.companion.companion_config import update_companion_fields
 
 
 REASONING_EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "auto")

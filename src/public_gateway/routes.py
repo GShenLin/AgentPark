@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from collections.abc import Iterable
 from typing import Any
 
+from anyio import CancelScope, CapacityLimiter, create_task_group, to_thread
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -13,41 +15,67 @@ from fastapi.responses import Response
 from fastapi.responses import StreamingResponse
 
 from src.cli_provider_runtime.http_transport import UpstreamHttpError
+from src.cli_provider_runtime.http_transport import UpstreamTransportError
+from src.cli_provider_runtime.http_transport import upstream_cancellation_scope
 from src.cli_provider_runtime.responses_conversion import stream_failed
+from src.runtime_cancellation import CancellationRequested
 
 from .access_log import PublicGatewayAccessLog
-from .access_log import safe_error_message
-from .access_log import request_fields as _request_fields, new_request_id as _request_id
+from .access_log import failure_reason
 from .service import PublicGatewayService
 from .usage_stats import GatewayUsageAccumulator
 from .usage_stats import PublicGatewayUsageStore
-from .request_diagnostics import register_request_diagnostics
+from .request_diagnostics import GatewayRequestDiagnostics, summarize_request_parameters
+from .store import GatewayRouteError
 
 
 def register_public_gateway_routes(app: FastAPI, service: PublicGatewayService) -> None:
     access_log = PublicGatewayAccessLog(service.workspace_root)
-    register_request_diagnostics(app, access_log)
+    app.add_middleware(GatewayRequestDiagnostics, log=access_log, authorize=service.authorize)
     usage_store = PublicGatewayUsageStore(service.workspace_root)
+    # Queued admissions must leave worker capacity for active streams to finish.
+    dispatch_limiter = CapacityLimiter(40)
+
+    async def dispatch(request: Request, protocol: str, payload: dict[str, Any]):
+        disconnected = threading.Event()
+
+        async def watch_client():
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+            disconnected.set()
+
+        async with create_task_group() as group:
+            group.start_soon(watch_client)
+            try:
+                with upstream_cancellation_scope(disconnected):
+                    return await to_thread.run_sync(
+                        _dispatch, request, service, protocol, payload, access_log, usage_store,
+                        limiter=dispatch_limiter,
+                    )
+            finally:
+                group.cancel_scope.cancel()
 
     @app.get("/v1/models")
     def list_models(request: Request):
-        request_id = _request_id()
-        started_at = time.perf_counter()
-        unauthorized = _authorization_error(request, service, protocol="responses")
-        if unauthorized is not None:
+        fields = request.state.gateway_fields
+        request_id = fields["requestId"]
+        started_at = request.state.gateway_started_at
+        authorization = request.state.gateway_authorization
+        if not authorization.allowed:
             access_log.record(
                 "request_rejected",
-                **_request_fields(request, request_id),
+                **fields,
                 status=401,
                 reason="invalid_endpoint_key",
                 durationMs=_duration_ms(started_at),
             )
+            unauthorized = _error("responses", 401, "Invalid or missing AgentPark Endpoint Key.")
             unauthorized.headers["x-request-id"] = request_id
             return unauthorized
-        response = service.models()
+        response = service.models(authorization.provider_id)
         access_log.record(
             "request_completed",
-            **_request_fields(request, request_id),
+            **fields,
             status=200,
             modelCount=len(response.get("data", [])),
             durationMs=_duration_ms(started_at),
@@ -55,24 +83,39 @@ def register_public_gateway_routes(app: FastAPI, service: PublicGatewayService) 
         return JSONResponse(response, headers={"x-request-id": request_id})
 
     @app.post("/v1/responses")
-    def responses(request: Request, payload: dict[str, Any]):
-        return _dispatch(request, service, "responses", payload, access_log, usage_store)
+    async def responses(request: Request, payload: dict[str, Any]):
+        return await dispatch(request, "responses", payload)
 
     @app.post("/v1/chat/completions")
-    def chat_completions(request: Request, payload: dict[str, Any]):
-        return _dispatch(request, service, "chat_completions", payload, access_log, usage_store)
+    async def chat_completions(request: Request, payload: dict[str, Any]):
+        return await dispatch(request, "chat_completions", payload)
 
     @app.post("/v1/messages")
-    def messages(request: Request, payload: dict[str, Any]):
-        return _dispatch(request, service, "messages", payload, access_log, usage_store)
+    async def messages(request: Request, payload: dict[str, Any]):
+        return await dispatch(request, "messages", payload)
 
     @app.post("/v1/images/generations")
-    def images_generations(request: Request, payload: dict[str, Any]):
-        return _dispatch(request, service, "images_generations", payload, access_log, usage_store)
+    async def images_generations(request: Request, payload: dict[str, Any]):
+        return await dispatch(request, "images_generations", payload)
 
     @app.post("/v1/images/edits")
-    def images_edits(request: Request, payload: dict[str, Any]):
-        return _dispatch(request, service, "images_edits", payload, access_log, usage_store)
+    async def images_edits(request: Request, payload: dict[str, Any]):
+        return await dispatch(request, "images_edits", payload)
+
+
+class _GatewayStreamingResponse(StreamingResponse):
+    def __init__(self, content: Iterable[bytes], *, upstream: Iterable[bytes], **kwargs):
+        super().__init__(content, **kwargs)
+        self._upstream = upstream
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            close = getattr(self._upstream, "close", None)
+            if close is not None:
+                with CancelScope(shield=True):
+                    await to_thread.run_sync(close)
 
 
 def _dispatch(
@@ -83,17 +126,17 @@ def _dispatch(
     access_log: PublicGatewayAccessLog,
     usage_store: PublicGatewayUsageStore,
 ):
-    request_id = _request_id()
-    started_at = time.perf_counter()
-    public_model = str(payload.get("model") or "").strip()
-    request_fields = {
-        **_request_fields(request, request_id),
-        "protocol": protocol,
-        "publicModel": public_model or None,
-        "stream": bool(payload.get("stream")),
-    }
-    unauthorized = _authorization_error(request, service, protocol=protocol)
-    if unauthorized is not None:
+    request_fields = request.state.gateway_fields
+    request_id = request_fields["requestId"]
+    started_at = request.state.gateway_started_at
+    public_model = payload.get("model")
+    request_fields.update(
+        protocol=protocol,
+        publicModel=public_model.strip()[:128] if isinstance(public_model, str) else None,
+        stream=bool(payload.get("stream")),
+    )
+    authorization = request.state.gateway_authorization
+    if not authorization.allowed:
         access_log.record(
             "request_rejected",
             **request_fields,
@@ -101,13 +144,20 @@ def _dispatch(
             reason="invalid_endpoint_key",
             durationMs=_duration_ms(started_at),
         )
+        unauthorized = _error(protocol, 401, "Invalid or missing AgentPark Endpoint Key.")
         unauthorized.headers["x-request-id"] = request_id
         return unauthorized
-    try:
-        route = service.route_metadata(protocol, public_model)
-        request_fields.update(route)
+
+    request_fields["requestParameters"] = summarize_request_parameters(payload)
+
+    def on_route(route: dict[str, Any]) -> None:
+        request_fields.update(route, stage="upstream")
         access_log.record("request_routed", **request_fields)
-        result = service.dispatch(protocol, payload)
+
+    try:
+        result = service.dispatch(
+            protocol, payload, provider_id=authorization.provider_id, on_route=on_route,
+        )
         usage_accumulator = GatewayUsageAccumulator(protocol)
         headers = {"x-request-id": request_id}
         if result.stream is not None:
@@ -118,7 +168,7 @@ def _dispatch(
                 contentType=result.content_type,
                 durationMs=_duration_ms(started_at),
             )
-            return StreamingResponse(
+            return _GatewayStreamingResponse(
                 _guard_stream(
                     protocol,
                     result.stream,
@@ -129,6 +179,7 @@ def _dispatch(
                     usage_accumulator=usage_accumulator,
                     usage_store=usage_store,
                 ),
+                upstream=result.stream,
                 status_code=result.status,
                 media_type=result.content_type,
                 headers={**headers, "Cache-Control": "no-cache"},
@@ -143,7 +194,7 @@ def _dispatch(
                 protocol=protocol,
             )
         access_log.record(
-            "request_completed",
+            "request_completed" if 200 <= result.status < 300 else "request_failed",
             **request_fields,
             status=result.status,
             contentType=result.content_type,
@@ -161,15 +212,23 @@ def _dispatch(
             **request_fields,
             status=exc.status,
             errorType=type(exc).__name__,
-            error=safe_error_message(exc),
+            reason="upstream_http_error",
             durationMs=_duration_ms(started_at),
         )
         return Response(
             content=exc.body,
             status_code=exc.status,
             media_type=exc.headers.get("content-type", "application/json"),
-            headers={"x-request-id": request_id},
+            headers={**exc.retry_headers, "x-request-id": request_id},
         )
+    except CancellationRequested:
+        access_log.record("request_cancelled", **request_fields, status=499,
+                          reason="operation_cancelled", durationMs=_duration_ms(started_at))
+        return Response(status_code=499, headers={"x-request-id": request_id})
+    except UpstreamTransportError as exc:
+        return _logged_error(access_log, request_fields, started_at, protocol, 502, exc)
+    except GatewayRouteError as exc:
+        return _logged_error(access_log, request_fields, started_at, protocol, exc.status, exc)
     except KeyError as exc:
         return _logged_error(access_log, request_fields, started_at, protocol, 404, exc)
     except ValueError as exc:
@@ -178,20 +237,6 @@ def _dispatch(
         return _logged_error(access_log, request_fields, started_at, protocol, 503, exc)
     except Exception as exc:
         return _logged_error(access_log, request_fields, started_at, protocol, 500, exc)
-
-
-def _authorization_error(
-    request: Request,
-    service: PublicGatewayService,
-    *,
-    protocol: str,
-) -> Response | None:
-    if service.authorize(
-        request.headers.get("authorization", ""),
-        request.headers.get("x-api-key", ""),
-    ):
-        return None
-    return _error(protocol, 401, "Invalid or missing AgentPark Endpoint Key.")
 
 
 def _guard_stream(
@@ -208,14 +253,25 @@ def _guard_stream(
     try:
         for chunk in stream:
             usage_accumulator.consume_stream_chunk(chunk)
+            diagnostics = usage_accumulator.upstream_stream_error
+            if diagnostics is not None and "upstreamStreamError" not in request_fields:
+                request_fields["upstreamStreamError"] = diagnostics
+                access_log.record(
+                    "stream_error_event",
+                    **request_fields,
+                    status=status,
+                    reason="upstream_stream_error",
+                    durationMs=_duration_ms(started_at),
+                )
             yield chunk
+        usage_accumulator.finish_stream()
     except Exception as exc:
         access_log.record(
             "stream_failed",
             **request_fields,
-            status=200,
+            status=status,
             errorType=type(exc).__name__,
-            error=safe_error_message(exc),
+            reason=failure_reason(exc, "stream"),
             durationMs=_duration_ms(started_at),
         )
         message = f"{type(exc).__name__}: {exc}"
@@ -237,7 +293,10 @@ def _guard_stream(
         }
         yield f"data: {_json(payload)}\n\ndata: [DONE]\n\n".encode("utf-8")
     else:
-        if 200 <= status < 300:
+        stream_failure = usage_accumulator.stream_failure()
+        if usage_accumulator.upstream_stream_error is not None:
+            request_fields["upstreamStreamError"] = usage_accumulator.upstream_stream_error
+        if 200 <= status < 300 and stream_failure is None:
             _record_usage(
                 usage_store,
                 usage_accumulator,
@@ -246,9 +305,10 @@ def _guard_stream(
                 protocol=protocol,
             )
         access_log.record(
-            "stream_completed",
+            "stream_completed" if 200 <= status < 300 and stream_failure is None else "stream_failed",
             **request_fields,
-            status=200,
+            status=status,
+            reason=stream_failure,
             durationMs=_duration_ms(started_at),
         )
 
@@ -261,10 +321,15 @@ def _record_usage(
     request_fields: dict[str, Any],
     protocol: str,
 ) -> None:
+    accumulator.record_provider_pressure(request_fields["providerId"])
     try:
         usage_store.record_completed(
             request_id=str(request_fields["requestId"]),
             client_ip=str(request_fields.get("clientIp") or ""),
+            key_name=request_fields["keyName"],
+            key_id=request_fields["keyId"],
+            account_provider=request_fields.get("accountProvider"),
+            account_id=request_fields.get("resolvedAccountId"),
             model_id=str(request_fields.get("publicModel") or ""),
             protocol=protocol,
             usage=accumulator.usage(),
@@ -274,7 +339,7 @@ def _record_usage(
             "usage_record_failed",
             **request_fields,
             errorType=type(exc).__name__,
-            error=safe_error_message(exc),
+            reason="usage_write_error",
         )
 
 
@@ -292,7 +357,7 @@ def _logged_error(
         **request_fields,
         status=status,
         errorType=type(exc).__name__,
-        error=safe_error_message(exc),
+        reason=failure_reason(exc, request_fields["stage"]),
         durationMs=_duration_ms(started_at),
     )
     response = _error(protocol, status, message)

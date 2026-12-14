@@ -13,6 +13,12 @@ function validateLayout(layout) {
   }
 }
 
+function validatePreferredSize(size) {
+  if (!size || typeof size !== 'object' || !['width', 'height'].every(key => Number.isInteger(size[key]) && size[key] > 0)) {
+    throw new Error('Invalid preferred node window size.')
+  }
+}
+
 // One host process owns this store. Atomic replacement preserves the previous
 // complete file if a write is interrupted; invalid data and I/O errors are explicit.
 class WindowLayoutStore {
@@ -30,6 +36,10 @@ class WindowLayoutStore {
       validateLayout(layout)
       this.layouts.set(key, layout)
     }
+    if (data.preferredSize !== undefined) {
+      validatePreferredSize(data.preferredSize)
+      this.preferredSize = data.preferredSize
+    }
   }
 
   get(key) {
@@ -37,15 +47,21 @@ class WindowLayoutStore {
     return value ? JSON.parse(JSON.stringify(value)) : undefined
   }
 
-  save(key, layout, previousKey = key) {
+  getPreferredSize() {
+    return this.preferredSize && { ...this.preferredSize }
+  }
+
+  save(key, layout, previousKey = key, preferredSize = this.preferredSize) {
     validateLayout(layout)
+    if (preferredSize !== undefined) validatePreferredSize(preferredSize)
     const next = new Map(this.layouts)
     next.delete(previousKey)
     next.set(key, layout)
     fs.mkdirSync(path.dirname(this.filename), { recursive: true })
-    fs.writeFileSync(`${this.filename}.tmp`, JSON.stringify({ version: 1, layouts: Object.fromEntries(next) }), 'utf8')
+    fs.writeFileSync(`${this.filename}.tmp`, JSON.stringify({ version: 1, layouts: Object.fromEntries(next), preferredSize }), 'utf8')
     fs.renameSync(`${this.filename}.tmp`, this.filename)
     this.layouts = next
+    this.preferredSize = preferredSize && { ...preferredSize }
   }
 }
 

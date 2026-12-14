@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from threading import RLock
 
-from src.capabilities.discovery_cache import invalidate_discovery_cache
+from src.skills.cache_hooks import invalidate_discovery_cache
 from src.file_transaction import atomic_write_text
 from src.workspace_settings import get_workspace_root
 
@@ -23,6 +23,12 @@ def root_id(path: Path) -> str:
     return hashlib.sha256(root_key(path).encode("utf-8")).hexdigest()[:20]
 
 
+def codex_skill_root() -> Path:
+    configured_home = os.environ.get("CODEX_HOME", "").strip()
+    home = Path(configured_home).expanduser() if configured_home else Path.home() / ".codex"
+    return (home / "skills").absolute()
+
+
 class SkillRootStore:
     def __init__(self, workspace: Path, project: Path, user: Path | None):
         self.project = project.absolute()
@@ -34,19 +40,23 @@ class SkillRootStore:
             return []
         payload = json.loads(self.config_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or set(payload) != {"paths"} or not isinstance(payload["paths"], list):
-            raise ValueError(f"Skill 加载路径配置格式错误：{self.config_path}")
+            raise ValueError(f"技能加载路径配置格式错误：{self.config_path}")
         result = []
         for value in payload["paths"]:
             if not isinstance(value, str) or not value.strip() or not Path(value).is_absolute():
-                raise ValueError("Skill 加载路径必须是非空的绝对路径。")
+                raise ValueError("技能加载路径必须是非空的绝对路径。")
             result.append(Path(value))
         return result
 
     def sources(self) -> list[dict]:
         roots = [(self.project, "project", "当前项目")]
         if self.user is not None:
-            roots.append((self.user, "user", "用户 Skills"))
+            roots.append((self.user, "user", "用户技能"))
         roots.extend((path, "custom", f"自定义 · {path.name}") for path in self.custom_paths())
+        codex = codex_skill_root()
+        codex_key = root_key(codex) if codex.is_dir() else None
+        if codex_key is not None:
+            roots.append((codex, "codex", "Codex 技能"))
         result = []
         seen = set()
         for path, kind, label in roots:
@@ -54,18 +64,21 @@ class SkillRootStore:
             if key in seen:
                 continue
             seen.add(key)
+            if kind == "custom" and key == codex_key:
+                # Keep any existing priority without presenting a default root as removable.
+                kind, label = "codex", "Codex 技能"
             result.append(dict(id=root_id(path), path=str(path), kind=kind, label=label))
         return result
 
     def add(self, value: str) -> None:
         raw = Path(value.strip()).expanduser()
         if not value.strip() or not raw.is_absolute():
-            raise ValueError("请输入 Skill 根文件夹的绝对路径。")
+            raise ValueError("请输入技能根文件夹的绝对路径。")
         path = raw.resolve()
         if not path.is_dir():
             raise ValueError("该路径不存在或不是文件夹；请输入运行 AgentPark 的设备上的路径。")
         if (path / "SKILL.md").exists():
-            raise ValueError("请选择包含多个 Skill 文件夹的上级目录，不是单个 Skill 文件夹。")
+            raise ValueError("请选择技能文件夹的上级目录。")
         with ROOT_SETTINGS_LOCK:
             for source in self.sources():
                 existing = Path(source["path"]).resolve()
@@ -79,7 +92,7 @@ class SkillRootStore:
             if source is None:
                 raise ValueError("加载路径不存在。")
             if source["kind"] != "custom":
-                raise ValueError("项目和用户目录是默认加载来源，不能移除。")
+                raise ValueError("默认加载来源不能移除。")
             self._save([path for path in self.custom_paths() if root_id(path) != identifier])
 
     def _save(self, paths: list[Path]) -> None:
@@ -88,6 +101,10 @@ class SkillRootStore:
         invalidate_discovery_cache("skills")
 
 
-def configured_skill_roots(project: str, user: str) -> tuple[str, ...]:
+def configured_skill_sources(project: str, user: str) -> list[dict]:
     store = SkillRootStore(Path(get_workspace_root()), Path(project), Path(user))
-    return tuple(source["path"] for source in store.sources())
+    return store.sources()
+
+
+def configured_skill_roots(project: str, user: str) -> tuple[str, ...]:
+    return tuple(source["path"] for source in configured_skill_sources(project, user))

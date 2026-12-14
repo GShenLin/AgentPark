@@ -3,7 +3,7 @@ import time
 from datetime import datetime
 
 from src.message_protocol import envelope_text
-from src.web_backend.state_store import _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _read_json_dict, _write_json_dict
 
 
 def _read_runtime_state(config_path):
@@ -257,7 +257,7 @@ def test_timer_trigger_scan_enqueues_once_per_minute(monkeypatch, tmp_path):
 
 def test_clock_control_start_sets_working_state(monkeypatch, tmp_path):
     from src.web_backend.core import BackendCore
-    import src.web_backend.runtime_paths as runtime_paths
+    import src.node_storage.runtime_paths as runtime_paths
 
     core = BackendCore()
     graph_runtime = core.graph_runtime
@@ -301,7 +301,7 @@ def test_clock_control_start_sets_working_state(monkeypatch, tmp_path):
 
 def test_agent_control_stops_only_requested_tool_call(monkeypatch, tmp_path):
     from src.web_backend.core import BackendCore
-    import src.web_backend.runtime_paths as runtime_paths
+    import src.node_storage.runtime_paths as runtime_paths
 
     core = BackendCore()
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
@@ -538,7 +538,7 @@ def test_clock_trigger_respects_loop_count_and_stops_after_limit(monkeypatch, tm
 
 def test_clock_control_normalizes_interval_seconds(monkeypatch, tmp_path):
     from src.web_backend.core import BackendCore
-    import src.web_backend.runtime_paths as runtime_paths
+    import src.node_storage.runtime_paths as runtime_paths
 
     core = BackendCore()
 

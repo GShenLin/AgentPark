@@ -18,7 +18,8 @@ describe('task save feedback', () => {
   it('shows queued, paused and actually started states without waiting for the model to claim the task', () => {
     expect(taskFeedback(task, [task], delivery)).toContain('已加入 Animation 的队列')
     expect(taskFeedback(task, [task], delivery, 'stop')).toContain('暂停中')
-    expect(taskFeedback(task, [task], delivery, 'working')).toContain('等待当前工作结束')
+    expect(taskFeedback(task, [task], delivery, 'working')).toContain('等待开始')
+    expect(taskDelivery(task, [{ ...event, kind: 'task_ready' }], [delivery])).toEqual(delivery)
     expect(taskFeedback(task, [task], { ...delivery, started_at: 'now' })).toBe('Animation 正在处理这条任务')
   })
   it('shows dependencies, missing owner, failures and completion distinctly', () => {

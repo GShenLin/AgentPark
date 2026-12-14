@@ -14,7 +14,16 @@ def _runtime_notice_payloads(events, stage):
     ]
 
 
-def test_openai_send_uses_responses_endpoint_when_responses_api_enabled():
+@pytest.mark.parametrize(
+    ("tier_config", "expected_tier"),
+    [
+        ({"serviceTier": "fast"}, "priority"),
+        ({"serviceTier": "ultrafast"}, "ultrafast"),
+        ({"serviceTier": "auto"}, None),
+        ({}, None),
+    ],
+)
+def test_openai_send_uses_responses_endpoint_when_responses_api_enabled(tier_config, expected_tier):
     from src.providers.openai_agent import OpenAIAgent
 
     agent = OpenAIAgent.__new__(OpenAIAgent)
@@ -30,6 +39,7 @@ def test_openai_send_uses_responses_endpoint_when_responses_api_enabled():
         "toolResultSubmissionMaxChars": 50000,
         "toolContextCompactionEnabled": False,
         "toolContextCompactionEveryToolCalls": 1,
+        **tier_config,
     }
     agent.provider_name = "openai"
     agent.system_prompt = None
@@ -67,6 +77,10 @@ def test_openai_send_uses_responses_endpoint_when_responses_api_enabled():
     assert requests[0]["endpoint"] == "responses"
     assert requests[0]["url"] == "https://api.openai.test/v1/responses"
     payload = json.loads(requests[0]["payload_json"])
+    if expected_tier is None:
+        assert "service_tier" not in payload
+    else:
+        assert payload["service_tier"] == expected_tier
     assert payload["input"][-1] == {
         "type": "message",
         "role": "user",
@@ -158,67 +172,34 @@ def test_codex_oauth_responses_payload_disables_server_storage():
     assert payload["store"] is False
 
 
-def test_openai_responses_fast_mode_requests_priority_service_tier():
-    from src.providers.openai_agent import OpenAIAgent
-
-    agent = OpenAIAgent.__new__(OpenAIAgent)
-    agent.config = {
-        "model": "gpt-test",
-        "authMode": "api_key",
-        "fastMode": True,
-    }
-
-    payload = agent._build_responses_payload(
-        current_input=[],
-        tools_payload=[],
-        use_stream=True,
-        provider_options={"reasoning_effort": ""},
-    )
-
-    assert payload["service_tier"] == "priority"
-
-
-def test_openai_responses_without_fast_mode_omits_service_tier():
-    from src.providers.openai_agent import OpenAIAgent
-
-    agent = OpenAIAgent.__new__(OpenAIAgent)
-    agent.config = {
-        "model": "gpt-test",
-        "authMode": "api_key",
-        "fastMode": False,
-    }
-
-    payload = agent._build_responses_payload(
-        current_input=[],
-        tools_payload=[],
-        use_stream=True,
-        provider_options={"reasoning_effort": ""},
-    )
-
-    assert "service_tier" not in payload
-
-
 @pytest.mark.parametrize(
-    ("actual_service_tier", "expected_outcome"),
-    [("priority", "confirmed"), ("default", "fallback"), (None, "unreported")],
+    ("tier", "requested", "actual", "expected_outcome"),
+    [
+        ("fast", "priority", "priority", "confirmed"),
+        ("fast", "priority", "fast", "confirmed"),
+        ("fast", "priority", "default", "fallback"),
+        ("fast", "priority", None, "unreported"),
+        ("ultrafast", "ultrafast", "ultrafast", "confirmed"),
+        ("ultrafast", "ultrafast", "fast", "fallback"),
+    ],
 )
-def test_openai_responses_fast_mode_reports_actual_service_tier(actual_service_tier, expected_outcome):
+def test_openai_responses_reports_actual_service_tier(tier, requested, actual, expected_outcome):
     from src.providers.openai_agent import OpenAIAgent
 
     agent = OpenAIAgent.__new__(OpenAIAgent)
-    agent.config = {"fastMode": True}
+    agent.config = {"serviceTier": tier}
     agent.provider_name = "compatible"
     events = []
     agent.tool_event_callback = events.append
-    result = {"service_tier": actual_service_tier} if actual_service_tier is not None else {}
+    result = {"service_tier": actual} if actual is not None else {}
 
     agent._emit_responses_service_tier_result(result)
 
     notices = _runtime_notice_payloads(events, "openai_responses_service_tier")
     assert notices == [
         {
-            "requested_service_tier": "priority",
-            "actual_service_tier": actual_service_tier or "",
+            "requested_service_tier": requested,
+            "actual_service_tier": actual or "",
             "outcome": expected_outcome,
         }
     ]
@@ -1549,7 +1530,7 @@ def test_stream_continues_after_tool_call_without_response_id():
 
 def test_responses_requests_include_fresh_environment_context_without_memory_persistence(monkeypatch, tmp_path):
     from src.providers.openai_agent import OpenAIAgent
-    import src.providers.agent_environment_context as environment_context
+    import src.runtime_context.agent_environment_context as environment_context
 
     request_times = iter(
         [
@@ -1677,7 +1658,7 @@ def test_responses_turn_context_persists_reference_between_sends(monkeypatch, tm
     from types import SimpleNamespace
 
     from src.providers.openai_agent import OpenAIAgent
-    import src.providers.agent_environment_context as environment_context
+    import src.runtime_context.agent_environment_context as environment_context
 
     def fake_context(agent, *, current_input=None):
         _ = agent, current_input
@@ -1746,7 +1727,7 @@ def test_responses_context_history_replaces_stale_context_on_change(monkeypatch,
     from types import SimpleNamespace
 
     from src.providers.openai_agent import OpenAIAgent
-    import src.providers.agent_environment_context as environment_context
+    import src.runtime_context.agent_environment_context as environment_context
 
     workspace = {"path": str(tmp_path / "first")}
 
@@ -2635,7 +2616,7 @@ def test_explicit_context_continuation_excludes_assistant_progress_text():
 
 
 def test_responses_tool_followup_appends_mid_turn_user_input():
-    from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
     from src.providers.openai_agent import OpenAIAgent
 
     agent = OpenAIAgent.__new__(OpenAIAgent)
@@ -2726,4 +2707,3 @@ def test_responses_tool_followup_appends_mid_turn_user_input():
     }
     notices = _runtime_notice_payloads(agent.events, "openai_responses_mid_turn_user_input")
     assert notices == [{"message_count": 1, "input_item_count": 1}]
-

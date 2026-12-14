@@ -81,7 +81,16 @@ function parseUnifiedDiff(
     let path = fallbackPath
     let operation = fallbackOperation
     const start = index
-    if ((lines[index] ?? '').startsWith('diff --git ')) index += 1
+    if ((lines[index] ?? '').startsWith('diff --git ')) {
+      index += 1
+      while (index < lines.length && isGitExtendedHeader(lines[index] ?? '')) {
+        const headerLine = lines[index] ?? ''
+        if (headerLine.startsWith('new file mode ')) operation = 'create_file'
+        else if (headerLine.startsWith('deleted file mode ')) operation = 'delete_file'
+        else if (headerLine.startsWith('rename to ')) path = headerLine.slice('rename to '.length).trim()
+        index += 1
+      }
+    }
     if (lines[index]?.startsWith('--- ')) {
       const oldPath = cleanDiffPath((lines[index] ?? '').slice(4))
       const nextLine = lines[index + 1] ?? ''
@@ -205,6 +214,22 @@ function alignRows(lines: PatchLine[]): DiffRow[] {
     }
   }
   return rows
+}
+
+function isGitExtendedHeader(line: string): boolean {
+  return (
+    line.startsWith('index ')
+    || line.startsWith('new file mode ')
+    || line.startsWith('deleted file mode ')
+    || line.startsWith('old mode ')
+    || line.startsWith('new mode ')
+    || line.startsWith('similarity index ')
+    || line.startsWith('dissimilarity index ')
+    || line.startsWith('rename from ')
+    || line.startsWith('rename to ')
+    || line.startsWith('copy from ')
+    || line.startsWith('copy to ')
+  )
 }
 
 function cleanDiffPath(value: string): string {

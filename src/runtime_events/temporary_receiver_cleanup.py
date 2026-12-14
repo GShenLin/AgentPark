@@ -8,11 +8,11 @@ from datetime import datetime
 from typing import Any
 
 from src.file_transaction import KeyedTransactionQueue, atomic_write_text, run_with_interprocess_lock
-from src.web_backend.node_config_service import node_config_service
-from src.web_backend.node_memory_store import append_node_memory_entry_once, load_recent_node_memory_records
-from src.web_backend.node_memory_records import read_jsonl_records
-from src.web_backend.node_state_machine import parse_node_state
-from src.web_backend.shared import build_text_envelope
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_memory_store import append_node_memory_entry_once, load_recent_node_memory_records
+from src.node_storage.node_memory_records import read_jsonl_records
+from src.node_storage.node_state_machine import parse_node_state
+from src.message_protocol import build_text_envelope
 
 
 MERGE_STATE_FILENAME = ".runtime_event_merge.json"

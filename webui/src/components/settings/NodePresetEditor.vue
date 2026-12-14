@@ -1,24 +1,27 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
 import SettingsDetailLayout from './SettingsDetailLayout.vue'
 import { t } from '../../i18n'
 import { useSettingsDetail } from './settingsNavigation'
 import { computed, onMounted, ref, watch } from 'vue'
 import FormTextInput from '../FormTextInput.vue'
+import FormSelect from '../FormSelect.vue'
 import {
+  createAgentProfile,
   deleteAgentProfile,
   getNodeTemplate,
-  listAgentProfiles,
+  getAgentProfileCatalog,
   updateAgentProfile,
   type AgentProfile,
   type AgentProfileEditorPayload,
   type ProviderInfo,
 } from '../../api'
-import { normalizeSchemaFieldValue } from '../../composables/nodeSchemaFields'
+import { buildPresetFields, parsePresetEventRules } from './nodePresetPayload'
 import { agentProfileDescription } from '../../composables/agentProfilePresentation'
-import { resolveAgentProviderSchemaContext } from '../../composables/useAgentNodeCreateSchema'
 import NodeConfigFields from '../agent-board/NodeConfigFields.vue'
 import NodePresetMetadataPanel from './NodePresetMetadataPanel.vue'
 import NodePresetList from './NodePresetList.vue'
+import { usePresetAgentCreation } from './presetProject'
 import NodePresetToolbar from './NodePresetToolbar.vue'
 
 const { detailOpen, openDetail, closeDetail } = useSettingsDetail()
@@ -29,23 +32,24 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  error: [message: string]
   status: [message: string]
   dirty: [value: boolean]
+  busy: [value: boolean]
 }>()
 
+const { canCreateAgent, creatingAgent, createAgent } = usePresetAgentCreation()
 const profiles = ref<AgentProfile[]>([])
 const selectedProfileId = ref('')
 const profileName = ref('')
+const folders = ref<string[]>([])
+const profileFolder = ref('')
 const profileDescription = ref('')
 const nodeTypeId = ref('')
 const sourceGraphId = ref('')
 const sourceNodeId = ref('')
 const nodeName = ref('')
 const templateSchema = ref<Record<string, any>>({})
-const fieldSchemaCache = ref<Record<string, any>>({})
 const draftFields = ref<Record<string, any>>({})
-const persistedFieldKeys = ref<string[]>([])
 const editedFieldKeys = ref<Record<string, true>>({})
 const eventRulesContent = ref('{}\n')
 const baseline = ref('')
@@ -55,7 +59,6 @@ const saving = ref(false)
 const deleting = ref(false)
 const localError = ref('')
 let templateRequestId = 0
-let loadedSchemaContextKey = ''
 
 const selectedProfile = computed(
   () => profiles.value.find((profile) => profile.id === selectedProfileId.value) || null,
@@ -64,6 +67,7 @@ const selectedProfile = computed(
 const schemaFieldCount = computed(() => Object.keys(templateSchema.value).length)
 const serializedDraft = computed(() => JSON.stringify({
   profileName: profileName.value,
+  folder: profileFolder.value,
   profileDescription: profileDescription.value,
   nodeTypeId: nodeTypeId.value,
   sourceGraphId: sourceGraphId.value,
@@ -74,52 +78,16 @@ const serializedDraft = computed(() => JSON.stringify({
 }))
 const dirty = computed(() => Boolean(selectedProfile.value) && serializedDraft.value !== baseline.value)
 
+watch(() => saving.value || deleting.value || creatingAgent.value, value => emit('busy', value))
 watch(dirty, (value) => emit('dirty', value), { immediate: true })
 
 function showError(error: unknown) {
-  const message = String((error as { message?: unknown })?.message || error || '').trim()
-  localError.value = message
-  emit('error', message)
-}
-
-function profileFieldDraft(profile: AgentProfile, templateFields: Record<string, any>) {
-  return {
-    ...templateFields,
-    ...(profile.fields || {}),
-  }
-}
-
-function schemaContextKey(fields: Record<string, any> | null | undefined) {
-  const context = resolveAgentProviderSchemaContext(props.providers, fields)
-  return context.providerId
-}
-
-async function refreshTemplateSchema(contextFields: Record<string, any>) {
-  if (nodeTypeId.value !== 'agent_node') return
-  const contextKey = schemaContextKey(contextFields)
-  if (contextKey === loadedSchemaContextKey) return
-  templateRequestId += 1
-  const requestId = templateRequestId
-  try {
-    const template = await getNodeTemplate(nodeTypeId.value, { providerId: contextKey })
-    if (requestId !== templateRequestId) return
-    const nextSchema = (template.schema || {}) as Record<string, any>
-    templateSchema.value = nextSchema
-    fieldSchemaCache.value = { ...fieldSchemaCache.value, ...nextSchema }
-    const nextDraft = { ...draftFields.value }
-    for (const key of Object.keys(nextSchema)) {
-      if (nextDraft[key] !== undefined) continue
-      nextDraft[key] = template.fields?.[key]
-    }
-    draftFields.value = nextDraft
-    loadedSchemaContextKey = contextKey
-  } catch (error) {
-    if (requestId === templateRequestId) showError(error)
-  }
+  localError.value = String((error as { message?: unknown })?.message || error || '').trim()
 }
 
 async function loadProfileDraft(profile: AgentProfile | null) {
   localError.value = ''
+  profileFolder.value = profile?.folder ?? ''
   templateRequestId += 1
   const requestId = templateRequestId
 
@@ -131,10 +99,7 @@ async function loadProfileDraft(profile: AgentProfile | null) {
     sourceNodeId.value = ''
     nodeName.value = ''
     templateSchema.value = {}
-    fieldSchemaCache.value = {}
     draftFields.value = {}
-    loadedSchemaContextKey = ''
-    persistedFieldKeys.value = []
     editedFieldKeys.value = {}
     eventRulesContent.value = '{}\n'
     baseline.value = serializedDraft.value
@@ -147,27 +112,21 @@ async function loadProfileDraft(profile: AgentProfile | null) {
   sourceGraphId.value = String(profile.source_graph_id || '')
   sourceNodeId.value = String(profile.source_node_id || '')
   nodeName.value = String(profile.node_name || '')
-  persistedFieldKeys.value = Object.keys(profile.fields || {})
   editedFieldKeys.value = {}
-  eventRulesContent.value = `${JSON.stringify(profile.event_rules || {}, null, 2)}\n`
+  eventRulesContent.value = `${JSON.stringify(profile.event_rules === undefined ? {} : profile.event_rules, null, 2)}\n`
   templateSchema.value = {}
   draftFields.value = { ...(profile.fields || {}) }
 
   templateLoading.value = true
   try {
-    const contextKey = schemaContextKey(profile.fields || {})
-    const template = await getNodeTemplate(nodeTypeId.value, { providerId: contextKey })
+    const template = await getNodeTemplate(nodeTypeId.value, { forPreset: true })
     if (requestId !== templateRequestId) return
     templateSchema.value = (template.schema || {}) as Record<string, any>
-    fieldSchemaCache.value = { ...templateSchema.value }
-    draftFields.value = profileFieldDraft(profile, { ...(template.fields || {}) })
-    loadedSchemaContextKey = contextKey
+    draftFields.value = { ...template.fields, ...profile.fields }
   } catch (error) {
     if (requestId !== templateRequestId) return
     templateSchema.value = {}
-    fieldSchemaCache.value = {}
     draftFields.value = { ...(profile.fields || {}) }
-    loadedSchemaContextKey = ''
     showError(error)
   } finally {
     if (requestId === templateRequestId) {
@@ -181,7 +140,9 @@ async function loadProfiles(preferredId = selectedProfileId.value) {
   loading.value = true
   localError.value = ''
   try {
-    const nextProfiles = await listAgentProfiles()
+    const { profiles: nextProfiles, folders: nextFolders } = await getAgentProfileCatalog()
+    if (!Array.isArray(nextFolders)) throw new Error(t('settingsDetail.presetFolderServerUpdate'))
+    folders.value = nextFolders
     profiles.value = nextProfiles
     const nextId = nextProfiles.some((profile) => profile.id === preferredId)
       ? preferredId
@@ -224,18 +185,10 @@ function setNodeField(key: string, value: any) {
   localError.value = ''
 }
 
-function parseEventRules() {
-  const eventRules = JSON.parse(eventRulesContent.value || '{}')
-  if (!eventRules || typeof eventRules !== 'object' || Array.isArray(eventRules)) {
-    throw new Error('Event rules must be a JSON object.')
-  }
-  return eventRules as Record<string, Array<Record<string, unknown>>>
-}
-
 function formatEventRules() {
   localError.value = ''
   try {
-    eventRulesContent.value = `${JSON.stringify(parseEventRules(), null, 2)}\n`
+    eventRulesContent.value = `${JSON.stringify(parsePresetEventRules(eventRulesContent.value), null, 2)}\n`
   } catch (error) {
     showError(error)
   }
@@ -249,42 +202,59 @@ function parsePayload(): AgentProfileEditorPayload {
   const name = profileName.value.trim()
   const typeId = nodeTypeId.value.trim()
   if (!name) throw new Error('Preset name is required.')
-  if (!typeId) throw new Error('Node type is required.')
+  if (!typeId) throw new Error('Agent type is required.')
 
-  const includedKeys = new Set([
-    ...persistedFieldKeys.value,
-    ...Object.keys(editedFieldKeys.value),
-  ])
-  const fields: Record<string, unknown> = {}
-  for (const key of includedKeys) {
-    fields[key] = normalizeSchemaFieldValue(fieldSchemaCache.value, key, draftFields.value[key])
-  }
-
-  const instructionValue = fields.instruction
-  const systemPromptValue = fields.system_prompt
-  if (instructionValue != null && typeof instructionValue !== 'string') {
-    throw new Error('Instruction must be text.')
-  }
-  if (systemPromptValue != null && typeof systemPromptValue !== 'string') {
-    throw new Error('System prompt must be text.')
-  }
-  delete fields.instruction
-  delete fields.system_prompt
+  const { fields, instruction, system_prompt } = buildPresetFields(
+    selectedProfile.value?.fields || {}, draftFields.value, Object.keys(editedFieldKeys.value), templateSchema.value,
+  )
 
   return {
     node_preset: {
       name,
+      folder: profileFolder.value || null,
       ...(optionalText(profileDescription.value) ? { description: optionalText(profileDescription.value) } : {}),
       node_type_id: typeId,
       ...(optionalText(sourceGraphId.value) ? { source_graph_id: optionalText(sourceGraphId.value) } : {}),
       ...(optionalText(sourceNodeId.value) ? { source_node_id: optionalText(sourceNodeId.value) } : {}),
       ...(optionalText(nodeName.value) ? { node_name: optionalText(nodeName.value) } : {}),
       fields,
-      event_rules: parseEventRules(),
+      event_rules: parsePresetEventRules(eventRulesContent.value),
     },
-    instruction: instructionValue || '',
-    system_prompt: systemPromptValue || '',
+    instruction,
+    system_prompt,
   }
+}
+
+async function newPreset(name: string) {
+  if (!confirmDiscard()) return false
+  saving.value = true
+  try {
+    const { profile } = await createAgentProfile(name)
+    profiles.value.push(profile)
+    sortProfiles()
+    selectedProfileId.value = profile.id
+    openDetail()
+    await loadProfileDraft(profile)
+    window.dispatchEvent(new CustomEvent('agent-profiles-changed'))
+    emit('status', t('settings.savedPreset', { preset: profile.name }))
+    return true
+  } finally {
+    saving.value = false
+  }
+}
+
+async function createCurrentAgent() {
+  if (!selectedProfile.value || creatingAgent.value) return
+  localError.value = ''
+  try {
+    await createAgent(selectedProfile.value, dirty.value ? parsePayload() : undefined, message => emit('status', message))
+  } catch (error) {
+    showError(error)
+  }
+}
+
+function sortProfiles() {
+  profiles.value.sort((left, right) => String(left.name || left.id).localeCompare(String(right.name || right.id)))
 }
 
 async function saveProfile() {
@@ -296,9 +266,10 @@ async function saveProfile() {
     const result = await updateAgentProfile(profileId, parsePayload())
     const index = profiles.value.findIndex((profile) => profile.id === profileId)
     if (index >= 0) profiles.value.splice(index, 1, result.profile)
-    profiles.value.sort((left, right) => String(left.name || left.id).localeCompare(String(right.name || right.id)))
+    sortProfiles()
     await loadProfileDraft(result.profile)
-    emit('status', `Saved ${profileId}`)
+    window.dispatchEvent(new CustomEvent('agent-profiles-changed'))
+    emit('status', t('settings.savedPreset', { preset: result.profile.name }))
   } catch (error) {
     showError(error)
   } finally {
@@ -336,15 +307,6 @@ async function deleteProfile() {
   }
 }
 
-watch(
-  () => schemaContextKey(draftFields.value),
-  (contextKey) => {
-    if (nodeTypeId.value !== 'agent_node' || templateLoading.value) return
-    if (contextKey === loadedSchemaContextKey) return
-    void refreshTemplateSchema(draftFields.value)
-  },
-)
-
 onMounted(() => loadProfiles())
 </script>
 
@@ -353,9 +315,11 @@ onMounted(() => loadProfiles())
     <template #list>
       <NodePresetList
         :profiles="profiles"
+        v-model:folders="folders"
         :selected-profile-id="selectedProfileId"
         :loading="loading"
-        :disabled="templateLoading || saving || deleting"
+        :disabled="templateLoading || saving || deleting || creatingAgent"
+        :create-preset="newPreset"
         @select="selectProfile"
       />
 
@@ -367,6 +331,9 @@ onMounted(() => loadProfiles())
         :loading="loading || templateLoading"
         :saving="saving"
         :deleting="deleting"
+        :can-create-agent="canCreateAgent"
+        :creating-agent="creatingAgent"
+        @create-agent="createCurrentAgent"
         @delete="deleteProfile"
         @reload="reloadProfiles"
         @save="saveProfile"
@@ -376,21 +343,28 @@ onMounted(() => loadProfiles())
         <section class="preset-panel node-preset-panel">
           <div class="preset-panel-head">
             <div>
-              <h2>Node configuration</h2>
-              <p>Uses the same schema-driven configuration panel as nodes on the board.</p>
+              <h2>{{ t('settingsDetail.presetConfiguration') }}</h2>
+              <p>{{ t('settingsDetail.presetConfigurationHint') }}</p>
             </div>
-            <span v-if="schemaFieldCount" class="preset-field-count">{{ schemaFieldCount }} fields</span>
+            <span v-if="schemaFieldCount" class="preset-field-count">{{ t('settingsDetail.presetFields', { count: schemaFieldCount }) }}</span>
           </div>
 
           <div class="preset-config-body">
             <label class="preset-name-field">
-              <span>Preset name</span>
+              <span>{{ t('settingsDetail.presetName') }}</span>
               <FormTextInput v-model="profileName" :disabled="saving" />
             </label>
+            <label class="preset-name-field">
+              <span>{{ t('settingsDetail.presetFolder') }}</span>
+              <FormSelect v-model="profileFolder" :disabled="saving">
+                <option value="">{{ t('settingsDetail.ungroupedPresets') }}</option>
+                <option v-for="folder in folders" :key="folder" :value="folder">{{ folder }}</option>
+              </FormSelect>
+            </label>
 
-            <div v-if="templateLoading" class="preset-placeholder compact">Loading node configuration...</div>
-            <div v-else-if="schemaFieldCount === 0" class="preset-placeholder compact">
-              No editable schema is available for {{ nodeTypeId }}.
+            <div v-if="templateLoading" class="preset-placeholder compact">{{ t('settingsDetail.loadingNodeConfiguration') }}</div>
+            <div v-else-if="schemaFieldCount === 0 && !localError" class="preset-placeholder compact">
+              {{ t('settingsDetail.noPresetSchema', { type: nodeTypeId }) }}
             </div>
             <NodeConfigFields
               v-if="!templateLoading && schemaFieldCount > 0"
@@ -400,6 +374,7 @@ onMounted(() => loadProfiles())
               :providers="props.providers"
               :available-tools="props.availableTools"
               enable-prompt-library
+              for-preset
               :reset-key="selectedProfileId"
               @update-field="setNodeField"
               @field-error="showError"
@@ -419,9 +394,9 @@ onMounted(() => loadProfiles())
         </section>
       </div>
 
-      <div v-else-if="loading" class="preset-placeholder">Loading presets...</div>
-      <div v-else class="preset-placeholder">Select an existing preset to preview and edit it.</div>
-      <div v-if="localError" class="preset-error">{{ localError }}</div>
+      <div v-else-if="loading" class="preset-placeholder">{{ t('settingsDetail.loadingPresets') }}</div>
+      <div v-else-if="!localError" class="preset-placeholder">{{ t('settingsDetail.emptyPresetSelection') }}</div>
+      <div v-if="localError" class="preset-error" role="alert">{{ appErrorMessage(localError) }}</div>
     </section>
   </SettingsDetailLayout>
 </template>

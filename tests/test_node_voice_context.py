@@ -9,12 +9,13 @@ from pydantic import ValidationError
 
 from src.web_backend.node_voice import NodeVoiceApi, VoiceDelegation, VoiceLease
 from src.web_backend.node_voice_context import context_cursor, context_updates
-from src.web_backend.node_memory_store import append_node_memory_entry
+from src.node_storage.node_memory_store import append_node_memory_entry
 
 
 @pytest.fixture
 def context(tmp_path):
     runtime = SimpleNamespace(
+        _node_config_path=lambda *_: str(tmp_path / "config.json"),
         _node_memory_path=lambda *_: str(tmp_path / "memory.md"),
         _node_messages_path=lambda *_: str(tmp_path / "messages.jsonl"),
         _sanitize_graph_id=lambda value: value,

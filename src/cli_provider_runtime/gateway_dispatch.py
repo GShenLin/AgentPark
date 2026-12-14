@@ -5,12 +5,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from src.provider_auth.credentials import resolve_provider_request_credentials
+from src.provider_auth.credentials import resolve_provider_request_credentials, uses_openai_oauth
 
 from .chat_conversion import chat_request_to_canonical
 from .chat_wire import canonical_result_to_chat
 from .chat_wire import responses_sse_to_chat
-from .http_transport import UpstreamHttpError
+from .codex_history import open_codex_history_stream
 from .http_transport import open_json_request
 from .http_transport import read_json_response
 from .http_transport import resolve_upstream_request_policy
@@ -43,27 +43,28 @@ def dispatch_responses(config: dict[str, Any], payload: dict[str, Any]) -> Gatew
         passthrough = ResponsesPassthrough(config)
         prepared = passthrough.prepare_request(request_payload)
         requested_stream = bool(prepared.payload.get("stream"))
-        requires_stream = str(config.get("authMode") or "").strip().lower() == "codex"
-        upstream_payload = dict(prepared.payload)
-        if requires_stream:
-            upstream_payload["stream"] = True
-        response = _open_responses(config, upstream_payload, force_refresh=False)
-        content_type = response.headers.get("content-type", "application/json")
-        transformed = passthrough.transform_stream(
-            response, prepared.tools_by_wire_name, seed_tools=prepared.seed_tools
-        )
+        if uses_openai_oauth(config):
+            def open_stream(body):
+                response = _open_responses(config, body)
+                return passthrough.transform_stream(
+                    response, prepared.tools_by_wire_name, seed_tools=prepared.seed_tools,
+                )
+
+            frames = open_codex_history_stream({**prepared.payload, "stream": True}, open_stream)
+            if requested_stream:
+                return GatewayDispatchResult(status=200, content_type="text/event-stream", stream=frames)
+            return GatewayDispatchResult(
+                status=200, content_type="application/json", json_body=collect_responses_stream(frames),
+            )
+
+        response = _open_responses(config, prepared.payload)
         if requested_stream:
             return GatewayDispatchResult(
                 status=response.status,
-                content_type=content_type,
-                stream=transformed,
-            )
-        if requires_stream:
-            value = collect_responses_stream(transformed)
-            return GatewayDispatchResult(
-                status=200,
-                content_type="application/json",
-                json_body=value,
+                content_type=response.headers.get("content-type", "application/json"),
+                stream=passthrough.transform_stream(
+                    response, prepared.tools_by_wire_name, seed_tools=prepared.seed_tools,
+                ),
             )
         value = passthrough.transform_response(
             read_json_response(response),
@@ -141,25 +142,20 @@ def _provider_request(
 def _open_responses(
     config: dict[str, Any],
     payload: dict[str, Any],
-    *,
-    force_refresh: bool,
 ):
-    credentials = resolve_provider_request_credentials(config, force_refresh=force_refresh)
+    # Credentials are refreshed by their owner before sending. Never replay a
+    # rejected model request here; its caller owns recovery from the response.
+    credentials = resolve_provider_request_credentials(config)
     base_url = credentials.base_url.rstrip("/")
     url = base_url if base_url.endswith("/responses") else f"{base_url}/responses"
-    try:
-        return open_json_request(
-            url=url,
-            headers=credentials.headers,
-            payload=payload,
-            policy=resolve_upstream_request_policy(config),
-            stream=bool(payload.get("stream")),
-        )
-    except UpstreamHttpError as exc:
-        auth_mode = str(config.get("authMode") or "").lower()
-        if exc.status == 401 and auth_mode in {"codex", "oauth"} and not force_refresh:
-            return _open_responses(config, payload, force_refresh=True)
-        raise
+    return open_json_request(
+        url=url,
+        headers=credentials.headers,
+        payload=payload,
+        policy=resolve_upstream_request_policy(config),
+        stream=bool(payload.get("stream")),
+        responses_egress=True,
+    )
 
 
 __all__ = [

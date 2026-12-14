@@ -12,7 +12,6 @@ const props = defineProps<{
 const PANEL_WIDTH = NODE_CARD_DEFAULT_WIDTH
 const PANEL_MAX_WIDTH = 520
 const PANEL_GAP = 14
-const CANVAS_PADDING = 80
 
 type ResizeHandle = 'left' | 'right'
 type ResizeSession = {
@@ -42,9 +41,8 @@ const panelPosition = computed(() => {
   const point = gridPositionToBoardPoint(node.ui, ctx.gridSettings.value)
   const width = effectivePanelWidth.value
   const desiredLeft = point.x + nodeWidth.value / 2 - width / 2
-  const maxLeft = Math.max(0, ctx.canvasWidth.value - width - CANVAS_PADDING / 2)
   return {
-    left: Math.max(0, Math.min(maxLeft, desiredLeft)),
+    left: Math.max(0, desiredLeft),
     top: point.y + nodeHeight.value + PANEL_GAP,
   }
 })
@@ -56,12 +54,10 @@ const panelStyle = computed(() => ({
 }))
 
 watchEffect(() => {
-  const node = panelNode.value
-  const point = gridPositionToBoardPoint(node.ui, ctx.gridSettings.value)
-  const right = Math.max(point.x + nodeWidth.value, panelPosition.value.left + effectivePanelWidth.value)
-  const bottom = panelPosition.value.top + measuredPanelHeight.value
-  ctx.canvasWidth.value = Math.max(ctx.canvasWidth.value, Math.ceil(right + CANVAS_PADDING))
-  ctx.canvasHeight.value = Math.max(ctx.canvasHeight.value, Math.ceil(bottom + CANVAS_PADDING))
+  ctx.viewport.setRouteBounds(props.node.id, {
+    x: panelPosition.value.left, y: panelPosition.value.top,
+    width: effectivePanelWidth.value, height: measuredPanelHeight.value,
+  })
 })
 
 watchEffect((onCleanup) => {
@@ -69,12 +65,10 @@ watchEffect((onCleanup) => {
   if (!element) return
   resizeObserver?.disconnect()
   resizeObserver = new ResizeObserver((entries) => {
-    const entry = entries[0]
-    if (!entry) return
-    measuredPanelHeight.value = Math.ceil(entry.contentRect.height)
+    if (entries.length) measuredPanelHeight.value = element.offsetHeight
   })
   resizeObserver.observe(element)
-  measuredPanelHeight.value = Math.ceil(element.getBoundingClientRect().height)
+  measuredPanelHeight.value = element.offsetHeight
   onCleanup(() => {
     resizeObserver?.disconnect()
     resizeObserver = null
@@ -134,7 +128,10 @@ function startPanelResize(handle: ResizeHandle, event: PointerEvent) {
   window.addEventListener('blur', stopPanelResize)
 }
 
-onBeforeUnmount(stopPanelResize)
+onBeforeUnmount(() => {
+  stopPanelResize()
+  ctx.viewport.setRouteBounds(props.node.id, null)
+})
 </script>
 
 <template>

@@ -1,6 +1,20 @@
 .settings-page {
+  --settings-heading-size: var(--desktop-section-size);
+  --settings-subheading-size: var(--desktop-body-size);
+  --settings-control-size: var(--desktop-control-size);
+  --settings-caption-size: var(--desktop-caption-size);
+  --ui-button-font-size: var(--settings-control-size);
+  --ui-selection-font-size: var(--settings-control-size);
+  --ui-selection-detail-size: var(--settings-caption-size);
+  --ui-selection-label-weight: 600;
+  --settings-card: var(--theme-panel-settings-panel-editor-toolbar-background, var(--bg-secondary));
+  --settings-line: var(--theme-panel-settings-panel-editor-border, var(--border-subtle));
+  --settings-ink: var(--theme-panel-settings-panel-editor-text, var(--text-primary));
+  --settings-muted: var(--theme-panel-settings-panel-editor-muted, var(--text-secondary));
+  --settings-content-gutter: clamp(16px, 2vw, 22px);
+  --settings-content-gap: 14px;
   --ui-control-border: var(--theme-panel-settings-panel-input-border, var(--border-medium));
-  --ui-control-background: var(--theme-panel-settings-panel-input-background, rgba(15, 23, 42, 0.66));
+  --ui-control-background: var(--theme-panel-settings-panel-input-background, var(--bg-primary));
   --ui-control-text: var(--theme-panel-settings-panel-input-text, var(--text-primary));
   --ui-control-focus: var(--theme-panel-settings-panel-input-focus-border, var(--accent-blue));
   --ui-button-border: var(--theme-panel-settings-panel-button-border, var(--border-light));
@@ -8,13 +22,16 @@
   --ui-button-text: var(--theme-panel-settings-panel-button-text, var(--text-primary));
   --ui-primary-border: var(--theme-panel-settings-panel-button-primary-border, var(--accent-blue));
   --ui-primary-background: var(--theme-panel-settings-panel-button-primary-background, var(--accent-blue-soft));
-  --ui-primary-text: var(--theme-panel-settings-panel-button-primary-text, #93c5fd);
+  --ui-primary-text: var(--theme-panel-settings-panel-button-primary-text, var(--text-accent));
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  font-family: var(--desktop-ui-font);
+  font-size: var(--settings-control-size);
+  line-height: 1.5;
   padding: 0;
   gap: 0;
   background-color: var(--theme-panel-settings-panel-background-color, var(--bg-primary));
@@ -32,7 +49,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 24px;
+  padding: 16px var(--settings-content-gutter);
   border-bottom: 1px solid var(--theme-panel-settings-panel-header-border, var(--border-subtle));
   background: var(--theme-panel-settings-panel-header-background, transparent);
 }
@@ -44,7 +61,7 @@
 
 .settings-title-wrap h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--desktop-title-size);
   font-weight: 600;
   line-height: 1.3;
   color: var(--theme-panel-settings-panel-editor-text, var(--text-primary));
@@ -54,7 +71,7 @@
   margin-top: 6px;
   color: var(--theme-panel-settings-panel-editor-muted, var(--text-tertiary));
   font-family: 'Consolas', 'Menlo', monospace;
-  font-size: 12px;
+  font-size: var(--settings-caption-size);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -70,6 +87,7 @@
 
 /* 设置页面主体 */
 .settings-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -77,6 +95,33 @@
   grid-template-columns: 200px minmax(0, 1fr);
   gap: 0;
   background: var(--theme-panel-settings-panel-editor-border, var(--border-subtle));
+}
+
+.focused-settings .settings-body { grid-template-columns: minmax(0, 1fr); }
+.focused-settings .editor-toolbar {
+  justify-content: flex-end;
+  background: transparent;
+}
+.focused-settings .editor-title:empty { display: none; }
+.focused-settings .editor-actions { flex-wrap: wrap; }
+
+.settings-loading {
+  position: absolute;
+  inset-inline: 12px;
+  inset-block-end: 12px;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.settings-loading > span {
+  padding: 6px 12px;
+  border: 1px solid var(--theme-panel-settings-panel-editor-border, var(--border-subtle));
+  border-radius: 999px;
+  background: var(--theme-panel-settings-panel-editor-toolbar-background, var(--bg-secondary));
+  color: var(--theme-panel-settings-panel-editor-text, var(--text-primary));
+  font-size: var(--settings-control-size);
 }
 
 /* 侧边标签栏 */
@@ -102,15 +147,95 @@
   flex: 0 0 auto;
 }
 
+.settings-tab-group {
+  display: grid;
+  gap: 3px;
+}
+
+.settings-tab-group + .settings-tab-group {
+  margin-top: 8px;
+  padding-top: 11px;
+  border-top: 1px solid var(--settings-line);
+}
+
+.settings-tab-group h2 {
+  margin: 0 12px 3px;
+  font-size: var(--settings-control-size);
+  font-weight: 700;
+  color: var(--settings-ink);
+}
+
 /* 编辑器区域 */
 .settings-editor {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 0;
   background: var(--theme-panel-settings-panel-editor-background, var(--bg-primary));
+  color: var(--settings-ink);
+}
+
+.settings-content {
+  box-sizing: border-box;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  gap: var(--settings-content-gap);
+  padding: 16px var(--settings-content-gutter) 24px;
+  overflow: auto;
+  scroll-padding-block: 16px;
+}
+
+.settings-content--device { max-width: 820px; margin-inline: auto; }
+.settings-content--statistics { overflow: hidden; }
+.settings-default-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px var(--settings-content-gutter); border-bottom: 1px solid var(--settings-line); }
+
+.settings-page .settings-content :deep(h2) {
+  font-size: var(--settings-heading-size);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.settings-page .settings-content :deep(:is(h3, h4)) {
+  font-size: var(--settings-subheading-size);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.settings-page .settings-content :deep(:is(label, legend, summary, .field-label, .form-label)) {
+  font-size: var(--settings-control-size);
+}
+
+.settings-page .settings-content :deep(:is(label, legend, .field-label, .form-label)) {
+  font-weight: 500;
+}
+
+.settings-page .settings-content :deep(:is(p, small, .field-hint, .provider-hint, .form-hint)) {
+  font-size: var(--settings-caption-size);
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.settings-page:not(.settings-compact) .settings-content :deep(:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color']), select, textarea)) {
+  font-size: var(--settings-control-size);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.settings-content > :deep(.settings-detail-layout),
+.settings-content > :deep(.gateway-page),
+.settings-content > :deep(.static-settings) {
+  min-height: min(320px, 50dvh);
+}
+
+.settings-editor :deep(.settings-group) {
+  border: 1px solid var(--settings-line);
+  background-color: var(--settings-card);
 }
 
 /* 编辑器工具栏 */
@@ -119,18 +244,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
-  padding: 16px 20px;
+  padding: 12px var(--settings-content-gutter);
   border-bottom: 1px solid var(--theme-panel-settings-panel-editor-border, var(--border-subtle));
   background: var(--theme-panel-settings-panel-editor-toolbar-background, var(--bg-secondary));
 }
+
+.editor-actions { flex-wrap: wrap; }
 
 .editor-title {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--settings-control-size);
   font-weight: 600;
   color: var(--theme-panel-settings-panel-editor-text, var(--text-primary));
 }
@@ -139,62 +267,65 @@
   border: 1px solid rgba(245, 158, 11, 0.3);
   border-radius: 999px;
   padding: 4px 10px;
-  color: #fcd34d;
-  font-size: 11px;
+  color: var(--accent-amber);
+  font-size: var(--settings-caption-size);
   font-weight: 500;
   background: rgba(245, 158, 11, 0.1);
 }
 
 .editor-state.saved {
   border-color: rgba(34, 197, 94, 0.3);
-  color: #86efac;
+  color: var(--accent-green);
   background: rgba(34, 197, 94, 0.1);
 }
 
 /* JSON 编辑器 */
 .json-editor {
   flex: 1;
-  min-height: 0;
+  min-height: 200px;
   width: 100%;
   resize: none;
-  border: none;
-  border-radius: 0;
-  padding: 20px 24px;
+  border: 1px solid var(--settings-line);
+  border-radius: 10px;
+  padding: 12px 14px;
   color: var(--theme-panel-settings-panel-input-text, var(--text-primary));
   background: var(--theme-panel-settings-panel-input-background, var(--bg-primary));
-  font: 13px/1.7 'Consolas', 'Menlo', monospace;
+  font: var(--settings-control-size)/1.7 'Consolas', 'Menlo', monospace;
   tab-size: 2;
 }
 
 .json-editor:focus {
-  outline: none;
+  outline: 1px solid var(--ui-control-focus);
   background: var(--theme-panel-settings-panel-input-focus-background, var(--bg-secondary));
 }
 
 /* 错误提示 */
 .settings-error {
   flex: 0 0 auto;
-  margin: 16px 20px;
+  margin: 0;
   padding: 12px 16px;
   border-radius: 8px;
-  border: 1px solid var(--theme-panel-settings-panel-error-border, rgba(239, 68, 68, 0.25));
-  background: var(--theme-panel-settings-panel-error-background, rgba(127, 29, 29, 0.35));
-  color: var(--theme-panel-settings-panel-error-text, #fca5a5);
-  font-size: 13px;
+  border: 1px solid var(--theme-panel-settings-panel-error-border, var(--ui-danger-border));
+  background: var(--theme-panel-settings-panel-error-background, var(--ui-danger-background));
+  color: var(--theme-panel-settings-panel-error-text, var(--accent-red));
+  font-size: var(--settings-control-size);
+  overflow-wrap: anywhere;
 }
+
+.settings-page > .settings-error { margin: 8px var(--settings-content-gutter); }
 
 .settings-warning {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin: 16px 20px 0;
+  margin: 0;
   padding: 12px 16px;
   border-radius: 8px;
-  border: 1px solid rgba(251, 191, 36, 0.36);
-  background: rgba(113, 63, 18, 0.2);
-  color: rgba(254, 240, 138, 0.96);
-  font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 25%, var(--settings-line));
+  background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-primary));
+  color: var(--accent-amber);
+  font-size: var(--settings-control-size);
   line-height: 1.45;
 }
 
@@ -222,17 +353,5 @@
     flex-shrink: 0;
   }
 
-  .editor-toolbar,
-  .settings-head {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .editor-actions {
-    flex-wrap: wrap;
-  }
-  
-  .json-editor {
-    padding: 16px;
-  }
+  .settings-head { flex-wrap: wrap; }
 }

@@ -37,3 +37,14 @@ def _normalize_model_ids(values: list[object]) -> list[str]:
         if model_id and model_id not in result:
             result.append(model_id)
     return result
+
+
+def account_discovery_binding(provider: dict[str, object]) -> list[str]:
+    mode = str(provider.get("authMode") or "api_key").lower()
+    account = str(provider.get("authAccountId") or "")
+    if mode not in {"oauth", "codex"} and not account:
+        return []
+    binding = [str(provider.get(key) or "") for key in ("type", "authProvider")] + [mode, account]
+    if mode == "api_key":
+        binding.append(str(provider.get("baseUrl") or ""))
+    return binding

@@ -1,14 +1,15 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { ref } from 'vue'
 import ToolStatsSettingsPanel from './ToolStatsSettingsPanel.vue'
 import TurnAuditPanel from './TurnAuditPanel.vue'
 
-const activeView = ref<'audit' | 'stats'>('audit')
+const activeView = ref<'audit' | 'stats'>('stats')
 </script>
 
 <template>
   <div class="static-settings">
-    <div class="static-settings-tabs" role="tablist" aria-label="Static views">
+    <div class="static-settings-tabs" role="tablist" :aria-label="t('settingsDetail.staticViews')">
       <button
         type="button"
         role="tab"
@@ -16,7 +17,7 @@ const activeView = ref<'audit' | 'stats'>('audit')
         :class="{ active: activeView === 'audit' }"
         @click="activeView = 'audit'"
       >
-        Full Chain Audit
+        {{ t('settingsDetail.fullAudit') }}
       </button>
       <button
         type="button"
@@ -25,7 +26,7 @@ const activeView = ref<'audit' | 'stats'>('audit')
         :class="{ active: activeView === 'stats' }"
         @click="activeView = 'stats'"
       >
-        Tool Statistics
+        {{ t('settingsDetail.toolStatistics') }}
       </button>
     </div>
     <TurnAuditPanel v-if="activeView === 'audit'" />
@@ -39,15 +40,17 @@ const activeView = ref<'audit' | 'stats'>('audit')
   min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  container-type: inline-size;
 }
+.static-settings > :deep(.settings-split) { flex: 1; min-height: 0; }
 
 .static-settings-tabs {
   flex: 0 0 auto;
   display: flex;
   gap: 6px;
-  padding: 10px 16px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
 }
 
 .static-settings-tabs button {

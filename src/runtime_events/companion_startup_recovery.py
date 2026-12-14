@@ -5,13 +5,13 @@ import json
 from typing import Any
 
 from src.file_transaction import atomic_write_text
-from src.web_backend.node_config_service import node_config_service
-from src.web_backend.graph_grid_layout import (
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.graph_grid_layout import (
     graph_layout_lock,
     repair_missing_node_grid_positions,
     resolve_available_node_ui,
 )
-from src.web_backend.node_memory_store import ensure_node_memory_files
+from src.node_storage.node_memory_store import ensure_node_memory_files
 
 from .temporary_receiver_cleanup import runtime_receiver_meta
 

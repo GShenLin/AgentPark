@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import type { ClipboardMessage } from '../messageClipboard'
+import { computed } from 'vue'
+import { t } from '../i18n'
 import type { MessageEnvelope } from '../api'
 import ActionButton from '../components/ActionButton.vue'
 import DangerButton from '../components/DangerButton.vue'
-import { extractMemoryMessageText } from '../components/memoryMessageText'
+import { memoryClipboardMessage } from '../components/memoryMessageText'
 import { feedRoleClass, memoryRoleLabel } from '../components/memoryFeedTools'
 import MobileMessageText from './MobileMessageText.vue'
 
@@ -12,7 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'save', text: string): void
-  (event: 'copy', text: string): void
+  (event: 'copy', message: ClipboardMessage): void
   (event: 'delete', message: MessageEnvelope): void
 }>()
 
@@ -24,9 +27,8 @@ function roleLabel() {
   return memoryRoleLabel(roleKey(), String((props.message as any)?.role || ''))
 }
 
-function messageText() {
-  return extractMemoryMessageText(props.message)
-}
+const copyContent = computed(() => memoryClipboardMessage(props.message))
+const canCopy = computed(() => !!copyContent.value.text || copyContent.value.attachments.length > 0)
 
 function canDelete() {
   return !!String((props.message as any)?.id || '').trim()
@@ -41,10 +43,10 @@ function canDelete() {
     </div>
     <div class="mobile-memory-card-body">
       <MobileMessageText :message="message" />
-      <div v-if="messageText() || canDelete()" class="mobile-memory-card-actions">
-        <ActionButton v-if="messageText()" variant="primary" compact @click="emit('save', messageText())">Save</ActionButton>
-        <ActionButton v-if="messageText()" compact @click="emit('copy', messageText())">Copy</ActionButton>
-        <DangerButton v-if="canDelete()" compact @click="emit('delete', message)">Delete</DangerButton>
+      <div v-if="canCopy || canDelete()" class="mobile-memory-card-actions">
+        <ActionButton v-if="copyContent.text" variant="primary" compact @click="emit('save', copyContent.text)">{{ t('common.save') }}</ActionButton>
+        <ActionButton v-if="canCopy" compact @click="emit('copy', copyContent)">{{ t('memory.copyText') }}</ActionButton>
+        <DangerButton v-if="canDelete()" compact @click="emit('delete', message)">{{ t('common.delete') }}</DangerButton>
       </div>
     </div>
   </article>
@@ -53,9 +55,9 @@ function canDelete() {
 <style scoped>
 .mobile-memory-card {
   min-width: 0;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--border-light);
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.58);
+  background: var(--bg-secondary);
   overflow: visible;
 }
 
@@ -71,15 +73,15 @@ function canDelete() {
   justify-content: space-between;
   gap: 8px;
   padding: 7px 9px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-  color: rgba(226, 232, 240, 0.94);
+  border-bottom: 1px solid var(--border-light);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 700;
 }
 
 .mobile-memory-card-head span:last-child {
   min-width: 0;
-  color: rgba(148, 163, 184, 0.88);
+  color: var(--text-secondary);
   font-size: 10px;
   font-weight: 400;
   overflow: hidden;

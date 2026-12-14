@@ -1,0 +1,104 @@
+@import './workspaceNoirGoldConversation.css';
+
+html[data-theme-preset='noir-gold'] {
+  color-scheme: dark;
+  --bg-primary: #141414;
+  --bg-secondary: #202020;
+  --bg-tertiary: #292929;
+  --bg-hover: #333;
+  --bg-active: #403727;
+  --border-subtle: #333;
+  --border-light: #464646;
+  --border-medium: #686868;
+  --border-color: var(--border-light);
+  --panel-bg: var(--bg-secondary);
+  --text-primary: #f7f7f7;
+  --text-secondary: #d2d2d2;
+  --text-tertiary: #b5b5b5;
+  --text-muted: var(--text-tertiary);
+  --text-accent: #f0d39a;
+  --text-error: #ffb4a5;
+  --accent-blue: #e7c98e;
+  --accent-blue-soft: #403727;
+  --accent-green: #b5e0c1;
+  --accent-amber: #f0d39a;
+  --accent-red: #ffb4a5;
+  --ui-control-background: var(--bg-primary);
+  --ui-control-text: var(--text-primary);
+  --ui-control-radius: 9px;
+  --ui-control-focus: var(--accent-blue);
+  --ui-panel-background: var(--bg-secondary);
+  --ui-muted-text: var(--text-tertiary);
+  --ui-primary-background: #e7c98e;
+  --ui-primary-border: #f5da9d;
+  --ui-primary-hover-background: #f5dca7;
+  --ui-primary-text: #251c0f;
+  --ui-selection-text: var(--text-secondary);
+  --ui-selection-hover-text: var(--text-primary);
+  --ui-selection-hover-background: var(--bg-hover);
+  --ui-selection-hover-border: var(--border-light);
+  --ui-selection-active-text: var(--text-accent);
+  --ui-selection-active-background: var(--bg-active);
+  --ui-selection-active-border: #a49067;
+  --ui-danger-background: #492d2d;
+  --ui-danger-border: #8d5953;
+  --ui-danger-text: var(--accent-red);
+  --ui-danger-hover-background: #643933;
+  --ui-danger-hover-border: #ac6d64;
+  --ui-dialog-background: var(--bg-secondary);
+  --ui-dialog-text: var(--text-primary);
+  --ui-dialog-border: var(--border-light);
+  --ui-dialog-divider: var(--border-subtle);
+  --ui-dialog-backdrop: #090909bc;
+  --ui-dialog-shadow: 0 22px 58px #0009;
+  --noir-glass: linear-gradient(145deg, #ececec14, #bcbcbc05 50%, #0f0f0f24), #2a2a2abd;
+  --noir-rim: #ffffff30;
+  --noir-shine: inset 0 1px 0 #ffffff27, 0 8px 24px #0003;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+html[data-theme-preset='noir-gold'] a { color: var(--text-accent); }
+html[data-theme-preset='noir-gold'] ::selection { background: #e7c98e; color: #211a10; }
+html[data-theme-preset='noir-gold'] ::-webkit-scrollbar-thumb { background: #5e5e5e; }
+
+html[data-theme-preset='noir-gold'] #app .desktop-workspace .topbar {
+  background: #171717;
+  border-color: #806941;
+  box-shadow: inset 0 -1px #c7a96a33;
+}
+html[data-theme-preset='noir-gold'] #app .desktop-workspace .brand { color: var(--text-primary); font-size: 16px; }
+html[data-theme-preset='noir-gold'] #app .desktop-workspace .brand-symbol { filter: none; }
+html[data-theme-preset='noir-gold'] #app .workspace-directory .directory-create-action {
+  --ui-selection-background: var(--ui-primary-background);
+  --ui-selection-text: var(--ui-primary-text);
+  --ui-selection-border: var(--ui-primary-border);
+  --ui-selection-hover-background: var(--ui-primary-hover-background);
+  --ui-selection-hover-text: var(--ui-primary-text);
+  --ui-selection-hover-border: var(--ui-primary-border);
+  --ui-selection-active-background: var(--ui-primary-background);
+  --ui-selection-active-text: var(--ui-primary-text);
+  --ui-selection-active-border: var(--ui-primary-border);
+  --ui-control-focus: var(--ui-primary-text);
+}
+html[data-theme-preset='noir-gold'] #app .left-sidebar {
+  background: linear-gradient(153deg, #272727, #1b1b1b 50%, #161616);
+  border-right-color: #806941;
+}
+html[data-theme-preset='noir-gold'] #app .workspace-directory .directory-divider { border-color: #80694180; }
+html[data-theme-preset='noir-gold'] #app .workspace-directory .directory-link.active {
+  --ui-selection-active-background: #403727;
+  --ui-selection-active-border: #a88c5b;
+  --ui-selection-active-text: #f5e4bf;
+  box-shadow: inset 2px 0 #e7c98e, 0 4px 12px #0003;
+}
+html[data-theme-preset='noir-gold'] #app .graph-panel .graph-current > .graph-item {
+  background: linear-gradient(125deg, #57462d, #2d2921);
+  border-color: #bba07075;
+}
+html[data-theme-preset='noir-gold'] .progress-track i { background: linear-gradient(90deg, #ad8a4f, #f0d39a); }
+html[data-theme-preset='noir-gold'] .personal-dialog {
+  border-color: var(--noir-rim);
+  background: linear-gradient(148deg, #2a2a2a, #202020 70%);
+  box-shadow: var(--ui-dialog-shadow);
+}

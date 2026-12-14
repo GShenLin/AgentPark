@@ -28,7 +28,9 @@ exit /b 0
 
 :detect_python
 set "PYTHON_EXE="
-call :select_python "%LocalAppData%\Programs\Python\Python314\python.exe"
+rem Reuse the workspace's installed dependencies for both startup and repair.
+for %%I in ("%~dp0..\.venv\Scripts\python.exe") do call :select_python "%%~fI"
+if not defined PYTHON_EXE call :select_python "%LocalAppData%\Programs\Python\Python314\python.exe"
 if not defined PYTHON_EXE call :select_python "%UserProfile%\Miniconda3\python.exe"
 if not defined PYTHON_EXE call :select_python "%LocalAppData%\Programs\Python\Python312\python.exe"
 if not defined PYTHON_EXE call :select_python "%ProgramFiles%\Python312\python.exe"

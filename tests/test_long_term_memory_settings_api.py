@@ -5,9 +5,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from src.config_loader import ConfigLoader
+from src.config_loader import ConfigLoader, ProviderNotFoundError
 from src.long_term_memory.settings import MemorySettings
 from src.conversation_context.settings import ConversationSettings
+from src.context_compaction_settings import CompactionCatalog
 from src.web_backend.settings_api import SettingsApiDomain
 
 
@@ -22,15 +23,17 @@ def settings_workspace(tmp_path, monkeypatch):
     provider_path.write_text('{"providers":{}}', encoding="utf-8")
     monkeypatch.setenv(ConfigLoader.CONFIG_PATH_ENV, str(provider_path))
     monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
-    monkeypatch.setattr("src.web_backend.profile_storage.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.node_storage.profile_storage.get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(ConfigLoader, "get_provider_config", lambda *_: {
         "model": "test-model", "supportmode": ["chat"],
     })
     profiles = tmp_path / "agent"
     profiles.mkdir()
     for profile_id in ("DouBao", "compact", "extract-model", "merge-model"):
+        from src.local_model_bindings import save_expert_model
+        save_expert_model(profile_id, {"provider_id": "test"})
         (profiles / f"{profile_id}.json").write_text(json.dumps({
-            "id": profile_id, "node_type_id": "agent_node", "fields": {"provider_id": "test"},
+            "id": profile_id, "node_type_id": "agent_node", "fields": {},
         }), encoding="utf-8")
     return SettingsApiDomain(SimpleNamespace()), path
 
@@ -40,9 +43,61 @@ def test_settings_exposes_authoritative_defaults_without_writing_config(settings
     before = path.read_bytes()
     document = api.get_settings_section("defaults")
     assert document["long_term_memory_defaults"] == asdict(MemorySettings())
-    assert document["conversation_context_defaults"] == asdict(ConversationSettings())
+    assert document["conversation_context_defaults"] == CompactionCatalog().model_dump()
     assert "longTermMemory" not in document["data"]
     assert path.read_bytes() == before
+
+
+def test_unavailable_default_profiles_can_be_repaired_individually(settings_workspace, monkeypatch):
+    api, path = settings_workspace
+    original_lookup = ConfigLoader.get_provider_config
+
+    def lookup(loader, provider_id):
+        if provider_id == "GPT_Official":
+            raise ProviderNotFoundError(provider_id)
+        return original_lookup(loader, provider_id)
+
+    monkeypatch.setattr(ConfigLoader, "get_provider_config", lookup)
+    profile_path = path.parent.parent / "agent" / "unavailable.json"
+    profile_path.write_text(json.dumps({
+        "id": "unavailable", "node_type_id": "agent_node", "fields": {"provider_id": "GPT_Official"},
+    }), encoding="utf-8")
+    from src.local_model_bindings import save_expert_model
+    save_expert_model("unavailable", {"provider_id": "GPT_Official"})
+    original = {
+        "conversationContext": {"profile_id": "unavailable"},
+        "longTermMemory": {"extract_profile_id": "unavailable"},
+    }
+    path.write_text(json.dumps(original), encoding="utf-8")
+
+    document = api.get_settings_section("defaults")
+    assert document["data"] == original
+    assert len(document["warnings"]) == 2
+    assert "conversationContext.profile_id" in document["warnings"][0]
+    assert "预设「unavailable」不可用。找不到模型提供商「GPT_Official」" in document["warnings"][0]
+    warning = document["profile_warnings"][0]
+    assert warning.field == "conversationContext.profile_id"
+    assert "Preset 'unavailable' is unavailable" in warning.en
+    assert "longTermMemory.extract_profile_id" in document["warnings"][1]
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+
+    payload = document["data"]
+    payload["conversationContext"]["profile_id"] = "compact"
+    payload["undo"] = {"maxSteps": 10}
+    response = api.update_settings_section("defaults", {"content": json.dumps(payload)})
+    assert response["warnings"] == document["warnings"][1:]
+    assert json.loads(path.read_text(encoding="utf-8")) == payload
+
+    payload["conversationContext"]["profile_id"] = "unavailable"
+    with pytest.raises(HTTPException, match="conversationContext.profile_id.*GPT_Official") as error:
+        api.update_settings_section("defaults", {"content": json.dumps(payload)})
+    assert error.value.status_code == 400
+    assert json.loads(path.read_text(encoding="utf-8"))["conversationContext"]["profile_id"] == "compact"
+
+    payload["conversationContext"]["profile_id"] = ""
+    payload["longTermMemory"]["extract_profile_id"] = ""
+    assert api.update_settings_section("defaults", {"content": json.dumps(payload)})["warnings"] == []
+    assert api.get_settings_section("defaults")["data"] == payload
 
 
 def test_conversation_context_settings_roundtrip(settings_workspace):
@@ -106,9 +161,7 @@ def test_invalid_memory_settings_rejected_without_writing(settings_workspace, se
     ("longTermMemory", {"extract_provider": "old-provider"}),
     ("longTermMemory", {"consolidation_provider": "old-provider"}),
     ("conversationContext", {"profile_id": "missing"}),
-    ("conversationContext", {"profile_id": ""}),
     ("longTermMemory", {"extract_profile_id": "missing"}),
-    ("longTermMemory", {"consolidation_profile_id": ""}),
 ])
 def test_profile_settings_reject_legacy_or_invalid_references(settings_workspace, section, fields):
     api, path = settings_workspace

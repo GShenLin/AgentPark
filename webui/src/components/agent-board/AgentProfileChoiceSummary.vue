@@ -89,7 +89,7 @@ const description = computed(() => agentProfileDescription(props.profile))
 
 .profile-choice-description {
   display: -webkit-box;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 10px;
   line-height: 1.35;
   -webkit-box-orient: vertical;
@@ -97,7 +97,7 @@ const description = computed(() => agentProfileDescription(props.profile))
 }
 
 .profile-choice-id {
-  color: rgba(148, 163, 184, 0.78);
+  color: var(--text-secondary);
   font: 10px/1.3 'Consolas', 'Menlo', monospace;
 }
 

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import json
-import random
 from typing import Callable
 
 from src.providers.curl_transport import CurlResponse, CurlTransportError
 from src.providers.curl_transport import CurlHttpTransport
+from src.providers.model_recovery import ModelRecovery, raise_for_model_error
+from src.providers.provider_errors import ProviderHttpError
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.provider_stream_emit import ProviderStreamEmitMixin
 from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import sleep_with_cancel
 from src.service_host import HostBoundService
 
 
@@ -27,7 +27,7 @@ class ClaudeStreamRuntime(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             ):
                 if isinstance(item, CurlResponse):
                     if item.status_code < 200 or item.status_code >= 300:
-                        raise RuntimeError(f"messages: HTTP {item.status_code}: {item.body}")
+                        raise ProviderHttpError(item.status_code, item.body, message_prefix="messages: HTTP")
                     continue
                 yield item
         except CurlTransportError as exc:
@@ -67,6 +67,7 @@ class ClaudeStreamRuntime(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             )
             if not isinstance(event, dict):
                 continue
+            raise_for_model_error(event)
             event_type = str(event.get("type") or "").strip()
             if event_type == "message_start":
                 message_payload = event.get("message")
@@ -204,23 +205,30 @@ class ClaudeStreamRuntime(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
     ) -> dict:
         timeout = self.config.get("timeoutMs", 60000) / 1000
         current_delay = float(retry_delay)
+        recovery = ModelRecovery()
+
+        def stream_once():
+            return self._stream_messages_once(
+                url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout,
+                stream_handler=stream_handler, thinking_stream_handler=thinking_stream_handler,
+            )
+
         for attempt in range(max(0, max_retries) + 1):
             try:
-                return self._stream_messages_once(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    timeout_sec=timeout,
-                    stream_handler=stream_handler,
-                    thinking_stream_handler=thinking_stream_handler,
-                )
+                return recovery.run(self, stream_once, headers=headers)
             except CancellationRequested:
                 raise
             except Exception as exc:
                 error_str = str(exc)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="claude_messages_stream_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="claude_messages_stream_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc

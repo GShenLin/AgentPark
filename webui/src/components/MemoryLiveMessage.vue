@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import type { ClipboardMessage } from '../messageClipboard'
 import { computed } from 'vue'
+import { useMarkdownInteractions } from '../composables/useMarkdownInteractions'
+import MarkdownInteractionDialogs from './MarkdownInteractionDialogs.vue'
 import type { LiveActivityBlock } from '../api'
 import { t } from '../i18n'
-import { renderMarkdownTextWithoutKatex } from './memoryMarkdown'
-import { handleMarkdownCodeCopyClick } from './markdownCodeCopy'
+import { NETWORK_RETRY_ACTIVITY, readNetworkRetry } from '../liveActivity'
+import { createIncrementalMarkdownRenderer } from './memoryMarkdown'
 import LiveActivityBlocks from './LiveActivityBlocks.vue'
 import LiveStreamText from './LiveStreamText.vue'
+import { workspacePreferences } from '../workspacePreferences'
 
 const props = defineProps<{
   liveMessage: string
@@ -16,54 +20,63 @@ const props = defineProps<{
   graphId: string
   markdownPreview: boolean
   wordWrap: boolean
+  streaming?: boolean
 }>()
 const emit = defineEmits<{
-  copyMessage: [text: string]
+  copyMessage: [message: ClipboardMessage]
   saveMessage: [text: string]
 }>()
-const hasLiveActivity = computed(() => !!props.liveMessage || !!props.thinkingMessage || !!props.activityMessage || props.activityBlocks.length > 0)
-const renderedActivityMarkdown = computed(() => renderMarkdownTextWithoutKatex(props.activityMessage))
+const showProcess = computed(() => workspacePreferences.progress !== 'answers')
+const processBlocks = computed(() => props.activityBlocks.filter(block => block.type !== NETWORK_RETRY_ACTIVITY))
+const waitingForModel = computed(() => readNetworkRetry(props.activityBlocks)?.reason === 'model_unavailable')
+const hasLiveActivity = computed(() => !!props.liveMessage || (showProcess.value
+  ? !!props.thinkingMessage || !!props.activityMessage || processBlocks.value.length > 0
+  : props.streaming === true && processBlocks.value.length === props.activityBlocks.length))
+const markdownInteractions = useMarkdownInteractions()
+const renderActivityMarkdown = createIncrementalMarkdownRenderer()
+const renderedActivityMarkdown = computed(() => renderActivityMarkdown(props.activityMessage, { context: markdownInteractions.fileContext() }))
 </script>
 
 <template>
   <div v-if="hasLiveActivity" class="live-message">
     <div class="live-head">
       <span class="live-role">{{ t('memory.live') }}</span>
-      <span class="live-status">{{ t('memory.streaming') }}</span>
+      <span v-if="streaming !== false && !waitingForModel" class="live-status">{{ t('memory.streaming') }}</span>
     </div>
-    <section v-if="activityMessage" class="live-section activity">
+    <section v-if="showProcess && activityMessage" class="live-section activity">
       <div class="live-section-label">{{ t('memory.activity') }}</div>
       <div
         v-if="markdownPreview"
         class="live-body live-markdown"
         v-html="renderedActivityMarkdown"
-        @click="handleMarkdownCodeCopyClick"
+        @click="markdownInteractions.handleClick"
       ></div>
       <div v-else class="live-body">{{ activityMessage }}</div>
     </section>
-    <LiveActivityBlocks :blocks="activityBlocks" :node-id="nodeId" :graph-id="graphId" />
-    <section v-if="thinkingMessage" class="live-section thinking">
+    <LiveActivityBlocks v-if="showProcess" :blocks="processBlocks" :node-id="nodeId" :graph-id="graphId" />
+    <section v-if="showProcess && thinkingMessage" class="live-section thinking">
       <div class="live-section-label">{{ t('memory.thinking') }}</div>
       <LiveStreamText
         :key="`${graphId}/${nodeId}/thinking`"
         :text="thinkingMessage"
         :word-wrap="wordWrap"
         :label="t('memory.thinking')"
-        @copy="emit('copyMessage', $event)"
+        @copy="emit('copyMessage', { text: $event, attachments: [] })"
         @save="emit('saveMessage', $event)"
       />
     </section>
     <section v-if="liveMessage" class="live-section">
-      <div v-if="thinkingMessage || activityMessage" class="live-section-label">{{ t('memory.answer') }}</div>
+      <div v-if="showProcess && (thinkingMessage || activityMessage)" class="live-section-label">{{ t('memory.answer') }}</div>
       <LiveStreamText
         :key="`${graphId}/${nodeId}/answer`"
         :text="liveMessage"
         :word-wrap="wordWrap"
         :label="t('memory.answer')"
-        @copy="emit('copyMessage', $event)"
+        @copy="emit('copyMessage', { text: $event, attachments: [] })"
         @save="emit('saveMessage', $event)"
       />
     </section>
+    <MarkdownInteractionDialogs :interaction="markdownInteractions" />
   </div>
 </template>
 
@@ -103,7 +116,7 @@ const renderedActivityMarkdown = computed(() => renderMarkdownTextWithoutKatex(p
 }
 
 .live-section.thinking {
-  background: rgba(15, 23, 42, 0.24);
+  background: var(--bg-secondary);
 }
 
 .live-section.activity {
@@ -122,7 +135,7 @@ const renderedActivityMarkdown = computed(() => renderMarkdownTextWithoutKatex(p
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.55;
-  color: rgba(226, 232, 240, 0.96);
+  color: var(--text-primary);
 }
 
 .live-markdown {

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,15 +18,15 @@ def test_repository_default_paste_agent_profile_matches_config_reference():
     assert profile["node_type_id"] == "agent_node"
     assert profile["node_name"] == "PasteAgent"
     assert isinstance(profile["fields"], dict)
-    assert str(profile["fields"].get("provider_id") or "").strip()
+    assert "provider_id" not in profile["fields"] and "model" not in profile["fields"]
     assert isinstance(profile["event_rules"], dict)
 
 
 def test_paste_agent_config_missing_file_is_created(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     payload = service.get_paste_agent_config()
     config_path = tmp_path / "config" / "pastagent.json"
@@ -35,7 +36,7 @@ def test_paste_agent_config_missing_file_is_created(monkeypatch, tmp_path):
 
 
 def test_legacy_paste_agent_fields_are_replaced_by_default_profile_reference(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_path = tmp_path / "config" / "pastagent.json"
     config_path.parent.mkdir(parents=True)
@@ -44,20 +45,20 @@ def test_legacy_paste_agent_fields_are_replaced_by_default_profile_reference(mon
         encoding="utf-8",
     )
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     assert service.get_paste_agent_config()["config"] == {"profile_id": "PasteAgent"}
     assert json.loads(config_path.read_text(encoding="utf-8")) == {"profile_id": "PasteAgent"}
 
 
 def test_paste_agent_config_corrupt_json_is_not_replaced(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_path = tmp_path / "config" / "pastagent.json"
     config_path.parent.mkdir(parents=True)
     config_path.write_text("{bad", encoding="utf-8")
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     with pytest.raises(HTTPException) as exc:
         service.get_paste_agent_config()
@@ -68,13 +69,13 @@ def test_paste_agent_config_corrupt_json_is_not_replaced(monkeypatch, tmp_path):
 
 
 def test_paste_agent_config_non_object_json_is_not_replaced(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_path = tmp_path / "config" / "pastagent.json"
     config_path.parent.mkdir(parents=True)
     config_path.write_text("[]", encoding="utf-8")
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     with pytest.raises(HTTPException) as exc:
         service.get_paste_agent_config()
@@ -85,7 +86,8 @@ def test_paste_agent_config_non_object_json_is_not_replaced(monkeypatch, tmp_pat
 
 
 def test_paste_agent_profile_can_be_selected(monkeypatch, tmp_path):
-    from src.web_backend import paste_agent_settings, runtime_paths
+    from src.web_backend import paste_agent_settings
+    from src.node_storage import runtime_paths
 
     profile_dir = tmp_path / "agent"
     profile_dir.mkdir()
@@ -103,7 +105,7 @@ def test_paste_agent_profile_can_be_selected(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
     monkeypatch.setattr(paste_agent_settings, "profile_category_dir", lambda _dirname: str(profile_dir))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     payload = service.update_paste_agent_config({"profile_id": "Researcher"})
 
@@ -114,13 +116,14 @@ def test_paste_agent_profile_can_be_selected(monkeypatch, tmp_path):
 
 
 def test_paste_agent_profile_selection_rejects_missing_profile(monkeypatch, tmp_path):
-    from src.web_backend import paste_agent_settings, runtime_paths
+    from src.web_backend import paste_agent_settings
+    from src.node_storage import runtime_paths
 
     profile_dir = tmp_path / "agent"
     profile_dir.mkdir()
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
     monkeypatch.setattr(paste_agent_settings, "profile_category_dir", lambda _dirname: str(profile_dir))
-    service = PasteAgentSettings(object())
+    service = PasteAgentSettings(SimpleNamespace())
 
     with pytest.raises(HTTPException) as exc:
         service.update_paste_agent_config({"profile_id": "Missing"})

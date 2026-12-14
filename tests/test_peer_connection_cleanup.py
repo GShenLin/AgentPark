@@ -20,8 +20,8 @@ def test_failed_negotiation_closes_link(phase, failure):
         )
         incoming = phase in {'remote-offer', 'answer'}
         local, remote = identities[::-1] if incoming else identities
-        service = SimpleNamespace(identity=local, store=SimpleNamespace(grants={remote.peer_id: object()}),
-                                  send_signal=AsyncMock())
+        service = SimpleNamespace(identity=local, paired=lambda peer: peer == remote.peer_id, store=SimpleNamespace(grants={remote.peer_id: object()}, lan_devices={}),
+                                  send_signal=AsyncMock(), socket=object())
         connections = PeerConnections(service)
         pc = SimpleNamespace(
             connectionState='new', signalingState='have-local-offer',
@@ -64,8 +64,9 @@ def test_failed_negotiation_closes_link(phase, failure):
 
 def test_late_failure_does_not_remove_replacement_link():
     async def scenario():
-        service = SimpleNamespace(identity=SimpleNamespace(peer_id='a'),
-                                  store=SimpleNamespace(grants={'b': object()}), send_signal=AsyncMock())
+        service = SimpleNamespace(identity=SimpleNamespace(peer_id='a'), paired=lambda peer: peer == 'b',
+                                  store=SimpleNamespace(grants={'b': object()}, lan_devices={}),
+                                  send_signal=AsyncMock(), socket=object())
         connections = PeerConnections(service)
         old = Link('old', SimpleNamespace(createDataChannel=Mock(), setLocalDescription=AsyncMock(), close=AsyncMock()), 0)
         replacement = Link('replacement', SimpleNamespace(close=AsyncMock()), 1)

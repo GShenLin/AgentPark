@@ -4,8 +4,8 @@ import uuid
 from typing import Any
 
 from src.message_protocol import build_text_envelope
-from src.web_backend.node_memory_store import append_node_memory_entry
-from src.web_backend.state_store import (
+from src.node_storage.node_memory_store import append_node_memory_entry
+from src.node_storage.state_store import (
     _append_node_pending,
     _set_node_config_inflight,
     _transition_node_config_to_idle,

@@ -12,7 +12,7 @@ def _write_json(path, payload: dict) -> None:
 def _build_visibility_app(tmp_path, monkeypatch):
     import src.access_policy as access_policy
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     graphs_dir = tmp_path / "memories"
     graph_dir = graphs_dir / "work"
@@ -122,7 +122,7 @@ def test_private_node_is_hidden_from_external_clients(tmp_path, monkeypatch):
 
 def test_visibility_lookup_does_not_materialize_node_runtime_state(tmp_path, monkeypatch):
     app, _graph_dir = _build_visibility_app(tmp_path, monkeypatch)
-    from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+    from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
     original_snapshot = runtime_state_memory_store.snapshot
     snapshot_paths = []

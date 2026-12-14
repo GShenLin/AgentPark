@@ -18,7 +18,7 @@ from .node_live_output import NodeLiveOutputStore
 from .node_voice import NodeVoiceApi
 from .node_window_api import NodeWindowApi
 from .tool_call_cancellation import ToolCallCancellationRegistry
-from .node_config_service import RUNTIME_STATE_FIELDS
+from src.node_storage.node_config_service import RUNTIME_STATE_FIELDS
 from .profile_api import ProfileApi
 from .public_gateway_api import PublicGatewayApiDomain
 from .provider_auth_api import ProviderAuthApiDomain
@@ -29,12 +29,13 @@ from .restart_recovery import RestartRecoveryCoordinator
 from .settings_api import SettingsApiDomain
 from .skills_api import SkillsApi
 from .harness_api import HarnessApiDomain
+from .acp_session_api import AcpSessionApiDomain
 from .doubao_speech_management import DoubaoSpeechManagementDomain
 from .user_interaction_api import UserInteractionApiDomain
 from .undo_api import UndoApiDomain
 from .workspace_bootstrap import WorkspaceBootstrapDomain
 from src.channels.service import ChannelService
-from src.provider_limit_jobs import ProviderLimitJobStore
+from src.provider_limits.provider_limit_jobs import ProviderLimitJobStore
 from src.runtime_events import RuntimeEventDomain
 from pathlib import Path
 from src.knowledge.service import KnowledgeService
@@ -59,11 +60,13 @@ class BackendCore:
         self.graph_events = GraphEventStreamStore()
         self.node_live_event_publisher = NodeLiveEventPublisher(self.graph_events)
         self.node_live_outputs = NodeLiveOutputStore(on_change=self.node_live_event_publisher.publish)
+        self.session_live_outputs = NodeLiveOutputStore()
         self.provider_limit_jobs = ProviderLimitJobStore()
         self.reserved_node_fields = {
             "node_id",
             "type_id",
             "name",
+            "DisplayName",
             "graph_id",
             "private",
             "ui",
@@ -86,14 +89,15 @@ class BackendCore:
         self.graph_api = GraphApiDomain(self, self.graph_runtime)
         self.profile_api = ProfileApi(self)
         self.provider_auth_api = ProviderAuthApiDomain(self)
-        self.public_gateway_api = PublicGatewayApiDomain()
         self.mobile_api = MobileApiDomain(self, self.graph_runtime)
         self.remote_api = RemoteApiDomain(self)
         self.peer_api = PeerApiDomain(self)
+        self.public_gateway_api = PublicGatewayApiDomain(peer_service=lambda: self.peer_api.started_service)
         self.remote_workspace_api = RemoteWorkspaceApiDomain(self.peer_api)
         self.settings_api = SettingsApiDomain(self)
         self.skills_api = SkillsApi()
         self.harness_api = HarnessApiDomain(self)
+        self.acp_session_api = AcpSessionApiDomain(self)
         self.knowledge_service = KnowledgeService(Path(get_workspace_root()))
         self.doubao_speech_management = DoubaoSpeechManagementDomain(self)
         self.user_interaction_api = UserInteractionApiDomain(self)

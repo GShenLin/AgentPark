@@ -6,6 +6,12 @@ from typing import Any
 
 from src.tool.tool_json_response import tool_json_payload
 from src.tool.tool_event_protocol import RuntimeNoticeEvent
+from src.user_interaction_notice import interaction_notice
+from src.user_interaction_questions import (
+    build_question_interaction_schema,
+    format_question_answers,
+    normalize_question_items,
+)
 from src.user_interaction_schema import normalize_interaction_schema
 from src.user_interaction_store import (
     close_pending_interaction,
@@ -60,26 +66,44 @@ def ask_user(
     title: str,
     description: str = "",
     fields: list[dict[str, Any]] | None = None,
+    questions: list[dict[str, Any]] | None = None,
     confirm_label: str = "确认",
+    cancel_label: str = "",
     timeout_sec: int = 600,
     agent: object | None = None,
 ) -> str:
     request = None
+    normalized_questions: list[dict[str, Any]] = []
     try:
         if not callable(getattr(agent, "tool_event_callback", None)):
             raise RuntimeError("ask_user requires an active WebUI event channel")
-        schema = normalize_interaction_schema(
-            title=title,
-            description=description,
-            fields=fields,
-            confirm_label=confirm_label,
-        )
+        if fields is not None and questions is not None:
+            raise ValueError("Pass either fields or questions to ask_user, not both")
+        if questions is not None:
+            normalized_questions = normalize_question_items(questions, strict=True)
+            schema = build_question_interaction_schema(
+                normalized_questions,
+                title=title,
+                description=description or "提交后将立即继续执行；也可以点击取消或直接在对话中回复。",
+                confirm_label=confirm_label or "提交回答",
+                cancel_label=cancel_label or "稍后在对话中回复",
+                kind="ask_user_questions",
+            )
+        else:
+            schema = normalize_interaction_schema(
+                title=title,
+                description=description,
+                fields=fields,
+                confirm_label=confirm_label,
+            )
+            if isinstance(cancel_label, str) and cancel_label.strip():
+                schema["cancel_label"] = cancel_label.strip()[:80]
         request = create_interaction_request(schema=schema, timeout_sec=timeout_sec, agent=agent)
         _emit_interaction_notice(agent, request, stage="user_interaction_created")
         completed = wait_for_interaction_response(request["id"], timeout_sec=request["timeout_sec"], agent=agent)
         _emit_interaction_notice(
             agent,
-            completed,
+            {**request, **completed},
             stage=f"user_interaction_{str(completed.get('status') or 'closed').strip().lower()}",
         )
     except Exception as exc:
@@ -87,9 +111,18 @@ def ask_user(
             close_pending_interaction(request["id"], f"交互请求执行失败：{exc}")
         return tool_json_payload({"status": "error", "tool": "ask_user", "error": f"{type(exc).__name__}: {exc}"})
 
+    if completed.get("interrupted_by_chat"):
+        return tool_json_payload({
+            "status": "replied_in_chat",
+            "tool": "ask_user",
+            "request_id": completed.get("id"),
+            "chat_messages": completed.get("chat_messages", []),
+            "message": "User replied directly in chat while the dialog was open; the dialog was closed automatically. Continue based on chat_messages.",
+        })
+
     status = str(completed.get("status") or "").strip().lower()
     response = completed.get("response") if isinstance(completed.get("response"), dict) else {}
-    payload = {
+    payload: dict[str, Any] = {
         "status": "completed" if status == "submitted" else status or "error",
         "tool": "ask_user",
         "request_id": completed.get("id"),
@@ -97,8 +130,17 @@ def ask_user(
         "files": response.get("files", {}),
         "response": response,
     }
+    if status == "submitted" and normalized_questions:
+        answer_summary, answers = format_question_answers(normalized_questions, response)
+        payload["answers"] = answers
+        payload["answer_summary"] = answer_summary
     if status != "submitted":
         payload["error"] = str(response.get("error") or f"interaction {status or 'failed'}")
+        if status == "cancelled":
+            payload["hint"] = (
+                "User dismissed the dialog. If input is still needed, briefly present the options in your "
+                "message so the user can answer directly in chat."
+            )
     return tool_json_payload(payload)
 
 
@@ -106,28 +148,7 @@ def _emit_interaction_notice(agent: object | None, request: dict, *, stage: str)
     callback = getattr(agent, "tool_event_callback", None)
     if not callable(callback):
         return
-    schema = request.get("schema") if isinstance(request.get("schema"), dict) else {}
-    agent_context = request.get("agent") if isinstance(request.get("agent"), dict) else {}
-    callback(
-        RuntimeNoticeEvent(
-            message=json.dumps(
-                {
-                    "request_id": str(request.get("id") or ""),
-                    "status": str(request.get("status") or ""),
-                    "title": str(schema.get("title") or ""),
-                    "description": str(schema.get("description") or ""),
-                    "graph_id": str(agent_context.get("graph_id") or ""),
-                    "node_id": str(agent_context.get("node_id") or ""),
-                    "node_name": str(agent_context.get("node_name") or ""),
-                },
-                ensure_ascii=False,
-                sort_keys=True,
-            ),
-            source="user_interaction",
-            stage=stage,
-            name="ask_user",
-        ).to_payload()
-    )
+    callback(interaction_notice(request, stage))
 
 
 ask_user.tool_timeout_seconds = 0
@@ -138,14 +159,14 @@ ask_user_declaration = {
     "function": {
         "name": "ask_user",
         "description": (
-            "Ask the user for information using AgentPark's user_interaction_tools toolset. "
-            "The backend opens an independent desktop interaction widget on supported local desktops, "
-            "so the user can respond even when the main page is closed or unfocused; "
-            "pending requests are also available in the WebUI. "
-            "Use this when you need text, choices, or file attachments from the user before continuing. "
-            "This is a user-input tool, not desktop automation: it cannot click or control other applications. "
-            "At timeout_sec the call reports a running task; the dialog remains open. "
-            "Continue with wait_tool_task and choose wait_seconds; do not open a duplicate dialog."
+            "Ask the user for clarification, choices, confirmation, or files using AgentPark's interactive dialog. "
+            "Opens an independent desktop widget on supported local desktops or an in-browser dialog on remote clients. "
+            "Prefer the lightweight `questions` parameter for quick single/multi-choice design clarifications "
+            "(it automatically adds numbering, pre-selects '(Recommended)' options, and includes an 'Other' + custom note box); "
+            "use `fields` when you need custom form layouts or file uploads. "
+            "If the user replies directly in chat while the dialog is open, the dialog closes automatically and returns "
+            "`status: 'replied_in_chat'` with `chat_messages`. "
+            "At timeout_sec the call reports a running task; continue with wait_tool_task and do not open a duplicate dialog."
         ),
         "parameters": {
             "type": "object",
@@ -153,12 +174,39 @@ ask_user_declaration = {
                 "title": {"type": "string", "description": "Dialog title shown to the user."},
                 "description": {"type": "string", "description": "Short explanation of what information is needed."},
                 "confirm_label": {"type": "string", "description": "Confirm button label.", "default": "确认"},
+                "cancel_label": {"type": "string", "description": "Optional cancel button label."},
                 "timeout_sec": {
                     "type": "integer",
                     "description": "Seconds before reporting pending input to the model; does not expire the dialog. Default 600, max 3600.",
                     "default": 600,
                     "minimum": 1,
                     "maximum": 3600,
+                },
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 19,
+                    "description": (
+                        "Lightweight shorthand for multiple-choice or short-answer questions (mutually exclusive with `fields`). "
+                        "Put a recommended choice first prefixed with '(Recommended)'; numbering and an 'Other' note field are added automatically."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "Question prompt shown to the user."},
+                            "options": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional answer choices; omit for free-text response.",
+                            },
+                            "is_multi_select": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": "Allow selecting multiple options.",
+                            },
+                        },
+                        "required": ["question"],
+                    },
                 },
                 "fields": {
                     "type": "array",

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from src.capabilities.discovery_cache import cached_discovery_value
+from src.workspace_settings import get_workspace_root
 from src.name_lists import NameListContract
 from src.tool.tool_load_errors import ToolLoadError
 
@@ -30,7 +31,7 @@ TOOL_NAME_LIST = NameListContract(
 
 
 def default_tool_root() -> str:
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "functions")
+    return os.path.join(get_workspace_root(), "functions")
 
 
 def list_available_tool_options(tool_root: str | None = None) -> list[dict[str, str]]:

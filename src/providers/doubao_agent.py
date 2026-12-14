@@ -26,6 +26,7 @@ from src.providers.doubao_video_generation import DoubaoVideoGeneration
 from src.providers.image_generation_input import latest_image_generation_input
 from src.providers.mid_turn_user_inputs import append_mid_turn_user_messages
 from src.providers.wan_animate_mix_runtime import WanAnimateMixRuntime
+from src.runtime_cancellation import CancellationRequested
 from src.service_host import ServiceHost
 from src.switch_utils import parse_switch_mode
 
@@ -238,11 +239,19 @@ class DouBaoAgent(ToolFeedbackMixin, ServiceHost, BaseAgent):
             stream=bool(stream),
         )
 
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.config['apiKey']}",
-        }
-        base_url = self.config["baseUrl"].rstrip("/")
+        auth_mode = str(self.config.get("authMode") or "api_key").strip().lower()
+        if auth_mode != "api_key":
+            from src.provider_auth_contracts import resolve_provider_request_credentials
+
+            credentials = resolve_provider_request_credentials(self.config)
+            headers = {"Content-Type": "application/json", **credentials.headers}
+            base_url = credentials.base_url
+        else:
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.config['apiKey']}",
+            }
+            base_url = self.config["baseUrl"].rstrip("/")
         url = f"{base_url}/chat/completions"
         payload_json = json.dumps(payload, ensure_ascii=False)
         max_retries = int(self.config.get("maxRetries", 3))
@@ -269,6 +278,8 @@ class DouBaoAgent(ToolFeedbackMixin, ServiceHost, BaseAgent):
                     max_retries=max_retries,
                     retry_delay=retry_delay,
                 )
+        except CancellationRequested:
+            raise
         except Exception as e:
             error_text = str(e)
             if (

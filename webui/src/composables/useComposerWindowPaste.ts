@@ -1,17 +1,14 @@
 import { onBeforeUnmount, onMounted, type Ref } from 'vue'
+import { canHandleWorkspaceClipboard } from './workspaceClipboard'
 
-/** A standalone conversation owns unfocused paste, but never submits the draft. */
+/** The active conversation owns unfocused paste, but never submits the draft. */
 export function useComposerWindowPaste(options: {
   active: () => boolean
   text: Ref<string>
   paste: (event: ClipboardEvent) => void | Promise<void>
 }) {
   function onPaste(event: ClipboardEvent) {
-    if (!options.active() || event.defaultPrevented) return
-    const target = event.target instanceof Element ? event.target : null
-    // Focused editors handle their own paste, including the chat textarea.
-    if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
-    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+    if (!options.active() || !canHandleWorkspaceClipboard(event)) return
     // The shared attachment handler synchronously claims files/board markers,
     // before uploading asynchronously. Do not also insert their accompanying text.
     void options.paste(event)

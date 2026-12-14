@@ -4,6 +4,7 @@ import os
 from typing import Any
 from urllib.parse import urlsplit
 
+from src.providers.curl_proxy import CurlProxyPolicy
 from src.workspace_settings import load_workspace_settings
 from src.runtime_environment import initialize_runtime_environment
 
@@ -39,7 +40,8 @@ def apply_project_process_environment(
 ) -> dict[str, str]:
     proxy = read_project_proxy_settings(payload)
     initialize_runtime_environment()
-    http_proxy = proxy["http_proxy"]
+    os.environ.update(LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8", LANGUAGE="en_US:en")
+    http_proxy = proxy["http_proxy"] or CurlProxyPolicy.system_proxy_if_unconfigured()
     no_proxy = proxy["no_proxy"]
 
     if http_proxy:
@@ -47,12 +49,10 @@ def apply_project_process_environment(
         os.environ["HTTPS_PROXY"] = http_proxy
         os.environ["http_proxy"] = http_proxy
         os.environ["https_proxy"] = http_proxy
-    if no_proxy:
-        os.environ["NO_PROXY"] = no_proxy
-        os.environ["no_proxy"] = no_proxy
-    elif http_proxy:
-        os.environ["NO_PROXY"] = DEFAULT_NO_PROXY
-        os.environ["no_proxy"] = DEFAULT_NO_PROXY
+    if http_proxy or no_proxy:
+        bypass = (no_proxy, os.environ.get("NO_PROXY", ""), os.environ.get("no_proxy", ""), DEFAULT_NO_PROXY)
+        hosts = (host.strip() for group in bypass for host in group.split(","))
+        os.environ["NO_PROXY"] = os.environ["no_proxy"] = ",".join(dict.fromkeys(host for host in hosts if host))
 
     return {
         "HTTP_PROXY": str(os.environ.get("HTTP_PROXY") or ""),

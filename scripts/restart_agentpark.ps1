@@ -170,7 +170,7 @@ function Test-ProcessTreeHasWorkspaceRoot {
         if ($parentId -le 0) {
             return $false
         }
-        $parent = Get-CimProcessById -ProcessId $parentId
+        $parent = $processSnapshot[$parentId]
         if ($null -eq $parent) {
             return $false
         }
@@ -226,7 +226,7 @@ function Get-ProjectWrapperProcessIds {
         if ($parentId -le 0) {
             return $ids
         }
-        $parent = Get-CimProcessById -ProcessId $parentId
+        $parent = $processSnapshot[$parentId]
         if ($null -eq $parent) {
             return $ids
         }
@@ -276,6 +276,10 @@ $runtimeDir = Join-Path $root '.runtime'
 $pidFile = Join-Path $runtimeDir 'agentpark-server.pid'
 $candidates = @{}
 $wrapperProcessIds = @{}
+$processSnapshot = @{}
+foreach ($processInfo in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine)) {
+    $processSnapshot[[int]$processInfo.ProcessId] = $processInfo
+}
 $currentProcessInfo = Get-CimProcessById -ProcessId $PID
 $protectedWrapperIds = @(Get-ProjectWrapperProcessIds -ProcessInfo $currentProcessInfo -Root $root -MaxDepth 16)
 
@@ -295,12 +299,12 @@ foreach ($listeningProcessId in (Get-ListeningPids -Port $configuredPort)) {
     Add-ProcessCandidate -Map $candidates -ProcessId ([int]$listeningProcessId) -Reason "configured-port:$configuredPort" -Root $root
 }
 
-$projectProcesses = @(Get-CimInstance Win32_Process | Where-Object { Test-ProjectProcess -ProcessInfo $_ -Root $root })
+$projectProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectProcess -ProcessInfo $_ -Root $root })
 foreach ($proc in $projectProcesses) {
     Add-ProcessCandidate -Map $candidates -ProcessId ([int]$proc.ProcessId) -Reason 'command-line-scan' -Root $root
 }
 
-$projectWrapperProcesses = @(Get-CimInstance Win32_Process | Where-Object { Test-ProjectWrapperProcess -ProcessInfo $_ -Root $root })
+$projectWrapperProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectWrapperProcess -ProcessInfo $_ -Root $root })
 foreach ($proc in $projectWrapperProcesses) {
     $wrapperProcessId = [int]$proc.ProcessId
     if ($protectedWrapperIds -contains $wrapperProcessId) {

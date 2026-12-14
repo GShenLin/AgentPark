@@ -7,8 +7,8 @@ def test_mobile_api_lists_current_pc_graphs_nodes_and_sends_message(monkeypatch,
     import src.web_backend as backend
     import src.web_backend.mobile_api as mobile_api_module
     import src.web_backend.node_runtime as node_runtime_module
-    import src.web_backend.runtime_paths as runtime_paths_module
-    from src.web_backend.state_store import _set_node_config_runtime_event
+    import src.node_storage.runtime_paths as runtime_paths_module
+    from src.node_storage.state_store import _set_node_config_runtime_event
 
     runtime_root = str(tmp_path / "AgentPark")
     resource_root = backend._get_runtime_root()
@@ -38,7 +38,7 @@ def test_mobile_api_lists_current_pc_graphs_nodes_and_sends_message(monkeypatch,
         app = facade.build()
         from fastapi.testclient import TestClient
 
-        client = TestClient(app, client=("127.0.0.1", 12345))
+        client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
 
         graph = {
             "id": "default",
@@ -71,11 +71,25 @@ def test_mobile_api_lists_current_pc_graphs_nodes_and_sends_message(monkeypatch,
         graph_item = graphs.json()["instances"][0]["graphs"][0]
         assert graph_item["id"] == "default"
         assert graph_item["display_name"] == "AgentPark.Default"
+        assert graph_item["private"] is False
+        assert graph_item["visibility_editable"] is True
+        assert graph_item["folder_openable"] is (os.name == "nt")
+        assert client.patch("/api/graphs/default/visibility", json={"private": True}).status_code == 200
+        graphs = client.get("/api/mobile/pcs/local/graphs", headers={"Sec-Fetch-Site": "cross-site"})
+        graph_item = graphs.json()["instances"][0]["graphs"][0]
+        assert graph_item["private"] is True
+        assert graph_item["visibility_editable"] is True
+        assert graph_item["folder_openable"] is False
 
         nodes = client.get("/api/mobile/pcs/local/graphs/default/nodes")
         assert nodes.status_code == 200
         assert nodes.json()["nodes"][0]["id"] == "agent1"
         assert nodes.json()["nodes"][0]["note"] == "Phone-visible note"
+
+        entry = client.get("/api/mobile/pcs/local/graphs/default/entry")
+        assert entry.status_code == 200
+        assert entry.json()["nodes"][0]["id"] == "agent1"
+        assert entry.json()["conversation"] is None
 
         config_path = facade.core.graph_runtime._node_config_path("agent1", "default")
         _set_node_config_runtime_event(
@@ -103,10 +117,11 @@ def test_mobile_api_lists_current_pc_graphs_nodes_and_sends_message(monkeypatch,
         sent_payload = sent.json()
         assert sent_payload["queued"] is True
         assert sent_payload["node"]["id"] == "agent1"
-        assert sent_payload["node"]["last_message"] == "hello from phone"
+        assert sent_payload["node"].get("last_message") is None
         assert sent_payload["node"]["pending_count"] == 1
-        assert sent_payload["conversation"]["messages"][-1]["role"] == "user"
-        assert sent_payload["conversation"]["messages"][-1]["parts"][0]["text"] == "hello from phone"
+        assert not [item for item in sent_payload["conversation"]["messages"] if item["role"] == "user"]
+        queued = client.get('/api/nodes/instances/agent1/message-queue?graph_id=default').json()['items']
+        assert queued[0]['message']['parts'][0]['text'] == 'hello from phone'
 
         retried = client.post(
             "/api/mobile/pcs/local/graphs/default/nodes/agent1/messages",
@@ -115,12 +130,12 @@ def test_mobile_api_lists_current_pc_graphs_nodes_and_sends_message(monkeypatch,
         assert retried.status_code == 200
         assert retried.json()["duplicate"] is True
         assert retried.json()["node"]["pending_count"] == 1
-        assert len([item for item in retried.json()["conversation"]["messages"] if item["role"] == "user"]) == 1
+        assert not [item for item in retried.json()["conversation"]["messages"] if item["role"] == "user"]
 
         cfgs = client.get("/api/nodes/instances/configs?graph_id=default").json()["nodes"]
         cfg = next(item for item in cfgs if item["node_id"] == "agent1")
         assert cfg["pending_count"] == 1
-        assert cfg["last_message"] == "hello from phone"
+        assert cfg.get("last_message") is None
         assert ensure_calls == ["default"]
         assert wake_calls == ["default"]
     finally:
@@ -151,7 +166,7 @@ def test_mobile_live_keeps_exact_config_node_id_when_config_node_id_case_differs
     import src.web_backend as backend
     import src.web_backend.mobile_api as mobile_api_module
     import src.web_backend.node_runtime as node_runtime_module
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
 
     runtime_root = str(tmp_path / "AgentPark")
     resource_root = backend._get_runtime_root()
@@ -192,7 +207,7 @@ def test_mobile_live_keeps_exact_config_node_id_when_config_node_id_case_differs
         with open(config_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
         cfg["node_id"] = "Agent1"
-        cfg["name"] = "Agent1"
+        cfg["DisplayName"] = "Agent1"
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
 
@@ -243,9 +258,9 @@ def test_mobile_conversation_returns_full_node_history(monkeypatch, tmp_path):
     import src.web_backend as backend
     import src.web_backend.mobile_api as mobile_api_module
     import src.web_backend.node_runtime as node_runtime_module
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
     from src.message_protocol import build_text_envelope
-    from src.web_backend.node_memory_store import append_node_memory_entry
+    from src.node_storage.node_memory_store import append_node_memory_entry
 
     runtime_root = str(tmp_path / "AgentPark")
     resource_root = backend._get_runtime_root()
@@ -315,7 +330,7 @@ def test_mobile_api_exposes_companion_as_readonly_graph_node(monkeypatch, tmp_pa
     import src.web_backend as backend
     import src.web_backend.mobile_api as mobile_api_module
     import src.web_backend.node_runtime as node_runtime_module
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
 
     runtime_root = str(tmp_path / "AgentPark")
     resource_root = backend._get_runtime_root()
@@ -363,6 +378,8 @@ def test_mobile_api_exposes_companion_as_readonly_graph_node(monkeypatch, tmp_pa
         assert companion_graph["deletable"] is False
         assert companion_graph["editable"] is True
         assert companion_graph["display_name"] == "AgentPark.Companion"
+        assert companion_graph["visibility_editable"] is False
+        assert companion_graph["folder_openable"] is False
 
         nodes = client.get("/api/mobile/pcs/local/graphs/Companion/nodes")
         assert nodes.status_code == 200

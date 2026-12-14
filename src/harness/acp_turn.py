@@ -1,0 +1,226 @@
+"""ACP v1 live input: steer via _session/steering when advertised, else cancel and reprompt."""
+from __future__ import annotations
+
+from collections.abc import Callable
+import inspect
+from pathlib import Path
+
+from src.message_protocol import envelope_text
+from .acp_content import build_acp_prompt_blocks
+from .acp_events import AcpEvents
+from .user_inputs import take_user_inputs
+
+ACP_STEERING_METHOD = "_session/steering"
+
+
+def _take_pending_inputs(request) -> list[tuple[str, dict | None]]:
+    consume_envelopes = getattr(request, "consume_user_envelopes", None)
+    if callable(consume_envelopes):
+        envelopes = consume_envelopes()
+        if not isinstance(envelopes, list) or any(not isinstance(item, dict) for item in envelopes):
+            raise TypeError("Harness live envelope consumer must return a list of message dicts.")
+        items: list[tuple[str, dict | None]] = []
+        for item in envelopes:
+            text = envelope_text(item).strip()
+            if not text:
+                raise TypeError("Harness live envelope consumer must return non-empty messages.")
+            items.append((text, item))
+        return items
+    return [(text, None) for text in take_user_inputs(getattr(request, "consume_user_inputs", None))]
+
+
+def _combine_pending(pending: list[tuple[str, dict | None]]) -> tuple[str, dict | None]:
+    prompt = "\n\n".join(text for text, _ in pending)
+    resource_parts: list[dict] = []
+    for _, env in pending:
+        if isinstance(env, dict) and isinstance(env.get("parts"), list):
+            for part in env["parts"]:
+                if isinstance(part, dict) and part.get("type") == "resource":
+                    resource_parts.append(part)
+    combined_envelope = {"role": "user", "parts": resource_parts} if resource_parts else None
+    return prompt, combined_envelope
+
+
+def run_acp_turn(
+    client,
+    session_id,
+    text,
+    request,
+    events,
+    *,
+    on_permission=None,
+    on_question=None,
+    pending_tools: dict[str, dict] | None = None,
+    on_pending_tools_update: Callable[[dict[str, dict]], None] | None = None,
+    prompt_capabilities: dict | None = None,
+    artifacts_dir: Path | None = None,
+    on_state_update: Callable[[str, dict], None] | None = None,
+    host=None,
+    steering_supported: bool = False,
+):
+    prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
+    current_envelope = getattr(request, "input_envelope", None)
+    active_pending_tools: dict[str, dict] = dict(pending_tools or {})
+    has_live_inputs = (
+        callable(getattr(request, "consume_user_envelopes", None))
+        or getattr(request, "consume_user_inputs", None) is not None
+    )
+
+    def _publish_pending(tools: dict[str, dict]) -> None:
+        nonlocal active_pending_tools
+        active_pending_tools = dict(tools)
+        if on_pending_tools_update is not None:
+            on_pending_tools_update(dict(active_pending_tools))
+
+    while True:
+        parser = AcpEvents(
+            events,
+            artifacts_dir=artifacts_dir,
+            on_state_update=on_state_update,
+            pending_tools=active_pending_tools,
+        )
+        parser.bind(session_id)
+        client.on_update = parser.handle
+        pending: list[tuple[str, dict | None]] = []
+        cancelling = False
+        steer_queue: list[tuple[str, dict | None]] = []
+        inflight_steer: list[tuple[str, dict | None]] | None = None
+        steering_closed = False
+
+        def _dispatch_steering() -> None:
+            nonlocal inflight_steer
+            if steering_closed or inflight_steer is not None or not steer_queue:
+                return
+            if not getattr(client, "primary_request_active", True):
+                return
+            batch = list(steer_queue)
+            steer_queue.clear()
+            steer_text, steer_envelope = _combine_pending(batch)
+            steer_blocks = build_acp_prompt_blocks(
+                steer_text,
+                steer_envelope,
+                prompt_capabilities=prompt_capabilities,
+            )
+            inflight_steer = batch
+
+            def on_steer_response(steer_result: dict) -> None:
+                nonlocal inflight_steer, steering_closed
+                sent = inflight_steer or []
+                inflight_steer = None
+                outcome = steer_result.get("outcome")
+                if outcome == "injected":
+                    _dispatch_steering()
+                    return
+                if outcome == "promptRequired":
+                    steering_closed = True
+                    pending.extend(sent)
+                    if steer_queue:
+                        pending.extend(steer_queue)
+                        steer_queue.clear()
+                    return
+                raise RuntimeError(f"Unsupported ACP steering outcome: {steer_result!r}")
+
+            client.start_side_request(
+                ACP_STEERING_METHOD,
+                {
+                    "sessionId": session_id,
+                    "prompt": steer_blocks,
+                    "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+                },
+                on_steer_response,
+            )
+
+        def poll() -> bool:
+            nonlocal cancelling
+            incoming = _take_pending_inputs(request)
+            if steering_supported:
+                if incoming:
+                    if steering_closed:
+                        pending.extend(incoming)
+                    else:
+                        steer_queue.extend(incoming)
+                _dispatch_steering()
+                return False
+            pending.extend(incoming)
+            if pending and not cancelling:
+                client.notify("session/cancel", {"sessionId": session_id})
+                cancelling = True
+            return cancelling
+
+        prompt_blocks = build_acp_prompt_blocks(prompt, current_envelope, prompt_capabilities=prompt_capabilities)
+        params = {"sessionId": session_id, "prompt": prompt_blocks}
+        options = {"on_poll": poll} if has_live_inputs else {}
+        if on_permission is not None:
+            try:
+                sig = inspect.signature(on_permission)
+                params_list = list(sig.parameters.values())
+                supports_options = len(params_list) >= 3 or any(
+                    p.kind == inspect.Parameter.VAR_POSITIONAL for p in params_list
+                )
+            except (TypeError, ValueError):
+                supports_options = False
+
+            def _decide(call, offered=None):
+                if cancelling:
+                    return None
+                if supports_options:
+                    return on_permission(call, poll, offered)
+                return on_permission(call, poll)
+
+            options['on_permission'] = _decide
+        if host is not None and has_live_inputs:
+            host.on_poll = poll
+        try:
+            result = client.request("session/prompt", params, **options)
+        finally:
+            if host is not None:
+                host.on_poll = None
+        # A natural end can beat cancellation or steering on the wire; both are
+        # terminal acknowledgements. Other stop reasons remain real failures.
+        if steer_queue:
+            pending.extend(steer_queue)
+            steer_queue.clear()
+        pending.extend(_take_pending_inputs(request))
+        if not pending:
+            if (
+                result.get("stopReason") == "end_turn"
+                and parser.has_suspendable_pending_tools()
+                and on_question is not None
+            ):
+                suspended = parser.settle_suspended_tools()
+                _publish_pending(suspended)
+                parser.record_usage(result)
+                parser.commit_message()
+
+                def question_interrupted():
+                    pending.extend(_take_pending_inputs(request))
+                    return bool(pending)
+
+                answer = on_question(suspended, question_interrupted, parser.reply_text)
+                pending.extend(_take_pending_inputs(request))
+                if pending:
+                    prompt, current_envelope = _combine_pending(pending)
+                    continue
+                if isinstance(answer, str) and answer.strip():
+                    prompt = answer.strip()
+                    current_envelope = None
+                    continue
+            finished = parser.finish(result)
+            _publish_pending(parser.suspended_tools)
+            return finished
+        if result.get("stopReason") not in {"cancelled", "end_turn"}:
+            raise RuntimeError(f"ACP turn ended before live input: {result.get('stopReason')}")
+        if result["stopReason"] == "end_turn":
+            suspended = parser.settle_suspended_tools()
+            parser.record_usage(result)
+            parser.commit_message()
+            _publish_pending(suspended)
+        else:
+            parser.record_usage(result)
+            parser.commit_progress()
+            events.reset_stream()
+            for call_id in list(events.started):
+                events.tool(call_id=call_id, name=events.tools[call_id]["name"], phase="completed",
+                            value="Cancelled to apply additional user input.", error=True)
+            _publish_pending({})
+        prompt, current_envelope = _combine_pending(pending)

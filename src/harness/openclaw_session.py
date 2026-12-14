@@ -63,17 +63,18 @@ class OpenClawSessions:
                     session.signature = signature
                 if text is None:
                     if not session.ready:
-                        session.client.prepare(timeout=request.timeout, cancel_source=request.cancel_source)
+                        session.client.prepare(cancel_source=request.cancel_source)
                         session.ready = True
                     return {}
                 session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(request.state_dir)))
                 params = {"message": text, "sessionId": session_id,
                           "sessionKey": f"agent:main:explicit:{session_id}", "deliver": False,
-                          "timeout": int(request.timeout), "idempotencyKey": uuid.uuid4().hex}
+                          "idempotencyKey": uuid.uuid4().hex}
                 if request.reasoning_effort:
                     params["thinking"] = "off" if request.reasoning_effort == "none" else request.reasoning_effort
-                return session.client.run(params, timeout=request.timeout,
-                                          cancel_source=request.cancel_source, on_event=on_event)
+                return session.client.run(params,
+                    cancel_source=request.cancel_source, on_event=on_event,
+                    consume_user_inputs=request.consume_user_inputs)
             except BaseException:
                 # Never replay an admitted turn. Terminating the owned tree also
                 # cancels tools and releases state ownership before the next run.

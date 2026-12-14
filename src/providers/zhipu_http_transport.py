@@ -1,19 +1,29 @@
 import json
-import random
-import time
 from typing import Any, Callable
 
 from src.providers.curl_transport import CurlHttpTransport, CurlResponse, CurlTransportError
+from src.providers.model_recovery import ModelRecovery, model_error_status
 from src.providers.provider_errors import ProviderHttpError, ProviderProtocolError, ProviderTransportError
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.provider_stream_emit import ProviderStreamEmitMixin
 from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import sleep_with_cancel
 from src.service_host import HostBoundService
 
 
+def _zhipu_http_error_fields(body: str) -> dict:
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return {}
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
 class ZhipuHttpError(ProviderHttpError):
-    pass
+    def __init__(self, status_code: int, response_body: str):
+        super().__init__(status_code, response_body)
+        error = _zhipu_http_error_fields(self.response_body)
+        self.provider_code = str(error.get("code") or error.get("type") or "").strip().lower()
 
 
 class ZhipuTransportError(ProviderTransportError):
@@ -72,12 +82,8 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
     @staticmethod
     def _format_http_error(status_code: int, response_body: str) -> str:
         text = str(response_body or "").strip()
-        try:
-            payload = json.loads(text)
-        except Exception:
-            payload = None
-        error = payload.get("error") if isinstance(payload, dict) else None
-        if isinstance(error, dict):
+        error = _zhipu_http_error_fields(text)
+        if error:
             code = str(error.get("code") or error.get("type") or "").strip()
             message = str(error.get("message") or "").strip()
             if code and message:
@@ -107,29 +113,44 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
         return payload
 
     def _post_json_with_retry(self, *, endpoint: str, url: str, headers: dict, payload_json: str) -> dict:
-        max_retries, retry_delay = self._resolve_retry_policy()
-        current_delay = retry_delay
+        def post_once():
+            return self._post_json_once(
+                url=url, headers=headers, payload_json=payload_json, timeout_sec=self._resolve_timeout_seconds(),
+            )
+
+        return self._request_with_retry(post_once, endpoint=endpoint, headers=headers)
+
+    def _request_with_retry(self, request: Callable[[], dict], *, endpoint: str, headers: dict) -> dict:
+        max_retries, current_delay = self._resolve_retry_policy()
+        recovery = ModelRecovery()
         for attempt in range(max_retries + 1):
             try:
-                return self._post_json_once(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    timeout_sec=self._resolve_timeout_seconds(),
-                )
+                return recovery.run(self, request, headers=headers)
             except ZhipuHttpError as exc:
                 error_str = self._format_http_error(exc.status_code, exc.response_body)
                 if self._http_status_retryable(exc.status_code, error_str) and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="zhipu_chat_completions_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(error_str) from exc
             except ZhipuTransportError as exc:
                 error_str = str(exc)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="zhipu_chat_completions_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc
@@ -138,8 +159,14 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
             except Exception as exc:
                 error_str = str(exc)
                 if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
+                    self._wait_for_retry_with_jitter(
+                        error=error_str,
+                        base_delay=current_delay,
+                        stage="zhipu_chat_completions_retry",
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        headers=headers,
+                    )
                     current_delay *= 2
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc
@@ -171,43 +198,12 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
         payload_json: str,
         stream_handler: Callable[[object, object], None] | None,
     ) -> dict:
-        max_retries, retry_delay = self._resolve_retry_policy()
-        current_delay = retry_delay
-        for attempt in range(max_retries + 1):
-            try:
-                return self._stream_chat_completions_once(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    stream_handler=stream_handler,
-                )
-            except ZhipuHttpError as exc:
-                error_str = self._format_http_error(exc.status_code, exc.response_body)
-                if self._http_status_retryable(exc.status_code, error_str) and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(error_str) from exc
-            except ZhipuTransportError as exc:
-                error_str = str(exc)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    sleep_with_cancel(current_delay + random.uniform(0, 0.5), self._cancel_source())
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc
-            except RuntimeError:
-                raise
-            except Exception as exc:
-                error_str = str(exc)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="zhipu_chat_completions_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc
-        raise RuntimeError("Error: Max retries exceeded")
+        def stream_once():
+            return self._stream_chat_completions_once(
+                url=url, headers=headers, payload_json=payload_json, stream_handler=stream_handler,
+            )
+
+        return self._request_with_retry(stream_once, endpoint=endpoint, headers=headers)
 
     def _stream_chat_completions_once(
         self,
@@ -261,6 +257,9 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
         if not isinstance(payload, dict):
             return
         error = payload.get("error")
+        if model_error_status(payload) == 503:
+            details = error if isinstance(error, dict) else payload
+            raise ZhipuHttpError(503, json.dumps({"error": details}, ensure_ascii=False))
         if not isinstance(error, dict):
             return
         code = str(error.get("code") or "").strip()
@@ -328,4 +327,3 @@ class ZhipuHttpTransport(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRun
                 }
             )
         return output
-

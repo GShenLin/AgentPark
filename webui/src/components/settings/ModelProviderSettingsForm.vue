@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
 import SettingsFieldGroup from './SettingsFieldGroup.vue'
 import SettingsDetailLayout from './SettingsDetailLayout.vue'
 import { useSettingsDetail } from './settingsNavigation'
@@ -10,10 +11,15 @@ import ExpandableTextarea from '../ExpandableTextarea.vue'
 import FormCheckbox from '../FormCheckbox.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
-import SelectionButton from '../SelectionButton.vue'
+import ModelProviderDirectory from './ModelProviderDirectory.vue'
+import AndroidModelSignIn from './AndroidModelSignIn.vue'
+import LocalNativeAccountDetail from './LocalNativeAccountDetail.vue'
 import ProviderAuthFields from './ProviderAuthFields.vue'
+import ProviderAccountModels from './ProviderAccountModels.vue'
+import { accountModelDiscoveryBinding, providersInDocument } from './useAccountModelDiscovery'
 import DoubaoSpeechManagementPanel from './DoubaoSpeechManagementPanel.vue'
-import { applyResponsesApiDefaults } from './providerConfigDefaults'
+import { BUILTIN_NATIVE_ACCOUNTS, findNativeAccountForOAuthProvider } from '../../nativeAccountApi'
+import { applyResponsesApiDefaults, createProviderTypeDrafts } from './providerConfigDefaults'
 import SupportModeMultiSelect from './SupportModeMultiSelect.vue'
 import { useCodexOfficialAuth } from './useCodexOfficialAuth'
 import { t } from '../../i18n'
@@ -21,7 +27,14 @@ import { t } from '../../i18n'
 const { detailOpen, openDetail, closeDetail } = useSettingsDetail()
 
 const props = defineProps<{
+  embeddedAndroid?: boolean
   data: Record<string, unknown>
+  savedProviderIds?: string[]
+  savedData?: Record<string, unknown>
+  discoveryLimits?: ProviderLimitDocument | null
+  discoveryBusyIds?: string[]
+  discoveryErrors?: Record<string, string>
+  saving?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,15 +42,17 @@ const emit = defineEmits<{
   'provider-duplicated': [sourceProviderId: string, targetProviderId: string]
   'provider-id-changed': [previousProviderId: string, nextProviderId: string]
   'provider-deleted': [providerId: string]
+  'refresh-models': [providerId: string]
   'provider-model-added': [providerId: string, modelId: string]
+  openNode: [target: { graphId: string; nodeId: string }]
 }>()
 
 const selectedProviderId = ref('')
+const selectedNativeAccountId = ref('')
+const nativeDirectoryEntries = computed(() => props.embeddedAndroid ? [] : [...BUILTIN_NATIVE_ACCOUNTS])
+const connectionDrafts = createProviderTypeDrafts()
 const editableProviderId = ref('')
 const providerIdError = ref('')
-const newProviderId = ref('')
-const providerSearch = ref('')
-const filteredProviderIds = computed(() => providerIds.value.filter(id => `${id} ${providerModelSummary(id)}`.toLowerCase().includes(providerSearch.value.trim().toLowerCase())))
 const providerLimits = ref<ProviderLimitDocument | null>(null)
 const limitWarning = ref('')
 const addingModelId = ref(false)
@@ -50,6 +65,8 @@ const {
   error: codexAuthError,
   loadStatus: loadCodexAuthStatus,
   beginLogin: beginOfficialLogin,
+  loginLink: officialLoginLink,
+  submitManualCode: submitOfficialLoginCode,
   setStatus: setProviderAuthStatus,
 } = useCodexOfficialAuth()
 
@@ -60,14 +77,33 @@ const providers = computed<Record<string, Record<string, unknown>>>(() => {
     : {}
 })
 
-const providerIds = computed(() => Object.keys(providers.value))
+const providerIds = computed(() => {
+  const preferredOrder = Array.isArray(props.data.providerOrder)
+    ? props.data.providerOrder
+    : props.savedProviderIds || []
+  const knownIds = Object.keys(providers.value)
+  const known = new Set(knownIds)
+  return [...new Set([...preferredOrder, ...knownIds].filter(
+    (id): id is string => typeof id === 'string' && known.has(id),
+  ))]
+})
+const directoryEntries = computed(() => providerIds.value.map(id => ({
+  id,
+  summary: providerModelSummary(id) || String(providers.value[id]?.type || ''),
+})))
 const selectedProvider = computed(() => providers.value[selectedProviderId.value] || null)
 const isDoubaoAudioProvider = computed(() => (
   String(selectedProvider.value?.type || '').trim().toLowerCase() === 'doubao'
   && Array.isArray(selectedProvider.value?.supportmode)
   && selectedProvider.value.supportmode.includes('audio_generation')
 ))
-const selectedLimit = computed(() => providerLimits.value?.providers?.[selectedProviderId.value] || null)
+const selectedBinding = computed(() => accountModelDiscoveryBinding(selectedProvider.value))
+const savedBinding = computed(() => accountModelDiscoveryBinding(providersInDocument(props.savedData)[selectedProviderId.value]))
+const bindingChanged = computed(() => selectedBinding.value !== savedBinding.value)
+const selectedLimit = computed(() => {
+  if (bindingChanged.value) return null
+  return (props.discoveryLimits || providerLimits.value)?.providers?.[selectedProviderId.value] || null
+})
 const availableModelIds = computed(() => {
   const discovered = selectedLimit.value?.available_model_ids || []
   const pending = pendingManualModelIds.value[selectedProviderId.value] || []
@@ -92,11 +128,14 @@ const activeLimitWarnings = computed(() => {
   return warnings
 })
 const isOpenAIProvider = computed(() => stringValue('type').trim().toLowerCase() === 'openai')
+const serviceTier = computed(() => (
+  stringValue('serviceTier') || (booleanValue('fastMode') ? 'fast' : 'auto')
+))
 const oauthProviderType = computed(() => {
   const providerType = stringValue('type').trim().toLowerCase()
   if (providerType === 'claude') return 'anthropic'
   if (providerType === 'grok') return 'xai'
-  return ['openai', 'kimi'].includes(providerType) ? providerType : ''
+  return ['openai', 'kimi', 'deepseek', 'doubao'].includes(providerType) ? providerType : ''
 })
 const officialAuthEnabled = computed(() => ['codex', 'oauth'].includes(stringValue('authMode')))
 const providerAuthId = computed(() => (
@@ -108,16 +147,32 @@ const providerAuthId = computed(() => (
 watch(
   providerIds,
   (ids) => {
+    if (selectedNativeAccountId.value) return
     if (!ids.includes(selectedProviderId.value)) {
       selectedProviderId.value = ids[0] || ''
+      if (!selectedProviderId.value && nativeDirectoryEntries.value.length) {
+        selectedNativeAccountId.value = nativeDirectoryEntries.value[0]!.id
+      }
     }
   },
   { immediate: true },
 )
 
+function selectProvider(id: string) {
+  selectedNativeAccountId.value = ''
+  selectedProviderId.value = id
+  openDetail()
+}
+
+function selectNativeAccount(id: string) {
+  selectedNativeAccountId.value = id
+  openDetail()
+}
+
 watch(
   selectedProviderId,
   (providerId) => {
+    connectionDrafts.clear()
     editableProviderId.value = providerId
     providerIdError.value = ''
   },
@@ -125,15 +180,25 @@ watch(
 )
 
 watch(
-  providerAuthId,
-  (providerId) => {
-    if (providerId) void loadCodexAuthStatus(providerId)
+  [providerAuthId, selectedNativeAccountId],
+  ([providerId, nativeId]) => {
+    if (!props.embeddedAndroid && !nativeId && providerId) {
+      void loadCodexAuthStatus(providerId)
+    }
   },
   { immediate: true },
 )
 
 function cloneData() {
-  return JSON.parse(JSON.stringify(props.data || {})) as Record<string, unknown>
+  const next = JSON.parse(JSON.stringify(props.data)) as Record<string, unknown>
+  next.providerOrder = providerIds.value
+  return next
+}
+
+function reorderProviders(ids: string[]) {
+  const next = cloneData()
+  next.providerOrder = ids
+  emit('update:data', next)
 }
 
 function emitProvider(providerId: string, nextProvider: Record<string, unknown>) {
@@ -187,17 +252,14 @@ function numberValue(key: string) {
   return String(value)
 }
 
-function currentModelValue() {
-  const model = selectedProvider.value?.model
-  if (Array.isArray(model)) return String(model[0] || '').trim()
-  return stringValue('model').trim()
-}
-
 function setProviderModels(modelIds: string[]) {
+  if (!selectedProviderId.value || !selectedProvider.value) return
   const normalized = [...new Set(modelIds.map((value) => String(value || '').trim()).filter(Boolean))]
-  setField('model', normalized)
-  const current = currentModelValue()
-  if (!current || !normalized.includes(current)) setField('model', normalized[0] || '')
+  const provider = { ...selectedProvider.value }
+  delete provider.models
+  if (normalized.length) provider.model = normalized
+  else delete provider.model
+  emitProvider(selectedProviderId.value, provider)
 }
 
 function updateProviderModel(index: number, value: string) {
@@ -240,12 +302,15 @@ function addModelId() {
     }
     emit('provider-model-added', providerId, modelId)
   }
-  if (!currentModelValue()) setField('model', modelId)
   closeAddModelForm()
 }
 
 function setField(key: string, value: unknown) {
   if (!selectedProviderId.value || !selectedProvider.value) return
+  if (key === 'type' && typeof value === 'string') {
+    emitProvider(selectedProviderId.value, connectionDrafts.change(selectedProvider.value, value))
+    return
+  }
   const provider = { ...selectedProvider.value }
   limitWarning.value = unsupportedWarningFor(key, value)
   if (value === '' || value === null || value === undefined) {
@@ -255,6 +320,11 @@ function setField(key: string, value: unknown) {
   }
   if (key === 'responsesApi' && value === true) {
     applyResponsesApiDefaults(provider)
+  } else if (key === 'responsesApi' && value === false) {
+    delete provider.serviceTier
+    delete provider.fastMode
+  } else if (key === 'serviceTier') {
+    delete provider.fastMode
   }
   emitProvider(selectedProviderId.value, provider)
 }
@@ -262,6 +332,7 @@ function setField(key: string, value: unknown) {
 function setOfficialAuthEnabled(enabled: boolean) {
   if (!selectedProviderId.value || !selectedProvider.value || !oauthProviderType.value) return
   const provider = { ...selectedProvider.value }
+  delete provider.authAccountId
   if (enabled) {
     provider.authMode = oauthProviderType.value === 'openai'
       ? 'codex'
@@ -270,7 +341,7 @@ function setOfficialAuthEnabled(enabled: boolean) {
     delete provider.apiKey
     if (oauthProviderType.value === 'openai') {
       provider.responsesApi = true
-      provider.baseUrl = 'https://chatgpt.com/backend-api/codex'
+      delete provider.baseUrl
       applyResponsesApiDefaults(provider)
     } else if (oauthProviderType.value === 'anthropic') {
       provider.baseUrl = 'https://api.anthropic.com/v1'
@@ -278,6 +349,10 @@ function setOfficialAuthEnabled(enabled: boolean) {
       provider.baseUrl ||= 'https://api.kimi.com/coding/v1'
     } else if (oauthProviderType.value === 'xai') {
       provider.baseUrl ||= 'https://api.x.ai/v1'
+    } else if (oauthProviderType.value === 'deepseek') {
+      provider.baseUrl ||= 'https://api.deepseek.com'
+    } else if (oauthProviderType.value === 'doubao') {
+      provider.baseUrl = 'https://ark.cn-beijing.volces.com/api/v3'
     }
   } else {
     provider.authMode = 'api_key'
@@ -285,7 +360,13 @@ function setOfficialAuthEnabled(enabled: boolean) {
     if (oauthProviderType.value === 'openai') delete provider.baseUrl
   }
   emitProvider(selectedProviderId.value, provider)
-  if (enabled) void beginOfficialLogin(oauthProviderType.value)
+  if (enabled) {
+    if (findNativeAccountForOAuthProvider(oauthProviderType.value)) {
+      void loadCodexAuthStatus(oauthProviderType.value)
+    } else {
+      void beginOfficialLogin(oauthProviderType.value)
+    }
+  }
 }
 
 function triggerOfficialAuth() {
@@ -297,22 +378,36 @@ function setNumberField(key: string, raw: string) {
   setField(key, text ? Number(text) : '')
 }
 
-function addProvider() {
-  const id = newProviderId.value.trim()
-  if (!id || providers.value[id]) return
+function authorizedProvider(id: string, config: Record<string, unknown>) {
+  const bound = Object.entries(providers.value).find(([, p]) => config.authMode === 'chatgpt_plan'
+    && p.authMode === config.authMode && p.authAccountId === config.authAccountId)
+  if (bound) {
+    const models = config.models as string[]
+    emitProvider(bound[0], { ...bound[1], models, model: models.includes(String(bound[1].model)) ? bound[1].model : models[0] })
+    selectProvider(bound[0])
+    return
+  }
+  let nextId = id
+  for (let i = 2; providerIds.value.includes(nextId); i++) nextId = id + '-' + i
+  addProvider(nextId, config)
+}
+
+function addProvider(id: string, config?: Record<string, unknown>) {
+  if (!id || providerIds.value.includes(id)) return
   const next = cloneData()
   next.providers = {
     ...providers.value,
-    [id]: {
+    [id]: config ?? {
       type: 'openai',
       model: '',
       supportmode: ['chat'],
       private: false,
     },
   }
+  next.providerOrder = [...providerIds.value, id]
   emit('update:data', next)
+  selectedNativeAccountId.value = ''
   selectedProviderId.value = id
-  newProviderId.value = ''
   openDetail()
 }
 
@@ -329,7 +424,7 @@ function setProviderId(rawProviderId: string) {
     providerIdError.value = ''
     return
   }
-  if (providers.value[nextId]) {
+  if (providerIds.value.includes(nextId)) {
     providerIdError.value = `Provider ID '${nextId}' already exists.`
     return
   }
@@ -340,6 +435,7 @@ function setProviderId(rawProviderId: string) {
       providerId === currentId ? [nextId, provider] : [providerId, provider]
     )),
   )
+  next.providerOrder = providerIds.value.map(id => id === currentId ? nextId : id)
   const currentLimit = providerLimits.value?.providers?.[currentId]
   if (providerLimits.value && currentLimit) {
     const renamedLimit = JSON.parse(JSON.stringify(currentLimit)) as typeof currentLimit
@@ -372,7 +468,7 @@ function duplicateProvider() {
   if (!sourceId || !sourceProvider) return
 
   let duplicateId = `${sourceId}1`
-  while (providers.value[duplicateId]) {
+  while (providerIds.value.includes(duplicateId)) {
     duplicateId += '1'
   }
 
@@ -381,6 +477,7 @@ function duplicateProvider() {
     ...providers.value,
     [duplicateId]: JSON.parse(JSON.stringify(sourceProvider)) as Record<string, unknown>,
   }
+  next.providerOrder = [...providerIds.value, duplicateId]
   const sourceLimit = providerLimits.value?.providers?.[sourceId]
   if (providerLimits.value && sourceLimit) {
     const duplicateLimit = JSON.parse(JSON.stringify(sourceLimit)) as typeof sourceLimit
@@ -416,7 +513,9 @@ function deleteProvider() {
   const next = cloneData()
   const nextProviders = { ...providers.value }
   delete nextProviders[id]
+  const remainingIds = providerIds.value.filter(providerId => providerId !== id)
   next.providers = nextProviders
+  next.providerOrder = remainingIds
   if (providerLimits.value?.providers?.[id]) {
     const nextLimits = { ...providerLimits.value.providers }
     delete nextLimits[id]
@@ -429,14 +528,17 @@ function deleteProvider() {
   }
   emit('update:data', next)
   emit('provider-deleted', id)
-  selectedProviderId.value = Object.keys(nextProviders)[0] || ''
+  selectedProviderId.value = remainingIds[0] || ''
+  if (!selectedProviderId.value && nativeDirectoryEntries.value.length) {
+    selectedNativeAccountId.value = nativeDirectoryEntries.value[0]!.id
+  }
 }
 
 function unsupportedWarningFor(key: string, value: unknown) {
   const limit = selectedLimit.value
   if (!limit) return ''
-  if (limit.accessible === false) {
-    return `Provider '${selectedProviderId.value}' is unavailable: ${limit.access_error || 'access test failed'}`
+  if (!selectedBinding.value && limit.features?.access?.supported === false && limit.access_error) {
+    return limit.access_error
   }
   if (key === 'responsesApi' || key === 'responsesReplayReasoningItems') {
     if (key !== 'responsesApi' && (value === '' || value === null || value === undefined)) return ''
@@ -464,19 +566,26 @@ function unsupportedWarningFor(key: string, value: unknown) {
 function featureUnsupportedWarning(featureKey: string) {
   const feature = selectedLimit.value?.features?.[featureKey]
   if (!feature || feature.supported) return ''
-  return `${selectedProviderId.value}.${featureKey} is not supported: ${feature.reason || 'not supported by ProviderLimit.json'}`
+  return unsupportedProviderField(featureKey, feature.reason)
 }
 
 function valueUnsupportedWarning(featureKey: string, value: string) {
   const feature = selectedLimit.value?.features?.[featureKey]
   const valueFeature = feature?.values?.[value]
   if (valueFeature && valueFeature.supported === false) {
-    return `${selectedProviderId.value}.${featureKey}.${value} is not supported: ${valueFeature.reason || 'not supported by ProviderLimit.json'}`
+    return unsupportedProviderField([featureKey, value].join('.'), valueFeature.reason)
   }
   if (feature && feature.supported === false) {
-    return `${selectedProviderId.value}.${featureKey} is not supported: ${feature.reason || 'not supported by ProviderLimit.json'}`
+    return unsupportedProviderField(featureKey, feature.reason)
   }
   return ''
+}
+
+function unsupportedProviderField(field: string, reason?: string) {
+  return t('settingsDetail.providerFeatureUnsupported', {
+    field: [selectedProviderId.value, field].join('.'),
+    reason: reason || t('settingsDetail.providerLimitUnsupported'),
+  })
 }
 
 async function loadProviderLimits() {
@@ -495,30 +604,28 @@ onMounted(() => {
 <template>
   <SettingsDetailLayout class="provider-settings" :detail-open="detailOpen" @back="closeDetail">
     <template #list>
-      <aside class="settings-split__side">
-        <FormTextInput v-model="providerSearch" type="search" :placeholder="t('settings.searchProviders')" :aria-label="t('settings.searchProviders')" />
-        <div class="provider-add">
-          <FormTextInput :aria-label="t('provider.newId')" v-model="newProviderId" :placeholder="t('provider.newId')" @keydown.enter.prevent="addProvider" />
-          <ActionButton compact @click="addProvider">{{ t('common.add') }}</ActionButton>
-        </div>
-        <div class="settings-split__items">
-          <SelectionButton
-            v-for="providerId in filteredProviderIds"
-            :key="providerId"
-            class="settings-list-item"
-            stacked
-            :active="selectedProviderId === providerId"
-            @click="selectedProviderId = providerId; openDetail()"
-          >
-            {{ providerId }}
-            <template #detail>{{ providerModelSummary(providerId) || providers[providerId]?.type || '' }}</template>
-          </SelectionButton>
-        </div>
-      </aside>
+      <ModelProviderDirectory
+        :entries="directoryEntries"
+        :selected-id="selectedProviderId"
+        :native-entries="nativeDirectoryEntries"
+        :selected-native-id="selectedNativeAccountId"
+        @select="selectProvider"
+        @select-native="selectNativeAccount"
+        @add="addProvider"
+        @reorder="reorderProviders"
+      >
+        <AndroidModelSignIn v-if="embeddedAndroid" :account-id="stringValue('authMode') === 'chatgpt_plan' ? stringValue('authAccountId') : undefined" @authorized="authorizedProvider" />
+      </ModelProviderDirectory>
     </template>
 
-    <section v-if="selectedProvider" class="provider-form settings-split__detail">
-      <div class="form-head">
+    <LocalNativeAccountDetail
+      v-if="selectedNativeAccountId"
+      :account-id="selectedNativeAccountId"
+      @open-node="emit('openNode', $event)"
+    />
+
+    <section v-else-if="selectedProvider" class="provider-form settings-split__detail">
+      <header class="form-head">
         <label class="provider-id-field">
           <span>{{ t('provider.id') }}</span>
           <FormTextInput
@@ -529,11 +636,11 @@ onMounted(() => {
             @update:model-value="setProviderId($event)"
             @blur="normalizeProviderId"
           />
-          <small v-if="providerIdError" class="field-error">{{ providerIdError }}</small>
-          <small v-else>{{ t('provider.fields') }}</small>
+          <small v-if="providerIdError" class="field-error">{{ appErrorMessage(providerIdError) }}</small>
         </label>
         <div class="form-head-actions">
           <ActionButton
+            v-if="!embeddedAndroid"
             class="oauth-button"
             :class="{ active: oauthProviderType && officialAuthEnabled }"
             :disabled="codexAuthBusy || !oauthProviderType"
@@ -542,44 +649,67 @@ onMounted(() => {
           >
             {{ officialAuthEnabled ? 'OAuth ✓' : 'OAuth' }}
           </ActionButton>
+          <ActionButton v-if="embeddedAndroid && officialAuthEnabled" compact @click="setOfficialAuthEnabled(false)">{{ t('mobile.useApiKey') }}</ActionButton>
           <ActionButton compact @click="duplicateProvider">{{ t('provider.duplicate') }}</ActionButton>
           <DangerButton @click="deleteProvider">{{ t('common.delete') }}</DangerButton>
         </div>
-      </div>
+      </header>
 
       <div v-if="limitWarning || activeLimitWarnings.length" class="limit-warning">
-        <strong>ProviderLimit</strong>
+        <strong>{{ t('settingsDetail.limitSnapshot') }}</strong>
         <span>{{ limitWarning || activeLimitWarnings[0] }}</span>
       </div>
 
       <SettingsFieldGroup :title="t('settings.providerConnection')" expanded>
-      <div class="form-grid">
-        <ProviderAuthFields
-          :provider-type="stringValue('type')"
-          :provider-auth-id="providerAuthId"
-          :auth-mode="stringValue('authMode') || 'api_key'"
-          :auth-account-id="stringValue('authAccountId')"
-          :oauth-supported="Boolean(oauthProviderType)"
-          :base-url="stringValue('baseUrl')"
-          :api-key="stringValue('apiKey')"
-          :x-api-key="stringValue('xApiKey')"
-          :speech-access-key-id="stringValue('speechAccessKeyId')"
-          :speech-secret-access-key="stringValue('speechSecretAccessKey')"
-          :rtc-app-id="stringValue('rtcAppId')"
-          :show-doubao-speech-auth="isDoubaoAudioProvider"
-          :busy="codexAuthBusy"
-          :status="codexAuthStatus"
-          :error="codexAuthError"
-          @field="setField"
-          @official-auth="setOfficialAuthEnabled"
-          @login="beginOfficialLogin(oauthProviderType || 'openai')"
-          @status="setProviderAuthStatus"
-          @account="setField('authAccountId', $event)"
-        />
+        <div class="form-grid">
+          <ProviderAuthFields
+            :embedded-android="embeddedAndroid"
+            :key="JSON.stringify([selectedProviderId, providerAuthId, stringValue('authMode')])"
+            :provider-type="stringValue('type')"
+            :provider-auth-id="providerAuthId"
+            :auth-mode="stringValue('authMode') || 'api_key'"
+            :auth-account-id="stringValue('authAccountId')"
+            :oauth-supported="Boolean(oauthProviderType)"
+            :base-url="stringValue('baseUrl')"
+            :api-key="stringValue('apiKey')"
+            :x-api-key="stringValue('xApiKey')"
+            :speech-access-key-id="stringValue('speechAccessKeyId')"
+            :speech-secret-access-key="stringValue('speechSecretAccessKey')"
+            :rtc-app-id="stringValue('rtcAppId')"
+            :vertex-project="stringValue('vertexProject')"
+            :vertex-location="stringValue('vertexLocation')"
+            :google-credentials-path="stringValue('googleCredentialsPath')"
+            :show-doubao-speech-auth="isDoubaoAudioProvider"
+            :busy="codexAuthBusy"
+            :status="codexAuthStatus"
+            :error="codexAuthError"
+            :login-link="officialLoginLink"
+            @field="setField"
+            @login="beginOfficialLogin(oauthProviderType || 'openai')"
+            @submit-login-code="submitOfficialLoginCode(oauthProviderType || 'openai')"
+            @status="setProviderAuthStatus"
+            @account="setField('authAccountId', $event)"
+            @manage-accounts="selectNativeAccount"
+          />
+        </div>
+      </SettingsFieldGroup>
+
+      <SettingsFieldGroup :title="t('provider.models')" expanded>
         <div class="model-field">
-          <span>{{ t('provider.models') }}</span>
+          <ProviderAccountModels
+            v-if="selectedBinding"
+            :key="selectedProviderId"
+            :needs-save="bindingChanged"
+            :busy="Boolean(discoveryBusyIds?.includes(selectedProviderId))"
+            :saving="saving"
+            :error="discoveryErrors?.[selectedProviderId]"
+            :limit="selectedLimit"
+            :allowed-model-ids="providerModelIds"
+            @refresh="emit('refresh-models', selectedProviderId)"
+            @add="newModelId = $event; addModelId()"
+          />
           <div class="model-allowlist">
-            <div v-for="(modelId, modelIndex) in providerModelIds" :key="`${modelId}-${modelIndex}`" class="model-id-row">
+            <div v-for="(modelId, modelIndex) in providerModelIds" :key="modelIndex" class="model-id-row">
               <FormTextInput
                 :model-value="modelId"
                 :placeholder="t('provider.modelId')"
@@ -589,7 +719,9 @@ onMounted(() => {
               />
               <ActionButton compact :disabled="providerModelIds.length <= 1" @click="removeProviderModel(modelIndex)">×</ActionButton>
             </div>
-            <span v-if="!providerModelIds.length" class="model-empty">{{ t('provider.noModels') }}</span>
+          </div>
+          <span v-if="!providerModelIds.length" class="model-empty">{{ t('provider.noModels') }}</span>
+          <div v-if="!addingModelId" class="model-add-actions">
             <ActionButton compact @click="openAddModelForm">{{ t('common.add') }}</ActionButton>
           </div>
           <div v-if="addingModelId" class="model-add-form">
@@ -606,22 +738,23 @@ onMounted(() => {
               <ActionButton @click="closeAddModelForm">{{ t('common.cancel') }}</ActionButton>
             </div>
           </div>
-          <small v-if="modelIdError" class="model-id-error">{{ modelIdError }}</small>
+          <small v-if="modelIdError" class="model-id-error">{{ appErrorMessage(modelIdError) }}</small>
           <small v-else>{{ t('provider.modelsHelp') }}</small>
         </div>
-        <label class="form-field-wide">
-          <span>{{ t('provider.description') }}</span>
-          <ExpandableTextarea
-            :model-value="stringValue('description')"
-            :title="t('provider.description')"
-            :aria-label="t('provider.description')"
-            :rows="3"
-            @update:model-value="setField('description', $event)"
-          />
-        </label>
-      </div>
       </SettingsFieldGroup>
-      <SettingsFieldGroup :title="t('settings.providerLimits')">
+
+      <label class="provider-description">
+        <span>{{ t('provider.description') }}</span>
+        <ExpandableTextarea
+          :model-value="stringValue('description')"
+          :title="t('provider.description')"
+          :aria-label="t('provider.description')"
+          :rows="2"
+          @update:model-value="setField('description', $event)"
+        />
+      </label>
+
+      <SettingsFieldGroup :title="t('settings.providerLimits')" collapsed>
       <div class="form-grid">
         <label>
           <span>{{ t('provider.timeout') }}</span>
@@ -647,32 +780,32 @@ onMounted(() => {
           <span>{{ t('provider.reasoningEffort') }}</span>
           <FormSelect :model-value="stringValue('reasoningEffort')" @change="setField('reasoningEffort', $event)">
             <option value="">{{ t('defaults.unset') }}</option>
-            <option value="minimal">minimal</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="xhigh">xhigh</option>
-            <option value="max">max</option>
-            <option value="auto">auto</option>
+            <option value="minimal">{{ t('settingsDetail.reasoningMinimum') }}</option>
+            <option value="low">{{ t('settingsDetail.reasoningLow') }}</option>
+            <option value="medium">{{ t('settingsDetail.reasoningMedium') }}</option>
+            <option value="high">{{ t('settingsDetail.reasoningHigh') }}</option>
+            <option value="xhigh">{{ t('settingsDetail.reasoningVeryHigh') }}</option>
+            <option value="max">{{ t('settingsDetail.reasoningMaximum') }}</option>
+            <option value="auto">{{ t('settingsDetail.automatic') }}</option>
           </FormSelect>
         </label>
         <label>
           <span>{{ t('provider.reasoningSummary') }}</span>
           <FormSelect :model-value="stringValue('reasoningSummary')" @change="setField('reasoningSummary', $event)">
             <option value="">{{ t('defaults.unset') }}</option>
-            <option value="auto">auto</option>
-            <option value="concise">concise</option>
-            <option value="detailed">detailed</option>
-            <option value="disabled">disabled</option>
+            <option value="auto">{{ t('settingsDetail.automatic') }}</option>
+            <option value="concise">{{ t('settingsDetail.concise') }}</option>
+            <option value="detailed">{{ t('settingsDetail.detailed') }}</option>
+            <option value="disabled">{{ t('settingsDetail.disabled') }}</option>
           </FormSelect>
         </label>
         <label>
           <span>{{ t('provider.thinking') }}</span>
           <FormSelect :model-value="stringValue('thinking')" @change="setField('thinking', $event)">
             <option value="">{{ t('defaults.unset') }}</option>
-            <option value="enabled">enabled</option>
-            <option value="disabled">disabled</option>
-            <option value="auto">auto</option>
+            <option value="enabled">{{ t('settingsDetail.enabled') }}</option>
+            <option value="disabled">{{ t('settingsDetail.disabled') }}</option>
+            <option value="auto">{{ t('settingsDetail.automatic') }}</option>
           </FormSelect>
         </label>
       </div>
@@ -684,19 +817,25 @@ onMounted(() => {
         :provider-id="selectedProviderId"
       />
 
-      <SettingsFieldGroup :title="t('settings.providerProtocol')">
+      <SettingsFieldGroup :title="t('settings.providerProtocol')" collapsed>
       <div class="switch-grid">
         <label class="switch-field" :title="t('provider.privateHelp')"><span>{{ t('provider.private') }}</span><FormCheckbox :model-value="booleanValue('private')" @update:model-value="setField('private', $event)" /></label>
         <label class="switch-field"><span>{{ t('provider.responsesApi') }}</span><FormCheckbox :model-value="booleanValue('responsesApi')" @update:model-value="setField('responsesApi', $event)" /></label>
         <label v-if="booleanValue('responsesApi')" class="switch-field"><span>{{ t('provider.responsesWebSocket') }}</span><FormCheckbox :model-value="booleanValue('responsesWebSocket')" @update:model-value="setField('responsesWebSocket', $event)" /></label>
-        <label v-if="isOpenAIProvider && booleanValue('responsesApi')" class="switch-field"><span>{{ t('provider.fastMode') }}</span><FormCheckbox :model-value="booleanValue('fastMode')" @update:model-value="setField('fastMode', $event)" /></label>
         <label class="switch-field"><span>{{ t('provider.replayReasoning') }}</span><FormCheckbox :model-value="booleanValue('responsesReplayReasoningItems')" @update:model-value="setField('responsesReplayReasoningItems', $event)" /></label>
-        <label class="switch-field"><span>{{ t('provider.toolCompaction') }}</span><FormCheckbox :model-value="booleanValue('toolContextCompactionEnabled')" @update:model-value="setField('toolContextCompactionEnabled', $event)" /></label>
         <label class="switch-field"><span>{{ t('provider.itemStreaming') }}</span><FormCheckbox :model-value="booleanValue('responsesItemLevelStreaming')" @update:model-value="setField('responsesItemLevelStreaming', $event)" /></label>
+        <label v-if="isOpenAIProvider && booleanValue('responsesApi')">
+          <span>{{ t('provider.serviceTier') }}</span>
+          <FormSelect :model-value="serviceTier" @change="setField('serviceTier', $event)">
+            <option value="auto">{{ t('provider.serviceTierAuto') }}</option>
+            <option value="fast">{{ t('settingsDetail.fastTier') }}</option>
+            <option value="ultrafast">{{ t('settingsDetail.ultrafastTier') }}</option>
+          </FormSelect>
+        </label>
       </div>
 
       </SettingsFieldGroup>
-      <SettingsFieldGroup :title="t('settings.providerTools')">
+      <SettingsFieldGroup :title="t('settings.providerTools')" collapsed>
       <div class="form-grid">
         <label class="dropdown-field">
           <span>{{ t('provider.supportModes') }}</span>
@@ -723,25 +862,10 @@ onMounted(() => {
           <span>{{ t('provider.webSearchLimit') }}</span>
           <FormTextInput :model-value="numberValue('webSearchLimit')" type="number" min="1" @update:model-value="setNumberField('webSearchLimit', $event)" />
         </label>
-        <label>
-          <span>{{ t('provider.compactionCalls') }}</span>
-          <FormTextInput :model-value="numberValue('toolContextCompactionEveryToolCalls')" type="number" min="0" @update:model-value="setNumberField('toolContextCompactionEveryToolCalls', $event)" />
-        </label>
-        <label>
-          <span>{{ t('provider.compactionInput') }}</span>
-          <FormTextInput :model-value="numberValue('toolContextCompactionInputTokens')" type="number" min="0" @update:model-value="setNumberField('toolContextCompactionInputTokens', $event)" />
-        </label>
-        <label>
-          <span>{{ t('provider.compactionOutput') }}</span>
-          <FormTextInput :model-value="numberValue('toolContextCompactionOutputTokens')" type="number" min="0" @update:model-value="setNumberField('toolContextCompactionOutputTokens', $event)" />
-        </label>
-        <label>
-          <span>{{ t('provider.toolResultChars') }}</span>
-          <FormTextInput :model-value="numberValue('toolResultSubmissionMaxChars')" type="number" min="1" @update:model-value="setNumberField('toolResultSubmissionMaxChars', $event)" />
-        </label>
       </div>
       </SettingsFieldGroup>
     </section>
+    <p v-else class="provider-empty">{{ t('provider.directoryEmpty') }}</p>
   </SettingsDetailLayout>
 </template>
 

@@ -8,11 +8,16 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from src import desktop_runtime
-from src.web_backend import node_memory_store, node_conversation_activity as activity
+from src.node_storage import node_conversation_activity as activity
+from src.node_storage import node_memory_store
+from src.node_storage.memory import writer as memory_writer
 from src.web_backend.desktop_tray_api import DesktopTrayApi
 from src.web_backend.desktop_tray_snapshot import build_tray_snapshot
-from src.web_backend.node_config_service import node_config_service
-from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.graph_config_file import write_graph_config
+from src.web_backend.graph_runtime_registry import GraphConfigReadError
+from src.node_storage.node_config_service import node_config_service
+from src.web_backend.node_notes import NodeNotesDataError
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
 
 def node(root, graph, name, state="idle"):
@@ -60,6 +65,37 @@ def test_working_is_live_and_distinguishes_same_named_nodes(tmp_path):
     assert len(build_tray_snapshot(tmp_path).working) == 1
 
 
+def test_notes_follow_graph_identity_and_refresh_without_changing_recency(tmp_path):
+    first = node(tmp_path, "a", "Agent", "working")
+    node(tmp_path, "b", "Agent", "working")
+    node(tmp_path, "a", "No note", "working")
+    save(first)
+    write_graph_config(str(tmp_path / "a/config.json"), {"node_notes": {"Agent": "  制作动画\n检查脚底  "}})
+    write_graph_config(str(tmp_path / "b/config.json"), {"node_notes": {"Agent": "调试 CRM"}})
+    result = build_tray_snapshot(tmp_path)
+    assert {(n.graph_id, n.node_id): n.note for n in result.working} == {
+        ("a", "Agent"): "制作动画\n检查脚底", ("b", "Agent"): "调试 CRM", ("a", "No note"): "",
+    }
+    assert result.recent[0].note == "制作动画\n检查脚底"
+    committed = result.recent[0].saved_at_ns
+    for notes, expected in [({"Agent": "新任务"}, "新任务"), ({}, "")]:
+        write_graph_config(str(tmp_path / "a/config.json"), {"node_notes": notes})
+        updated = build_tray_snapshot(tmp_path)
+        assert updated.recent[0].note == expected
+        assert updated.recent[0].saved_at_ns == committed
+
+
+def test_invalid_graph_notes_are_reported(tmp_path):
+    node(tmp_path, "g", "Agent", "working")
+    path = tmp_path / "g/config.json"
+    write_graph_config(str(path), {"node_notes": {"Agent": 123}})
+    with pytest.raises(NodeNotesDataError):
+        build_tray_snapshot(tmp_path)
+    path.write_text('{"node_notes":', encoding="utf-8")
+    with pytest.raises(GraphConfigReadError):
+        build_tray_snapshot(tmp_path)
+
+
 def test_rename_move_and_deletion_follow_node_storage(tmp_path):
     directory = node(tmp_path, "g", "old")
     save(directory)
@@ -78,7 +114,7 @@ def test_failed_history_writes_do_not_update_recent(tmp_path, monkeypatch):
     assert activity.read_conversation_commit(directory) is None
     save(directory)
     before = activity.read_conversation_commit(directory)
-    monkeypatch.setattr(node_memory_store, "_append_jsonl_record", Mock(side_effect=OSError("disk full")))
+    monkeypatch.setattr(memory_writer, "_append_jsonl_record", Mock(side_effect=OSError("disk full")))
     with pytest.raises(node_memory_store.NodeMemoryPersistenceError):
         save(directory)
     assert activity.read_conversation_commit(directory) == before
@@ -93,7 +129,7 @@ def test_invalid_commit_metadata_is_visible(tmp_path):
 
 @pytest.fixture
 def tray_api(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.web_backend.runtime_paths._get_graphs_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("src.node_storage.runtime_paths._get_graphs_dir", lambda: str(tmp_path))
     core = SimpleNamespace(
         node_windows=SimpleNamespace(open_local=Mock(return_value={"ok": True})),
         restart_recovery=SimpleNamespace(capture_running_nodes=Mock()),
@@ -123,9 +159,12 @@ def test_authenticated_commands_and_dynamic_snapshot(tray_api, tmp_path):
         socket.send_json({"id": "1", "action": "snapshot"})
         assert socket.receive_json()["result"] == {"recent": [], "working": []}
         directory = node(tmp_path, "g", "中文 Agent", "working")
+        write_graph_config(str(tmp_path / "g/config.json"), {"node_notes": {"中文 Agent": "制作动画"}})
         save(directory)
         socket.send_json({"id": "2", "action": "snapshot"})
-        assert socket.receive_json()["result"]["working"][0]["node_id"] == "中文 Agent"
+        snapshot = socket.receive_json()["result"]
+        assert snapshot["working"][0]["node_id"] == "中文 Agent"
+        assert snapshot["working"][0]["note"] == snapshot["recent"][0]["note"] == "制作动画"
         socket.send_json({"id": "3", "action": "open-node", "graph_id": "g", "node_id": "中文 Agent"})
         assert socket.receive_json()["ok"]
         core.node_windows.open_local.assert_called_once_with("中文 Agent", "g", 8788)
@@ -175,7 +214,8 @@ def test_invalid_capability_and_extra_command_fields_rejected(tray_api):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows desktop host")
-def test_host_launch_is_hidden_and_removes_electron_node_mode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("open_workspace", [False, True])
+def test_host_launch_is_hidden_and_removes_electron_node_mode(tmp_path, monkeypatch, open_workspace):
     monkeypatch.setattr(desktop_runtime, "get_workspace_root", lambda: str(tmp_path))
     executable = tmp_path / "desktop/node-window/node_modules/electron/dist/electron.exe"
     executable.parent.mkdir(parents=True)
@@ -183,10 +223,11 @@ def test_host_launch_is_hidden_and_removes_electron_node_mode(tmp_path, monkeypa
     launch = Mock()
     monkeypatch.setattr(desktop_runtime.subprocess, "Popen", launch)
     monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
-    desktop_runtime.launch_desktop_tray(9898, "a" * 64)
+    desktop_runtime.launch_desktop_tray(9898, "a" * 64, open_workspace=open_workspace)
     args, kwargs = launch.call_args
     assert "--origin=http://127.0.0.1:9898" in args[0]
     assert "--tray" in args[0]
+    assert ("--open-workspace" in args[0]) is open_workspace
     assert "ELECTRON_RUN_AS_NODE" not in kwargs["env"]
     assert kwargs["creationflags"] & desktop_runtime.subprocess.CREATE_NO_WINDOW
 
@@ -197,9 +238,10 @@ def test_desktop_launch_waits_for_uvicorn_startup(monkeypatch):
         events.append("listener")
         server.started = True
     monkeypatch.setattr(desktop_runtime.uvicorn.Server, "startup", startup)
-    monkeypatch.setattr(desktop_runtime, "launch_desktop_tray", lambda *args: events.append(args))
+    monkeypatch.setattr(desktop_runtime, "launch_desktop_tray",
+                        lambda port, token, *, open_workspace: events.append((port, token, open_workspace)))
     config = desktop_runtime.uvicorn.Config(SimpleNamespace(state=SimpleNamespace(desktop_tray=SimpleNamespace(token="cap"))), port=9898)
-    coroutine = desktop_runtime.DesktopServer(config).startup()
+    coroutine = desktop_runtime.DesktopServer(config, open_workspace=True).startup()
     with pytest.raises(StopIteration):
         coroutine.send(None)
-    assert events == (["listener", (9898, "cap")] if os.name == "nt" else ["listener"])
+    assert events == (["listener", (9898, "cap", True)] if os.name == "nt" else ["listener"])

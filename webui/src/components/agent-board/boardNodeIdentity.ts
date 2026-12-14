@@ -1,37 +1,22 @@
 import type { Ref } from 'vue'
 import type { NodeInstanceConfig, NodeInstanceState } from '../../api'
-import type { LinkItem, NodeCard, NodeRunState } from './context'
+import type { NodeCard, NodeRunState } from './context'
 
-export function renameBoardNodeIdentity(options: {
-  oldId: string
-  newId: string
+export function renameBoardNodeDisplayName(options: {
+  nodeId: string
+  displayName: string
   nodes: Ref<NodeCard[]>
-  links: Ref<LinkItem[]>
-  selectedNodeId: Ref<string | null>
-  selectedItemIds: Ref<string[]>
   nodeConfigs: Ref<Record<string, NodeInstanceConfig>>
-  nodeStates: Ref<Record<string, NodeInstanceState>>
-  nodeRuns: Ref<Record<string, NodeRunState>>
-  nodeDonePulse: Ref<Record<string, number>>
 }) {
-  const node = options.nodes.value.find((item) => item.id === options.oldId)
-  if (node) {
-    node.id = options.newId
-    node.name = options.newId
+  const node = options.nodes.value.find((item) => item.id === options.nodeId)
+  if (node) node.name = options.displayName
+  const config = options.nodeConfigs.value[options.nodeId]
+  if (config) {
+    options.nodeConfigs.value = {
+      ...options.nodeConfigs.value,
+      [options.nodeId]: { ...config, DisplayName: options.displayName },
+    }
   }
-
-  if (options.selectedNodeId.value === options.oldId) options.selectedNodeId.value = options.newId
-  options.selectedItemIds.value = options.selectedItemIds.value.map((id) => (id === options.oldId ? options.newId : id))
-
-  for (const link of options.links.value) {
-    if (link.from.node === options.oldId) link.from.node = options.newId
-    if (link.to.node === options.oldId) link.to.node = options.newId
-  }
-
-  options.nodeConfigs.value = renameNodeConfigRecord(options.nodeConfigs.value, options.oldId, options.newId)
-  options.nodeStates.value = renameRecordKey(options.nodeStates.value, options.oldId, options.newId)
-  options.nodeRuns.value = renameNodeRunRecord(options.nodeRuns.value, options.oldId, options.newId)
-  options.nodeDonePulse.value = renameRecordKey(options.nodeDonePulse.value, options.oldId, options.newId)
 }
 
 export function removeBoardNodeRuntimeState(options: {
@@ -51,44 +36,4 @@ export function removeBoardNodeRuntimeState(options: {
   options.nodeRuns.value = Object.fromEntries(
     Object.entries(options.nodeRuns.value).filter(([, run]) => run.nodeId !== options.nodeId),
   )
-}
-
-function renameNodeConfigRecord(
-  records: Record<string, NodeInstanceConfig>,
-  oldId: string,
-  newId: string,
-) {
-  const prev = records[oldId]
-  const next = { ...records }
-  delete next[oldId]
-  if (prev) {
-    next[newId] = {
-      ...prev,
-      node_id: newId,
-      name: newId,
-    } as NodeInstanceConfig
-  }
-  return next
-}
-
-function renameNodeRunRecord(
-  records: Record<string, NodeRunState>,
-  oldId: string,
-  newId: string,
-) {
-  const prev = records[oldId]
-  const next = { ...records }
-  delete next[oldId]
-  if (prev) {
-    next[newId] = { ...prev, nodeId: newId }
-  }
-  return next
-}
-
-function renameRecordKey<T>(records: Record<string, T>, oldId: string, newId: string) {
-  const prev = records[oldId]
-  const next = { ...records }
-  delete next[oldId]
-  if (prev !== undefined) next[newId] = prev
-  return next
 }

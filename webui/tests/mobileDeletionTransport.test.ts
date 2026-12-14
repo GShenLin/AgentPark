@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deleteMobileNodeMessage, deleteMobileNodeMessages, deleteMobileNodeTurn, requestApiJson, sendMobileNodeMessage } from '../src/api'
 import { resumeBoardRequests, suspendBoardRequests } from '../src/portal/boardRequests'
+import { deleteSessionHistory } from '../src/nodeSessionsApi'
 
 const fetchMock = vi.fn()
 beforeEach(() => {
@@ -49,5 +50,17 @@ describe('mobile memory deletion through the shared Board API', () => {
   it('rejects a different PC rather than deleting on the current device', async () => {
     await expect(deleteMobileNodeMessages('other', 'g', 'n', ['m'])).rejects.toThrow('current device')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+  it('scopes single-message and turn deletion to the selected session', async () => {
+    for (const selection of [
+      { kind: 'messages' as const, message_ids: ['user-1', 'assistant-1'] },
+      { kind: 'turn' as const, user_message_id: 'user-1' },
+    ]) {
+      await deleteSessionHistory({ graphId: 'graph / 1', nodeId: 'node / 1' }, 'session / 1', selection)
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        '/api/nodes/instances/node%20%2F%201/sessions/session%20%2F%201/history/delete?graph_id=graph+%2F+1',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify(selection) }),
+      )
+    }
   })
 })

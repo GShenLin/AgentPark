@@ -15,8 +15,8 @@ from .node_module_resolver import iter_node_modules
 from .node_module_resolver import module_spec_kwargs
 from .node_module_resolver import resolve_node_module
 from .route_parser import NodeRouteParser
-from .runtime_paths import _get_nodes_dir, _get_resource_root, _get_runtime_root
-from .state_store import _transition_node_config_to_idle, _write_json_dict
+from src.node_storage.runtime_paths import _get_nodes_dir, _get_resource_root, _get_runtime_root
+from src.node_storage.state_store import _transition_node_config_to_idle, _write_json_dict
 
 
 def _read_tail_text(file_path: str, max_chars: int = 20000) -> str:
@@ -81,7 +81,9 @@ def _run_node_logic(nodes_dir: str, node_id: str, message: object, context: dict
     return str((routed or {}).get("text") or "")
 
 
-def _run_node_logic_with_routes(nodes_dir: str, node_id: str, message: object, context: dict | None = None) -> dict:
+def _run_node_logic_with_routes(
+    nodes_dir: str, node_id: str, message: object, context: dict | None = None, *, persist_input: bool = True,
+) -> dict:
     if not nodes_dir:
         raise HTTPException(status_code=404, detail="nodes directory not found")
     try:
@@ -125,9 +127,7 @@ def _run_node_logic_with_routes(nodes_dir: str, node_id: str, message: object, c
     input_message = normalize_envelope(message, default_role="user")
 
     persist_input_fn = getattr(node, "_persist_input_default", None)
-    item_source = str(base_context.get("source") or "").strip()
-    # Skip re-persisting the user input when it was already written by emit_graph().
-    if callable(persist_input_fn) and item_source != "emit":
+    if persist_input and callable(persist_input_fn):
         try:
             persist_input_fn(input_message, base_context)
         except Exception:

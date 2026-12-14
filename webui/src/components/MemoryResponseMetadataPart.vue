@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import FileOpenLink from './FileOpenLink.vue'
 import { computed } from 'vue'
+import { t, useI18n } from '../i18n'
+import { memoryStatusLabel } from './memoryDetailLabels'
 import ResponseToolInsights from './ResponseToolInsights.vue'
 
 const props = defineProps<{ data: unknown }>()
+const { locale } = useI18n()
 
 type Source = { url: string; title?: string; type?: string }
 
@@ -37,10 +41,10 @@ const providerTotals = computed<Record<string, any>>(() => (
 const scope = computed(() => String(payload.value.scope || '').trim())
 
 const heading = computed(() => {
-  if (scope.value === 'provider_turn') return 'Provider turn details'
-  if (scope.value === 'final_assistant') return 'Final response details'
-  if (scope.value === 'agent_run') return 'Agent run details'
-  return 'Response details'
+  if (scope.value === 'provider_turn') return t('memory.detail.providerTurn')
+  if (scope.value === 'final_assistant') return t('memory.detail.finalResponse')
+  if (scope.value === 'agent_run') return t('memory.detail.agentRun')
+  return t('memory.detail.response')
 })
 
 const sources = computed<Source[]>(() => {
@@ -70,7 +74,7 @@ const sources = computed<Source[]>(() => {
 
 const summary = computed(() => {
   const chunks: string[] = []
-  const status = String(response.value.status || '').trim()
+  const status = memoryStatusLabel(response.value.status)
   const model = String(response.value.model || '').trim()
   const responseId = String(response.value.id || '').trim()
   if (status) chunks.push(status)
@@ -86,28 +90,32 @@ const usage = computed(() => {
   const output = Number((value as any).output_tokens)
   const total = Number((value as any).total_tokens)
   const chunks: string[] = []
-  if (Number.isFinite(input)) chunks.push(`input ${input}`)
-  if (Number.isFinite(output)) chunks.push(`output ${output}`)
-  if (Number.isFinite(total)) chunks.push(`total ${total}`)
+  if (Number.isFinite(input)) chunks.push(t('memory.detail.inputTokens', { count: input.toLocaleString(locale.value) }))
+  if (Number.isFinite(output)) chunks.push(t('memory.detail.outputTokens', { count: output.toLocaleString(locale.value) }))
+  if (Number.isFinite(total)) chunks.push(t('memory.detail.totalTokens', { count: total.toLocaleString(locale.value) }))
   return chunks.join(' / ')
 })
 
 const totalUsage = computed(() => {
   const fields: Array<[string, string]> = [
-    ['actual_input_tokens', 'input'],
-    ['actual_cached_input_tokens', 'cached'],
-    ['actual_cache_write_input_tokens', 'cache write'],
-    ['actual_output_tokens', 'output'],
-    ['actual_reasoning_output_tokens', 'reasoning'],
-    ['actual_total_tokens', 'total'],
+    ['actual_input_tokens', 'memory.detail.inputTokens'],
+    ['actual_cached_input_tokens', 'memory.detail.cachedTokens'],
+    ['actual_cache_write_input_tokens', 'memory.detail.cacheWriteTokens'],
+    ['actual_output_tokens', 'memory.detail.outputTokens'],
+    ['actual_reasoning_output_tokens', 'memory.detail.reasoningTokens'],
+    ['actual_total_tokens', 'memory.detail.totalTokens'],
   ]
   const chunks: string[] = []
-  for (const [key, label] of fields) {
+  for (const [key, labelKey] of fields) {
     const value = Number(providerTotals.value[key])
-    if (Number.isFinite(value)) chunks.push(`${label} ${value.toLocaleString()}`)
+    if (Number.isFinite(value)) chunks.push(t(labelKey, { count: value.toLocaleString(locale.value) }))
   }
   const completed = Number(providerTotals.value.completed_request_count)
-  if (Number.isFinite(completed)) chunks.push(`${completed} requests`)
+  if (Number.isFinite(completed)) {
+    chunks.push(t(completed === 1 ? 'memory.detail.providerRequest.one' : 'memory.detail.providerRequest.other', {
+      count: completed.toLocaleString(locale.value),
+    }))
+  }
   return chunks.join(' / ')
 })
 </script>
@@ -118,12 +126,12 @@ const totalUsage = computed(() => {
       <strong>{{ heading }}</strong>
       <span v-if="summary">{{ summary }}</span>
     </div>
-    <div v-if="totalUsage" class="response-usage">Full-turn usage: {{ totalUsage }}</div>
-    <div v-else-if="usage" class="response-usage">Last response tokens: {{ usage }}</div>
+    <div v-if="totalUsage" class="response-usage">{{ t('memory.detail.fullTurnUsage', { usage: totalUsage }) }}</div>
+    <div v-else-if="usage" class="response-usage">{{ t('memory.detail.lastResponseUsage', { usage }) }}</div>
     <details v-if="sources.length" class="response-category">
-      <summary>Referenced web pages ({{ sources.length }})</summary>
+      <summary>{{ t('memory.detail.webSources', { count: sources.length }) }}</summary>
       <div class="response-sources">
-        <a
+        <FileOpenLink
           v-for="source in sources"
           :key="source.url"
           class="response-source"
@@ -133,12 +141,12 @@ const totalUsage = computed(() => {
         >
           <span>{{ source.title || source.url }}</span>
           <small v-if="source.title">{{ source.url }}</small>
-        </a>
+        </FileOpenLink>
       </div>
     </details>
     <ResponseToolInsights :metadata="metadata" />
     <details v-if="Object.keys(metadata).length" class="response-raw">
-      <summary>{{ scope === 'provider_turn' ? 'Provider response for this turn' : 'Provider response payload' }}</summary>
+      <summary>{{ t(scope === 'provider_turn' ? 'memory.detail.providerTurnPayload' : 'memory.detail.providerPayload') }}</summary>
       <pre>{{ JSON.stringify(metadata, null, 2) }}</pre>
     </details>
   </section>
@@ -152,7 +160,7 @@ const totalUsage = computed(() => {
   padding: 9px;
   border: 1px solid rgba(56, 189, 248, 0.24);
   border-radius: 8px;
-  background: rgba(8, 47, 73, 0.16);
+  background: var(--bg-secondary);
   min-width: 0;
 }
 
@@ -169,7 +177,7 @@ const totalUsage = computed(() => {
   margin: 0 -4px;
   padding: 5px 4px;
   border-radius: 5px;
-  background: rgba(9, 38, 57, 0.98);
+  background: var(--bg-primary);
   box-shadow: 0 4px 8px rgba(2, 6, 23, 0.22);
 }
 
@@ -177,13 +185,13 @@ const totalUsage = computed(() => {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  color: rgba(226, 232, 240, 0.92);
+  color: var(--text-primary);
   font-size: 12px;
 }
 
 .response-metadata-head span,
 .response-usage {
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -220,12 +228,12 @@ const totalUsage = computed(() => {
 }
 
 .response-source small {
-  color: rgba(148, 163, 184, 0.82);
+  color: var(--text-secondary);
 }
 
 .response-raw summary {
   cursor: pointer;
-  color: rgba(203, 213, 225, 0.84);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -235,8 +243,8 @@ const totalUsage = computed(() => {
   padding: 8px;
   overflow: auto;
   border-radius: 7px;
-  background: rgba(2, 6, 23, 0.48);
-  color: rgba(203, 213, 225, 0.9);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 10px;

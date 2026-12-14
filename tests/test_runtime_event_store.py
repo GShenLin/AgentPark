@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from src.web_backend.runtime_event_store import append_runtime_event
-from src.web_backend.runtime_event_store import clear_runtime_event
-from src.web_backend.runtime_event_store import normalize_runtime_event
+from src.node_storage.runtime_event_store import append_runtime_event
+from src.node_storage.runtime_event_store import clear_runtime_event
+from src.node_storage.runtime_event_store import normalize_runtime_event
 
 
 def test_runtime_event_store_groups_tool_lifecycle_by_call_id():

@@ -4,7 +4,7 @@ from src.message_protocol import normalize_envelope
 
 class Node(BaseNode):
     name = "ChannelReceiver"
-    description = "Receive external channel messages and forward them to downstream nodes."
+    description = "Receive external channel messages and forward them to downstream agents."
     input_capabilities = ["text", "structured", "resource:file", "resource:image"]
     output_capabilities = ["text", "structured", "resource:file", "resource:image"]
     config_defaults = {

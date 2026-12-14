@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from nodes.codex_node.runtime import app_server_client, executable, server_process
+from nodes.codex_node.runtime import app_server_client, server_process
+from src.harness import codex_executable as executable
 from nodes.codex_node.runtime.session_manager import CodexSessionManager, CodexSessionSpec, _ManagedSession
 from src.harness.responses_gateway import HarnessResponsesGateway
 from src.cli_provider_runtime.gateway_dispatch import GatewayDispatchResult

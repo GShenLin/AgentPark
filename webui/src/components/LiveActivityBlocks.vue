@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import FileOpenLink from './FileOpenLink.vue'
 import { ref } from 'vue'
 import { stopNodeToolCall, type LiveActivityBlock } from '../api'
+import { t } from '../i18n'
 import DangerButton from './DangerButton.vue'
+import { memoryStatusLabel } from './memoryDetailLabels'
 
 const props = defineProps<{
   blocks: LiveActivityBlock[]
@@ -16,6 +19,13 @@ function normalizedStatus(block: LiveActivityBlock) {
   return String(block.status || '').trim().toLowerCase()
 }
 
+function activityLabel(block: LiveActivityBlock) {
+  if (block.type === 'file_search') return t('memory.live.fileSearch')
+  if (block.type === 'image_generation') return t('memory.live.imageGeneration')
+  if (block.type === 'refusal') return t('memory.live.refusal')
+  return block.label
+}
+
 function canStop(block: LiveActivityBlock) {
   const callId = String(block.call_id || '').trim()
   const status = normalizedStatus(block)
@@ -26,6 +36,27 @@ function canStop(block: LiveActivityBlock) {
     !!String(props.graphId || '').trim() &&
     (status === 'running' || status === 'in_progress')
   )
+}
+
+type PlanEntry = { content: string; status: string; priority?: string }
+
+function planEntries(block: LiveActivityBlock): PlanEntry[] {
+  const entries = (block.details as Record<string, unknown> | undefined)?.entries
+  if (!Array.isArray(entries)) return []
+  return entries
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map(item => ({
+      content: String(item.content || '').trim(),
+      status: String(item.status || 'pending').trim().toLowerCase(),
+      priority: String(item.priority || '').trim().toLowerCase(),
+    }))
+    .filter(item => item.content)
+}
+
+function planStatusIcon(status: string) {
+  if (status === 'completed') return '✓'
+  if (status === 'in_progress') return '●'
+  return '○'
 }
 
 function argumentsText(block: LiveActivityBlock) {
@@ -69,34 +100,46 @@ async function stopCall(block: LiveActivityBlock) {
     :class="`activity-${block.type}`"
   >
     <div v-if="block.type === 'web_search'" class="live-activity-web-searching">
-      <span>Web Searching</span><span v-if="block.text">&nbsp;{{ block.text }}</span>
+      <span>{{ t('memory.live.webSearch') }}</span><span v-if="block.text">&nbsp;{{ block.text }}</span>
     </div>
     <div v-else class="live-activity-head">
-      <span class="live-activity-label">{{ block.label }}</span>
+      <span class="live-activity-label">{{ activityLabel(block) }}</span>
       <span class="live-activity-actions">
-        <span class="live-activity-status">{{ stoppingCalls[String(block.call_id || '')] ? 'stopping' : block.status }}</span>
+        <span class="live-activity-status">{{ memoryStatusLabel(stoppingCalls[String(block.call_id || '')] ? 'stopping' : block.status) }}</span>
         <DangerButton
           v-if="canStop(block)"
           compact
           :disabled="!!stoppingCalls[String(block.call_id || '')]"
           @click="stopCall(block)"
         >
-          {{ stoppingCalls[String(block.call_id || '')] ? 'Stopping…' : 'Stop' }}
+          {{ t(stoppingCalls[String(block.call_id || '')] ? 'memory.live.stopping' : 'common.stop') }}
         </DangerButton>
       </span>
     </div>
     <pre v-if="block.type === 'tool_call' && argumentsText(block)" class="live-activity-arguments">{{ argumentsText(block) }}</pre>
-    <div v-if="block.type !== 'web_search' && block.text" class="live-activity-body">{{ block.text }}</div>
+    <ul v-if="block.type === 'plan' && planEntries(block).length" class="live-plan-list">
+      <li
+        v-for="(entry, index) in planEntries(block)"
+        :key="`${block.id}-step-${index}`"
+        class="live-plan-entry"
+        :class="`plan-status-${entry.status}`"
+      >
+        <span class="live-plan-icon" aria-hidden="true">{{ planStatusIcon(entry.status) }}</span>
+        <span class="live-plan-text">{{ entry.content }}</span>
+        <span v-if="entry.priority" class="live-plan-priority">{{ entry.priority }}</span>
+      </li>
+    </ul>
+    <div v-if="block.type !== 'web_search' && block.type !== 'plan' && block.text" class="live-activity-body">{{ block.text }}</div>
     <div v-if="block.type !== 'web_search' && block.sources?.length" class="live-activity-sources">
-      <a
-        v-for="(source, index) in block.sources"
+      <FileOpenLink
+        v-for="(source, index) in block.sources.filter(item => item.url)"
         :key="`${block.id}-${index}`"
-        :href="source.url"
+        :href="source.url!"
         target="_blank"
         rel="noreferrer noopener"
       >
-        {{ source.title || source.url || `Source ${index + 1}` }}
-      </a>
+        {{ source.title || source.url }}
+      </FileOpenLink>
     </div>
     <div v-if="stopErrors[String(block.call_id || '')]" class="live-activity-error">
       {{ stopErrors[String(block.call_id || '')] }}
@@ -107,7 +150,7 @@ async function stopCall(block: LiveActivityBlock) {
 <style scoped>
 .live-activity-block {
   border-top: 1px solid rgba(125, 211, 252, 0.16);
-  background: rgba(30, 41, 59, 0.22);
+  background: var(--bg-secondary);
 }
 
 .live-activity-block.activity-web_search { background: rgba(6, 78, 59, 0.18); }
@@ -115,6 +158,56 @@ async function stopCall(block: LiveActivityBlock) {
 .live-activity-block.activity-image_generation { background: rgba(88, 28, 135, 0.16); }
 .live-activity-block.activity-refusal { background: rgba(127, 29, 29, 0.18); }
 .live-activity-block.activity-tool_call { background: rgba(83, 22, 54, 0.16); }
+.live-activity-block.activity-plan { background: rgba(15, 65, 92, 0.18); }
+
+.live-plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px 10px;
+  display: grid;
+  gap: 5px;
+}
+
+.live-plan-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.live-plan-entry.plan-status-completed {
+  color: var(--text-secondary);
+}
+
+.live-plan-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(125, 211, 252, 0.9);
+}
+
+.live-plan-entry.plan-status-completed .live-plan-icon {
+  color: rgba(74, 222, 128, 0.9);
+}
+
+.live-plan-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-plan-priority {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-transform: uppercase;
+}
 
 .live-activity-web-searching {
   padding: 8px 10px;
@@ -152,7 +245,7 @@ async function stopCall(block: LiveActivityBlock) {
 }
 
 .live-activity-status {
-  color: rgba(148, 163, 184, 0.92);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -161,17 +254,17 @@ async function stopCall(block: LiveActivityBlock) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.5;
-  color: rgba(226, 232, 240, 0.96);
+  color: var(--text-primary);
   font-size: 14px;
 }
 
 .live-activity-arguments {
   margin: 8px 10px 0;
   padding: 7px 8px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border: 1px solid var(--border-light);
   border-radius: 7px;
-  color: rgba(203, 213, 225, 0.9);
-  background: rgba(2, 6, 23, 0.38);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
   font-size: 11px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

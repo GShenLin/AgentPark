@@ -94,8 +94,8 @@ def test_doubao_post_retry_uses_runtime_notice_instead_of_stdout(monkeypatch, ca
         return {"ok": True}
 
     monkeypatch.setattr(agent, "_curl_post_json_once", fake_post_once)
-    monkeypatch.setattr("src.providers.doubao_http_transport.time.sleep", lambda _seconds: None)
-    monkeypatch.setattr("src.providers.doubao_http_transport.random.uniform", lambda _a, _b: 0)
+    monkeypatch.setattr("src.providers.provider_runtime_events.sleep_with_cancel", lambda delay, source: None)
+    monkeypatch.setattr("src.providers.provider_runtime_events.random.uniform", lambda _a, _b: 0)
 
     result = agent._post_json_with_retry(
         endpoint="chat/completions",
@@ -206,8 +206,8 @@ def test_gemini_image_generation_retry_uses_runtime_notice(monkeypatch, tmp_path
         return CurlResponse(_Response().read().decode("utf-8"), 200)
 
     monkeypatch.setattr("src.providers.gemini_image_generation.CurlHttpTransport.request", fake_urlopen)
-    monkeypatch.setattr("src.providers.gemini_image_generation.time.sleep", lambda _seconds: None)
-    monkeypatch.setattr("src.providers.gemini_image_generation.random.uniform", lambda _a, _b: 0)
+    monkeypatch.setattr("src.providers.provider_runtime_events.sleep_with_cancel", lambda delay, source: None)
+    monkeypatch.setattr("src.providers.provider_runtime_events.random.uniform", lambda _a, _b: 0)
 
     result = agent.generate_image("draw")
 

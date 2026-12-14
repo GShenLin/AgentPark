@@ -252,7 +252,7 @@ def test_agent_builds_multimodal_content_from_recent_channel_image(tmp_path):
 
 def test_channel_service_status_update_preserves_runner_queue_state(tmp_path):
     from src.channels.service import ChannelService
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     config_path = tmp_path / "ChannelReceiver" / "config.json"
     state_store._write_json_dict(
@@ -285,5 +285,3 @@ def test_channel_service_status_update_preserves_runner_queue_state(tmp_path):
     assert cfg["pending_count"] == 0
     assert cfg["inflight"] == {"trace_id": "trace-1", "payload": "message-1"}
     assert cfg["last_message"] == "receiver saw message"
-
-

@@ -1,4 +1,5 @@
 """Single worker process owns PDFium. Text and PDF pages are consumed incrementally."""
+import itertools
 import json
 from pathlib import Path
 import uuid
@@ -9,6 +10,12 @@ from .database import Database
 from .document_types import DocumentError, Passage, TEXT_EXTENSIONS, WORD_EXTENSIONS, TABLE_EXTENSIONS
 from .scanner import check_stop, Interrupted
 from .text import tokens
+from .source_paths import document_path
+from src.runtime_environment import is_android_runtime
+
+
+def _use_android_pdf_reader() -> bool:
+    return is_android_runtime()
 
 
 def split_text(text: str, size: int, overlap: int, *, page=None, line=None):
@@ -38,7 +45,7 @@ def passages(path: Path, config: LibraryConfig, stop, warnings: list[str]):
     elif suffix in TABLE_EXTENSIONS:
         from .workbook_reader import spreadsheet_passages
         yield from spreadsheet_passages(path, config, stop, warnings)
-    elif suffix == ".pdf" and sys.platform == "android":
+    elif suffix == ".pdf" and _use_android_pdf_reader():
         from pypdf import PdfReader
         empty_pages = 0
         with path.open("rb") as stream:
@@ -98,9 +105,8 @@ def passages(path: Path, config: LibraryConfig, stop, warnings: list[str]):
         raise DocumentError(f"不支持的文档格式：{suffix}")
 
 
-def parse_pending(store: Database, config: LibraryConfig, stop, document_limit=100):
-    root = Path(config.folder)
-    for _ in range(document_limit):
+def parse_pending(store: Database, config: LibraryConfig, stop, document_limit: int | None = 100):
+    for _ in (itertools.count() if document_limit is None else range(document_limit)):
         check_stop(stop)
         with store.connect() as db:
             row = db.execute("SELECT * FROM documents WHERE state IN ('pending','parsing') "
@@ -112,11 +118,9 @@ def parse_pending(store: Database, config: LibraryConfig, stop, document_limit=1
             db.execute("DELETE FROM chunks WHERE document_id=? AND active=0", (document_id,))
             db.execute("UPDATE documents SET state='parsing',revision=?,error='',warning='' WHERE id=?", (revision, document_id))
             db.execute("UPDATE job SET current_path=? WHERE id=1", (row["path"],))
-        path, count, batch, warnings = root / row["path"], 0, [], []
+        count, batch, warnings = 0, [], []
         try:
-            resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(root):
-                raise DocumentError("文件解析路径超出资料目录")
+            path = resolved = document_path(store, config, row)
             if row["size"] > config.max_file_mb * 1024 * 1024:
                 raise DocumentError(f"文件超过 {config.max_file_mb} MB 上限")
             for passage in passages(resolved, config, stop, warnings):
@@ -134,8 +138,12 @@ def parse_pending(store: Database, config: LibraryConfig, stop, document_limit=1
             if not count:
                 raise DocumentError("没有可提取文本；扫描 PDF 需要先执行 OCR")
             with store.connect() as db:
-                db.execute("UPDATE documents SET state='embedding',chunk_count=?,warning=? WHERE id=?",
+                db.execute("UPDATE documents SET chunk_count=?,warning=? WHERE id=?",
                            (count, "; ".join(warnings), document_id))
+                if config.index_configured:
+                    db.execute("UPDATE documents SET state='embedding' WHERE id=?", (document_id,))
+                else:
+                    store.publish(db, document_id, revision)
         except Interrupted:
             raise
         except Exception as exc:

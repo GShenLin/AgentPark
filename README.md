@@ -2,6 +2,8 @@
 
 [English](./README.md) | [中文](./README.zh.md)
 
+**Source builds.** Configure model credentials locally in Settings. The coordinator address 203.0.113.10 is a documentation example. For self-hosting, configure your own endpoint, TLS identity and client trust before building mobile clients. See [deployment notes](docs/peer-network.md).
+
 AgentPark is a visual Agent workspace that runs on your own machine and is accessed through a browser. Start by chatting with one Agent, then organize multiple Agents, tools, and triggers into workflows or collaboration groups. Each Agent uses its own model, working directory, capabilities, and history to carry out tasks.
 
 **The project's main strength is bringing different models and Agent runtimes onto one board where you can follow their work, coordinate them, and use them across devices.** Standard Agent, Codex, Claude Code, and other nodes can work on the same task. You can inspect progress, adjust responsibilities, review tool calls, and keep a separate conversation for each node.

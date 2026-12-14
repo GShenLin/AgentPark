@@ -17,10 +17,18 @@ if errorlevel 1 goto :fail_webui
 popd
 
 echo [INFO] Packaging server executable...
-if exist "dist\AgentPark.exe" del /f /q "dist\AgentPark.exe" >nul 2>nul
-"%PYTHON_EXE%" -m PyInstaller --noconfirm --onefile --name AgentPark --add-data "webui\dist;webui\dist" --collect-submodules src --collect-submodules fastapi --collect-submodules uvicorn --collect-all lancedb --collect-all pyarrow --collect-all pypdfium2 --collect-all jieba --exclude-module flask src\fast_api.py
+"%PYTHON_EXE%" -m PyInstaller --noconfirm --distpath build\portable AgentPark.spec
+if errorlevel 1 goto :fail
+"%PYTHON_EXE%" -m scripts.windows_update.server_build "build\portable\AgentPark" "dist"
 if errorlevel 1 goto :fail
 if not exist "dist\AgentPark.exe" goto :fail
+
+echo [INFO] Packaging the Windows updater...
+"%PYTHON_EXE%" -c "import tkinter, psutil, pydantic, cryptography, yaml"
+if errorlevel 1 goto :fail
+"%PYTHON_EXE%" -m PyInstaller --noconfirm AgentParkUpdater.spec
+if errorlevel 1 goto :fail
+if not exist "dist\AgentParkUpdater.exe" goto :fail
 
 echo [INFO] Packaging silent remote worker executable...
 if exist "dist\AgentParkRemote.exe" del /f /q "dist\AgentParkRemote.exe" >nul 2>nul
@@ -42,6 +50,8 @@ call :mirror_dir "docs" "dist\docs"
 if errorlevel 1 goto :fail
 
 echo [INFO] Package complete: dist\AgentPark.exe
+echo [INFO] Updater: dist\AgentParkUpdater.exe
+echo [INFO] Signed release packages: scripts\build_windows_release.ps1
 echo [INFO] Remote worker: dist\AgentParkRemote.exe
 echo [INFO] Offline doctor: dist\AgentPark.exe doctor --json
 endlocal

@@ -22,6 +22,7 @@ const { lastError, providers, availableTools } = useGlobalState()
 const showNodeDialog = ref(false)
 const nodeDialogLoading = ref(false)
 const creatingNode = ref(false)
+const fieldsReady = ref(true)
 const selectedTypeId = ref('')
 const selectedNodeName = ref('')
 const selectedNodeSchema = ref<Record<string, any>>({})
@@ -78,7 +79,7 @@ async function onNodeClick(node: { id: string; name: string }) {
     selectedNodeName.value = String(tpl.name || node.name || node.id)
     selectedNodeSchema.value = (tpl.schema || {}) as Record<string, any>
     selectedNodeFields.value = { ...(tpl.fields || {}) }
-    ensureCreateAgentSelections()
+    ensureCreateAgentSelections({ preserveThinking: tpl.creation_default_fields?.includes('thinking') })
     showNodeDialog.value = true
   } catch (e: any) {
     lastError.value = String(e?.message || e)
@@ -88,7 +89,7 @@ async function onNodeClick(node: { id: string; name: string }) {
 }
 
 async function confirmCreateNode() {
-  if (!selectedTypeId.value) return
+  if (!fieldsReady.value || !selectedTypeId.value) return
   creatingNode.value = true
   lastError.value = null
   try {
@@ -123,7 +124,7 @@ watch(
     <div class="node-palette-head">
       <div class="node-palette-title">{{ t('board.availableNodes') }}</div>
       <button class="graph-entry" @click="ctx.openGraphPanel">
-        Graph: {{ ctx.currentGraphName.value || ctx.currentGraphId.value || 'default' }}
+        {{ t('nodeUi.graph') }} · {{ ctx.currentGraphName.value || ctx.currentGraphId.value || 'default' }}
       </button>
     </div>
 
@@ -168,7 +169,7 @@ watch(
             <FormTextInput v-model="selectedNodeName" />
           </label>
 
-          <NodeConfigFields
+          <NodeConfigFields @ready="fieldsReady = $event"
             :type-id="selectedTypeId"
             :schema="selectedNodeSchema"
             :fields="selectedNodeFields"
@@ -179,7 +180,7 @@ watch(
 
           <div class="modal-actions">
             <ActionButton @click="showNodeDialog = false">{{ t('common.cancel') }}</ActionButton>
-            <ActionButton variant="primary" :disabled="creatingNode || providerSchemaLoading" @click="confirmCreateNode">{{ t('board.confirmCreate') }}</ActionButton>
+            <ActionButton variant="primary" :disabled="creatingNode || !fieldsReady || providerSchemaLoading" @click="confirmCreateNode">{{ t('board.confirmCreate') }}</ActionButton>
           </div>
         </div>
       </div>

@@ -2,16 +2,10 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   getNodeInstanceMemory,
-  clearNodeInstanceMemory,
   createGraphFromProfile,
-  deleteGraph,
   deleteGraphProfile,
-  deleteNodeInstanceMemoryMessage,
-  deleteNodeInstanceMemoryMessages,
-  deleteNodeInstanceMemoryTurn,
   listGraphProfiles,
   listGraphs,
-  listNodeInstanceConfigs,
   loadGraph,
   moveNodeInstance,
   saveGraph,
@@ -28,19 +22,24 @@ import { useMemory } from '../composables/useMemory'
 import { useMemoryUnread } from '../composables/useMemoryUnread'
 import { useMemoryMessageExport } from '../composables/useMemoryMessageExport'
 import { useCliSessions } from '../composables/useCliSessions'
-import { recordDeletionUndo } from '../composables/useDeletionUndo'
+import { deleteConversationMessages, type ConversationDeletion } from '../composables/deleteConversationMessages'
+import { clearProjectMemory } from '../projectMemory'
+import { deleteProjectWithUndo } from '../projectDeletion'
 import MemoryContentView from './MemoryContentView.vue'
 import MemoryPanelHeader from './MemoryPanelHeader.vue'
 import MemorySaveDialog from './MemorySaveDialog.vue'
 import CliSessionPicker from './CliSessionPicker.vue'
+import { memoryFileContextKey } from '../composables/useMemoryFilePreview'
 import { renderMemoryMarkdown } from './memoryMarkdown'
 import { t } from '../i18n'
 import { AgentBoardKey } from './agent-board/context'
 import { useNewGraph } from './graph-browser/useNewGraph'
 
 const board = inject(AgentBoardKey, null)
+const fileContext = inject(memoryFileContextKey, () => null)
 
 const props = defineProps<{
+  createProjectInWorkspace?: boolean
   initialGraphs: GraphInfo[]
   initialGraphProfiles: GraphProfile[]
   closable?: boolean
@@ -51,6 +50,9 @@ useMemoryUnread(computed(() => props.active !== false))
 
 const emit = defineEmits<{
   close: []
+  newCliSession: []
+  graphsUpdated: [graphs: GraphInfo[]]
+  createProject: []
 }>()
 
 const {
@@ -60,6 +62,7 @@ const {
   memoryThinkingMessage,
   memoryActivityMessage,
   memoryActivityBlocks,
+  memoryLiveResponses,
   memoryInteractiveSessionId,
   memoryInteractiveSending,
   memoryTitle,
@@ -114,7 +117,7 @@ const {
   openSaveMessageDialog,
   confirmSaveMessageDialog,
   cancelSaveMessageDialog,
-  copyMessageText,
+  copyMessage,
 } = useMemoryMessageExport()
 
 const isWordWrap = ref(true)
@@ -126,8 +129,8 @@ const interactiveInputText = ref('')
 const graphs = ref<GraphInfo[]>([...props.initialGraphs])
 const graphProfiles = ref<GraphProfile[]>([...props.initialGraphProfiles])
 const selectedGraphProfileId = ref('')
-const graphNameInput = ref('')
-const graphWorkingPathInput = ref('')
+const graphNameInput = ref(currentGraphName.value || '')
+const graphWorkingPathInput = ref(currentGraphWorkingPath.value || '')
 const graphStatus = ref<string | null>(null)
 const graphLoading = ref(false)
 const graphMemoryClearingId = ref('')
@@ -145,11 +148,11 @@ const {
   refreshCliSessions,
   chooseCliSession,
   resetCliSessions,
-  cliMemoryClearTargetLabel,
 } = useCliSessions({
   getNodeId: () => String(selectedNodeId.value || ''),
   getGraphId: () => String(currentGraphId.value || 'default'),
   isEnabled: () => memoryMode.value === 'agent' && hasSelectedNodeTarget(),
+  onNewSession: () => { if (props.active !== false) emit('newCliSession') },
   onAfterSelect: async () => {
     memoryText.value = ''
     memoryMessages.value = []
@@ -157,6 +160,7 @@ const {
     memoryThinkingMessage.value = ''
     memoryActivityMessage.value = ''
     memoryActivityBlocks.value = []
+    memoryLiveResponses.value = {}
     beginAgentSelection()
     await loadAgentMemory()
   },
@@ -166,7 +170,6 @@ const {
 })
 
 const structuredMessages = computed(() => (Array.isArray(memoryMessages.value) ? memoryMessages.value : []))
-const canClearMemory = computed(() => memoryMode.value === 'agent' && hasSelectedNodeTarget())
 const canSendInteractiveInput = computed(
   () => !!String(selectedNodeId.value || '').trim() && !!String(memoryInteractiveSessionId.value || '').trim() && !memoryInteractiveSending.value,
 )
@@ -177,35 +180,6 @@ function defaultMemoryMode() {
 
 function toggleFileMode() {
   memoryMode.value = memoryMode.value === 'file' ? defaultMemoryMode() : 'file'
-}
-
-async function clearSelectedNodeMemory() {
-  const nodeId = String(selectedNodeId.value || '').trim()
-  if (!nodeId) return
-  const targetLabel = cliMemoryClearTargetLabel(nodeId)
-  const ok = window.confirm(t('mobile.clearTargetConfirm', { target: targetLabel }))
-  if (!ok) return
-  try {
-    await clearNodeInstanceMemory(nodeId, currentGraphId.value || 'default')
-    if (String(selectedNodeId.value || '').trim() === nodeId) {
-      memoryText.value = ''
-      memoryMessages.value = []
-      memoryLiveMessage.value = ''
-      memoryThinkingMessage.value = ''
-      memoryActivityMessage.value = ''
-      await loadAgentMemory()
-      void refreshCliSessions()
-    }
-  } catch (e: any) {
-    lastError.value = String(e?.message || e)
-  }
-}
-
-function graphNodeIdsFromConfigs(result: Awaited<ReturnType<typeof listNodeInstanceConfigs>>) {
-  const ids = Array.isArray(result.node_ids)
-    ? result.node_ids
-    : (Array.isArray(result.nodes) ? result.nodes.map((node) => node.node_id) : [])
-  return Array.from(new Set(ids.map((id) => String(id || '').trim()).filter(Boolean)))
 }
 
 async function handleSendInteractiveInput(options: { appendNewline?: boolean; sendEof?: boolean; sendCtrlC?: boolean } = {}) {
@@ -231,64 +205,22 @@ async function onInteractiveEof() {
   await handleSendInteractiveInput({ appendNewline: false, sendEof: true })
 }
 
-async function deleteMemoryMessage(target: MessageEnvelope | MessageEnvelope[] | { kind: 'turn'; userMessage: MessageEnvelope }) {
+async function deleteMemoryMessage(target: ConversationDeletion) {
   const nodeId = String(selectedNodeId.value || '').trim()
-  const isTurn = !Array.isArray(target) && (target as any)?.kind === 'turn'
-  if (isTurn) {
-    const userMessageId = String(((target as any).userMessage as any)?.id || '').trim()
-    if (!nodeId || !userMessageId) return
-    const ok = window.confirm(t('mobile.deleteTurnConfirm'))
-    if (!ok) return
-    try {
-      const result = await deleteNodeInstanceMemoryTurn(nodeId, userMessageId, currentGraphId.value || 'default')
-      recordDeletionUndo(result.undo_token ? {
-        token: result.undo_token,
-        kind: 'delete_dialogue',
-        label: t('mobile.conversationTurn'),
-      } : null)
-      const deletedIds = new Set(result.message_ids)
-      memoryMessages.value = memoryMessages.value.filter(
-        (item) => !deletedIds.has(String((item as any)?.id || '').trim()),
-      )
-      await loadAgentMemory()
-    } catch (e: any) {
-      lastError.value = String(e?.message || e)
-    }
-    return
-  }
-  const messages = Array.isArray(target) ? target : [target]
-  const messageIds = Array.from(new Set(
-    messages
-      .map((message) => String((message as any)?.id || '').trim())
-      .filter(Boolean),
-  ))
-  if (!nodeId || messageIds.length === 0) return
-  const label = messageIds.length === 1
-    ? t('mobile.conversationEntry')
-    : t('mobile.conversationEntries', { count: messageIds.length })
-  const ok = window.confirm(t('mobile.deleteEntryConfirm', { label }))
-  if (!ok) return
+  const graphId = currentGraphId.value || 'default'
   try {
-    const result = messageIds.length === 1
-      ? await deleteNodeInstanceMemoryMessage(nodeId, messageIds[0]!, currentGraphId.value || 'default')
-      : await deleteNodeInstanceMemoryMessages(nodeId, messageIds, currentGraphId.value || 'default')
-    recordDeletionUndo(result.undo_token ? {
-      token: result.undo_token,
-      kind: 'delete_dialogue',
-      label: messageIds.length === 1 ? 'conversation entry' : `${messageIds.length} conversation entries`,
-    } : null)
-    const deletedIds = new Set(messageIds)
-    memoryMessages.value = memoryMessages.value.filter(
-      (item) => !deletedIds.has(String((item as any)?.id || '').trim()),
-    )
+    const ids = await deleteConversationMessages({ nodeId, graphId }, target)
+    if (!ids.length || selectedNodeId.value !== nodeId || (currentGraphId.value || 'default') !== graphId) return
+    const deletedIds = new Set(ids)
+    memoryMessages.value = memoryMessages.value.filter(item => !deletedIds.has(String(item.id || '').trim()))
     await loadAgentMemory()
-  } catch (e: any) {
-    lastError.value = String(e?.message || e)
+  } catch (error) {
+    lastError.value = error instanceof Error ? error.message : String(error)
   }
 }
 
 const renderedMarkdown = computed(() => {
-  return renderMemoryMarkdown(memoryText.value)
+  return renderMemoryMarkdown(memoryText.value, { context: fileContext(), documentPath: memoryMode.value === 'file' ? memoryMeta.value || undefined : undefined })
 })
 
 async function loadTurnDetails(turnId: string): Promise<MessageEnvelope[]> {
@@ -305,6 +237,7 @@ async function refreshGraphs() {
   graphStatus.value = null
   try {
     graphs.value = await listGraphs()
+    emit('graphsUpdated', graphs.value)
     graphProfiles.value = await listGraphProfiles()
   } catch (e: any) {
     graphStatus.value = String(e?.message || e)
@@ -547,12 +480,7 @@ async function deleteGraphConfig(item: GraphInfo) {
 
   graphStatus.value = null
   try {
-    const result = await deleteGraph(item.id)
-    recordDeletionUndo(result.undo_token ? {
-      token: result.undo_token,
-      kind: 'delete_graph',
-      label: `graph ${name}`,
-    } : null)
+    await deleteProjectWithUndo(item)
     if (currentGraphId.value === item.id) {
       currentGraphId.value = 'default'
       currentGraphName.value = 'default'
@@ -596,13 +524,7 @@ async function clearGraphMemory(item: GraphInfo) {
   graphStatus.value = null
   graphMemoryClearingId.value = graphId
   try {
-    const configs = await listNodeInstanceConfigs(graphId, 0, 'board')
-    const nodeIds = graphNodeIdsFromConfigs(configs)
-    let clearedFiles = 0
-    for (const nodeId of nodeIds) {
-      const result = await clearNodeInstanceMemory(nodeId, graphId)
-      clearedFiles += Number(result.cleared_files || 0)
-    }
+    const { nodeIds, clearedFiles } = await clearProjectMemory(graphId)
 
     const selectedNode = String(selectedNodeId.value || '').trim()
     if (memoryMode.value === 'agent' && (currentGraphId.value || 'default') === graphId && nodeIds.includes(selectedNode)) {
@@ -635,7 +557,7 @@ watch(
     stopLoading()
 
     if (mode === 'graph') {
-      memoryTitle.value = `Graph · ${currentGraphName.value || currentGraphId.value || ''}`
+      memoryTitle.value = `${t('nodeUi.graph')} · ${currentGraphName.value || currentGraphId.value || ''}`
       graphWorkingPathInput.value = currentGraphWorkingPath.value
     }
   },
@@ -686,7 +608,7 @@ watch(
   { immediate: true },
 )
 
-watch([memoryText, memoryMessages, memoryLiveMessage, memoryThinkingMessage, memoryActivityBlocks], () => {
+watch([memoryText, memoryMessages, memoryLiveMessage, memoryThinkingMessage, memoryActivityBlocks, memoryLiveResponses], () => {
   scheduleAutoScroll()
 })
 
@@ -699,6 +621,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  resetCliSessions()
   if (autoScrollFrame != null) window.cancelAnimationFrame(autoScrollFrame)
   stopLoading()
 })
@@ -716,9 +639,7 @@ onBeforeUnmount(() => {
       :memory-meta="memoryMeta"
       :is-saving="isSaving"
       :graph-status="graphStatus"
-      :can-clear-memory="canClearMemory"
       :closable="props.closable === true"
-      @clear-memory="clearSelectedNodeMemory"
       @toggle-file-mode="toggleFileMode"
       @close="emit('close')"
     />
@@ -740,11 +661,13 @@ onBeforeUnmount(() => {
       v-model:graph-name-input="graphNameInput"
       :graph-working-path-input="graphWorkingPathInput"
       :mode="memoryMode"
+      :file-path="memoryMeta || undefined"
       :messages="structuredMessages"
       :live-message="memoryLiveMessage"
       :thinking-message="memoryThinkingMessage"
       :activity-message="memoryActivityMessage"
       :activity-blocks="memoryActivityBlocks"
+      :response-state="memoryLiveResponses"
       :node-id="String(selectedNodeId || '')"
       :graph-id="currentGraphId || 'default'"
       :markdown-preview="isMarkdownPreview"
@@ -765,7 +688,7 @@ onBeforeUnmount(() => {
       :load-turn-details="loadTurnDetails"
       @save-current-file="saveCurrentFile"
       @save-graph-config="saveGraphConfig"
-      @new-graph="createNewGraph"
+      @new-graph="createProjectInWorkspace ? emit('createProject') : createNewGraph()"
       @save-graph-profile="saveGraphProfile"
       @create-graph-from-profile="createGraphConfigFromProfile"
       @delete-graph-profile="deleteSelectedGraphProfile"
@@ -781,7 +704,7 @@ onBeforeUnmount(() => {
       @update:graph-working-path-input="updateGraphWorkingPath"
       @auto-scroll-change="memoryAutoScroll = $event"
       @save-message="openSaveMessageDialog"
-      @copy-message="copyMessageText"
+      @copy-message="copyMessage"
       @delete-message="deleteMemoryMessage"
       @update:interactive-input-text="interactiveInputText = $event"
       @send-interactive-input="handleSendInteractiveInput($event)"
@@ -837,7 +760,7 @@ onBeforeUnmount(() => {
 :deep(.markdown-body .mem-msg) {
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--bg-secondary);
   overflow: hidden;
 }
 
@@ -866,7 +789,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: center;
   padding: 10px 12px;
-  background: rgba(0, 0, 0, 0.18);
+  background: var(--bg-secondary);
   border-bottom: 1px solid rgba(148, 163, 184, 0.14);
   font-size: var(--theme-panel-memory-panel-font-ui, 12px);
 }
@@ -909,7 +832,7 @@ onBeforeUnmount(() => {
 }
 
 :deep(.markdown-body pre) {
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--bg-secondary);
   padding: 12px;
   border-radius: 8px;
   overflow-x: auto;

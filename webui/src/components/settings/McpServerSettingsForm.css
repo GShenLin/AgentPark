@@ -1,0 +1,98 @@
+.settings-group {
+  border: 1px solid var(--settings-line, var(--border-subtle));
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--settings-card, var(--bg-secondary));
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--settings-ink, var(--text-primary));
+  font-size: 12px;
+}
+
+.mcp-group { container: mcp-settings / inline-size; min-width: 0; }
+
+.mcp-header,
+.mcp-fields-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcp-help, .mcp-empty { margin: 0; color: var(--settings-muted, var(--text-secondary)); }
+.mcp-empty { margin-top: 14px; }
+.mcp-fields-header h3 { margin: 0; overflow-wrap: anywhere; }
+
+.mcp-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  width: min(264px, 100%);
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.mcp-add :deep(input) { min-width: 0; }
+.mcp-add :deep(button),
+.mcp-fields-header :deep(button) { flex: none; white-space: nowrap; }
+
+.mcp-layout {
+  display: grid;
+  grid-template-columns: clamp(152px, 32%, 240px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  padding-top: 14px;
+  margin-top: 14px;
+  border-top: 1px solid var(--settings-line, var(--border-subtle));
+}
+
+.mcp-layout .mcp-selector { display: none; }
+
+.mcp-list {
+  --ui-selection-border: var(--border-light);
+  --ui-selection-background: var(--bg-primary);
+  --ui-selection-text: var(--text-primary);
+  --ui-selection-active-border: var(--border-medium);
+  --ui-selection-active-background: var(--bg-active);
+  --ui-selection-active-text: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.mcp-item { flex: none; }
+
+.mcp-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mcp-fields .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mcp-fields label { min-width: 0; }
+
+@container mcp-settings (max-width: 540px) {
+  .mcp-layout { grid-template-columns: minmax(0, 1fr); }
+  .mcp-layout .mcp-selector { display: grid; }
+  .mcp-list { display: none; }
+}
+
+@container mcp-settings (max-width: 400px) {
+  .mcp-header { flex-direction: column; align-items: stretch; }
+  .mcp-add { width: 100%; }
+  .mcp-fields .form-grid { grid-template-columns: minmax(0, 1fr); }
+}

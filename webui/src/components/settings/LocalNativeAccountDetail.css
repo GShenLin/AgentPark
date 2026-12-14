@@ -1,0 +1,104 @@
+.native-account-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-inline-end: 6px;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+}
+
+.native-account-head {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.native-account-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-account-title h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.native-account-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: color-mix(in srgb, var(--text-accent) 10%, var(--bg-primary));
+  color: var(--text-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.native-account-desc,
+.native-muted {
+  margin: 0;
+  color: var(--settings-muted, var(--text-secondary));
+  font-size: 12px;
+}
+
+.native-status-card {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  background: var(--ui-control-background, var(--bg-primary));
+  font-size: 12px;
+}
+
+.native-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.native-kv dt {
+  color: var(--settings-muted, var(--text-secondary));
+  white-space: nowrap;
+}
+
+.native-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.native-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--settings-muted, var(--text-secondary));
+}
+
+.native-error {
+  margin: 0;
+  color: var(--accent-red);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.native-quota-windows {
+  display: grid;
+  gap: 6px;
+}
+
+.native-quota-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

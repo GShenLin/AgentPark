@@ -6,7 +6,7 @@ import time
 from functions.console_completion_policy import classify_console_command
 from functions.console_output_policy import resolve_tool_submission_char_limit
 from functions.console_session_registry import registry_for
-from src.providers.agent_environment_context import resolve_agent_working_directory
+from src.runtime_context.agent_environment_context import resolve_agent_working_directory
 from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent
 
 

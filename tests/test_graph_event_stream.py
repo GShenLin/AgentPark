@@ -79,3 +79,22 @@ def test_publish_normalizes_graph_id_for_global_stream():
 
     event = store.wait_for_global_change(0, timeout=0.1)
     assert event["graph_id"] == "g1"
+
+
+def test_async_global_waiter_receives_publish_and_evict_clears_graph():
+    import asyncio
+
+    store = GraphEventStreamStore()
+
+    async def exercise():
+        waiter = asyncio.create_task(store.wait_for_global_change_async(0, timeout=1.0))
+        await asyncio.sleep(0.02)
+        store.publish("g1", {"event": "node_live"})
+        event = await waiter
+        assert event is not None
+        assert event["event"] == "node_live"
+        assert event["global_version"] == 1
+
+    asyncio.run(exercise())
+    store.evict_graph("g1")
+    assert store.get("g1") == {"graph_id": "g1", "version": 0}

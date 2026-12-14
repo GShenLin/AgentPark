@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 import uvicorn
 
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.remote_worker.protocol import RemoteTask
 from src.remote_workspace.operations import WorkspaceOperationRegistry
 from src.tool.base_tool import BaseTool

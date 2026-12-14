@@ -18,8 +18,9 @@ from src.remote_workspace.capabilities import STANDALONE_REMOTE_CAPABILITIES
 from src.runtime_cancellation import CancellationRequested
 from src.runtime_cancellation import raise_if_cancel_requested
 
-from src.remote_worker.protocol import ProtocolError, RemoteTask
+from .protocol import ProtocolError, RemoteTask
 from .directories import list_directories
+from src.workspace_directories import CreateDirectoryRequest, create_directory
 
 
 @dataclass
@@ -67,6 +68,14 @@ class WorkspaceOperationRegistry:
 
     def _execute(self, task: RemoteTask, cancel_event: threading.Event) -> str:
         working_path = validate_working_path(task.working_path)
+        if task.tool_name == "search_workspace_files":
+            from pathlib import Path
+            from src.workspace_file_index import workspace_file_indexes
+            from src.workspace_file_search import FileSearchQuery
+            return workspace_file_indexes.search(Path(working_path), FileSearchQuery.model_validate(task.arguments)).model_dump_json()
+        if task.tool_name == "workspace_git":
+            from src.workspace_git import execute_git_envelope
+            return execute_git_envelope(working_path, task.arguments)
         if task.tool_name == "desktop_annotations":
             from src.desktop_annotations.execution import ExecutionAnnotationCommand, execution_annotations
             result = execution_annotations.execute(ExecutionAnnotationCommand.model_validate(task.arguments))
@@ -84,6 +93,8 @@ class WorkspaceOperationRegistry:
             return inspect_workspace(working_path).model_dump_json()
         if task.tool_name == "list_directories":
             return list_directories(task.arguments, working_path)
+        if task.tool_name == "create_directory":
+            return create_directory(CreateDirectoryRequest.model_validate(task.arguments)).model_dump_json()
         operation = self._operations.get(task.tool_name)
         if operation is None:
             raise ProtocolError(f"unsupported standalone remote tool: {task.tool_name}")

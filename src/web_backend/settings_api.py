@@ -7,17 +7,25 @@ from dataclasses import asdict
 from fastapi import File, Form, HTTPException, UploadFile
 
 from src import workspace_settings
+from src.local_model_bindings import project_creation_fields, save_creation_fields, model_fields, validate_binding
+from src.subagent_defaults import (
+    load_subagent_defaults,
+    save_subagent_defaults,
+    validate_subagent_defaults,
+)
+from src.agent_creation_defaults import validate_agent_creation_defaults
 from src.agent_groups.settings import GroupSettings, group_settings_path, read_group_settings
 from src.board_layout_settings import normalize_board_layout_settings
 from src.agent_panel_settings import normalize_agent_panel_settings
-from src.companion_paths import companion_node_config_path
+from src.work_alert_settings import normalize_work_alert_settings
+from src.companion.companion_paths import companion_node_config_path
 from src.config_loader import ConfigLoader
 from src.long_term_memory.settings import MemorySettings
-from src.conversation_context.settings import ConversationSettings
-from src.agent_profile_inference import validate_default_agent_profiles
+from src.context_compaction_settings import CompactionCatalog, RUNTIME_COMPACTION_FIELDS, compaction_catalog
 from src.file_transaction import atomic_write_text
 from src.project_process_environment import DEFAULT_NO_PROXY, read_project_proxy_settings
-from src.provider_limit_view import read_current_provider_limits
+from src.provider_order import provider_ids_in_display_order
+from src.provider_limits.provider_limit_view import read_current_provider_limits
 from src.providers.provider_pressure import get_provider_pressure_manager
 from src.runtime_events.event_config_store import event_config_path, load_or_create_event_config
 from src.web_backend.theme_settings import (
@@ -36,8 +44,9 @@ from src.tool.tool_stats_store import (
 )
 
 from .domain_base import DomainBase
-from . import runtime_paths
+from src.node_storage import runtime_paths
 from .default_settings_storage import (
+    default_agent_profile_warnings,
     defaults_with_memory_local_config,
     defaults_without_memory_local_config,
     memory_local_config_from_defaults,
@@ -126,6 +135,9 @@ class SettingsApiDomain(DomainBase):
         if section == "toolsets":
             from .toolset_settings import toolset_metadata
             return toolset_metadata()
+        if section == "model-provider":
+            return {"provider_ids": list(payload["providers"]),
+                    "embedded_android": os.environ.get("AGENTPARK_ANDROID_APP") == "1"}
         if section != "defaults":
             return {}
         try:
@@ -151,7 +163,7 @@ class SettingsApiDomain(DomainBase):
             )
         return {
             "long_term_memory_defaults": asdict(MemorySettings()),
-            "conversation_context_defaults": asdict(ConversationSettings()),
+            "conversation_context_defaults": CompactionCatalog().model_dump(),
             "restart_required": (
                 os.path.normcase(configured_root) != os.path.normcase(active_root)
                 or proxy_restart_required
@@ -196,6 +208,10 @@ class SettingsApiDomain(DomainBase):
         elif section == "model-provider":
             self._validate_model_provider_structure(payload)
             warnings = self._model_provider_validation_warnings(payload)
+            try:
+                provider_ids_in_display_order(payload, payload["providers"])
+            except ValueError as exc:
+                warnings.insert(0, str(exc))
         else:
             self._validate_payload(section, payload)
         return content, payload, warnings
@@ -250,6 +266,10 @@ class SettingsApiDomain(DomainBase):
         if section == "model-provider":
             self._validate_model_provider_structure(payload)
             providers = payload["providers"]
+            try:
+                provider_ids_in_display_order(payload, providers)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             config_loader = ConfigLoader()
             for provider_id, provider in providers.items():
                 if not str(provider_id or "").strip():
@@ -259,6 +279,9 @@ class SettingsApiDomain(DomainBase):
                         status_code=400,
                         detail=f"provider '{provider_id}' configuration must be an object",
                     )
+                moved = RUNTIME_COMPACTION_FIELDS.intersection(provider)
+                if moved:
+                    raise HTTPException(status_code=400, detail=f"Provider '{provider_id}' 的压缩配置已移至系统设置的上下文压缩: {', '.join(sorted(moved))}")
                 try:
                     config_loader._validate_provider_config(str(provider_id), provider, require_api_key=False)
                 except ValueError as exc:
@@ -286,9 +309,10 @@ class SettingsApiDomain(DomainBase):
                 read_project_proxy_settings(payload)
                 normalize_board_layout_settings(payload.get("boardLayout"))
                 normalize_agent_panel_settings(payload.get("agentPanel"))
+                normalize_work_alert_settings(payload.get("notifications"))
                 MemorySettings.from_config(payload)
-                ConversationSettings.from_config(payload)
-                validate_default_agent_profiles(payload)
+                compaction_catalog(payload)
+                validate_binding(model_fields(validate_agent_creation_defaults(payload)))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             undo = payload.get("undo")
@@ -308,6 +332,11 @@ class SettingsApiDomain(DomainBase):
                             status_code=400,
                             detail=f"config.json field 'agentNode.{bool_key}' must be a boolean",
                         )
+                if "subagentDefaults" in agent_node:
+                    try:
+                        agent_node["subagentDefaults"] = validate_subagent_defaults(agent_node.get("subagentDefaults"))
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
         elif section == "companion":
             type_id = str(payload.get("type_id") or "agent_node").strip() or "agent_node"
             if type_id != "agent_node":
@@ -362,8 +391,9 @@ class SettingsApiDomain(DomainBase):
         meta = self._section_meta(section)
         path = self._settings_path(meta["id"])
         content, payload, warnings = self._read_payload(path, meta["id"])
+        profile_warnings = []
         if meta["id"] == "companion":
-            from src.companion_config import COMPANION_LOCAL_FIELDS
+            from src.companion.companion_config import COMPANION_LOCAL_FIELDS
 
             preset_fields = set(payload) - COMPANION_LOCAL_FIELDS
             if preset_fields:
@@ -374,6 +404,14 @@ class SettingsApiDomain(DomainBase):
                     "those settings with the selected Preset; node identity and working path are preserved."
                 )
         if meta["id"] == "defaults":
+            creation = project_creation_fields()
+            if creation or "creationDefaults" in payload.get("agentNode", {}):
+                payload.setdefault("agentNode", {})["creationDefaults"] = creation
+            subagent_defaults = load_subagent_defaults()
+            if subagent_defaults or "subagentDefaults" in payload.get("agentNode", {}):
+                payload.setdefault("agentNode", {})["subagentDefaults"] = subagent_defaults
+            profile_warnings = default_agent_profile_warnings(payload)
+            warnings.extend(warning.text() for warning in profile_warnings)
             try:
                 local_config = workspace_settings.load_memory_local_config()
             except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -390,6 +428,7 @@ class SettingsApiDomain(DomainBase):
             "content": content,
             "data": payload,
             "warnings": warnings,
+            "profile_warnings": profile_warnings,
             **self._settings_runtime_metadata(meta["id"], payload),
             **({"active_preset_id": active_theme_preset_id(), **list_theme_presets()} if meta["id"] == "theme" else {}),
         }
@@ -399,7 +438,7 @@ class SettingsApiDomain(DomainBase):
         path = self._settings_path(meta["id"])
         parsed = self._parse_content(meta["id"], (payload or {}).get("content"))
         if meta["id"] == "companion":
-            from src.companion_config import resolve_companion_config
+            from src.companion.companion_config import resolve_companion_config
 
             try:
                 resolve_companion_config(parsed)
@@ -424,13 +463,36 @@ class SettingsApiDomain(DomainBase):
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         response_content = json.dumps(parsed, ensure_ascii=False, indent=2) + "\n"
         persisted = parsed
+        warnings: list[str] = []
+        profile_warnings = []
         if meta["id"] == "defaults":
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    previous = json.load(handle)
+            except (FileNotFoundError, json.JSONDecodeError):
+                # A new document can replace a missing or malformed one.
+                previous = {}
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"failed to read defaults settings: {exc}") from exc
+            try:
+                profile_warnings = default_agent_profile_warnings(parsed, previous=previous if isinstance(previous, dict) else {})
+                warnings = [warning.text() for warning in profile_warnings]
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             local_config = memory_local_config_from_defaults(parsed)
             persisted = defaults_without_memory_local_config(parsed)
             try:
+                if "agentNode" in persisted:
+                    persisted["agentNode"] = dict(persisted["agentNode"])
+                    creation = persisted["agentNode"].pop("creationDefaults", None)
+                    if creation is not None and creation != project_creation_fields():
+                        save_creation_fields(creation)
+                    subagent_cfg = persisted["agentNode"].pop("subagentDefaults", None)
+                    if subagent_cfg is not None and subagent_cfg != load_subagent_defaults():
+                        save_subagent_defaults(subagent_cfg)
                 workspace_settings.save_memory_local_config(local_config)
             except OSError as exc:
-                raise HTTPException(status_code=500, detail=f"failed to write memory local settings: {exc}") from exc
+                raise HTTPException(status_code=500, detail=f"failed to write local defaults: {exc}") from exc
         persisted_content = json.dumps(persisted, ensure_ascii=False, indent=2) + "\n"
         try:
             atomic_write_text(path, persisted_content, encoding="utf-8")
@@ -449,7 +511,8 @@ class SettingsApiDomain(DomainBase):
             "path": path,
             "content": response_content,
             "data": parsed,
-            "warnings": [],
+            "warnings": warnings,
+            "profile_warnings": profile_warnings,
             **(
                 {
                     "provider_limit_update": {
@@ -574,12 +637,13 @@ class SettingsApiDomain(DomainBase):
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"failed to read turn audits: {exc}") from exc
 
-    def get_turn_audit(self, trace_id: str, graph_id: str, node_id: str):
+    def get_turn_audit(self, trace_id: str, graph_id: str, node_id: str, session_id: str = "default"):
         try:
             return get_turn_audit(
                 trace_id=trace_id,
                 graph_id=graph_id,
                 node_id=node_id,
+                session_id=session_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -597,7 +661,7 @@ class SettingsApiDomain(DomainBase):
 
     def clear_long_term_memory(self):
         from src.long_term_memory.lifecycle import clear_derived_memories
-        from .runtime_paths import _get_graphs_dir
+        from src.node_storage.runtime_paths import _get_graphs_dir
         return clear_derived_memories(_get_graphs_dir())
 
     def clear_logs(self):
@@ -615,12 +679,15 @@ class SettingsApiDomain(DomainBase):
             raise HTTPException(status_code=500, detail=f"failed to start provider limit tests: {exc}") from exc
 
     def start_provider_model_discovery(self, payload: dict | None = None):
-        running = self.core.provider_limit_jobs.latest_running()
-        if running is not None:
-            return {"ok": True, "job": running, "result": self.core.provider_limit_jobs.read_result()}
         timeout_seconds = self._provider_limit_timeout(payload)
+        ids = (payload or {}).get("provider_ids")
+        if ids is not None and (not isinstance(ids, list) or not ids or any(
+            not isinstance(item, str) or not item.strip() for item in ids
+        )):
+            raise HTTPException(status_code=400, detail="provider_ids must be a non-empty list of provider IDs")
+        scope = {"provider_ids": tuple(dict.fromkeys(item.strip() for item in ids))} if ids is not None else {}
         try:
-            job = self.core.provider_limit_jobs.start_model_discovery(timeout_seconds=timeout_seconds)
+            job = self.core.provider_limit_jobs.start_model_discovery(timeout_seconds=timeout_seconds, **scope)
             return {"ok": True, "job": job, "result": self.core.provider_limit_jobs.read_result()}
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"failed to start provider model discovery: {exc}") from exc

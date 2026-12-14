@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import type { ClipboardMessage } from '../messageClipboard'
 import { computed, ref, watch } from 'vue'
 import type { LatestTurnProgressSummary, MessageEnvelope } from '../api'
+import { t } from '../i18n'
+import { workspacePreferences } from '../workspacePreferences'
 import MemoryMetadataMessage from './MemoryMetadataMessage.vue'
 import MemoryMessageActions from './MemoryMessageActions.vue'
 import MemoryMessageParts from './MemoryMessageParts.vue'
@@ -17,12 +20,16 @@ const props = withDefaults(defineProps<{
   markdownPreview: boolean
   compact?: boolean
   processing?: boolean
+  sealed?: boolean
+  completed?: boolean
   lazyLoad?: boolean
   loading?: boolean
   summary?: LatestTurnProgressSummary | null
 }>(), {
   compact: false,
   processing: false,
+  sealed: false,
+  completed: false,
   lazyLoad: false,
   loading: false,
   summary: null,
@@ -30,14 +37,14 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'save', text: string): void
-  (event: 'copy', text: string): void
+  (event: 'copy', message: ClipboardMessage): void
   (event: 'delete', messages: MessageEnvelope | MessageEnvelope[]): void
   (event: 'requestLoad'): void
 }>()
 
 const expanded = ref(false)
 const openAfterLoad = ref(false)
-const reversedMessages = computed(() => [...props.entry.messages].reverse())
+const displayMessages = computed(() => props.completed ? props.entry.messages : [...props.entry.messages].reverse())
 
 watch(
   () => props.lazyLoad,
@@ -59,6 +66,27 @@ function toggleProgress() {
   expanded.value = !expanded.value
 }
 
+watch(() => workspacePreferences.progress, (mode) => {
+  if (mode === 'expanded') {
+    if (props.lazyLoad) {
+      openAfterLoad.value = true
+      if (!props.loading) emit('requestLoad')
+    } else {
+      expanded.value = true
+    }
+  } else {
+    expanded.value = false
+    openAfterLoad.value = false
+  }
+}, { immediate: true })
+
+// An assistant commit freezes this block; later work gets a different key.
+watch(() => props.sealed, (sealed) => {
+  if (!sealed || workspacePreferences.progress === 'expanded') return
+  expanded.value = false
+  openAfterLoad.value = false
+})
+
 function deletableMessages() {
   return props.entry.messages.filter((message) => !!String((message as any)?.id || '').trim())
 }
@@ -67,8 +95,10 @@ function groupLabel() {
   const deferredSummary = props.lazyLoad ? props.summary : null
   const messageCount = deferredSummary?.item_count ?? props.entry.messages.length
   const toolCount = deferredSummary?.tool_count ?? toolGroupParts(props.entry).length
-  const pieces = [`${messageCount} ${messageCount === 1 ? 'item' : 'items'}`]
-  if (toolCount > 0 || deferredSummary) pieces.push(`${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`)
+  const pieces = [t(messageCount === 1 ? 'memory.progressItem.one' : 'memory.progressItem.other', { count: messageCount })]
+  if (toolCount > 0 || deferredSummary) {
+    pieces.push(t(toolCount === 1 ? 'memory.progressTool.one' : 'memory.progressTool.other', { count: toolCount }))
+  }
   return pieces.join(' · ')
 }
 </script>
@@ -79,8 +109,8 @@ function groupLabel() {
       <button class="progress-group-toggle" type="button" :aria-expanded="expanded" @click="toggleProgress">
         <span class="progress-group-left">
           <span class="progress-group-caret">{{ expanded ? 'v' : '>' }}</span>
-          <span class="progress-group-role">{{ processing ? 'Processing' : 'Progress' }}</span>
-          <span class="progress-group-count">{{ loading ? 'Loading…' : groupLabel() }}</span>
+          <span class="progress-group-role">{{ t(processing ? 'memory.processing' : 'memory.progress') }}</span>
+          <span class="progress-group-count">{{ loading ? t('common.loading') : groupLabel() }}</span>
         </span>
         <span class="progress-group-time">{{ toolGroupTime(entry) }}</span>
       </button>
@@ -89,13 +119,13 @@ function groupLabel() {
         class="progress-head-actions"
         :show-save="false"
         :show-copy="false"
-        delete-title="删除整个 Progress"
+        :delete-title="t('memory.deleteProgress')"
         @delete="emit('delete', deletableMessages())"
       />
     </div>
 
     <div v-if="expanded" class="progress-group-list">
-      <template v-for="(message, index) in reversedMessages" :key="String((message as any)?.id || index)">
+      <template v-for="(message, index) in displayMessages" :key="String((message as any)?.id || index)">
         <MemoryMetadataMessage
           v-if="feedRoleClass(String((message as any)?.role || '')) === 'metadata'"
           :message="message"
@@ -128,7 +158,7 @@ function groupLabel() {
 
 <style scoped>
 .progress-group { flex: 0 0 auto; border: 1px solid rgba(56, 189, 248, 0.25); border-left: 4px solid rgba(56, 189, 248, 0.62); border-radius: 8px; background: rgba(14, 116, 144, 0.08); overflow: visible; }
-.progress-group-head { position: sticky; top: 0; z-index: 20; width: 100%; border-radius: 7px; display: flex; align-items: center; color: inherit; background: rgba(8, 47, 73, 0.98); }
+.progress-group-head { position: sticky; top: 0; z-index: 20; width: 100%; border-radius: 7px; display: flex; align-items: center; color: inherit; background: var(--bg-secondary); }
 .progress-group.expanded .progress-group-head { border-radius: 7px 7px 0 0; border-bottom: 1px solid rgba(56, 189, 248, 0.2); box-shadow: 0 5px 10px rgba(2, 6, 23, 0.24); }
 .progress-group-head:hover { background: rgba(12, 74, 110, 0.98); }
 .progress-group-toggle { min-width: 0; flex: 1 1 auto; align-self: stretch; border: 0; padding: 9px 8px 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: inherit; background: transparent; cursor: pointer; text-align: left; }
@@ -136,10 +166,10 @@ function groupLabel() {
 .progress-group-left { display: inline-flex; align-items: center; min-width: 0; gap: 8px; }
 .progress-group-caret { width: 12px; color: rgba(125, 211, 252, 0.96); font: 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .progress-group-role { font-size: 12px; font-weight: 700; }
-.progress-group-count, .progress-group-time { color: rgba(203, 213, 225, 0.78); font-size: 11px; }
+.progress-group-count, .progress-group-time { color: var(--text-secondary); font-size: 11px; }
 .progress-group-list { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
-.progress-message { border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 7px; background: rgba(15, 23, 42, 0.45); overflow: visible; }
-.progress-message-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 9px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); color: rgba(203, 213, 225, 0.82); font-size: 11px; }
+.progress-message { border: 1px solid var(--border-light); border-radius: 7px; background: var(--bg-secondary); overflow: visible; }
+.progress-message-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 9px; border-bottom: 1px solid var(--border-light); color: var(--text-secondary); font-size: 11px; }
 .progress-message.role-tool { border-left: 3px solid rgba(244, 114, 182, 0.68); }
 .progress-message.role-metadata { border-left: 3px solid rgba(167, 139, 250, 0.72); }
 .progress-message.role-assistant, .progress-message.role-progress { border-left: 3px solid rgba(56, 189, 248, 0.62); }

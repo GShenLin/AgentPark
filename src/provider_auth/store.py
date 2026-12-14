@@ -88,6 +88,7 @@ def save_account(
     identity: str,
     alias: str = "",
     activate: bool = True,
+    create_only: bool = False,
 ) -> StoredAccount:
     if kind not in {"oauth", "api_key"}:
         raise AuthStoreError(f"Unsupported credential kind: {kind}")
@@ -102,6 +103,8 @@ def save_account(
     def mutate() -> StoredAccount:
         index = _load_index(provider)
         existing = next((item for item in index["accounts"] if item.get("id") == account_id), None)
+        if existing and create_only:
+            raise AuthStoreError("An authorization account already uses this identity.")
         added_at = int(existing.get("addedAt") or time.time() * 1000) if existing else int(time.time() * 1000)
         metadata = {
             "id": account_id,
@@ -140,6 +143,14 @@ def list_accounts(provider: str) -> list[dict[str, Any]]:
         }
         for item in index["accounts"]
     ]
+
+
+def get_active_account_id(provider: str) -> str | None:
+    index = _load_index(provider)
+    selected = index.get("activeAccountId")
+    if isinstance(selected, str) and selected and any(item.get("id") == selected for item in index["accounts"]):
+        return selected
+    return None
 
 
 def get_account(provider: str, account_id: str | None = None) -> StoredAccount | None:

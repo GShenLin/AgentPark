@@ -9,6 +9,9 @@ from typing import Any
 from .contracts import CanonicalResult
 from .contracts import CanonicalToolCall
 from .contracts import CodexProtocolError
+from .http_transport import UpstreamHttpError
+from .responses_stream import parse_responses_event
+from .stream_errors import stream_error_payload
 
 
 def canonical_result_to_chat(result: CanonicalResult, *, model: str) -> dict[str, Any]:
@@ -55,10 +58,12 @@ def responses_sse_to_chat(chunks: Iterable[bytes], *, model: str) -> Iterable[by
             payload["usage"] = usage
         return _data(payload)
 
-    for chunk in chunks:
-        event = _responses_event(chunk)
-        if event is None:
-            continue
+    for event in _responses_events(chunks):
+        error = stream_error_payload(event)
+        if error is not None:
+            yield _data({"error": error})
+            yield b"data: [DONE]\n\n"
+            return
         event_type = str(event.get("type") or "")
         if event_type == "response.created":
             response = event.get("response")
@@ -108,34 +113,27 @@ def responses_sse_to_chat(chunks: Iterable[bytes], *, model: str) -> Iterable[by
                     "completion_tokens": completion,
                     "total_tokens": prompt + completion,
                 }
-        elif event_type == "response.failed":
-            response = event.get("response")
-            error = response.get("error") if isinstance(response, dict) else None
-            message = str(error.get("message") or error) if isinstance(error, dict) else str(error or "Provider failed.")
-            yield _data({"error": {"message": message, "type": "agentpark_gateway_error"}})
-            yield b"data: [DONE]\n\n"
-            return
     if not started:
         yield frame({"role": "assistant", "content": ""})
     yield frame({}, "tool_calls" if saw_tool else "stop")
     yield b"data: [DONE]\n\n"
 
 
-def _responses_event(chunk: bytes) -> dict[str, Any] | None:
-    data_lines = [
-        line.strip()[5:].lstrip()
-        for line in bytes(chunk).splitlines()
-        if line.strip().startswith(b"data:")
-    ]
-    if not data_lines or b"\n".join(data_lines) == b"[DONE]":
-        return None
+def _responses_events(chunks: Iterable[bytes]) -> Iterable[dict[str, Any]]:
     try:
-        value = json.loads(b"\n".join(data_lines).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CodexProtocolError("Responses stream frame is not valid UTF-8 JSON.") from exc
-    if not isinstance(value, dict):
-        raise CodexProtocolError("Responses stream event must be an object.")
-    return value
+        for chunk in chunks:
+            event = parse_responses_event(chunk)
+            if event is not None:
+                yield event
+    except UpstreamHttpError as exc:
+        # Curl can report HTTP status at EOF after already yielding SSE data.
+        # Before output starts the gateway can still send the actual HTTP error.
+        if not exc.output_started:
+            raise
+        yield {
+            "type": "response.error", "status": exc.status, "headers": exc.headers,
+            "code": exc.error_code, "message": f"Upstream HTTP {exc.status}",
+        }
 
 
 def _tool_call(call: CanonicalToolCall) -> dict[str, Any]:

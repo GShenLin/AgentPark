@@ -16,6 +16,7 @@ from nodes.codex_node.runtime.thread_state import session_runtime_key
 from src.harness.contracts import HarnessContext, HarnessResult
 from src.harness.provider_binding import ProviderBinding
 from src.harness.install_manager import resolve_command
+from src.harness.assistant_messages import persisting_event_handler
 
 class Adapter:
     def __init__(self):
@@ -76,7 +77,7 @@ class Adapter:
             node_id=request.node_id,
         )
         bridge = CodexLiveBridge(
-            stream_callback(ctx),
+            persisting_event_handler(context, stream_callback(ctx)),
             tool_event_callback=tool_stats.handle,
             provider_id=request.provider_id,
         )
@@ -86,6 +87,7 @@ class Adapter:
             text,
             event_handler=bridge.handle,
             cancel_source=cancel_source,
+            consume_user_inputs=ctx.get("consume_user_inputs"),
         )
         raise_if_cancel_requested(cancel_source)
         structured_result = bridge.emit_done(final_text)

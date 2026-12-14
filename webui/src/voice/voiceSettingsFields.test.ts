@@ -36,7 +36,7 @@ describe('provider voice selections', () => {
 
   it('exposes incompatible saved selections without silently rewriting them', () => {
     const fields = { voice_provider_id: 'doubao', voice_model: 'o2', voice: 'cove' }
-    expect(voiceFieldOptions(schema, fields, 'voice')?.[0]?.label).toContain('不可用')
+    expect(voiceFieldOptions(schema, fields, 'voice')?.[0]?.label).toContain('unavailable')
     expect(fields.voice).toBe('cove')
   })
 })

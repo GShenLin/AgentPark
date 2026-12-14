@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .contracts import encode
 from .retrieval import MemoryReader
+from src.conversation_import.store import ImportedConversations
 
 
 def _reader(agent) -> MemoryReader:
@@ -11,8 +12,8 @@ def _reader(agent) -> MemoryReader:
     return reader
 
 
-def search_node_memory(query: str, limit: int = 10, agent=None):
-    return encode(_reader(agent).search(query, limit))
+def search_node_memory(query: str, limit: int = 10, offset: int = 0, agent=None):
+    return encode(_reader(agent).search(query, limit, offset))
 
 
 def read_node_memory(source_id: str, offset: int = 0, limit: int = 6000, evidence: bool = False, agent=None):
@@ -26,15 +27,17 @@ def add_node_memory_note(content: str, agent=None):
 def forget_node_memory(source_id: str, agent=None):
     reader = _reader(agent)
     reader.read(source_id)
-    reader.store.forget_source(source_id)
+    if not ImportedConversations(reader.store).forget(source_id):
+        reader.store.forget_source(source_id)
     return encode({"status": "forgotten", "source_id": source_id})
 
 
 declarations = [
     (forget_node_memory, "Only on an explicit user request to forget: exclude this exact source from future node memory. Original chat history remains.",
      {"source_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, ["source_id"]),
-    (search_node_memory, "Search this node's extracted historical memories for a literal phrase. No cross-node access.",
-     {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, ["query"]),
+    (search_node_memory, "Search this node's extracted memories AND the full original content of imported conversations for a literal phrase. No cross-node access.",
+     {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+      "offset": {"type": "integer", "minimum": 0}}, ["query"]),
     (read_node_memory, "Read a memory by exact 64-character hex source id, WITHOUT the memory: prefix. Copy the complete id; do not abbreviate. Set evidence=true for original source records; paginate with next_offset.",
      {"source_id": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
       "limit": {"type": "integer", "minimum": 1, "maximum": 12000}, "evidence": {"type": "boolean"}}, ["source_id"]),

@@ -1,11 +1,17 @@
 from .domain_base import DomainBase
 from .node_async_runs import NodeAsyncRuns
 from .node_catalog import NodeCatalog
+from .node_cron_api import NodeCronApi
 from .cli_session_runtime import CliSessionRuntime
 from .node_instance_deletion import NodeInstanceDeletion
 from .node_instance_files import NodeInstanceFiles
 from .node_instance_config_query import NodeInstanceConfigQuery
 from .node_instance_queue import NodeInstanceQueue
+from .node_message_queue import NodeMessageQueue
+from .node_sessions_api import NodeSessionsApi
+from .node_skill_selection import NodeSkillSelection
+from .node_file_mentions import NodeFileMentions
+from .node_git_api import NodeGitApi
 from .node_instance_registry import NodeInstanceRegistry
 from .node_instance_move import NodeInstanceMove
 from .node_instance_runtime import NodeInstanceRuntime
@@ -22,6 +28,7 @@ class NodeOpsDomain(DomainBase):
         if cached is None:
             cached = (
                 NodeCatalog(self),
+                NodeCronApi(self),
                 CliSessionRuntime(self),
                 NodeInstanceDeletion(self),
                 NodeInstanceFiles(self),
@@ -30,6 +37,11 @@ class NodeOpsDomain(DomainBase):
                 NodeInstanceMove(self),
                 NodeInstanceRuntime(self),
                 NodeInstanceQueue(self),
+                NodeMessageQueue(self),
+                NodeSessionsApi(self),
+                NodeSkillSelection(self),
+                NodeFileMentions(self),
+                NodeGitApi(self),
                 NodeAsyncRuns(self),
                 NodeVisibilityService(self),
             )

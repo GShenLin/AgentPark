@@ -22,15 +22,13 @@
   justify-content: space-between;
   gap: 12px;
 }
+.tool-stats-head, .tool-stats-scope-controls { flex-wrap: wrap; }
+.tool-stats-main { container-type: inline-size; }
 
 .tool-stats-head h2,
 .call-review-head h3 {
   margin: 0;
   color: var(--text-primary);
-}
-
-.tool-stats-head h2 {
-  font-size: 18px;
 }
 
 .tool-stats-scope-controls {
@@ -53,7 +51,6 @@
 
 .call-review-head h3 {
   margin-top: 5px;
-  font-size: 17px;
 }
 
 .tool-stats-head span,
@@ -68,7 +65,7 @@
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -80,12 +77,9 @@
   background: var(--bg-secondary);
 }
 
-.metric-item span,
-.tool-section-title {
+.metric-item span {
   color: var(--text-tertiary);
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
+  font-size: var(--settings-caption-size, var(--desktop-caption-size));
 }
 
 .tool-section-title {
@@ -93,10 +87,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  color: var(--text-primary);
+  font-size: var(--settings-subheading-size, var(--desktop-body-size));
+  font-weight: 600;
 }
 
 .tool-section-title span {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
   font-weight: 500;
   text-transform: none;
 }
@@ -104,7 +101,8 @@
 .metric-item strong {
   display: block;
   margin-top: 8px;
-  font-size: 24px;
+  font-size: var(--settings-heading-size, var(--desktop-section-size));
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -182,7 +180,7 @@
 .tool-summary-counts small.bad,
 .recent-call-meta span.bad,
 .call-review-status.bad {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
 }
 
 .call-review {
@@ -251,7 +249,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 11px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .call-review article.failure {
@@ -291,13 +289,12 @@
 
 .tool-stats-error {
   border-color: rgba(239, 68, 68, 0.25);
-  color: #fca5a5;
-  background: rgba(127, 29, 29, 0.24);
+  color: var(--ui-danger-text);
+  background: var(--ui-danger-background);
 }
 
-@media (max-width: 960px) {
+@container (max-width: 520px) {
 
-  .metric-grid,
   .call-review-meta,
   .call-review-grid {
     grid-template-columns: repeat(2, minmax(120px, 1fr));
@@ -314,8 +311,7 @@
   }
 }
 
-@media (max-width: 620px) {
-  .metric-grid,
+@container (max-width: 320px) {
   .call-review-meta,
   .call-review-grid {
     grid-template-columns: minmax(0, 1fr);

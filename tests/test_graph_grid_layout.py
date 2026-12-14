@@ -4,20 +4,25 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from src.web_backend.graph_grid_layout import (
+from src.node_storage.graph_grid_layout import (
     find_available_grid_origin,
     graph_layout_lock,
     grid_rectangle_cells,
+    normalize_graph_layout,
     normalize_node_grid_ui,
     occupied_grid_cells,
     resolve_available_node_ui,
 )
 
 
-def test_node_grid_ui_accepts_sizes_below_the_default_node_dimensions():
-    assert normalize_node_grid_ui(
-        {"grid_x": 1, "grid_y": 2, "width": 24, "height": 16}
-    ) == {"grid_x": 1, "grid_y": 2, "width": 24, "height": 16}
+def test_graph_layout_preserves_grid_sizes_outside_the_old_limits():
+    layout = {"grid": {"cell_width": 100, "cell_height": 4000}}
+    assert normalize_graph_layout(layout) == layout
+
+
+def test_node_grid_ui_preserves_sizes_outside_the_old_limits():
+    ui = {"grid_x": 1, "grid_y": 2, "width": 2400, "height": 16}
+    assert normalize_node_grid_ui(ui) == ui
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -102,10 +107,10 @@ def test_workspace_board_layout_controls_grid_and_new_node_size(monkeypatch, tmp
         "load_workspace_settings",
         lambda: {
             "boardLayout": {
-                "gridCellWidth": 400,
-                "gridCellHeight": 500,
-                "nodeWidth": 320,
-                "nodeHeight": 360,
+                "gridCellWidth": 3000,
+                "gridCellHeight": 120,
+                "nodeWidth": 2400,
+                "nodeHeight": 24,
             }
         },
     )
@@ -114,4 +119,6 @@ def test_workspace_board_layout_controls_grid_and_new_node_size(monkeypatch, tmp
 
     ui = resolve_available_node_ui(str(graph_dir), {"grid_x": 1, "grid_y": 2})
 
-    assert ui == {"grid_x": 1, "grid_y": 2, "width": 320, "height": 360}
+    assert ui == {"grid_x": 1, "grid_y": 2, "width": 2400, "height": 24}
+    _write_json(graph_dir / "node" / "config.json", {"ui": ui})
+    assert occupied_grid_cells(str(graph_dir)) == {(1, 2)}

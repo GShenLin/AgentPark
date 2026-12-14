@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import ActionButton from './ActionButton.vue'
 import DialogCloseButton from './DialogCloseButton.vue'
 import FormTextInput from './FormTextInput.vue'
 import { t } from '../i18n'
+import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 
-defineProps<{
+const props = defineProps<{
   open: boolean
   filename: string
   targetDir: string
@@ -17,13 +19,18 @@ const emit = defineEmits<{
   (event: 'confirm'): void
   (event: 'cancel'): void
 }>()
+const panel = ref<HTMLFormElement | null>(null)
+useDialogLifecycle(panel, computed(() => props.open), () => {
+  if (!props.saving) emit('cancel')
+})
 
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="open" class="save-dialog-backdrop" @mousedown.self="emit('cancel')">
-      <form class="save-dialog" @submit.prevent="emit('confirm')">
+      <form ref="panel" class="save-dialog" role="dialog" aria-modal="true" tabindex="-1"
+        :aria-label="t('memory.saveMarkdown')" @submit.prevent="emit('confirm')">
         <div class="save-dialog-head">
           <div class="save-dialog-title">{{ t('memory.saveMarkdown') }}</div>
           <DialogCloseButton :aria-label="t('common.cancel')" @click="emit('cancel')" />

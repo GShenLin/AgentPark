@@ -7,7 +7,7 @@ from src.message_protocol import envelope_text, normalize_envelope
 
 class Node(BaseNode):
     name = "Event"
-    description = "事件节点：按 EventKey 分发输入"
+    description = "事件智能体：按 EventKey 分发输入"
     config_defaults = {"EventKey": ""}
     config_schema = {"EventKey": {"type": "text", "label": "EventKey"}}
 

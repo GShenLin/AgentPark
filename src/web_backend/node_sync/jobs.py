@@ -47,7 +47,7 @@ class SyncJobs:
             headers={**headers, "Content-Type": "application/json"},
             trust_env=False, timeout_sec=180, connect_timeout=10, follow_redirects=False)
         if response.status_code in {404, 405}:
-            raise SyncConflict(f"远端 {remote['name']} 尚不支持节点同步，请更新并重启该端。")
+            raise SyncConflict(f"远端 {remote['name']} 尚不支持智能体同步，请更新并重启该端。")
         if response.status_code == 403:
             raise SyncConflict(f"远端 {remote['name']} 未授予当前用户开发者权限，请在该端授权设置中授权。")
         if response.status_code >= 400:
@@ -148,7 +148,7 @@ class SyncJobs:
                 save("正在提交 Graph 结构")
                 call(target, "apply", {"ticket": job["ticket"], "index": -1})
                 for index in range(job["result"]["nodes"]):
-                    save(f"正在合并节点 {index + 1} / {job['result']['nodes']}")
+                    save(f"正在合并智能体 {index + 1} / {job['result']['nodes']}")
                     call(target, "apply", {"ticket": job["ticket"], "index": index})
                     job["completed_nodes"] = index + 1
                 job["state"] = "complete"

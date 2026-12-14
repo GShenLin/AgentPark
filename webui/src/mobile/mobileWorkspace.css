@@ -1,0 +1,326 @@
+.restoring-chat { align-items: center; justify-content: center; gap: 16px; padding: 24px; color: var(--text-primary); }
+.mobile-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  background: var(--bg-primary);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.mobile-header {
+  flex: none;
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: max(4px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-primary);
+}
+.mobile-header.has-directory { grid-template-columns: auto minmax(0, 1fr) auto; }
+
+.header-title {
+  min-width: 0;
+  margin: 0;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.header-actions { display: flex; align-items: center; gap: 4px; }
+.mobile-header .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 26px;
+  line-height: 1;
+}
+.mobile-header .icon-btn:hover { background: var(--bg-hover); }
+.mobile-header .more { font-size: 22px; }
+
+.mobile-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  overflow: hidden;
+}
+
+.mobile-settings-main { padding: 0; }
+
+.mobile-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+  padding-bottom: 8px;
+}
+
+.mobile-list > * {
+  flex: 0 0 auto;
+}
+
+.list-row {
+  width: 100%;
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  text-align: left;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+}
+
+.row-main {
+  min-width: 0;
+  display: block;
+}
+
+.row-main {
+  color: var(--text-primary);
+  font-weight: 400;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.row-arrow {
+  color: var(--text-tertiary);
+  font-size: 24px;
+}
+
+.instance-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.project-list-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-block: 2px 8px; }
+.project-list-header h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.project-list-header button { flex: none; min-height: 44px; }
+.graph-row-wrap { display: flex; align-items: center; gap: 2px; border: 1px solid var(--border-light); border-radius: 12px; background: var(--bg-primary); }
+.graph-row { flex: 1; min-width: 0; border: 0; }
+.graph-row-wrap .project-more { width: 44px; min-width: 44px; height: 44px; margin-right: 4px; border: 0; background: transparent; }
+.graph-row-wrap .project-more:hover { background: var(--bg-hover); }
+.project-more svg { width: 17px; height: 17px; }
+
+.node-list-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.node-list-footer {
+  flex: none;
+  padding-block: 8px 10px;
+}
+
+.add-node-btn {
+  flex: 0 0 auto;
+  min-height: 46px;
+  font-weight: 700;
+}
+
+.graph-status {
+  grid-column: 1 / -1;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.instance-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.chat-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-view :deep(.codex-session-picker) {
+  flex: 0 0 auto;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  overflow: visible;
+}
+
+.chat-view :deep(.codex-session-menu) {
+  left: 0;
+  right: 0;
+  z-index: 20;
+}
+
+.mobile-chat-form { flex: none; max-height: 48%; overflow-y: auto; padding-bottom: 6px; }
+
+.hidden-file-input {
+  display: none;
+}
+
+.attach-btn,
+.goal-toggle-btn,
+.stop-node-btn {
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.attach-btn {
+  order: 1;
+}
+
+.goal-toggle-btn {
+  order: 2;
+  border-color: rgba(125, 211, 252, 0.32);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.goal-toggle-btn.active {
+  border-color: rgba(34, 197, 94, 0.62);
+  background: rgba(22, 163, 74, 0.22);
+  color: rgba(220, 252, 231, 0.98);
+}
+
+.goal-toggle-btn:disabled,
+.stop-node-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.clear-attachments-btn {
+  order: 4;
+}
+
+.mobile-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mobile-attachment-chip {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.attachment-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loading-line,
+.empty-chat {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.loading-line,
+.empty-chat {
+  color: var(--text-secondary);
+}
+
+.loading-line {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.28);
+}
+
+/* ── 视觉质感增强：更精致的卡片、层次与反馈 ── */
+
+/* 顶部标题栏：轻投影 separating 内容区，标题字重更清晰 */
+.mobile-header {
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent),
+    0 8px 20px -16px color-mix(in srgb, var(--text-primary) 45%, transparent);
+}
+.mobile-header .header-title { font-weight: 700; letter-spacing: -0.01em; }
+
+/* 列表卡片：更饱满的圆角与呼吸感，柔和阴影 + 按压反馈 */
+.list-row {
+  min-height: 56px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 4%, transparent);
+  transition: background var(--transition-fast), border-color var(--transition-fast),
+    transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+.list-row .row-main { font-weight: 500; }
+.list-row .row-arrow {
+  font-size: 26px;
+  line-height: 1;
+  opacity: 0.55;
+}
+.list-row:active {
+  transform: scale(0.985);
+  background: var(--bg-hover);
+  border-color: var(--border-medium);
+  box-shadow: none;
+}
+
+/* 分组标题：更明确的分组层级 */
+.instance-head { letter-spacing: 0.02em; padding-inline: 2px; }
+
+/* 新建按钮：主操作的体积感 */
+.add-node-btn {
+  border-radius: 14px;
+  box-shadow: 0 8px 20px -10px color-mix(in srgb, var(--accent-blue) 50%, transparent);
+}
+
+/* 空状态：更友好的提示卡片 */
+.empty-chat {
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-medium);
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list-row { transition: none; }
+  .list-row:active { transform: none; }
+}

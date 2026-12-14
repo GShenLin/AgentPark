@@ -78,7 +78,7 @@ def test_discovery_schema_and_read_operations(endpoint):
     catalog, public, private, rpc = endpoint
     tool = next(t for t in rpc('tools/list', {})['tools'] if t['name'] == 'get_knowledge')
     schemas = tool['inputSchema']['$defs']
-    assert schemas['SearchLibrary']['properties']['mode']['enum'] == ['hybrid', 'semantic', 'keyword']
+    assert {'enum': ['hybrid', 'semantic', 'keyword'], 'type': 'string'} in schemas['SearchLibrary']['properties']['mode']['anyOf']
     assert schemas['TableQuery']['additionalProperties'] is False
     discovered = call(rpc)
     assert discovered['libraries'] == [{'id': public, 'name': 'Public notes', 'access': 'read_only'}]

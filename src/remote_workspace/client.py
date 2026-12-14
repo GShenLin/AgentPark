@@ -8,7 +8,7 @@ from typing import Any
 
 from src.runtime_cancellation import raise_if_cancel_requested
 from src.runtime_cancellation import register_cancel_callback
-from src.tool.tool_tasks import report_tool_progress
+from src.tool_contracts import report_tool_progress
 
 from .routing import remote_workspace_target
 

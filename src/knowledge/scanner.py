@@ -65,7 +65,9 @@ def _save(store, files, directories, current):
     with store.connect() as db:
         db.executemany("INSERT OR IGNORE INTO directories(path) VALUES(?)", ((p,) for p in directories))
         for path, size, mtime, generation in files:
-            old = db.execute("SELECT seen FROM documents WHERE path=?", (path,)).fetchone()
+            old = db.execute("SELECT seen,source_kind FROM documents WHERE path=?", (path,)).fetchone()
+            if old is not None and old['source_kind'] != 'directory':
+                raise ValueError(f'目录资料与应用资料路径冲突：{path}')
             db.execute("""INSERT INTO documents(path,size,mtime_ns,seen) VALUES(?,?,?,?)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns,seen=excluded.seen,
                 state=CASE WHEN documents.size<>excluded.size OR documents.mtime_ns<>excluded.mtime_ns
@@ -79,7 +81,8 @@ def prune(store: Database, stop):
     while True:
         check_stop(stop)
         with store.connect() as db:
-            rows = db.execute("SELECT id FROM documents WHERE seen<(SELECT generation FROM job) LIMIT 100").fetchall()
+            rows = db.execute("SELECT id FROM documents WHERE source_kind='directory' "
+                              "AND seen<(SELECT generation FROM job) LIMIT 100").fetchall()
             if not rows:
                 db.execute("UPDATE job SET phase='parse' WHERE id=1")
                 return

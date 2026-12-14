@@ -92,7 +92,7 @@ def stream_completed(result: CanonicalResult) -> bytes:
     )
 
 
-def stream_failed(response_id: str, message: str) -> bytes:
+def stream_failed(response_id: str, message: str, *, code: str = "agentpark_provider_error") -> bytes:
     return _sse(
         "response.failed",
         {
@@ -100,7 +100,7 @@ def stream_failed(response_id: str, message: str) -> bytes:
             "response": {
                 "id": response_id,
                 "status": "failed",
-                "error": {"code": "agentpark_provider_error", "message": str(message)},
+                "error": {"code": code, "message": str(message)},
             },
         },
     )

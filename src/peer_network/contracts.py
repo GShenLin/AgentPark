@@ -2,17 +2,25 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 from ipaddress import ip_address
+import os
 import socket
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from .remote_contracts import RemoteRequest
+from .device_chat_contracts import ChatPacket, ChatReadReceipt, ChatRecall, ChatTransfer
 
 
 DeviceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+BILLING_CHANNEL = "agentpark.billing.v1"
+BILLING_TASK_CHANNEL = "agentpark.billing.tasks.v1"
+BILLING_OPERATIONS = {BILLING_CHANNEL: "billing_month", BILLING_TASK_CHANNEL: "billing_day"}
 
 
 def default_device_name() -> str:
+    configured = str(os.environ.get("AGENTPARK_DEVICE_NAME") or "").strip()[:100]
+    if configured:
+        return configured
     return socket.gethostname()[:100] or "AgentPark"
 
 
@@ -23,9 +31,8 @@ class Contract(BaseModel):
 class PeerGrant(Contract):
     peer_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     name: str = Field(min_length=1, max_length=100)
-    view: bool = False
-    control: bool = False
-    collaborate: bool = False
+    read_only: bool = False
+    share_billing: bool = False
     graph_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -46,7 +53,7 @@ class DeviceSetup(Contract):
 
     def connection_settings(self) -> "NetworkSettings":
         if self.enabled and not self.server_ip:
-            raise ValueError("请填写鉴权服务器 IP。")
+            raise ValueError("请填写授权服务器 IP。")
         host = f"[{self.server_ip}]" if ":" in self.server_ip else self.server_ip
         return NetworkSettings(enabled=self.enabled, server_ip=self.server_ip,
                                signaling_url=f"wss://{host}/connect" if host else "",
@@ -100,8 +107,23 @@ class PortalTicket(Contract):
     signature: str
 
 
+class PersonalPortalTicket(PortalTicket):
+    personal_account: str = Field(pattern=r"^[0-9a-f]{32}$")
+    read_only: bool | None = None
+
+
+class WorkspacePortalTicket(PortalTicket):
+    workspace_grant: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class PeerCall(Contract):
-    operation: Literal["graphs", "nodes", "conversation", "message", "control", "agent_message", "board_http", "remote_workspace"]
+    operation: Literal["graphs", "nodes", "conversation", "message", "control", "agent_message", "board_http", "remote_workspace", "device_chat", "billing_month", "billing_day"]
+    billing_month: str | None = Field(default=None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    billing_day: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    chat: ChatPacket | None = None
+    chat_transfer: ChatTransfer | None = None
+    chat_read_receipt: ChatReadReceipt | None = None
+    chat_recall: ChatRecall | None = None
     remote: RemoteRequest | None = None
     http: BoardHttpRequest | None = None
     graph_id: str = Field(default="", max_length=150)

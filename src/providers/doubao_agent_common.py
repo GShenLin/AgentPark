@@ -1,13 +1,27 @@
 import json
 import re
 
+from src.providers.model_recovery import model_error_status
 from src.providers.provider_errors import ProviderHttpError
 from src.providers.provider_errors import ProviderTransportError
 
 
 class _CurlHTTPError(ProviderHttpError):
-    def __init__(self, status_code, response_body):
+    def __init__(self, status_code, response_body, *, provider_code: str = ""):
         super().__init__(status_code, response_body, message_prefix="HTTP Error")
+        error = _parse_doubao_error_payload(response_body) if not provider_code else {}
+        self.provider_code = str(provider_code or error.get("code") or error.get("type") or "").strip().lower()
+
+
+def raise_doubao_chat_error(event: object) -> None:
+    if not isinstance(event, dict):
+        return
+    error = event.get("error")
+    if not isinstance(error, dict):
+        if event.get("type") != "error":
+            return
+        error = event
+    raise _CurlHTTPError(model_error_status(event), json.dumps({"error": error}, ensure_ascii=False))
 
 
 class _CurlTransportError(ProviderTransportError):

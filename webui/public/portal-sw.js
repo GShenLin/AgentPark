@@ -2,7 +2,7 @@
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
 
-function peerRequest(client, request, cursor) {
+function peerRequest(client, request, overrides = {}) {
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel()
     const timeout = setTimeout(() => { channel.port1.close(); reject(new Error('Board transport timed out.')) }, 60000)
@@ -16,10 +16,48 @@ function peerRequest(client, request, cursor) {
       const url = new URL(request.url)
       const headers = {}
       for (const key of ['content-type', 'range', 'last-event-id']) if (request.headers.has(key)) headers[key] = request.headers.get(key)
-      if (cursor !== undefined) headers['last-event-id'] = cursor
+      Object.assign(headers, overrides)
       client.postMessage({ kind: 'portal-http', method: request.method, path: url.pathname + url.search, headers, body }, [channel.port2, body])
     }).catch(error => { clearTimeout(timeout); channel.port1.close(); reject(error) })
   })
+}
+
+const attachmentChunkSize = 256 * 1024
+const chatAttachment = /^\/api\/device-chat\/rooms\/[a-f0-9]{64}(?:[a-f0-9]{32})?\/attachments\/\d+\/\d+$/
+
+// A cloud Board RPC can buffer a single bounded chunk, not a whole file.
+async function attachmentResponse(client, request) {
+  const read = (start, end) => peerRequest(client, request, { range: `bytes=${start}-${end - 1}` })
+  const first = await read(0, attachmentChunkSize)
+  const headers = new Headers(first.headers)
+  headers.set('Cache-Control', 'no-store')
+  if (first.status !== 206) return new Response(first.body, { status: first.status, headers })
+  const total = Number(/^bytes 0-\d+\/(\d+)$/.exec(headers.get('content-range') || '')?.[1])
+  if (!Number.isSafeInteger(total) || total < 1) throw new Error('Invalid attachment size.')
+  function validate(reply, start, end) {
+    if (reply.status !== 206 || reply.headers['content-range'] !== `bytes ${start}-${end - 1}/${total}` ||
+        reply.body.byteLength !== end - start) throw new Error('Incomplete Board attachment chunk.')
+  }
+  let offset = Math.min(total, attachmentChunkSize)
+  validate(first, 0, offset)
+  let stopped = false
+  const stream = new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(first.body)) },
+    async pull(controller) {
+      if (offset === total) { controller.close(); return }
+      const end = Math.min(total, offset + attachmentChunkSize)
+      const part = await read(offset, end)
+      if (stopped) return
+      validate(part, offset, end)
+      controller.enqueue(new Uint8Array(part.body))
+      offset = end
+    },
+    cancel() { stopped = true },
+  })
+  headers.delete('content-range')
+  headers.delete('accept-ranges')
+  headers.set('Content-Length', String(total))
+  return new Response(stream, { headers })
 }
 
 async function boardFetch(event) {
@@ -33,7 +71,7 @@ async function boardFetch(event) {
       async pull(controller) {
         if (stopped) return
         try {
-          const reply = await peerRequest(client, event.request, cursor)
+          const reply = await peerRequest(client, event.request, cursor === undefined ? {} : { 'last-event-id': cursor })
           if (stopped) return
           if (reply.status !== 200) throw new Error('Board event stream rejected the request.')
           cursor = reply.headers['x-peer-event-cursor']
@@ -46,6 +84,9 @@ async function boardFetch(event) {
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
   }
   try {
+    if (event.request.method === 'GET' && chatAttachment.test(url.pathname) && !event.request.headers.has('range')) {
+      return await attachmentResponse(client, event.request)
+    }
     const reply = await peerRequest(client, event.request)
     const headers = new Headers(reply.headers)
     headers.set('Cache-Control', 'no-store')

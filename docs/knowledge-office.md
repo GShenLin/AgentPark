@@ -1,5 +1,7 @@
 # Knowledge：Word、Excel
 
+[知识库操作手册](settings/knowledge.md) · [能力系统](capability-system.md) · [文档索引](README.md)
+
 目录扫描支持 `.pdf`、`.md`、`.markdown`、`.txt`、`.docx`、`.doc`、`.xlsx`、`.xls`。
 Office 的 `~$` 临时锁文件不进入索引。更新后对现有知识库运行增量扫描即可发现新格式；无需删除已有 PDF/文本向量。
 
@@ -12,7 +14,7 @@ Python 依赖随 `pip install -e .` 安装：python-docx、openpyxl、xlrd、def
 缺少转换器、加密、损坏或转换失败均显示为文档解析错误；修复环境后“重试失败文件”。
 
 设置中的 **Excel 表头行** 默认为 0，不猜测表头。若同一库的工作表有统一表头行，可在创建时指定行号，
-后续数据块会附上该行列名；其值与分块配置一样创建后固定。表头位置不统一时用坐标读取，统计时明确指定数据起始行。
+后续数据块会附上该行列名。表头与分块配置允许后续修改，保存时切换新索引并保留原索引，随后手动扫描；具体生命周期见[知识库设置](settings/knowledge.md#影响索引的配置)。表头位置不统一时用坐标读取，统计时明确指定数据起始行。
 
 ## 内容与出处
 
@@ -28,7 +30,7 @@ Python 依赖随 `pip install -e .` 安装：python-docx、openpyxl、xlrd、def
 
 ## Agent Skill
 
-仍使用一个 `knowledge` Skill，暴露四个用途明确的工具：
+普通 Agent 在 Knowledge 选项中勾选库后自动接入内部 `knowledge` Skill，访问范围由智能体的 `knowledge_ids` 决定。通过激活暴露四个用途明确的工具：
 
 1. `list`：列库或分页列已扫描文档。
 2. `search`：混合、语义或关键词检索，返回带出处的片段。

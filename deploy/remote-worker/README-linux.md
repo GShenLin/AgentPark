@@ -24,7 +24,7 @@ chmod +x AgentParkRemote
 ```
 
 The workspace must already exist. Replace the server with your AgentPark IP/address.
-Remote first probes port 8788, then uses the same host's HTTPS authentication center.
+The built-in coordinator IP connects directly on HTTPS port 443 using its pinned public key. For other bare hosts, Remote probes port 8788 first, then the same host's HTTPS authentication center.
 Approve first admission at the center. In AgentPark, select this device through
 Settings -> Device interconnection or the node's LinkToRemote action.
 The node's WorkingPath must be an absolute Linux path on this Remote machine.

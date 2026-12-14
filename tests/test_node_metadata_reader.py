@@ -29,7 +29,7 @@ def _write_node_package(nodes_dir, type_id: str, init_source: str, implementatio
 
 
 def test_load_node_instance_missing_file_returns_none(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()
@@ -41,7 +41,7 @@ def test_load_node_instance_missing_file_returns_none(monkeypatch, tmp_path):
 
 
 def test_load_node_instance_import_error_raises_module_error(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()
@@ -55,7 +55,7 @@ def test_load_node_instance_import_error_raises_module_error(monkeypatch, tmp_pa
 
 
 def test_load_node_instance_supports_package_with_relative_imports(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()
@@ -79,7 +79,7 @@ def test_load_node_instance_supports_package_with_relative_imports(monkeypatch, 
 
 
 def test_load_node_instance_rejects_ambiguous_file_and_package(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()
@@ -99,7 +99,7 @@ def test_load_node_instance_rejects_ambiguous_file_and_package(monkeypatch, tmp_
 
 
 def test_package_node_cache_invalidates_when_submodule_changes(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()
@@ -164,7 +164,7 @@ def test_package_node_is_discovered_and_executed(monkeypatch, tmp_path):
 
 
 def test_load_node_instance_reuses_class_until_source_changes(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     nodes_dir = tmp_path / "nodes"
     nodes_dir.mkdir()

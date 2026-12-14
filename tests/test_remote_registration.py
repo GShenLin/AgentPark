@@ -34,10 +34,10 @@ def test_target_ip_prefers_runtime_8788_and_falls_back_to_center_only_when_unava
     assert len(transport.urls) == 1
     for missing in [CurlResponse("not found", 404), CurlTransportError("connection refused")]:
         transport = EndpointTransport([missing, descriptor("agentpark-coordinator")])
-        endpoint = resolve_endpoint("203.0.113.10", transport)
-        assert endpoint.kind == "coordinator" and endpoint.origin == "https://203.0.113.10"
-        assert transport.urls == ["http://203.0.113.10:8788/api/remote-workers/service",
-                                  "https://203.0.113.10/api/remote-workers/service"]
+        endpoint = resolve_endpoint("10.2.3.4", transport)
+        assert endpoint.kind == "coordinator" and endpoint.origin == "https://10.2.3.4"
+        assert transport.urls == ["http://10.2.3.4:8788/api/remote-workers/service",
+                                  "https://10.2.3.4/api/remote-workers/service"]
 
 
 @pytest.mark.parametrize("status", [401, 403, 500])

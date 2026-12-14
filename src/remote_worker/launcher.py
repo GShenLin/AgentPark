@@ -61,7 +61,7 @@ class WorkerLauncher:
                 self.worker = worker
                 if self.stopped.is_set():
                     worker.stop()
-                self.status = f"正在向鉴权中心 {endpoint.origin} 登记"
+                self.status = f"正在向授权中心 {endpoint.origin} 登记"
                 asyncio.run(worker.run())
             else:
                 store = IdentityStore(self.state / "identity.json")
@@ -122,7 +122,7 @@ def show_settings(launcher: WorkerLauncher, settings: RemoteSettings):
             messagebox.showerror("连接失败", str(exc), parent=root)
     ttk.Button(frame, text="保存并连接", command=connect).grid(row=4, column=0, pady=8)
     ttk.Button(frame, text="断开连接", command=launcher.stop).grid(row=4, column=1, sticky="w")
-    ttk.Label(frame, text="先探测目标 8788；未提供 AgentPark 登记服务时，连接该地址的鉴权中心。",
+    ttk.Label(frame, text="先探测目标 8788；未提供 AgentPark 登记服务时，连接该地址的授权中心。",
               wraplength=580).grid(row=5, column=0, columnspan=3, sticky="w")
 
     def refresh():

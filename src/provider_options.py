@@ -54,7 +54,6 @@ def build_provider_options_for_support_modes(
         if text:
             options.append({"value": text, "label": text})
 
-    options.sort(key=lambda item: item["label"])
     return options
 
 
@@ -115,5 +114,4 @@ def build_provider_support_list(
                 item["models"] = model_ids
         items.append(item)
 
-    items.sort(key=lambda item: item.get("id", ""))
     return items

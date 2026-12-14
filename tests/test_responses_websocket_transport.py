@@ -48,6 +48,7 @@ def test_websocket_payload_uses_previous_response_id_only_for_strict_extension()
         "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run"}]}],
         "tools": [{"type": "function", "name": "echo", "parameters": {"type": "object"}}],
         "stream": True,
+        "service_tier": "ultrafast",
     }
     previous_response = {
         "id": "resp-1",
@@ -79,6 +80,7 @@ def test_websocket_payload_uses_previous_response_id_only_for_strict_extension()
 
     assert incremental is True
     assert ws_payload["type"] == "response.create"
+    assert ws_payload["service_tier"] == "ultrafast"
     assert ws_payload["previous_response_id"] == "resp-1"
     assert ws_payload["input"] == [
         {"type": "function_call_output", "call_id": "call-1", "output": "ok", "status": "completed"}

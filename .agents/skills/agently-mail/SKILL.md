@@ -11,7 +11,7 @@ version: 1.0.0
 ## AgentPark 运行约束
 
 - 本 skill 已按 AgentPark 规则安装在项目级 `.agents/skills/agently-mail/`；不要运行面向其他 Agent 的全局 skill 安装命令，也不要把 skill 安装到用户目录。
-- `agently-cli` 是外部 CLI，不是本 skill 自动注册的脚本工具。只有当前节点确实暴露了可执行命令的工具时才能调用；否则应明确告知用户缺少命令执行能力。
+- `agently-cli` 是外部 CLI，不是本 skill 自动注册的脚本工具。只有当前智能体确实暴露了可执行命令的工具时才能调用；否则应明确告知用户缺少命令执行能力。
 - 不要把 OAuth token、authorization code、confirmation token 或邮件敏感内容写入项目文件、skill 文件、日志摘要或版本控制。
 - Windows 环境使用 PowerShell 兼容命令，不使用 Bash-only 语法。
 
@@ -193,6 +193,6 @@ agently-cli message +send --to alice@example.com --subject "Report" --body "见�
 1. 告知用户当前版本与可用版本。
 2. 提议运行 `npm install -g @tencent-qqmail/agently-cli` 更新 CLI。
 3. 不运行通用 agent 的全局 skill 安装命令。AgentPark skill 必须继续保留在项目的 `.agents/skills/agently-mail/`，按 AgentPark 项目级 skill 流程更新。
-4. 提醒用户重新启动或重新加载使用此 skill 的 Agent 节点，以读取最新内容。
+4. 提醒用户重新启动或重新加载使用此 skill 的 AI 智能体，以读取最新内容。
 
 不得静默忽略更新提示。

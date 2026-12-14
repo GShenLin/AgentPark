@@ -76,10 +76,10 @@ describe('board node config refresh isolation', () => {
 
   it('starts the new graph refresh and discards the previous graph response', async () => {
     const defaultResponse = deferred<NodeInstanceConfigListResponse>()
-    const xyjResponse = deferred<NodeInstanceConfigListResponse>()
+    const demoGameResponse = deferred<NodeInstanceConfigListResponse>()
     apiMocks.listNodeInstanceConfigs.mockImplementation((graphId: string) => {
       if (graphId === 'default') return defaultResponse.promise
-      if (graphId === 'XYJ') return xyjResponse.promise
+      if (graphId === 'DemoGame') return demoGameResponse.promise
       throw new Error(`unexpected graph ${graphId}`)
     })
 
@@ -87,23 +87,23 @@ describe('board node config refresh isolation', () => {
     const { nodes, subject } = createSubject(currentGraphId)
     const defaultRefresh = subject.refreshNodeConfigs()
 
-    currentGraphId.value = 'XYJ'
+    currentGraphId.value = 'DemoGame'
     nodes.value = []
     subject.resetNodeConfigWatermark()
-    const xyjRefresh = subject.refreshNodeConfigs()
+    const demoGameRefresh = subject.refreshNodeConfigs()
 
     expect(apiMocks.listNodeInstanceConfigs.mock.calls).toEqual([
       ['default', 0, 'board'],
-      ['XYJ', 0, 'board'],
+      ['DemoGame', 0, 'board'],
     ])
 
     defaultResponse.resolve(configList('default', 'default-crash-node', 100))
     await defaultRefresh
     expect(nodes.value).toEqual([])
 
-    xyjResponse.resolve(configList('XYJ', 'xyj-node', 200))
-    await xyjRefresh
-    expect(nodes.value.map((node) => node.id)).toEqual(['xyj-node'])
+    demoGameResponse.resolve(configList('DemoGame', 'demoGame-node', 200))
+    await demoGameRefresh
+    expect(nodes.value.map((node) => node.id)).toEqual(['demoGame-node'])
   })
 
   it('discards an older request when the same graph is reloaded', async () => {
@@ -113,7 +113,7 @@ describe('board node config refresh isolation', () => {
       .mockImplementationOnce(() => oldResponse.promise)
       .mockImplementationOnce(() => newResponse.promise)
 
-    const currentGraphId = ref<string | null>('XYJ')
+    const currentGraphId = ref<string | null>('DemoGame')
     const { nodes, subject } = createSubject(currentGraphId)
     const oldRefresh = subject.refreshNodeConfigs()
 
@@ -121,11 +121,11 @@ describe('board node config refresh isolation', () => {
     subject.resetNodeConfigWatermark()
     const newRefresh = subject.refreshNodeConfigs()
 
-    oldResponse.resolve(configList('XYJ', 'stale-node', 100))
+    oldResponse.resolve(configList('DemoGame', 'stale-node', 100))
     await oldRefresh
     expect(nodes.value).toEqual([])
 
-    newResponse.resolve(configList('XYJ', 'current-node', 200))
+    newResponse.resolve(configList('DemoGame', 'current-node', 200))
     await newRefresh
     expect(nodes.value.map((node) => node.id)).toEqual(['current-node'])
   })

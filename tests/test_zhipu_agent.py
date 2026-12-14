@@ -4,12 +4,12 @@ import pytest
 
 from src.tool.base_tool import BaseTool
 from src.providers.tool_call_runtime import ToolCallExecutionRuntime
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.providers.zhipu_agent import ZhipuAgent
 from src.providers.zhipu_chat_runtime import ZhipuChatRuntime
 from src.providers.zhipu_http_transport import ZhipuHttpError
 from src.tool.tool_call_protocol import ToolCallExecution
-from src.tool_context_compaction_trigger import ToolContextCompactionWindow
+from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
 
 
 def _make_zhipu_agent():

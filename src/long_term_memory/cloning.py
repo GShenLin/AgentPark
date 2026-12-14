@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from src.sqlite_runtime import connect_sqlite
+
 
 def clone_memory(
     source_dir: str, target_dir: str, source_graph: str, target_graph: str,
@@ -22,15 +24,15 @@ def clone_memory(
         return
     # Block publication and pruning while copying the database and its active files.
     # Backup uses a separate reader: backing up a write transaction would block.
-    with closing(sqlite3.connect(path, timeout=30)) as guard:
+    with closing(connect_sqlite(path, timeout=30.0)) as guard:
         try:
             guard.execute("BEGIN IMMEDIATE")
             owner = guard.execute("SELECT graph_id,node_id,schema_version,publication FROM owner").fetchone()
             if owner is None or owner[:3] != (source_graph, source_node, 1):
                 raise ValueError("memory owner or schema does not match the node being copied")
             target.mkdir(parents=True, exist_ok=False)
-            with closing(sqlite3.connect(path, timeout=30)) as reader:
-                with closing(sqlite3.connect(target / "state.sqlite3", timeout=30)) as copied:
+            with closing(connect_sqlite(path, timeout=30.0)) as reader:
+                with closing(connect_sqlite(target / "state.sqlite3", timeout=30.0)) as copied:
                     reader.backup(copied)
                     with copied:
                         copied.execute("UPDATE owner SET graph_id=?,node_id=?,revision=revision+1",

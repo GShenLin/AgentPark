@@ -3,6 +3,7 @@ from src.providers.curl_transport import CurlHttpTransport, CurlResponse, CurlHt
 from typing import Callable
 
 from src.providers.provider_pressure import acquire_provider_pressure
+from src.providers.model_recovery import raise_for_model_error
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.provider_stream_emit import ProviderStreamEmitMixin
 from src.service_host import HostBoundService
@@ -28,6 +29,8 @@ class GeminiStreamRuntime(ProviderStreamEmitMixin, ProviderRuntimeEventMixin, Ho
                 event = self._parse_sse_json_event(data_text, stage="gemini_stream_parse")
                 if event is None:
                     continue
+                if isinstance(event, dict):
+                    raise_for_model_error(event)
                 candidates = event.get("candidates") if isinstance(event, dict) else None
                 if not isinstance(candidates, list) or not candidates:
                     continue

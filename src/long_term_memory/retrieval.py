@@ -6,6 +6,7 @@ import time
 
 from .sources import load_sources
 from .store import MemoryStore
+from src.conversation_import.store import ImportedConversations
 
 
 class MemoryReader:
@@ -17,6 +18,10 @@ class MemoryReader:
 
     def summary(self) -> str:
         self.refresh()
+        return self.published_summary()
+
+    def published_summary(self) -> str:
+        """Read the last valid publication without re-indexing conversation files."""
         publication = self.store.publication()
         if not publication:
             return ""
@@ -28,11 +33,13 @@ class MemoryReader:
             return ""
         return publication["summary"]
 
-    def search(self, query: str, limit: int = 10) -> dict:
+    def search(self, query: str, limit: int = 10, offset: int = 0) -> dict:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer between 1 and 20")
+        if type(offset) is not int or offset < 0:
+            raise ValueError('offset must be >= 0')
         self.refresh()
         with self.store.connect() as db:
             rows = db.execute("""SELECT id,trace_id,summary,updated_at FROM sources WHERE status='succeeded'
@@ -45,7 +52,10 @@ class MemoryReader:
             if matches:
                 hits.append({"source_id": row["id"], "trace_id": row["trace_id"],
                              "matches": [{"line": n, "text": text[:500]} for n, text in matches[:3]]})
-        return {"matches": hits[:limit], "total": len(hits), "truncated": len(hits) > limit}
+        hits = ImportedConversations(self.store).search(query) + hits
+        end = offset + limit
+        return {"matches": hits[offset:end], "total": len(hits), "truncated": len(hits) > end,
+                "next_offset": end if len(hits) > end else None}
 
     def read(self, source_id: str, offset: int = 0, limit: int = 6000, evidence: bool = False) -> dict:
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 12000:
@@ -54,6 +64,9 @@ class MemoryReader:
             raise ValueError("evidence must be boolean")
         if not isinstance(source_id, str) or not re.fullmatch(r"[a-f0-9]{64}", source_id):
             raise ValueError("source_id must be the complete 64-character hex id, without memory: prefix")
+        imported = ImportedConversations(self.store).read(source_id, offset, limit, evidence)
+        if imported is not None:
+            return imported
         self.refresh()
         row = self.store.source(source_id, cutoff=time.time() - self.max_unused_days * 86400)
         text = json.dumps(json.loads(row["payload"]), ensure_ascii=False, indent=2) if evidence else row["summary"]

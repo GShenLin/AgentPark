@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 
 from src.workspace_settings import get_workspace_root
 from .process import run_process
-from .file_lock import file_lease
+from .file_lock import HarnessBusyError, file_lease
 from .registry import descriptor
 from .npm import npm_argv
 from .installation import NpmInstallation, external_npm_installation, package_entry, upgrade_installation
@@ -22,14 +23,21 @@ _ACTIVE: dict[str, int] = {}
 _MUTATING: set[str] = set()
 
 
+class HarnessExecutableNotFound(RuntimeError):
+    """No managed installation or PATH executable was found."""
+
+
 def install_root(harness_id: str) -> Path:
     descriptor(harness_id)
     return Path(get_workspace_root()) / ".runtime" / "harnesses" / harness_id
 
 
 def managed_argv(harness_id: str) -> list[str] | None:
+    return _managed_argv(harness_id, install_root(harness_id))
+
+
+def _managed_argv(harness_id: str, root: Path) -> list[str] | None:
     spec = descriptor(harness_id)
-    root = install_root(harness_id)
     package_root = root / "node_modules" / spec.package
     manifest = package_root / "package.json"
     if not manifest.exists():
@@ -44,7 +52,15 @@ def managed_argv(harness_id: str) -> list[str] | None:
     target = (package_root / entry).resolve()
     if not target.is_relative_to(package_root.resolve()) or not target.is_file():
         raise ValueError(f"Invalid Harness executable: {target}")
-    if target.suffix in {".js", ".mjs", ".cjs"}:
+    return _npm_entry_argv(harness_id, target)
+
+
+def _npm_entry_argv(harness_id: str, target: Path) -> list[str]:
+    uses_node = target.suffix.lower() in {".js", ".mjs", ".cjs"}
+    if not target.suffix:
+        with target.open("rb") as handle:
+            uses_node = handle.readline(128).rstrip(b"\r\n") == b"#!/usr/bin/env node"
+    if uses_node:
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node.js is required to run this Harness.")
@@ -53,6 +69,13 @@ def managed_argv(harness_id: str) -> list[str] | None:
         flags = ["--stack-size=8192"] if harness_id == "openclaw" and os.name == "nt" else []
         return [node, *flags, str(target)]
     return [str(target)]
+
+
+def _probe_version(argv: list[str]) -> str:
+    version = run_process([*argv, "--version"], cwd=get_workspace_root(), timeout=20).strip()
+    if not version:
+        raise ValueError("Harness --version returned no version.")
+    return version
 
 
 def resolve_command(harness_id: str, command: str = "") -> str:
@@ -82,16 +105,10 @@ def command_argv(harness_id: str) -> list[str]:
     spec = descriptor(harness_id)
     executable = shutil.which(spec.executable)
     if not executable:
-        raise RuntimeError(f"{spec.name} is not installed. Install it in Settings → Harness.")
+        raise HarnessExecutableNotFound(f"{spec.name} is not installed.")
     if Path(executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
         target = package_entry(harness_id, external_npm_installation(harness_id, executable))
-        if target.suffix in {".js", ".mjs", ".cjs"}:
-            node = shutil.which("node")
-            if not node:
-                raise RuntimeError("Node.js is required.")
-            flags = ["--stack-size=8192"] if harness_id == "openclaw" and os.name == "nt" else []
-            return [node, *flags, str(target)]
-        return [str(target)]
+        return _npm_entry_argv(harness_id, target)
     return [executable]
 
 
@@ -100,11 +117,13 @@ def check_installation(harness_id: str, *, include_updates: bool = False) -> dic
     result = {**asdict(spec), "status": "missing", "version": "", "source": "none",
               "executable_path": "", "error": "", "can_uninstall": False,
               "can_upgrade": False, "upgrade_error": "", **asdict(HarnessUpdate())}
-    with _LOCK:
-        if harness_id in _MUTATING:
-            return {**result, "status": "busy"}
-    with runtime_lease(harness_id):
-        return _inspect_installation(harness_id, include_updates=include_updates)
+    try:
+        with runtime_lease(harness_id):
+            return _inspect_installation(harness_id, include_updates=include_updates)
+    except HarnessBusyError as exc:
+        return {**result, "status": "busy", "error": str(exc)}
+    except OSError as exc:
+        return {**result, "status": "error", "error": str(exc)}
 
 
 def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> dict:
@@ -127,9 +146,7 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
         result.update(source="managed" if managed else "external", can_uninstall=managed)
         argv = command_argv(harness_id)
         result["executable_path"] = argv[-1]
-        version = run_process([*argv, "--version"], cwd=get_workspace_root(), timeout=20).strip()
-        if not version:
-            raise ValueError("Harness --version returned no version.")
+        version = _probe_version(argv)
         result.update(status="ready", version=version[:300])
         update_root = install_root(harness_id)
         try:
@@ -150,19 +167,35 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
     return result
 
 
+def runtime_installations(harness_id: str) -> tuple[str, ...]:
+    """The primary installation and any CLI whose updates affect this runtime."""
+    if harness_id == "codex_acp":
+        # Coordinate changes even when CODEX_PATH names the same binary or
+        # installing the standalone CLI will replace the adapter's bundled one.
+        return harness_id, "codex"
+    return (harness_id,)
+
+
 @contextmanager
 def runtime_lease(harness_id: str):
+    """Lease runtime files for this operation. Residents may retain them via pop_all()."""
     descriptor(harness_id)
+    installations = runtime_installations(harness_id)
     with _LOCK:
-        if harness_id in _MUTATING:
-            raise RuntimeError(f"Harness {harness_id} installation is being changed.")
-        _ACTIVE[harness_id] = _ACTIVE.get(harness_id, 0) + 1
+        for key in installations:
+            if key in _MUTATING:
+                raise HarnessBusyError(f"Harness {key} installation is being changed.")
+        for key in installations:
+            _ACTIVE[key] = _ACTIVE.get(key, 0) + 1
     try:
-        with file_lease(install_root(harness_id).parent / f"{harness_id}.lock", exclusive=False):
-            yield
+        with ExitStack() as leases:
+            for key in installations:
+                leases.enter_context(file_lease(install_root(key).parent / f"{key}.lock", exclusive=False))
+            yield leases
     finally:
         with _LOCK:
-            _ACTIVE[harness_id] -= 1
+            for key in installations:
+                _ACTIVE[key] -= 1
 
 
 def mutate_installation(harness_id: str, action: str) -> dict:
@@ -212,13 +245,14 @@ def _mutate_installation(harness_id: str, action: str) -> str:
     if action == "upgrade":
         installation = upgrade_installation(harness_id, root)
         # Recheck under the exclusive lease: another client may have updated since the UI check.
-        argv = command_argv(harness_id)
-        version = run_process([*argv, "--version"], cwd=get_workspace_root(), timeout=20).strip()
+        version = _probe_version(command_argv(harness_id))
         current = installed_version(harness_id, installation.package_base, version,
                                     package=installation.package)
         target = latest_version(installation.package, str(installation.prefix))
         if version_key(target) <= version_key(current):
             raise ValueError(f"No newer release is available (installed {current}, latest {target}).")
+    if harness_id == "ark_cli" and action != "uninstall" and installation.prefix == root:
+        return _install_managed_ark(installation, action, target)
     # Persistent native clients must release executable handles before npm replaces files.
     if harness_id == "openclaw":
         from .openclaw_session import OpenClawSessions
@@ -235,16 +269,57 @@ def _mutate_installation(harness_id: str, action: str) -> str:
             ClaudeSessionManager._instance = None
     if action == "uninstall" and not (root / "node_modules" / spec.package / "package.json").exists():
         raise ValueError("Only installations owned by AgentPark can be uninstalled here.")
+    return _run_npm_mutation(harness_id, installation, action, target)
+
+
+def _run_npm_mutation(harness_id: str, installation: NpmInstallation, action: str, target: str,
+                      *, install_args: tuple[str, ...] = ()) -> str:
     installation.prefix.mkdir(parents=True, exist_ok=True)
     args = [*npm_argv(), "uninstall" if action == "uninstall" else "install",
             *installation.scope_args(), "--no-audit", "--no-fund"]
     if action in {"install", "upgrade"}:
-        args += ["--save-exact", "--engine-strict", installation.package + "@" + target]
+        args += ["--save-exact", "--engine-strict", *install_args, installation.package + "@" + target]
     else:
-        args += [spec.package]
+        args += [installation.package]
     output = run_process(args, cwd=str(installation.prefix), timeout=900)
     if action == "upgrade":
         actual = installed_version(harness_id, installation.package_base, "", package=installation.package)
         if actual != target:
             raise RuntimeError(f"Upgrade verification failed: expected {target}, found {actual}.")
+    return output
+
+
+def _install_managed_ark(installation: NpmInstallation, action: str, target: str) -> str:
+    root = installation.prefix
+    # Ark's launcher requires the optional native package inside its own node_modules.
+    # npm can reuse a previously hoisted tree even after the strategy is changed.
+    with tempfile.TemporaryDirectory(prefix=f".{root.name}-", dir=root.parent) as temporary:
+        staged = Path(temporary)
+        candidate = NpmInstallation(staged, staged, False, installation.package)
+        output = _run_npm_mutation("ark_cli", candidate, action, target,
+                                   install_args=("--install-strategy=nested", "--include=optional"))
+        try:
+            argv = _managed_argv("ark_cli", staged)
+            if argv is None:
+                raise ValueError("Managed Ark CLI package manifest is missing.")
+            _probe_version(argv)
+        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            raise RuntimeError(f"Installation verification failed: {exc}") from exc
+
+        # Keep the previous tree outside the temporary directory so that a failed
+        # rollback cannot cause it to be removed by temporary-directory cleanup.
+        previous = staged.with_name(staged.name + ".previous") if root.exists() else None
+        if previous is not None:
+            root.rename(previous)
+        try:
+            staged.rename(root)
+        except OSError:
+            if previous is not None:
+                try:
+                    previous.rename(root)
+                except OSError as exc:
+                    raise RuntimeError(f"Could not restore the previous Ark CLI installation: {previous}") from exc
+            raise
+        if previous is not None:
+            shutil.rmtree(previous)
     return output

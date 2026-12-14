@@ -4,12 +4,12 @@ import json
 from typing import Any
 
 from src.providers.agent_collaboration_mode import format_collaboration_mode_instructions
-from src.providers.agent_environment_context import build_agent_environment_context
-from src.providers.agent_environment_context import format_agent_environment_context
+from src.runtime_context.agent_environment_context import build_agent_environment_context
+from src.runtime_context.agent_environment_context import format_agent_environment_context
 from src.providers.agent_permissions_context import build_agent_permissions_context
 from src.providers.agent_permissions_context import format_agent_permissions_context
-from src.providers.agent_project_instructions import format_agent_project_instructions_context
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_project_instructions import format_agent_project_instructions_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.providers.responses_followup import build_responses_followup_items
 from src.providers.responses_input_items import build_responses_message_input_item
 from src.providers.responses_runtime_context import has_collaboration_context
@@ -81,7 +81,7 @@ class ResponsesRuntimeMethods:
         items = list(current_input) if isinstance(current_input, list) else []
         from nodes.agent_skill_activation import refresh_skill_messages
         items = refresh_skill_messages(self, items, responses=True)
-        from src.remote_workspace.model_context import refresh_execution_messages
+        from src.runtime_context.model_context import refresh_execution_messages
         items = refresh_execution_messages(self, items, responses=True)
         runtime_context = get_agent_runtime_context(self)
         return items, str(runtime_context.responses_instruction or "").strip()
@@ -208,7 +208,7 @@ class ResponsesRuntimeMethods:
         )
 
     def _responses_request_target(self) -> tuple[str, dict[str, str]]:
-        from src.provider_auth import resolve_provider_request_credentials
+        from src.provider_auth_contracts import resolve_provider_request_credentials
 
         credentials = resolve_provider_request_credentials(self.config)
         headers = {"Content-Type": "application/json", **credentials.headers}
@@ -217,7 +217,7 @@ class ResponsesRuntimeMethods:
     def _reload_responses_auth_headers(self, headers: dict[str, str]) -> bool:
         if str(self.config.get("authMode") or "api_key").strip().lower() != "codex":
             return False
-        from src.provider_auth import resolve_provider_request_credentials
+        from src.provider_auth_contracts import resolve_provider_request_credentials
 
         current_identity = (
             str(headers.get("Authorization") or ""),
@@ -240,7 +240,7 @@ class ResponsesRuntimeMethods:
     def _refresh_responses_auth_headers(self, headers: dict[str, str]) -> bool:
         if str(self.config.get("authMode") or "api_key").strip().lower() != "codex":
             return False
-        from src.provider_auth import resolve_provider_request_credentials
+        from src.provider_auth_contracts import resolve_provider_request_credentials
 
         credentials = resolve_provider_request_credentials(
             self.config,

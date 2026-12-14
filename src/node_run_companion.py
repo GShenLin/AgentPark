@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.companion_inbox import deliver_companion_notice
-from src.companion_paths import COMPANION_GRAPH_ID
+from src.companion.companion_inbox import deliver_companion_notice
+from src.companion.companion_paths import COMPANION_GRAPH_ID
 
 
 def notify_companion_about_node_run(

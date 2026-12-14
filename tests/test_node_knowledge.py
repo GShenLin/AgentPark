@@ -10,7 +10,7 @@ from src.knowledge.catalog import Catalog
 from src.knowledge.contracts import LibraryConfig, LibraryUpdate
 from src.knowledge.node_access import knowledge_ids, library_options, render_node_knowledge
 from src.knowledge.skill import execute
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.tool.base_tool import BaseTool
 
 
@@ -56,7 +56,7 @@ def test_selection_controls_skill_and_catalog(monkeypatch, libraries):
 ])
 def test_unselected_library_cannot_be_accessed(libraries, arguments):
     catalog, first, second, _ = libraries
-    with pytest.raises(PermissionError, match="未被当前节点勾选"):
+    with pytest.raises(PermissionError, match="未被当前智能体勾选"):
         execute(catalog.workspace, {**arguments, "library_id": second}, library_ids=(first,))
 
 
@@ -94,8 +94,8 @@ def test_selection_contract_rejects_invalid_values(value):
 
 
 def test_node_config_persists_selection_and_rejects_wrong_types(tmp_path):
-    from src.web_backend.node_config_service import node_config_service
-    from src.web_backend.node_config_errors import NodeConfigFormatError
+    from src.node_storage.node_config_service import node_config_service
+    from src.node_storage.node_config_errors import NodeConfigFormatError
     path = str(tmp_path / "node" / "config.json")
     node_config_service.write(path, {"node_id": "test", "knowledge_ids": ["a", "b"]})
     assert node_config_service.read_strict(path)["knowledge_ids"] == ["a", "b"]

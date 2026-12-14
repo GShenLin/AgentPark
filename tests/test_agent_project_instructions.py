@@ -1,9 +1,9 @@
 def test_agent_project_instructions_loads_agents_md_from_cwd(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_project_instructions import build_agent_project_instructions_context
-    from src.providers.agent_project_instructions import format_agent_project_instructions_context
-    from src.providers.agent_project_instructions import is_agent_project_instructions_text
+    from src.runtime_context.agent_project_instructions import build_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import format_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import is_agent_project_instructions_text
 
     (tmp_path / "AGENTS.md").write_text("Use the project formatter.\n", encoding="utf-8")
     agent = SimpleNamespace(_agentpark_workspace_root=str(tmp_path), config={})
@@ -23,7 +23,7 @@ def test_agent_project_instructions_loads_agents_md_from_cwd(tmp_path):
 def test_agent_project_instructions_prefers_override_and_walks_from_project_root(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_project_instructions import build_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import build_agent_project_instructions_context
 
     root = tmp_path / "repo"
     nested = root / "pkg" / "app"
@@ -46,7 +46,7 @@ def test_agent_project_instructions_prefers_override_and_walks_from_project_root
 def test_agent_project_instructions_uses_fallback_filenames(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_project_instructions import build_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import build_agent_project_instructions_context
 
     (tmp_path / "PROJECT.md").write_text("fallback doc", encoding="utf-8")
     agent = SimpleNamespace(
@@ -66,7 +66,7 @@ def test_agent_project_instructions_uses_fallback_filenames(tmp_path):
 def test_agent_project_instructions_empty_root_markers_disable_parent_walk(tmp_path):
     from types import SimpleNamespace
 
-    from src.providers.agent_project_instructions import build_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import build_agent_project_instructions_context
 
     root = tmp_path / "repo"
     nested = root / "pkg"
@@ -89,11 +89,11 @@ def test_agent_project_instructions_empty_root_markers_disable_parent_walk(tmp_p
 
 
 def test_agent_project_instructions_formats_replacement_and_removal_notices(tmp_path):
-    from src.providers.agent_project_instructions import PROJECT_INSTRUCTIONS_REMOVAL_NOTICE
-    from src.providers.agent_project_instructions import PROJECT_INSTRUCTIONS_REPLACEMENT_NOTICE
-    from src.providers.agent_project_instructions import format_agent_project_instructions_context
-    from src.providers.agent_project_instructions import project_instructions_text_hash
-    from src.providers.agent_project_instructions import project_instructions_update_notice
+    from src.runtime_context.agent_project_instructions import PROJECT_INSTRUCTIONS_REMOVAL_NOTICE
+    from src.runtime_context.agent_project_instructions import PROJECT_INSTRUCTIONS_REPLACEMENT_NOTICE
+    from src.runtime_context.agent_project_instructions import format_agent_project_instructions_context
+    from src.runtime_context.agent_project_instructions import project_instructions_text_hash
+    from src.runtime_context.agent_project_instructions import project_instructions_update_notice
 
     current = {
         "directory": str(tmp_path),

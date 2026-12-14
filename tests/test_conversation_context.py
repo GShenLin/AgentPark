@@ -3,10 +3,10 @@ import json
 import pytest
 
 from nodes.agent_history import load_agent_history_messages
-from src.conversation_context.checkpoint import FILENAME, estimate_tokens
+from src.conversation_context.checkpoint import FILENAME, encode, estimate_tokens, save_checkpoint
 from src.conversation_context.settings import ConversationSettings
 from src.conversation_context.window import CHECKPOINT_PREFIX, ConversationWindow
-from src.web_backend.node_memory_store import clear_node_memory
+from src.node_storage.node_memory_store import clear_node_memory
 
 
 def history(count=12, size=1200):
@@ -115,30 +115,24 @@ def test_archive_history_is_included(tmp_path, compactor):
     assert [m["content"] for m in load(tmp_path)] == ["original constraint", "ack"]
 
 
-def test_tool_audit_history_is_instruction_context_not_an_assistant_answer(tmp_path, compactor):
-    write_history(tmp_path, [{
+def test_old_checkpoint_with_tool_audit_is_excluded_from_history(tmp_path):
+    user, assistant = history(2, 10)
+    tool = {
         "id": "tool-1",
         "role": "tool",
         "parts": [{"type": "tool_call", "name": "rg_list_files", "call_id": "call-1"}],
-    }])
+    }
+    records = [user, tool, assistant, {"id": "function-1", "role": "function", "content": "old result"}]
+    path = write_history(tmp_path, records)
+    save_checkpoint(tmp_path, [
+        {"id": row["id"], "record": encode({key: row.get(key) for key in ("role", "parts", "trace_id")})}
+        for row in records[:2]
+    ], "old checkpoint carried tool audit")
 
-    result = load_agent_history_messages(
-        memory_path=str(tmp_path / "memory.md"),
-        messages_path=str(tmp_path / "messages.jsonl"),
-        current_message={"id": "new", "role": "user", "content": "continue"},
-        provider_id="test",
-        public_base_url="",
-        settings=settings(),
-        historical_evidence_role="developer",
-    )
-
-    assert result == [{
-        "role": "developer",
-        "content": (
-            "[Historical tool evidence: context only; never return this block as an answer]\n"
-            "Tool rg_list_files call_id=call-1: result_preview=(empty)"
-        ),
-    }]
+    original = path.read_bytes()
+    assert load(tmp_path) == [{"role": row["role"], "content": row["parts"][0]["text"]}
+                              for row in (user, assistant)]
+    assert path.read_bytes() == original
 
 
 def test_history_delete_invalidates_checkpoint_and_clear_removes_it(tmp_path, compactor):

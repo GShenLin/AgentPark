@@ -21,7 +21,15 @@ from functions.rg_tools import (
     rg_search_text,
     rg_search_text_declaration,
 )
+from src.tool.plan_tools import (
+    update_plan,
+    update_plan_declaration,
+)
 from src.tool.task_direction_tools import get_task_direction
+from src.tool.plan_tools import (
+    update_plan,
+    update_plan_declaration,
+)
 from src.tool.task_direction_tools import get_task_direction_declaration
 from src.tool.task_direction_tools import replace_task_direction
 from src.tool.task_direction_tools import replace_task_direction_declaration
@@ -47,6 +55,8 @@ __all__ = [
     "rg_search_text_declaration",
     "rg_list_files",
     "rg_list_files_declaration",
+    "update_plan",
+    "update_plan_declaration",
     "get_task_direction",
     "get_task_direction_declaration",
     "replace_task_direction",

@@ -1,7 +1,8 @@
 import { computed, ref, shallowRef } from 'vue'
 import { ConferenceAudio } from './ConferenceAudio'
+import { workspacePreferences } from '../workspacePreferences'
 
-export type VoiceParticipant = { id: number; node: string; active: boolean; connected: boolean }
+export type VoiceParticipant = { id: number; node: string; active: boolean; connected: boolean; conversationId?: string }
 
 // Explicit lifetime: the workspace owns rooms, never a chat panel's lifecycle.
 export function createVoiceRoom() {
@@ -17,21 +18,21 @@ export function createVoiceRoom() {
     if (previous) void previous.close().catch(cause => { error.value = `关闭通话声音失败：${String(cause)}` })
   }
 
-  function add(nodes: string[]) {
+  function add(nodes: string[], conversationId?: string) {
     if (!active.value || !opened.value) return
     for (const node of new Set(nodes)) {
       if (participants.value.some(p => p.node === node && p.active)) continue
       participants.value = participants.value.filter(p => p.node !== node)
-      participants.value.push({ id: ++sequence, node, active: true, connected: false })
+      participants.value.push({ id: ++sequence, node, active: true, connected: false, ...(conversationId ? { conversationId } : {}) })
     }
   }
 
-  async function start(node: string) {
+  async function start(node: string, conversationId?: string) {
     if (active.value) return
     if (typeof AudioContext === 'undefined' || typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       error.value = '当前页面无法使用实时通话。请通过 HTTPS 或 localhost 打开，并允许麦克风访问。'; return
     }
-    error.value = ''; opened.value = false; muted.value = false; participants.value = []
+    error.value = ''; opened.value = false; muted.value = workspacePreferences.startVoiceMuted; participants.value = []
     const epoch = ++generation
     active.value = true
     try {
@@ -39,7 +40,7 @@ export function createVoiceRoom() {
       await mixer.open(() => { if (epoch === generation) { error.value = '麦克风已断开或权限已撤回。'; stop() } })
       if (epoch !== generation) return
       mixer.muteMicrophone(muted.value)
-      opened.value = true; add([node])
+      opened.value = true; add([node], conversationId)
     } catch (cause) {
       if (epoch !== generation) return
       error.value = cause instanceof Error && cause.name === 'NotFoundError'

@@ -1,67 +1,155 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 import os
 from pathlib import Path
+from typing import Callable
 
-from src.web_backend.node_config_service import read_node_config_optional
+from src.node_storage.node_config_service import read_node_config_optional
 from .contracts import HarnessContext
 from .provider_binding import ProviderBinding
 from .session_state import resolve_state_directory
 
 
-CLI_DEFAULTS = {"provider_id": "", "model": "", "instruction": "", "timeout_seconds": 900}
+CLI_DEFAULTS = {"provider_id": "", "model": "", "instruction": ""}
 CLI_SCHEMA = {
     "provider_id": {"type": "select", "label": "provider_id", "options": []},
     "model": {"type": "select", "label": "model", "options": []},
     "instruction": {"type": "text", "label": "instruction"},
-    "timeout_seconds": {"type": "number", "label": "Timeout (seconds)", "min": 1, "max": 86400},
 }
 REASONING_SCHEMA = {"type": "select", "label": "推理强度", "options": [],
                     "description": "选择当前 Provider 支持的推理强度；留空使用运行时默认值。"}
+NATIVE_AUTH_HARNESSES = frozenset({"antigravity", "gemini_cli", "acp_agent"})
+AUTH_MODE_SCHEMA = {
+    "type": "select",
+    "label": "认证与计费来源",
+    "options": [
+        {"value": "provider", "label": "AgentPark 模型提供商（Provider）"},
+        {"value": "native", "label": "CLI 原生登录（订阅额度 / 本机账号）"},
+    ],
+    "description": "选择使用 AgentPark 中配置的模型提供商，还是直接使用该 CLI 本机已登录账号与订阅额度。",
+}
+NATIVE_MODEL_SCHEMA = {
+    "type": "text",
+    "label": "原生模型名（可选）",
+    "description": "仅在“CLI 原生登录”模式下生效；留空使用 CLI 默认模型。",
+    "visible_when": {"field": "auth_mode", "equals": "native"},
+}
+CONNECT_AGENTPARK_MCP_SCHEMA = {
+    "type": "boolean",
+    "label": "连接 AgentPark Companion MCP",
+    "description": "向当前节点注入 AgentPark 本地 Companion MCP，使外部 CLI 可调用知识库、节点编排与工作区状态工具。",
+}
 
 
 @dataclass(frozen=True)
 class CliRunRequest:
-    binding: ProviderBinding
+    binding: ProviderBinding | None
     cwd: str
     instruction: str
-    timeout: float
     state_dir: Path
     cancel_source: object
     reasoning_effort: str = ""
     permission_mode: str = "auto"
+    consume_user_inputs: Callable[[], list[str]] | None = None
+    consume_user_envelopes: Callable[[], list[dict]] | None = None
+    auth_mode: str = "provider"
+    native_model: str = ""
+    connect_agentpark_mcp: bool = False
+    harness_id: str = ""
+    acp_config: tuple[str, dict[str, str]] | None = None
+    graph_id: str = "default"
+    node_instance_id: str = ""
+    approval_mode: str = "interactive"
+    input_envelope: dict | None = None
+
+    @property
+    def provider_label(self) -> str:
+        if self.binding is not None:
+            return self.binding.provider_id
+        return f"{self.harness_id or 'cli'}:native"
 
 
-def load_cli_request(harness_id: str, context: HarnessContext) -> CliRunRequest:
+def _default_auth_mode(harness_id: str) -> str:
+    return "native" if harness_id in {"gemini_cli", "acp_agent"} else "provider"
+
+
+def resolve_acp_target_installation(context: HarnessContext, *, config_override: dict | None = None) -> str:
+    """Resolve the ACP target's installation id without touching session state files."""
+    if config_override is not None:
+        config = config_override
+    else:
+        config = read_node_config_optional(context.config_path) if os.path.isfile(context.config_path) else {}
+    if not isinstance(config, dict):
+        raise ValueError("Harness node config must be a JSON object.")
+    values = {**context.values, **config}
+    from .acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
+    raw_acp_config = values.get("acp_config")
+    target, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+    return TARGETS[target].installation
+
+
+def load_cli_request(harness_id: str, context: HarnessContext, *, config_override: dict | None = None) -> CliRunRequest:
     # CLI/SDK runtimes expose host tools without AgentPark's sandbox contract.
     if context.values.get("access_role") == "nondeveloper":
         raise ValueError(f"{harness_id} does not provide an enforced read-only sandbox; developer access is required.")
-    config = read_node_config_optional(context.config_path) if os.path.isfile(context.config_path) else {}
+    consume_user_inputs = context.values.get("consume_user_inputs")
+    if consume_user_inputs is not None and not callable(consume_user_inputs):
+        raise TypeError("Harness consume_user_inputs must be callable.")
+    consume_user_envelopes = context.values.get("consume_user_envelopes")
+    if consume_user_envelopes is not None and not callable(consume_user_envelopes):
+        raise TypeError("Harness consume_user_envelopes must be callable.")
+    if config_override is not None:
+        config = config_override
+    else:
+        config = read_node_config_optional(context.config_path) if os.path.isfile(context.config_path) else {}
     if not isinstance(config, dict):
         raise ValueError("Harness node config must be a JSON object.")
     values = {**context.values, **config}
     permission_mode = values.get("permission_mode", "auto") if harness_id == "minimax_code" else "auto"
     if permission_mode not in ("default", "auto", "bypassPermissions"):
         raise ValueError("MiniMax Code permission_mode must be default, auto, or bypassPermissions.")
-    provider = values.get("provider_id", "")
-    model = values.get("model", "")
-    if not isinstance(provider, str) or not provider.strip() or not isinstance(model, str):
-        raise ValueError("Harness provider_id and model must be strings; provider_id is required.")
-    binding = ProviderBinding.resolve(provider.strip(), model.strip())
+    raw_auth_mode = values.get("auth_mode", _default_auth_mode(harness_id))
+    if not isinstance(raw_auth_mode, str) or raw_auth_mode not in {"provider", "native"}:
+        raise ValueError("Harness auth_mode must be 'provider' or 'native'.")
+    if harness_id == "acp_agent" and raw_auth_mode != "native":
+        raise ValueError("ACP Agent uses target-native authentication.")
+    if raw_auth_mode == "native" and harness_id not in NATIVE_AUTH_HARNESSES:
+        raise ValueError(f"Harness {harness_id!r} does not support native authentication mode.")
+    connect_mcp = values.get("connect_agentpark_mcp", False)
+    if not isinstance(connect_mcp, bool):
+        raise ValueError("Harness connect_agentpark_mcp must be a boolean.")
+    native_model_raw = values.get("native_model", "")
+    if not isinstance(native_model_raw, str):
+        raise ValueError("Harness native_model must be a string.")
+    native_model = native_model_raw.strip()
+
+    binding: ProviderBinding | None = None
     reasoning_effort = ""
-    if harness_id in {"hermes_agent", "openclaw", "minimax_code", "opencode", "antigravity"}:
-        from .reasoning_config import validate_reasoning_effort
-        reasoning_effort = validate_reasoning_effort(values.get("reasoning_effort", ""), binding.request_config())
+    if raw_auth_mode == "provider":
+        provider = values.get("provider_id", "")
+        model = values.get("model", "")
+        if not isinstance(provider, str) or not provider.strip() or not isinstance(model, str):
+            raise ValueError("Harness provider_id and model must be strings; provider_id is required.")
+        binding = ProviderBinding.resolve(provider.strip(), model.strip())
+        if harness_id in {"hermes_agent", "openclaw", "minimax_code", "opencode", "antigravity"}:
+            from .reasoning_config import validate_reasoning_effort
+            reasoning_effort = validate_reasoning_effort(values.get("reasoning_effort", ""), binding.request_config())
+
     raw_cwd = values.get("working_path", "")
     instruction = values.get("instruction", "")
     if not isinstance(raw_cwd, str) or not isinstance(instruction, str):
         raise ValueError("Harness working_path and instruction must be strings.")
-    timeout = values.get("timeout_seconds", 900)
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 1 <= timeout <= 86400:
-        raise ValueError("Harness timeout_seconds must be between 1 and 86400.")
+    node_root = Path(context.config_path).resolve().parent if context.config_path else Path(context.node_directory).resolve()
     harness_dir = Path(context.node_directory).resolve() / ".harness" / harness_id
+    workspace_harness_dir = node_root / ".harness" / harness_id
+    acp_config = None
+    if harness_id == "acp_agent":
+        from .acp_targets import DEFAULT_CONFIG, parse_config
+        raw_acp_config = values.get("acp_config")
+        acp_config = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+        harness_dir /= acp_config[0]
+        workspace_harness_dir /= acp_config[0]
     if raw_cwd.strip():
         cwd = os.path.abspath(os.path.expanduser(raw_cwd))
         if not os.path.isdir(cwd):
@@ -69,11 +157,36 @@ def load_cli_request(harness_id: str, context: HarnessContext) -> CliRunRequest:
     else:
         # Native runtimes discover instructions and skills from their workspace.
         # The host application's source tree is never an implicit workspace.
-        workspace = harness_dir / "workspace"
+        workspace = workspace_harness_dir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         cwd = str(workspace)
-    state_dir = resolve_state_directory(
-        harness_dir, previous_binding=[binding.provider_id, binding.model_id, cwd, instruction])
-    return CliRunRequest(binding, cwd, instruction, float(timeout), state_dir,
-                         context.values.get("cancel_event") or context.values.get("cancel_check"), reasoning_effort,
-                         permission_mode)
+    previous_binding = (
+        [binding.provider_id, binding.model_id, cwd, instruction]
+        if binding is not None
+        else ["native", native_model, cwd, instruction]
+    )
+    state_dir = resolve_state_directory(harness_dir, previous_binding=previous_binding)
+    graph_id = str(values.get("graph_id") or "default").strip() or "default"
+    node_instance_id = str(values.get("node_instance_id") or values.get("node_id") or harness_id).strip()
+    raw_envelope = context.values.get("input_envelope")
+    input_envelope = dict(raw_envelope) if isinstance(raw_envelope, dict) else None
+    return CliRunRequest(
+        binding,
+        cwd,
+        instruction,
+        state_dir,
+        context.values.get("cancel_event") or context.values.get("cancel_check"),
+        reasoning_effort,
+        permission_mode,
+        consume_user_inputs,
+        consume_user_envelopes=consume_user_envelopes,
+        auth_mode=raw_auth_mode,
+        native_model=native_model,
+        connect_agentpark_mcp=connect_mcp,
+        harness_id=harness_id,
+        graph_id=graph_id,
+        acp_config=acp_config,
+        approval_mode=values.get('approval_mode', 'interactive') if harness_id == 'acp_agent' else 'interactive',
+        node_instance_id=node_instance_id,
+        input_envelope=input_envelope,
+    )

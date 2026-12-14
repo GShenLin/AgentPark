@@ -15,15 +15,15 @@ if (!injected) {
 const ctx = injected
 
 const routes = computed(() => ctx.links.value.filter((link) => link.from.node === props.node.id))
-const targetOptions = computed(() => ctx.nodes.value.filter((node) => node.id !== props.node.id))
+const targetOptions = computed(() => ctx.nodes.value.filter((node) => node.id !== props.node.id && node.inputNum > 0))
 
 function outputOptions(count: number) {
-  return Array.from({ length: Math.max(1, count) }, (_, index) => index)
+  return Array.from({ length: count }, (_, index) => index)
 }
 
 function inputOptions(nodeId: string) {
   const target = ctx.nodes.value.find((node) => node.id === nodeId)
-  const count = Math.max(1, Number(target?.inputNum || 1))
+  const count = target?.inputNum ?? 1
   return outputOptions(count)
 }
 

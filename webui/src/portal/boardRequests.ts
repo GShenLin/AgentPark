@@ -1,9 +1,11 @@
+import { combineAbortSignals } from '../utils/combineAbortSignals'
+
 let generation = 0
 let available = false
 let reads = new AbortController()
 
 export class BoardUnavailableError extends Error {
-  constructor() { super('设备连接已断开，请等待重连。') }
+  constructor() { super('设备连接已断开，正在后台重连；本次操作尚未提交，请恢复连接后重试。') }
 }
 
 export class BoardRequestInterruptedError extends Error {
@@ -27,10 +29,10 @@ export function captureBoardRequest(init?: RequestInit) {
   if (!available) throw new BoardUnavailableError()
   const current = generation
   const isRead = ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase())
+  const combined = isRead && init?.signal ? combineAbortSignals(init.signal, reads.signal) : null
   return {
-    signal: isRead
-      ? (init?.signal ? AbortSignal.any([init.signal, reads.signal]) : reads.signal)
-      : init?.signal,
+    signal: isRead ? combined?.signal ?? reads.signal : init?.signal,
+    dispose() { combined?.dispose() },
     check() {
       if (current !== generation || !available) {
         // Never classify interrupted writes as retryable network errors.

@@ -5,25 +5,51 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Iterable
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
-from .curl_types import CurlResponse, CurlTransportError
-from .curl_stream_diagnostics import CurlStreamDiagnostics, METRICS_FORMAT, read_stream_stderr
+from .curl_types import CurlResponse, CurlTransportError, CurlTransportTimeout, curl_exit_error
+from .network_recovery import reconnect_stream_open
+from .curl_stream_diagnostics import CurlStreamDiagnostics, CurlUploadProgress, METRICS_FORMAT, read_stream_stderr
+from .platform_http_backend import get_platform_http_backend
 
 
 class CurlStreamMixin:
+    @reconnect_stream_open
     def _curl_post_sse_raw_lines(
         self, *, url: str, headers: dict, payload_json: str, timeout_sec: float,
-        marker: str, yield_all_lines: bool = False,
+        marker: str, yield_all_lines: bool = False, first_byte_timeout_sec: float | None = None,
     ) -> Iterable[CurlResponse | str]:
         idle_timeout = max(1, float(timeout_sec))
-        connect_timeout = max(1, min(15, idle_timeout))
+        first_timeout = idle_timeout if first_byte_timeout_sec is None else max(.001, float(first_byte_timeout_sec))
+        connect_timeout = max(.001, min(15, first_timeout))
+        backend = get_platform_http_backend()
+        if backend is not None:
+            from src.egress_contracts import take_curl_egress_args
+            if take_curl_egress_args(url) is None:
+                cancel_source = self._cancel_source()
+                with self._provider_pressure_slot():
+                    raise_if_cancel_requested(cancel_source)
+                    yield from backend.stream_post_lines(
+                        url=url,
+                        headers=headers or {},
+                        payload_json=payload_json,
+                        timeout_sec=idle_timeout,
+                        first_byte_timeout_sec=first_byte_timeout_sec,
+                        yield_all_lines=yield_all_lines,
+                        cancel_source=cancel_source,
+                    )
+                return
         payload_path, proc = "", None
         response_lines: list[str] = []
         status_code = None
         cancel_source = self._cancel_source()
         diagnostics = CurlStreamDiagnostics(self)
-        stderr_file = tempfile.TemporaryFile()
+        work_dir = tempfile.TemporaryDirectory(prefix="agentpark-curl-sse-")
+        stderr_path = Path(work_dir.name) / "stderr"
+        response_headers = Path(work_dir.name) / "response-headers"
+        stderr_file = stderr_path.open("w+b")
+        progress_file = None
         pending = b""
         killed = False
         try:
@@ -34,8 +60,15 @@ class CurlStreamMixin:
                 url=url, headers=headers, payload_path=payload_path, timeout_val=None,
                 connect_timeout=connect_timeout, marker=marker, no_buffer=True, write_out=METRICS_FORMAT,
             )
-            # Only explicit timing/status fields go to stderr, never request
-            # headers, credentials or URLs. A file also avoids stderr pipe stalls.
+            upload_progress = None
+            cmd.extend(["--dump-header", str(response_headers)])
+            if "--connect-to" in cmd:
+                # The peer transport handles these same bytes but its upstream
+                # upload can be slower. Use curl's numeric meter, never a trace.
+                cmd.extend(["--no-silent", "--progress-meter"])
+                progress_file = stderr_path.open("rb")
+                upload_progress = CurlUploadProgress(progress_file)
+            # A file keeps curl's diagnostic and progress writes from blocking.
             diagnostics.queued_at = time.perf_counter()
             diagnostics.emit("curl_stream_queued")
             with self._provider_pressure_slot():
@@ -64,9 +97,29 @@ class CurlStreamMixin:
                 last_activity = time.monotonic()
                 while True:
                     raise_if_cancel_requested(cancel_source)
-                    if time.monotonic() - last_activity >= idle_timeout:
-                        diagnostics.reason = "idle_timeout"
-                        raise CurlTransportError(f"curl idle timeout after {idle_timeout:g}s without stream data")
+                    waiting_for_first_byte = diagnostics.first_byte is None
+                    uploading = bool(waiting_for_first_byte and upload_progress and not upload_progress.complete)
+                    if uploading:
+                        if upload_progress.poll():
+                            last_activity = time.monotonic()
+                        if upload_progress.complete:
+                            uploading = False
+                            diagnostics.upload_completed_ms = diagnostics.ms(time.perf_counter() - diagnostics.process_started)
+                    active_timeout = first_timeout if waiting_for_first_byte and not uploading else idle_timeout
+                    if time.monotonic() - last_activity >= active_timeout:
+                        if uploading:
+                            diagnostics.reason = "upload_timeout"
+                            raise CurlTransportTimeout(
+                                f"curl upload timeout after {idle_timeout:g}s without upload progress",
+                                phase="upload",
+                            )
+                        first_byte_expired = waiting_for_first_byte and first_byte_timeout_sec is not None
+                        diagnostics.reason = "first_byte_timeout" if first_byte_expired else "idle_timeout"
+                        phase = "first-byte" if first_byte_expired else "idle"
+                        raise CurlTransportTimeout(
+                            f"curl {phase} timeout after {active_timeout:g}s without stream data",
+                            phase="first_byte" if waiting_for_first_byte else "stream_idle",
+                        )
                     try:
                         received = chunks.get(timeout=0.05)
                     except queue.Empty:
@@ -99,7 +152,9 @@ class CurlStreamMixin:
                     status_code = metrics["http_code"]
                 if return_code != 0:
                     diagnostics.reason = "transport_error"
-                    raise CurlTransportError(stderr or f"curl exit code: {return_code}")
+                    raise curl_exit_error(return_code, stderr, request_bytes=metrics.get("request_bytes"),
+                                          redirects=metrics.get("redirects"),
+                                          connect_seconds=metrics.get("connect_seconds"))
                 if status_code is None:
                     diagnostics.reason = "missing_http_status"
                     raise CurlTransportError("missing HTTP status from curl: " + stderr)
@@ -108,7 +163,8 @@ class CurlStreamMixin:
                     if pending:
                         response_lines.append(pending.decode("utf-8"))
                     diagnostics.reason = "http_error"
-                    yield CurlResponse(body="\n".join(response_lines), status_code=status_code)
+                    yield CurlResponse(body="\n".join(response_lines), status_code=status_code,
+                                       headers=self._read_response_headers(str(response_headers)))
                     return
                 # EOF cannot turn an unfinished data line into a complete SSE
                 # event. Check curl's terminal error first to retain its cause.
@@ -139,5 +195,8 @@ class CurlStreamMixin:
             finally:
                 if proc is not None and proc.stdout is not None:
                     proc.stdout.close()
+                if progress_file is not None:
+                    progress_file.close()
                 stderr_file.close()
+                work_dir.cleanup()
                 self._remove_temp_payload(payload_path)

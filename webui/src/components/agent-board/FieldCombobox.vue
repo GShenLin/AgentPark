@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, ref, watch } from 'vue'
 import type { NodeSchemaOption } from '../../composables/nodeSchemaFields'
 import FormTextInput from '../FormTextInput.vue'
@@ -92,7 +93,7 @@ function handleFocusOut(event: FocusEvent) {
       <button
         class="field-combobox-toggle"
         type="button"
-        :aria-label="open ? 'Close options' : 'Open options'"
+        :aria-label="open ? t('nodeUi.closeOptions') : t('nodeUi.openOptions')"
         @mousedown.prevent
         @click.stop="toggleMenu"
       >
@@ -114,7 +115,7 @@ function handleFocusOut(event: FocusEvent) {
         <span>{{ option.label }}</span>
         <small v-if="option.label !== option.value">{{ option.value }}</small>
       </button>
-      <span v-if="filteredOptions.length === 0" class="field-combobox-empty">No matching options.</span>
+      <span v-if="filteredOptions.length === 0" class="field-combobox-empty">{{ t('nodeUi.noMatchingOptions') }}</span>
     </div>
   </div>
 </template>

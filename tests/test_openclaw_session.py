@@ -54,7 +54,7 @@ def runtime(tmp_path, monkeypatch):
         return child
 
     sessions = OpenClawSessions(gateway=gateway, client_factory=factory)
-    request = CliRunRequest(ProviderBinding("p", "model", "chat"), str(tmp_path), "", 10, tmp_path, None)
+    request = CliRunRequest(ProviderBinding("p", "model", "chat"), str(tmp_path), "", tmp_path, None)
     return sessions, request, gateway, children
 
 
@@ -71,6 +71,7 @@ def test_same_conversation_reuses_process_without_rewriting_config(runtime):
     assert len(children) == 1 and len(gateway.active) == 1
     assert path.stat().st_mtime_ns == before
     first, second = children[0].turns
+    assert "timeout" not in first
     assert first["sessionId"] == second["sessionId"]
     assert first["idempotencyKey"] != second["idempotencyKey"]
     config = json.loads(path.read_text())

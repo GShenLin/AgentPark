@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs'
-import { compile } from '@vue/compiler-dom'
-import { compileScript, parse } from '@vue/compiler-sfc'
+// @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Vue from 'vue'
 import { createRenderer, h, nextTick, reactive } from 'vue'
+import { activateProviderAccount } from '../src/settingsApi'
+import { setLocale, t } from '../src/i18n'
 
 const api = vi.hoisted(() => ({ syncLocalCodexCredentials: vi.fn() }))
 vi.mock('../src/codexCredentialSyncApi', () => api)
@@ -15,13 +15,8 @@ vi.mock('../src/components/ActionButton.vue', () => ({
 }))
 vi.mock('../src/components/DangerButton.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/components/FormTextInput.vue', () => ({ default: { render: () => null } }))
+vi.mock('../src/components/settings/CodexAccountQuota.vue', () => ({ default: { render: () => null } }))
 import Control from '../src/components/settings/ProviderOfficialAuthControl.vue'
-
-const { descriptor } = parse(readFileSync(new URL('../src/components/settings/ProviderOfficialAuthControl.vue', import.meta.url), 'utf8'))
-Control.render = new Function('Vue', compile(descriptor.template!.content, {
-  mode: 'function', prefixIdentifiers: true,
-  bindingMetadata: compileScript(descriptor, { id: 'auth-control' }).bindings,
-}).code)(Vue)
 
 type Host = { type: string; text: string; props: Record<string, any>; children: Host[]; parent?: Host }
 const node = (type: string, text = ''): Host => ({ type, text, props: {}, children: [] })
@@ -46,7 +41,7 @@ async function settle() { for (let i = 0; i < 8; i++) await nextTick() }
 
 function mount(overrides: Record<string, unknown> = {}) {
   const props = reactive({
-    enabled: true, showToggle: false, showStatus: true, oauthEnabled: true, oauthSupported: true,
+    oauthEnabled: true, oauthSupported: true,
     providerAuthId: 'openai', selectedAccountId: '111111111111', busy: false,
     status: { authorized: true, activeAccountId: '222222222222', accounts: [] }, error: '',
     ...overrides,
@@ -60,7 +55,86 @@ function mount(overrides: Record<string, unknown> = {}) {
   return { root, props, onStatus, onAccount, app }
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => { vi.clearAllMocks(); setLocale('zh-CN') })
+
+it('keeps login, sync, and import together before account status', () => {
+  const view = mount()
+  const card = nodes(view.root).find(n => n.props.class === 'oauth-status-card')!
+  const toolbar = card.children.find(n => n.type === 'div')!
+  expect(toolbar.props.class).toContain('provider-account-actions')
+  expect(nodes(toolbar).filter(n => n.type === 'button').map(text)).toEqual([
+    '添加 OAuth 账号', '同步本机 Codex 凭据', '导入本机 Codex 账号',
+  ])
+  view.app.unmount()
+})
+
+describe('Codex global default account', () => {
+  const status = (activeAccountId = '222222222222') => ({
+    authorized: true, activeAccountId,
+    accounts: ['111111111111', '222222222222'].map(id => ({
+      id, kind: 'oauth', alias: id, active: id === activeAccountId,
+    })),
+  })
+  const defaultButton = (root: Host) => nodes(root).find(n =>
+    n.type === 'button' && text(n) === t('settingsDetail.setGlobalDefaultAccount'))!
+
+  it('sets the default independently of the provider binding and updates both labels', async () => {
+    const view = mount({ status: status() })
+    const next = status('111111111111')
+    vi.mocked(activateProviderAccount).mockResolvedValue(next as any)
+    await defaultButton(view.root).props.onClick()
+    expect(activateProviderAccount).toHaveBeenCalledWith('openai', '111111111111')
+    expect(view.onStatus).toHaveBeenCalledWith(next)
+    expect(view.onAccount).not.toHaveBeenCalled()
+    view.props.status = next
+    await settle()
+    const row = nodes(view.root).find(n => n.props.class === 'oauth-account-row' && text(n).includes('111111111111'))!
+    expect(text(row)).toContain(t('settingsDetail.currentProviderAccount'))
+    expect(text(row)).toContain(t('settingsDetail.globalActiveAccount'))
+    expect(text(row)).not.toContain(t('settingsDetail.setGlobalDefaultAccount'))
+    expect(text(view.root)).toContain(t('settingsDetail.globalDefaultAccountUpdated'))
+    view.app.unmount()
+  })
+
+  it('keeps provider selection separate from changing the global default', async () => {
+    const view = mount({ status: status() })
+    const button = nodes(view.root).find(n => n.type === 'button' && text(n).trim() === '选择')!
+    await button.props.onClick()
+    expect(view.onAccount).toHaveBeenCalledWith('222222222222')
+    expect(activateProviderAccount).not.toHaveBeenCalled()
+    view.app.unmount()
+  })
+
+  it('prevents duplicate changes and reports a failed default update', async () => {
+    const view = mount({ status: status() })
+    let fail!: (reason: Error) => void
+    vi.mocked(activateProviderAccount).mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    const pending = defaultButton(view.root).props.onClick()
+    await defaultButton(view.root).props.onClick()
+    expect(activateProviderAccount).toHaveBeenCalledTimes(1)
+    fail(new Error('默认账号更新失败'))
+    await pending
+    await settle()
+    expect(text(view.root)).toContain('默认账号更新失败')
+    expect(view.onStatus).not.toHaveBeenCalled()
+    expect(view.onAccount).not.toHaveBeenCalled()
+    view.app.unmount()
+  })
+
+  it('does not apply a stale response to a different provider', async () => {
+    const view = mount({ status: status() })
+    let finish!: (value: any) => void
+    vi.mocked(activateProviderAccount).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const pending = defaultButton(view.root).props.onClick()
+    view.props.providerAuthId = 'anthropic'
+    await settle()
+    finish(status('111111111111'))
+    await pending
+    expect(view.onStatus).not.toHaveBeenCalled()
+    expect(view.onAccount).not.toHaveBeenCalled()
+    view.app.unmount()
+  })
+})
 
 describe('local Codex credential sync', () => {
   it('syncs the pinned account, updates status and preserves selection', async () => {
@@ -72,8 +146,8 @@ describe('local Codex credential sync', () => {
     expect(api.syncLocalCodexCredentials).toHaveBeenCalledWith('111111111111')
     expect(view.onStatus).toHaveBeenCalledWith(next.status)
     expect(view.onAccount).not.toHaveBeenCalled()
-    expect(text(view.root)).toContain('单次同步')
-    expect(text(view.root)).toContain('/server/.codex/auth.json')
+    expect(text(view.root)).toContain('已更新匹配账号的本机 Codex 凭据。')
+    expect(text(view.root)).not.toContain(next.sourcePath)
     view.app.unmount()
   })
 
@@ -100,7 +174,7 @@ describe('local Codex credential sync', () => {
     await pending
     await settle()
     expect(view.onStatus).not.toHaveBeenCalled()
-    expect(text(view.root)).not.toContain('已读取')
+    expect(text(view.root)).not.toContain('已更新匹配账号的本机 Codex 凭据。')
     view.app.unmount()
   })
 

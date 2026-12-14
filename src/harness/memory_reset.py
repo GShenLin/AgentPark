@@ -13,40 +13,61 @@ import shutil
 from .file_lock import file_lease
 
 
-CLI_HARNESSES = ("hermes_agent", "openclaw", "deepseek_harness", "pi", "minimax_code", "opencode", "antigravity")
+CLI_HARNESSES = ("hermes_agent", "openclaw", "deepseek_harness", "pi", "minimax_code", "opencode", "antigravity", "gemini_cli")
+
+
+def _clear_session_root(root: Path, owner: Path) -> list[str]:
+    _require_owned_path(root, owner)
+    cleared: list[str] = []
+    with file_lease(root / ".session-state.lock", exclusive=True, timeout=2.0):
+        # Clear all managed sessions, including those created before the
+        # stable session pointer was introduced, not just the selected one.
+        targets = [path for path in root.iterdir()
+                   if re.fullmatch(r"[0-9a-f]{24}|[0-9a-f]{32}", path.name)]
+        pointer = root / "current-session.json"
+        if pointer.exists():
+            targets.append(pointer)
+        for path in targets:
+            _require_owned_path(path, root)
+        for path in targets:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            cleared.append(str(path))
+    return cleared
+
+
+def _clear_acp_agent_memory(node: Path) -> list[str]:
+    acp_root = node / ".harness" / "acp_agent"
+    if not acp_root.is_dir():
+        return []
+    _require_owned_path(acp_root, node)
+    cleared: list[str] = []
+    for target_dir in acp_root.iterdir():
+        if not target_dir.is_dir():
+            continue
+        _require_owned_path(target_dir, acp_root)
+        cleared.extend(_clear_session_root(target_dir, acp_root))
+    return cleared
 
 
 def clear_harness_memory(node_directory: str, config: dict) -> tuple[str, ...]:
     node = Path(node_directory).resolve()
     from .process_manager import HarnessProcesses
     if HarnessProcesses._instance is not None:
-        HarnessProcesses._instance.forget(node)
+        HarnessProcesses._instance.forget_under(node)
     cleared: list[str] = []
     for harness_id in CLI_HARNESSES:
         root = node / ".harness" / harness_id
         if not root.exists():
             continue
-        _require_owned_path(root, node)
         if harness_id == "openclaw":
             from .openclaw_session import OpenClawSessions
             if OpenClawSessions._instance is not None:
                 OpenClawSessions._instance.close_under(root)
-        with file_lease(root / ".session-state.lock", exclusive=True):
-            # Clear all managed sessions, including those created before the
-            # stable session pointer was introduced, not just the selected one.
-            targets = [path for path in root.iterdir()
-                       if re.fullmatch(r"[0-9a-f]{24}|[0-9a-f]{32}", path.name)]
-            pointer = root / "current-session.json"
-            if pointer.exists():
-                targets.append(pointer)
-            for path in targets:
-                _require_owned_path(path, root)
-            for path in targets:
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-                cleared.append(str(path))
+        cleared.extend(_clear_session_root(root, node))
+    cleared.extend(_clear_acp_agent_memory(node))
     cleared.extend(_clear_managed_session(node, config))
     return tuple(cleared)
 

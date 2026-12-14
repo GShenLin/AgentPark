@@ -102,6 +102,7 @@ class CodexSessionManager:
         *,
         event_handler=None,
         cancel_source: object = None,
+        consume_user_inputs=None,
     ) -> str:
         with self._lock:
             session = self._session_for(spec)
@@ -113,6 +114,7 @@ class CodexSessionManager:
                     text,
                     event_handler=event_handler,
                     cancel_source=cancel_source,
+                    consume_user_inputs=consume_user_inputs,
                 )
         finally:
             session.turn_lock.release()

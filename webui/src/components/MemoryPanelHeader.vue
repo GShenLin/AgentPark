@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import ConversationHeader from './ConversationHeader.vue'
-import DangerButton from './DangerButton.vue'
 import FormCheckbox from './FormCheckbox.vue'
 import { t } from '../i18n'
 
@@ -13,7 +12,6 @@ defineProps<{
   isWordWrap: boolean
   isSaving: boolean
   graphStatus: string | null
-  canClearMemory: boolean
   closable: boolean
 }>()
 
@@ -22,7 +20,6 @@ const emit = defineEmits<{
   (event: 'update:showLineNumbers', value: boolean): void
   (event: 'update:isWordWrap', value: boolean): void
   (event: 'toggleFileMode'): void
-  (event: 'clearMemory'): void
   (event: 'close'): void
 }>()
 
@@ -31,7 +28,6 @@ const emit = defineEmits<{
 <template>
   <ConversationHeader :title="memoryTitle || t('common.memory')" :subtitle="memoryMeta" :closable="closable" @close="emit('close')">
     <div class="mode-tabs">
-      <DangerButton v-if="memoryMode === 'agent'" compact :disabled="!canClearMemory" @click="emit('clearMemory')">{{ t('memory.clear') }}</DangerButton>
       <button v-if="memoryMode !== 'graph'" class="mode-tab" :class="{ active: memoryMode === 'file' }" @click="emit('toggleFileMode')">{{ t('memory.fileMode') }}</button>
     </div>
 

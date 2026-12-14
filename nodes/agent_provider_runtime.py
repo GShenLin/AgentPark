@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from src.node_stream_protocol import build_node_response_started
 from src.providers.instructions import resolve_agent_default_instructions
 
 
@@ -47,3 +48,10 @@ def stream_callback(context: dict | None) -> Callable[[dict], None] | None:
         return None
     callback = context.get("stream_callback")
     return callback if callable(callback) else None
+
+
+def start_input_response(context: dict, inputs: list[dict]) -> None:
+    callback = stream_callback(context)
+    if inputs and callback is not None:
+        callback(build_node_response_started([item["id"] for item in inputs],
+            input_trace_id=str(inputs[-1].get("trace_id") or "")))

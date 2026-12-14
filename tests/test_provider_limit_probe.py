@@ -9,7 +9,7 @@ class _FakeResponse:
 
 def test_provider_limit_probe_writes_unsupported_features(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -88,7 +88,7 @@ def test_provider_limit_probe_writes_unsupported_features(monkeypatch, tmp_path)
 
 def test_provider_limit_probe_automatically_tests_openai_chat_and_responses_channels(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -148,7 +148,7 @@ def test_provider_limit_probe_automatically_tests_openai_chat_and_responses_chan
 
 def test_provider_limit_probe_tests_deepseek_chat_and_responses_contracts(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -197,7 +197,7 @@ def test_provider_limit_probe_tests_deepseek_chat_and_responses_contracts(monkey
 
 def test_provider_limit_probe_tests_grok_chat_and_responses_contracts(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -277,7 +277,7 @@ def test_provider_limit_probe_tests_grok_chat_and_responses_contracts(monkeypatc
 def test_provider_limit_probe_uses_codex_oauth_for_responses_channel(monkeypatch, tmp_path):
     from src import workspace_settings
     from src.provider_auth.credentials import ProviderRequestCredentials
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -307,7 +307,7 @@ def test_provider_limit_probe_uses_codex_oauth_for_responses_channel(monkeypatch
     monkeypatch.setenv("AGENTPARK_CONFIG_PATH", str(config_dir / "modelProvider.json"))
     monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(
-        "src.provider_limit_probe.resolve_provider_request_credentials",
+        "src.provider_limits.provider_limit_probe.resolve_provider_request_credentials",
         lambda _config: ProviderRequestCredentials(
             base_url="https://chatgpt.com/backend-api/codex",
             headers={
@@ -341,7 +341,7 @@ def test_provider_limit_probe_uses_codex_oauth_for_responses_channel(monkeypatch
 
 def test_provider_limit_probe_keeps_network_failures_out_of_unsupported(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
     from src.providers.curl_transport import CurlTransportError
 
     config_dir = tmp_path / "config"
@@ -391,7 +391,7 @@ def test_provider_limit_probe_keeps_network_failures_out_of_unsupported(monkeypa
 
 
 def test_provider_limit_http_classifies_http_failures(monkeypatch):
-    from src.provider_limit_http import post_json_probe
+    from src.provider_limits.provider_limit_http import post_json_probe
 
     monkeypatch.setattr(
         "src.providers.curl_transport.CurlHttpTransport._curl_post_once_raw",
@@ -412,7 +412,7 @@ def test_provider_limit_http_classifies_http_failures(monkeypatch):
 
 def test_provider_limit_probe_tests_claude_native_messages_features(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -467,7 +467,7 @@ def test_provider_limit_probe_tests_claude_native_messages_features(monkeypatch,
 
 def test_provider_limit_probe_tests_doubao_ark_responses_features(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -534,7 +534,7 @@ def test_provider_limit_probe_tests_doubao_ark_responses_features(monkeypatch, t
 
 def test_provider_limit_probe_records_missing_required_config(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -555,7 +555,7 @@ def test_provider_limit_probe_records_missing_required_config(monkeypatch, tmp_p
 
 def test_provider_limit_probe_updates_file_after_each_provider(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.provider_limit_probe import run_provider_limit_tests
+    from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -641,7 +641,7 @@ def test_provider_model_discovery_writes_available_models(monkeypatch, tmp_path)
     result = run_provider_model_discovery(timeout_seconds=1)
 
     provider = result["providers"]["demo"]
-    assert provider["accessible"] is True
+    assert "accessible" not in provider
     assert provider["available_model_ids"] == ["demo-model", "next-model", "manual-model"]
     assert provider["manual_model_ids"] == ["manual-model"]
     assert provider["model_discovery"]["supported"] is True

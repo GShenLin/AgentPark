@@ -11,7 +11,9 @@ from src.workspace_settings import save_startup_graph_settings
 
 from .deletion_undo_store import deletion_undo_store
 from .domain_base import DomainBase
-from .node_memory_store import restore_node_memory_records
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_memory_store import restore_node_memory_records
+from .retired_chat_nodes import RETIRED_CHAT_NODE
 from .shared import HTTPException
 
 
@@ -52,6 +54,9 @@ class UndoApiDomain(DomainBase):
         target = self.graph_runtime._node_dir(graph_id, node_id)
         if not os.path.isdir(source):
             raise HTTPException(status_code=409, detail="undo node snapshot is missing")
+        config_path = os.path.join(source, "config.json")
+        if os.path.isfile(config_path) and node_config_service.read_persistent_strict(config_path).get("type_id") == RETIRED_CHAT_NODE:
+            raise HTTPException(status_code=409, detail="DeviceMessager was replaced by Device Messages; conversations are preserved there.")
         if os.path.exists(target):
             raise HTTPException(status_code=409, detail=f"cannot undo node deletion because target exists: {node_id}")
         group_snapshot_path = os.path.join(entry_dir, "group-membership.json")
@@ -162,13 +167,18 @@ class UndoApiDomain(DomainBase):
                     "messages_path": messages_path,
                     "memory_path": memory_path,
                     "records": list(snapshot.get("records") or []),
+                    "original_order": snapshot.get("original_order"),
                 }
             )
-        restored = restore_node_memory_records(
-            self.graph_runtime._node_memory_path(node_id, graph_id),
-            self.graph_runtime._node_messages_path(node_id, graph_id),
-            resolved_snapshots,
-        )
+        from src.node_storage.node_execution_context import resolve_node_storage_paths
+        from src.node_storage.node_session_store import read_session, SessionNotFound
+        session_id = metadata.get("session_id") or "default"
+        try:
+            read_session(config_path, session_id)
+        except SessionNotFound as exc:
+            raise HTTPException(409, "cannot undo because the session no longer exists") from exc
+        paths = resolve_node_storage_paths(config_path, session_id)
+        restored = restore_node_memory_records(**paths, snapshots=resolved_snapshots)
         return {"graph_id": graph_id, "node_id": node_id, "restored": restored}
 
 

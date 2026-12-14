@@ -1,6 +1,7 @@
-from src.web_backend.node_live_output import NodeLiveOutputStore, build_live_output_payload, live_output_requires_snapshot
+from src.web_backend.node_live_output import NodeLiveOutputStore
+from src.web_backend.node_live_payload import build_live_output_payload, live_output_requires_snapshot
 from src.web_backend.node_runtime_event_sink import NodeRuntimeEventSink
-from src.web_backend.state_store import _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _read_json_dict, _write_json_dict
 
 
 def test_stream_delta_updates_live_output_and_done_publishes_completion_event(tmp_path):
@@ -180,3 +181,33 @@ def test_live_output_store_preserves_activity_fields_omitted_by_later_status_eve
 
     live_store.publish_completion_event("g1", "n1", "node_message_done", {"type": "node_message_done"})
     assert live_store.get("g1", "n1")["activity_blocks"] == []
+
+
+def test_live_output_store_preserves_plan_entries_and_only_omits_deep_containers():
+    live_store = NodeLiveOutputStore()
+
+    plan_entries = [
+        {"content": "拉取 SVN 更新并定位受影响文档", "status": "completed", "priority": "high"},
+        {"content": "逐篇重写 ELI5 文档", "status": "in_progress", "priority": "medium"},
+        {"content": "核对步骤完整性", "status": "pending", "priority": "low"},
+    ]
+    live_store.update_activity(
+        "g1",
+        "n1",
+        {
+            "id": "plan:current",
+            "type": "plan",
+            "label": "Plan",
+            "status": "in_progress",
+            "provider": "openai",
+            "details": {"entries": plan_entries},
+        },
+    )
+
+    stored_block = live_store.get("g1", "n1")["activity_blocks"][0]
+    assert stored_block["details"]["entries"] == plan_entries
+
+    deep = {"a": {"b": {"c": {"d": {"e": {"f": {"too_deep": "hidden"}}}}}}}
+    live_store.update_activity("g1", "n1", {"id": "tool:deep", "type": "tool", "details": deep})
+    deep_block = live_store.get("g1", "n1")["activity_blocks"][1]
+    assert deep_block["details"]["a"]["b"]["c"]["d"]["e"] == "[nested value omitted]"

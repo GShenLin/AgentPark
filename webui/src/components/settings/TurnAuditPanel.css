@@ -79,7 +79,6 @@
 .audit-head h2 {
   margin: 0 0 5px;
   color: var(--text-primary);
-  font-size: 19px;
 }
 
 .audit-badge {
@@ -89,7 +88,7 @@
 
 .audit-metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(100px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
   gap: 8px;
   margin: 16px 0;
 }
@@ -105,13 +104,22 @@
 .audit-metrics span {
   display: block;
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--settings-caption-size, var(--desktop-caption-size));
 }
 
 .audit-metrics strong {
   display: block;
   margin-top: 6px;
   color: var(--text-primary);
+  font-size: var(--settings-heading-size, var(--desktop-section-size));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.audit-metrics small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-tertiary);
 }
 
 .audit-files h3,
@@ -129,7 +137,7 @@
 }
 
 .audit-files span {
-  color: #93c5fd;
+  color: var(--text-accent);
   font-size: 12px;
 }
 
@@ -236,7 +244,7 @@
   border-radius: 6px;
   padding: 10px;
   color: var(--text-secondary);
-  background: rgba(15, 23, 42, 0.35);
+  background: var(--settings-card, var(--bg-secondary));
   font-family: Consolas, 'Cascadia Mono', monospace;
   font-size: 12px;
   white-space: pre-wrap;
@@ -244,7 +252,7 @@
 }
 
 .audit-artifact summary {
-  color: #c4b5fd;
+  color: var(--text-accent);
 }
 
 .audit-empty,
@@ -254,12 +262,5 @@
 }
 
 .audit-error {
-  color: #fca5a5;
-}
-
-@media (max-width: 900px) {
-
-  .audit-metrics {
-    grid-template-columns: repeat(2, minmax(100px, 1fr));
-  }
+  color: var(--ui-danger-text);
 }

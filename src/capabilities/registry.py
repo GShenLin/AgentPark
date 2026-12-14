@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import partial
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from nodes.agent_mcp_loader import list_available_mcp_server_options
 from nodes.agent_plugin_loader import list_available_plugin_options, load_node_plugins
-from nodes.agent_skill_loader import list_available_skill_options, load_node_skills
+from nodes.agent_skill_loader import default_skill_roots, list_available_skill_options, load_node_skills
 from nodes.agent_tool_loader import list_available_tool_options
 from src.mcp.lifecycle import get_mcp_lifecycle_snapshot
+from src.skills.node_workspace import workspace_skill_entries
 
 from .types import CapabilityDescriptor, CapabilityRef
 
@@ -22,6 +25,9 @@ CAPABILITY_REGISTRY_SCHEMA_VERSION = 1
 
 
 class CapabilityRegistry:
+    def __init__(self, *, workspace_skill_root: Path | None = None):
+        self.workspace_skill_root = workspace_skill_root
+
     def discover(
         self,
         config: dict[str, Any] | None = None,
@@ -105,8 +111,9 @@ class CapabilityRegistry:
                     kind=kind,
                     id=value,
                     label=label,
+                    description=str(option.get("description") or ""),
                     version=version,
-                    source=source,
+                    source=option.get("source", source),
                     enabled=value in selected,
                     status=option.get("status") or ("selected" if value in selected else "available"),
                     diagnostics=tuple(option.get("diagnostics", ())),
@@ -148,11 +155,18 @@ class CapabilityRegistry:
 
     def _skill_descriptors(self, selected: set[str]) -> list[CapabilityDescriptor]:
         by_id = {item.id: item for item in self._options("skill", list_available_skill_options(), selected, source="skill")}
+        load_skills = load_node_skills
+        if self.workspace_skill_root is not None:
+            entries = workspace_skill_entries(self.workspace_skill_root, default_skill_roots())
+            options = [{"value": entry["path"], "label": entry["name"].strip(),
+                        "description": entry["description"].strip(), "version": entry["version"]} for entry in entries]
+            by_id.update((item.id, item) for item in self._options("skill", options, selected, source="node_workspace"))
+            load_skills = partial(load_node_skills, workspace_skill_root=self.workspace_skill_root)
         for name in selected:
             if name not in by_id:
                 continue
             try:
-                skills = load_node_skills([name])
+                skills = load_skills([name])
                 dependencies = tuple(
                     [
                         CapabilityRef("tool", dep)

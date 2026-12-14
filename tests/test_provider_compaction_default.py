@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.config_loader import ConfigLoader
-from src.tool_context_compaction_gate import ToolContextCompactionGateMixin
+from src.tool_context_compaction.tool_context_compaction_gate import ToolContextCompactionGateMixin
 from src.web_backend.settings_api import SettingsApiDomain
 
 

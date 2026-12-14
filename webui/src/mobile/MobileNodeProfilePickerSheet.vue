@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+
 import type { AgentProfile } from '../api'
 import AgentProfileChoiceSummary from '../components/agent-board/AgentProfileChoiceSummary.vue'
 import DialogCloseButton from '../components/DialogCloseButton.vue'
@@ -16,17 +18,17 @@ const emit = defineEmits<{
 
 <template>
   <div v-if="open" class="profile-picker-backdrop" @click.self="emit('close')">
-    <section class="profile-picker-sheet" role="dialog" aria-modal="true" aria-label="加载节点预设">
+    <section class="profile-picker-sheet" role="dialog" aria-modal="true" :aria-label="t('nodeUi.loadProfile')">
       <header class="profile-picker-head">
         <div>
-          <div class="profile-picker-title">LoadProfile</div>
-          <div class="profile-picker-subtitle">选择 Profile 后更新当前节点配置与事件，节点名称保持不变</div>
+          <div class="profile-picker-title">{{ t('nodeUi.loadProfile') }}</div>
+          <div class="profile-picker-subtitle">{{ t('nodeUi.profileHelp') }}</div>
         </div>
-        <DialogCloseButton aria-label="关闭预设选择" @click="emit('close')" />
+        <DialogCloseButton :aria-label="t('nodeUi.closeProfile')" @click="emit('close')" />
       </header>
 
       <div class="profile-picker-body">
-        <div v-if="profiles.length === 0" class="profile-picker-empty">还没有可用的 Profile。</div>
+        <div v-if="profiles.length === 0" class="profile-picker-empty">{{ t('nodeUi.noProfiles') }}</div>
         <button
           v-for="profile in profiles"
           :key="profile.id"
@@ -75,14 +77,14 @@ const emit = defineEmits<{
 }
 
 .profile-picker-title {
-  color: rgba(248, 250, 252, 0.98);
+  color: var(--text-primary);
   font-size: 16px;
   font-weight: 750;
 }
 
 .profile-picker-subtitle {
   margin-top: 3px;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
@@ -103,10 +105,10 @@ const emit = defineEmits<{
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid var(--border-light);
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.72);
-  color: rgba(226, 232, 240, 0.96);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
   text-align: left;
 }
 
@@ -117,7 +119,7 @@ const emit = defineEmits<{
 
 .profile-picker-empty {
   padding: 22px 12px;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
   font-size: 13px;
   text-align: center;
 }

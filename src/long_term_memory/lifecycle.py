@@ -5,14 +5,25 @@ import sqlite3
 import time
 from pathlib import Path
 
+from src.sqlite_runtime import connect_sqlite
+
 from .store import invalidate_node_memory
 
 
+def _node_databases(node_dir: str):
+    root = Path(node_dir).resolve()
+    for path in [root / "long_term_memory" / "state.sqlite3", *root.glob("sessions/*/long_term_memory/state.sqlite3")]:
+        if path.is_file() and path.resolve().is_relative_to(root):
+            yield path
+
+
 def require_memory_idle(node_dir: str) -> None:
-    path = Path(node_dir) / "long_term_memory" / "state.sqlite3"
-    if not path.exists():
-        return
-    db = sqlite3.connect(path, timeout=30)
+    for path in _node_databases(node_dir):
+        _require_database_idle(path)
+
+
+def _require_database_idle(path: Path) -> None:
+    db = connect_sqlite(path, timeout=30.0)
     try:
         if db.execute("SELECT 1 FROM jobs WHERE lease_until>?", (time.time(),)).fetchone():
             raise ValueError("node memory consolidation is running; move the node after it completes")
@@ -26,10 +37,12 @@ def rebind_memory(
     """Transfer an idle database from its verified old identity to its new identity."""
     if not all((source_graph, target_graph, source_node, target_node)):
         raise ValueError("memory identity requires graph and node IDs")
-    path = Path(node_dir) / "long_term_memory" / "state.sqlite3"
-    if not path.exists():
-        return
-    db = sqlite3.connect(path, timeout=30)
+    for path in _node_databases(node_dir):
+        _rebind_database(path, source_graph, target_graph, source_node, target_node)
+
+
+def _rebind_database(path: Path, source_graph: str, target_graph: str, source_node: str, target_node: str) -> None:
+    db = connect_sqlite(path, timeout=30.0)
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -48,7 +61,8 @@ def rebind_memory(
 def clear_derived_memories(memories_root: str) -> dict:
     root = Path(memories_root).resolve()
     count = 0
-    for path in root.glob("*/*/long_term_memory/state.sqlite3"):
+    for path in [*root.glob("*/*/long_term_memory/state.sqlite3"),
+                 *root.glob("*/*/sessions/*/long_term_memory/state.sqlite3")]:
         if not path.resolve().is_relative_to(root):
             raise ValueError("memory database is outside the configured memories root")
         invalidate_node_memory(str(path.parent.parent), reset=True)

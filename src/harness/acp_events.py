@@ -1,20 +1,57 @@
-"""Strict ACP text and partial tool lifecycle projection shared by native clients."""
+"""ACP v1 event projection: streaming text, multimodal blocks, tools, plans, usage, and session state."""
 from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
 
 from src.harness.contracts import HarnessResult
 from src.harness.events import HarnessEvents
+from .acp_content import acp_content_to_output, normalize_acp_plan, normalize_acp_usage
 from .adapters.cli_session import string_field
 
 
 class AcpEvents:
-    CONTROL_UPDATES = {"available_commands_update", "config_option_update", "current_mode_update",
-                       "session_info_update", "usage_update", "plan"}
+    PENDING_USER_REPLY_MESSAGE = "Waiting for user reply in the next turn."
+    STATE_UPDATES = {
+        "available_commands_update",
+        "config_option_update",
+        "current_mode_update",
+        "session_info_update",
+    }
+    IGNORED_UPDATES = {"user_message_chunk"}
 
-    def __init__(self, events: HarnessEvents):
+    def __init__(
+        self,
+        events: HarnessEvents,
+        *,
+        artifacts_dir: Path | None = None,
+        on_state_update: Callable[[str, dict], None] | None = None,
+        pending_tools: dict[str, dict] | None = None,
+    ):
         self.events = events
+        self.artifacts_dir = artifacts_dir
+        self.on_state_update = on_state_update
         self.session_id = ""
         self.pending: list[dict] = []
         self.tools: dict[str, dict] = {}
+        self.resumable_tools: dict[str, dict] = {
+            call_id: dict(info)
+            for call_id, info in (pending_tools or {}).items()
+            if isinstance(call_id, str) and call_id and isinstance(info, dict)
+        }
+        self.resumed_tools: dict[str, dict] = {}
+        self.resumed_active: set[str] = set()
+        self.suspended_tools: dict[str, dict] = {}
+        self.message_id: str | None = None
+        self.thought_text = ""
+        self.reply_text = ""
+        self.reply_parts: list[dict] = []
+        self.all_parts: list[dict] = []
+        self.usage_info: dict = {}
+        self.plan_entries: list[dict] = []
+        self._message_dirty = False
+        self._settled = False
+        self._usage_recorded = False
 
     def bind(self, session_id: str) -> None:
         if not session_id:
@@ -38,16 +75,111 @@ class AcpEvents:
         kind = string_field(update, "sessionUpdate")
         if kind in {"agent_message_chunk", "agent_thought_chunk"}:
             content = update.get("content")
-            if not isinstance(content, dict) or content.get("type") != "text":
-                raise ValueError("ACP currently supports text response blocks only.")
-            emit = self.events.text_delta if kind == "agent_message_chunk" else self.events.thinking_delta
-            emit(string_field(content, "text"))
+            if not isinstance(content, dict):
+                raise ValueError("ACP chunk content must be an object.")
+            if kind == "agent_thought_chunk":
+                if content.get("type") != "text":
+                    raise ValueError("ACP currently supports text thought blocks only.")
+                text = string_field(content, "text")
+                if text:
+                    self.thought_text += text
+                    self.events.thinking_delta(text)
+                return
+            delta_text, resource_part = acp_content_to_output(content, artifacts_dir=self.artifacts_dir)
+            message_id = update.get("messageId")
+            if message_id is not None and (not isinstance(message_id, str) or not message_id):
+                raise ValueError("ACP messageId must be a nonempty string.")
+            if message_id != self.message_id:
+                self.commit_message()
+                self.reply_text = ""
+                self.reply_parts = []
+                self._message_dirty = False
+                self.message_id = message_id
+            if delta_text:
+                self.reply_text += delta_text
+                self._message_dirty = True
+                self.events.text_delta(delta_text)
+            if resource_part is not None:
+                self.reply_parts.append(resource_part)
+                self.all_parts.append(resource_part)
+                self._message_dirty = True
         elif kind in {"tool_call", "tool_call_update"}:
             self._tool(update, initial=kind == "tool_call")
-        elif kind not in self.CONTROL_UPDATES:
+        elif kind == "usage_update":
+            normalized = normalize_acp_usage(update)
+            if normalized:
+                self.usage_info.update(normalized)
+        elif kind == "plan":
+            self.plan_entries = normalize_acp_plan(update)
+            self.events.plan_update(self.plan_entries)
+        elif kind in self.STATE_UPDATES:
+            if self.on_state_update is not None:
+                self.on_state_update(kind, update)
+        elif kind not in self.IGNORED_UPDATES:
             raise ValueError(f"Unsupported ACP ACP update: {kind}")
 
+    def commit_message(self) -> None:
+        if self._message_dirty and (self.reply_text.strip() or self.reply_parts):
+            self.events.commit_message(self.reply_text, parts=self.reply_parts or None)
+            self._message_dirty = False
+            self.thought_text = ""
+
+    def commit_progress(self) -> None:
+        if self._message_dirty and (self.reply_text.strip() or self.reply_parts):
+            self.events.commit_message(
+                self.reply_text,
+                parts=self.reply_parts or None,
+                role="assistant_progress",
+            )
+            self.reply_text = ""
+            self.reply_parts = []
+            self._message_dirty = False
+            self.message_id = None
+            self.thought_text = ""
+            return
+        if self.thought_text.strip():
+            self.events.commit_message(self.thought_text, role="assistant_progress")
+        if self._message_dirty and not self.reply_text.strip() and not self.reply_parts:
+            self.reply_text = ""
+            self._message_dirty = False
+            self.message_id = None
+        self.thought_text = ""
+
+    @staticmethod
+    def _extract_tool_output(tool: dict) -> object:
+        output = tool["rawOutput"] if "rawOutput" in tool else tool.get("content", [])
+        if "rawOutput" in tool and tool.get("content"):
+            output = {"output": tool["rawOutput"], "content": tool["content"]}
+        return output
+
+    def _update_resumed_tool(self, call_id: str, update: dict) -> None:
+        tool = self.resumed_tools[call_id]
+        tool.update(update)
+        if "rawInput" in update:
+            tool["arguments"] = update["rawInput"]
+        status = tool.get("status")
+        if status not in {None, "pending", "in_progress", "completed", "failed"}:
+            raise ValueError(f"Unsupported ACP tool status: {status}")
+        if status in {"completed", "failed"}:
+            self.resumed_active.discard(call_id)
+            if status == "failed":
+                resumed_id = f"{call_id}:resumed"
+                self.events.tool(
+                    call_id=resumed_id,
+                    name=tool["name"],
+                    phase="running",
+                    value=tool.get("arguments"),
+                )
+                self.events.tool(
+                    call_id=resumed_id,
+                    name=tool["name"],
+                    phase="completed",
+                    value=self._extract_tool_output(tool),
+                    error=True,
+                )
+
     def _tool(self, update: dict, *, initial: bool) -> None:
+        self._settled = False
         call_id = string_field(update, "toolCallId")
         if not call_id:
             raise ValueError("ACP tool requires a nonempty id.")
@@ -56,9 +188,28 @@ class AcpEvents:
                 raise ValueError("Duplicate ACP tool call.")
             title = string_field(update, "title")
             name = string_field(update, "name") if "name" in update else title
+            self.resumable_tools.pop(call_id, None)
+            self.commit_progress()
             self.tools[call_id] = {"name": name}
             self.events.tool(call_id=call_id, name=name, phase="running", value=update.get("rawInput"))
-        elif call_id not in self.tools or call_id not in self.events.started:
+        elif call_id in self.tools and call_id in self.events.started:
+            pass
+        elif call_id in self.resumed_active:
+            self._update_resumed_tool(call_id, update)
+            return
+        elif call_id in self.resumable_tools:
+            prior = self.resumable_tools.pop(call_id)
+            name = (
+                string_field(update, "name")
+                if "name" in update
+                else str(prior.get("name") or "").strip() or string_field(update, "title")
+            )
+            arguments = update["rawInput"] if "rawInput" in update else prior.get("arguments")
+            self.resumed_tools[call_id] = {"name": name, "arguments": arguments}
+            self.resumed_active.add(call_id)
+            self._update_resumed_tool(call_id, update)
+            return
+        else:
             raise ValueError("ACP tool update has no active call.")
         tool = self.tools[call_id]
         tool.update(update)
@@ -68,17 +219,68 @@ class AcpEvents:
         if status not in {None, "pending", "in_progress", "completed", "failed"}:
             raise ValueError(f"Unsupported ACP tool status: {status}")
         if status in {"completed", "failed"}:
-            output = tool["rawOutput"] if "rawOutput" in tool else tool.get("content", [])
-            if "rawOutput" in tool and tool.get("content"):
-                output = {"output": tool["rawOutput"], "content": tool["content"]}
-            self.events.tool(call_id=call_id, name=tool["name"], phase="completed", value=output,
-                             error=status == "failed")
+            self.events.tool(
+                call_id=call_id,
+                name=tool["name"],
+                phase="completed",
+                value=self._extract_tool_output(tool),
+                error=status == "failed",
+            )
+
+    def has_suspendable_pending_tools(self) -> bool:
+        if not self.events.started and not self.resumed_active:
+            return False
+        if not self.reply_text.strip() and not self.all_parts:
+            return False
+        return (
+            all(self.tools.get(cid, {}).get("status") == "pending" for cid in self.events.started)
+            and all(self.resumed_tools.get(cid, {}).get("status") == "pending" for cid in self.resumed_active)
+        )
+
+    def settle_suspended_tools(self) -> dict[str, dict]:
+        if not self.events.started and not self.resumed_active:
+            if not self._settled:
+                self.suspended_tools = {}
+                self._settled = True
+            return dict(self.suspended_tools)
+        if not self.has_suspendable_pending_tools():
+            raise ValueError("ACP returned with unfinished tool calls.")
+        suspended: dict[str, dict] = {}
+        for call_id in list(self.events.started):
+            name = self.tools[call_id]["name"]
+            arguments = self.events.tools[call_id].get("arguments")
+            suspended[call_id] = {"name": name, "arguments": arguments}
+            self.events.tool(
+                call_id=call_id,
+                name=name,
+                phase="completed",
+                value=self.PENDING_USER_REPLY_MESSAGE,
+                status="pending",
+            )
+        for call_id in list(self.resumed_active):
+            tool = self.resumed_tools[call_id]
+            suspended[call_id] = {"name": tool["name"], "arguments": tool.get("arguments")}
+            self.resumed_active.discard(call_id)
+        self.suspended_tools = suspended
+        self._settled = True
+        return dict(suspended)
+
+    def record_usage(self, result: dict) -> None:
+        if self._usage_recorded:
+            return
+        result_usage = normalize_acp_usage(result)
+        if result_usage:
+            self.usage_info.update(result_usage)
+        if self.usage_info:
+            self.events.record_usage(self.usage_info)
+        self._usage_recorded = True
 
     def finish(self, result: dict) -> HarnessResult:
         if result.get("stopReason") != "end_turn":
             raise RuntimeError(f"ACP turn ended: {result.get('stopReason')}")
-        if self.events.started:
-            raise ValueError("ACP returned with unfinished tool calls.")
-        if not self.events.text:
+        self.settle_suspended_tools()
+        self.record_usage(result)
+        if not self.reply_text and not self.all_parts:
             raise RuntimeError("ACP ended without assistant text.")
-        return self.events.done(self.events.text)
+        self.commit_message()
+        return self.events.done(self.reply_text, parts=self.reply_parts or None)

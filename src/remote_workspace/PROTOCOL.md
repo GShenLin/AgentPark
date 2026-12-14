@@ -90,13 +90,31 @@ uncertainty never automatically replay a command or file mutation.
 ## Workspace operations
 
 Standalone capabilities: `read_file`, `write_file`, `view_image`, `rg_list_files`,
-`rg_search_text`, `apply_patch`, `execute_console_command`, and `list_directories`.
+`rg_search_text`, `apply_patch`, `execute_console_command`, `list_directories`, and
+`create_directory`.
 Directory browsing returns `current_path`, `parent_path`, directory-only `files`,
 and filesystem `roots` from the execution host. The initiating browser renders the
 shared folder picker. No remote native dialog is opened. The browser requests
 `POST /api/remote-workers/directories` with `{worker_id, path}`; old workers without
 this capability receive an explicit update-required error.
+Directory creation uses `POST /api/remote-workers/directories/create` with
+`{worker_id, parent_path, name}`. The target executes `create_directory` with
+`{parent_path, name}` and returns `{path, name, type: "dir"}`. It creates exactly
+one child of an existing absolute directory and rejects existing entries. Local
+runtime creation uses the same operation through `POST /api/files/directories`.
+The shared picker binds listing and creation to one device, enters the new
+directory on success, and leaves WorkingPath unchanged until selection.
 Application-hosted workers may advertise their own additional capabilities.
+
+`search_workspace_files` is a read-only composer operation scoped to the task's
+`working_path`. Its strict arguments are `query` (literal substring, at most 256
+characters) and `limit` (1–50, default 30). It returns `root`, `files` (absolute
+`path`, `relative_path`, `name`), `indexing`, `truncated`, `indexed_count`, and a
+nullable `error`. Indexing and refresh happen on the worker; callers poll while
+`indexing` is true. Dependencies/build directories and links are excluded. The
+index is bounded to 100,000 files and 20,000 directories, and truncation/errors
+are explicit. This capability is advertised by updated standalone and hosted
+workers; callers must check capability support before dispatching.
 Missing, relative or nonexistent WorkingPath values are explicit errors.
 
 ### Agent-directed workspace switching

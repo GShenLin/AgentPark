@@ -5,7 +5,7 @@ import time
 import src.web_backend.graph_timer_scheduler as timer_module
 from src.message_protocol import envelope_text
 from src.web_backend.core import BackendCore
-from src.web_backend.state_store import _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _read_json_dict, _write_json_dict
 
 
 def _read_runtime_state(config_path):

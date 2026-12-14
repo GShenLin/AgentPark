@@ -10,16 +10,16 @@ from src.cron.node_lifecycle import cron_node_departure
 from src.file_transaction import atomic_write_text
 from src.long_term_memory.lifecycle import require_memory_idle, rebind_memory
 
-from . import runtime_paths
-from .graph_config_file import read_graph_config, write_graph_config
-from .graph_grid_layout import graph_layout_lock, repair_missing_node_grid_positions, resolve_available_node_ui
+from src.node_storage import runtime_paths
+from src.node_storage.graph_config_file import read_graph_config, write_graph_config
+from src.node_storage.graph_grid_layout import graph_layout_lock, repair_missing_node_grid_positions, resolve_available_node_ui
 from .graph_output_routes import normalize_output_routes, prune_output_routes_for_removed_node
 from .graph_runtime_registry import GraphConfigReadError
-from .node_config_errors import NodeConfigReadError
-from .node_config_service import node_config_service
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_config_service import node_config_service
 from .node_notes import NodeNotesDataError, normalize_node_notes
-from .node_state_machine import parse_node_state
-from .runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_state_machine import parse_node_state
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
 from .shared import HTTPException
 
@@ -304,6 +304,9 @@ class NodeInstanceMove(HostBoundService):
         target.setdefault("name", target_graph_id)
         write_graph_config(source_path, source)
         write_graph_config(target_path, target)
+        from pathlib import Path
+        from src.knowledge.ownership import ensure_graph
+        ensure_graph(Path(runtime_paths._get_runtime_root()), Path(target_path).parent)
         return {
             "removed_output_routes": self._count_routes(source_routes) - self._count_routes(next_routes) if routes_changed else 0,
             "moved_node_note": note is not None,

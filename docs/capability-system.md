@@ -1,5 +1,9 @@
 # Capability System
 
+[Platform concepts](platform-concepts.md) · [Toolsets](settings/toolsets.md) · [Authoring](skill-plugin-authoring.md) · [Development](development.md)
+
+This is the capability contract for AgentPark's own Agent runtime. A native Harness retains its own capability discovery and execution rules; sharing a node UI does not imply the same Tool, Skill or memory integration.
+
 AgentPark exposes four node-scoped capability kinds:
 
 - `tool`
@@ -18,6 +22,7 @@ kind: tool | mcp | skill | plugin
 id: string
 label: string
 description: string
+version: string
 source: workspace | plugin | skill | system
 enabled: bool
 dependencies: list[CapabilityRef]
@@ -41,6 +46,10 @@ Node config fields remain:
 
 These fields must be arrays of strings. Invalid field types are configuration errors.
 
+`tools` can name editable toolsets. Their `module:function` members expand to existing Python declarations and callables; a toolset is not a fifth capability kind or a nested execution runtime. Deleted selections and invalid references must surface explicit errors. See [Toolset configuration](settings/toolsets.md).
+
+Node `knowledge_ids` selects libraries and enables the internal knowledge Skill automatically. The MCP-facing `allow_mcp` switch is a separate access boundary; see [Knowledge](settings/knowledge.md).
+
 ## Dependencies
 
 Selected skills expose declared MCP dependencies as `dependencies`.
@@ -51,7 +60,7 @@ Selected plugins expose contributed tools, skills, MCP servers, and `configSchem
 
 Selected skills can expose executable script tools only through explicit `skill.json` declarations. The runtime does not register arbitrary files under `scripts/`.
 
-Script declarations are loaded with the skill and registered as generated external tools named `skill__<skill>__<script>`. Read-only scripts are enabled by default; write-capable scripts require `allowWrite: true` and `enabled: true` in the declaration.
+Script declarations become executable tools when the corresponding skill is activated, with generated names `skill__<skill>__<script>`. Read-only scripts are enabled by default; write-capable scripts require `allowWrite: true` and `enabled: true` in the declaration.
 
 Script execution is process-bound by declared `cwd` and `timeoutSeconds`. Tool results preserve stdout, stderr, exit code, timeout state, and typed argument validation errors.
 
@@ -70,7 +79,9 @@ The current runtime uses session-scoped MCP materialization and tool calls. Long
 
 ## Effective Time
 
-Capability selection changes currently take effect on the next Agent run. UI and CLI should show this as `next_agent_run`; they should not claim hot reload behavior.
+Saved capability selection changes take effect on the next Agent run and report `next_agent_run`. Within that run, `activate_skill` and `deactivate_skill` explicitly change the exposed skill instructions and tools. Reading a SKILL.md file alone does not activate it.
+
+Default activation scope is `turn`: the current user request and its provider/tool rounds. `metadata.activation_scope: conversation` explicitly persists activation across messages until deactivation. Invalid scopes fail loading. Tool registration after activation, deactivation or restoration must preserve unique names in both the callable map and serialized declarations. See [Activation lifetime](skill-plugin-authoring.md#activation-lifetime).
 
 ## Discovery Cache
 

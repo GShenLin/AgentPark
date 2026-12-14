@@ -152,6 +152,47 @@ def test_unknown_structured_response_failure_is_bounded_retryable(monkeypatch):
     assert result["id"] == "resp-recovered"
 
 
+@pytest.mark.parametrize("failure", [
+    {"type": "error", "error": {"status_code": 503, "message": "busy"}},
+    {"type": "error", "code": "server_is_overloaded", "message": "busy"},
+    {"type": "response.failed", "response": {"error": {"code": "server_is_overloaded"}}},
+])
+def test_websocket_model_recovery_resends_full_input_even_with_zero_budget(monkeypatch, failure):
+    connection = _ScriptedConnection([failure, failure, _completed("resp-recovered")])
+    agent = _agent(connection, max_retries=0)
+    initial_item = {"type": "message", "role": "user", "content": "start"}
+    continuation = {"type": "function_call_output", "call_id": "tool-1", "output": "already done"}
+    _seed_incremental_state(agent, initial_item)
+    waits = []
+    monkeypatch.setattr("src.providers.model_recovery.sleep_with_cancel", lambda delay, _: waits.append(delay))
+
+    result = _stream(agent, input_items=[initial_item, continuation])
+
+    assert result["id"] == "resp-recovered"
+    assert waits == [5, 5]
+    assert connection.sent[0]["input"] == [continuation]
+    assert connection.sent[1]["input"] == [initial_item, continuation]
+    assert "previous_response_id" not in connection.sent[1]
+    assert connection.sent[1] == connection.sent[2]
+
+
+@pytest.mark.parametrize("code", ["server_is_overloaded", "slow_down", "rate_limit_exceeded"])
+def test_explicit_429_never_enters_unlimited_model_recovery(monkeypatch, code):
+    connection = _ScriptedConnection([{
+        "type": "response.failed", "response": {"error": {"status_code": 429, "code": code}},
+    }])
+    agent = _agent(connection, max_retries=0)
+    agent.config["overloadMaxRetries"] = 0
+
+    def unexpected_wait(*_args):
+        pytest.fail("429 must not wait indefinitely for a model")
+
+    monkeypatch.setattr("src.providers.model_recovery.sleep_with_cancel", unexpected_wait)
+    with pytest.raises(RuntimeError, match="429"):
+        _stream(agent)
+    assert len(connection.sent) == 1
+
+
 @pytest.mark.parametrize(
     "provider_code",
     [

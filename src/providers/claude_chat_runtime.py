@@ -5,12 +5,14 @@ from typing import Any
 
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
 from src.providers.claude_message_mapping import map_messages_to_claude
+from src.providers.model_recovery import ModelRecovery, raise_for_model_error
+from src.providers.provider_errors import ProviderHttpError
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.provider_stream_emit import ProviderStreamEmitMixin
 from src.providers.tool_call_execution import execute_tool_call_items_parallel
 from src.providers.tool_call_execution import parse_openai_tool_call_items
 from src.providers.tool_call_runtime import ToolCallExecutionMixin
-from src.provider_auth.anthropic_oauth import CLAUDE_CODE_SYSTEM_INSTRUCTION, OAUTH_BETA
+from src.provider_auth_contracts import CLAUDE_CODE_SYSTEM_INSTRUCTION, OAUTH_BETA
 from src.runtime_cancellation import CancellationRequested
 from src.runtime_cancellation import sleep_with_cancel
 from src.service_host import HostBoundService
@@ -148,18 +150,23 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
         timeout = self.config.get("timeoutMs", 60000) / 1000
         max_retries = int(self.config.get("maxRetries", 3))
         retry_delay = float(self.config.get("retryDelaySec", 1))
+        recovery = ModelRecovery()
+
+        def post_once():
+            response = self._curl_post_once_raw(
+                url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout,
+                marker="__CLAUDE_HTTP_CODE__:",
+            )
+            if response.status_code < 200 or response.status_code >= 300:
+                raise ProviderHttpError(response.status_code, response.body, message_prefix=f"{endpoint}: HTTP")
+            result = json.loads(response.body)
+            if isinstance(result, dict):
+                raise_for_model_error(result)
+            return result
+
         for attempt in range(max(0, max_retries) + 1):
             try:
-                response = self._curl_post_once_raw(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    timeout_sec=timeout,
-                    marker="__CLAUDE_HTTP_CODE__:",
-                )
-                if response.status_code < 200 or response.status_code >= 300:
-                    raise RuntimeError(f"{endpoint}: HTTP {response.status_code}: {response.body}")
-                return json.loads(response.body)
+                return recovery.run(self, post_once, headers=headers)
             except CancellationRequested:
                 raise
             except CurlTransportError as exc:
@@ -169,7 +176,14 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
             except Exception as exc:
                 error_text = str(exc)
             if attempt < max_retries:
-                self._emit_retry_notice(error=error_text, delay=retry_delay, stage="claude_messages_retry")
+                self._emit_retry_notice(
+                    error=error_text,
+                    delay=retry_delay,
+                    stage="claude_messages_retry",
+                    attempt=attempt + 1,
+                    max_retries=max_retries,
+                    headers=headers,
+                )
                 sleep_with_cancel(retry_delay, self._cancel_source())
                 continue
             raise RuntimeError(error_text)

@@ -10,7 +10,7 @@ from src.clock_config import (
 
 class Node(BaseNode):
     name = "Clock"
-    description = "Emit the configured text to downstream nodes at a fixed interval"
+    description = "Emit the configured text to downstream agents at a fixed interval"
 
     _INTERVAL_DAYS_KEY = CLOCK_INTERVAL_DAYS_KEY
     _INTERVAL_HOURS_KEY = CLOCK_INTERVAL_HOURS_KEY

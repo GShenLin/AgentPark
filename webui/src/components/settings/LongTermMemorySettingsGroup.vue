@@ -48,7 +48,8 @@ function setNumber(key: keyof LongTermMemorySettings, text: string) {
         </label>
         <label v-for="key in profileKeys" :key="key">
           <span>{{ t(`longMemory.${key}`) }}</span>
-          <AgentInferenceProfileSelect :model-value="String(effective[key])" @update:model-value="setField(key, $event)" />
+          <AgentInferenceProfileSelect :model-value="String(effective[key]).trim()" allow-unset
+            @update:model-value="setField(key, $event)" />
           <small>{{ t(`longMemory.${key}Help`) }}</small>
         </label>
         <label v-for="field in memoryNumericFields.filter(field => !field.advanced)" :key="field.key">

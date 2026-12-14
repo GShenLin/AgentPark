@@ -1,6 +1,6 @@
 import pytest
 
-from src.web_backend.runtime_state_memory_store import RuntimeStateContractError, RuntimeStateMemoryStore
+from src.node_storage.runtime_state_memory_store import RuntimeStateContractError, RuntimeStateMemoryStore
 
 
 def test_update_rejects_existing_invalid_runtime_projection(tmp_path):

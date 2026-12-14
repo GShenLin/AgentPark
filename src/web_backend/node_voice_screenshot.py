@@ -79,7 +79,7 @@ class VoiceScreenshots:
                               'device_name': catalog.device_name, 'display_id': selected.id,
                               'width': frame.width, 'height': frame.height, 'captured_at': frame.captured_at,
                               'displays': [d.model_dump() for d in catalog.displays],
-                              'notice': '已截取一张静态画面并提交到语音服务；图像消息与这份文字回执分别传递。请结合对应图像回答，不要把读图委派给节点。没有开启屏幕共享，需要新画面时再次调用截图工具。'}
+                              'notice': '已截取一张静态画面并提交到语音服务；图像消息与这份文字回执分别传递。请结合对应图像回答，不要把读图委派给智能体。没有开启屏幕共享，需要新画面时再次调用截图工具。'}
                     lease.screenshot_requests[payload.request_id] = (target, payload.display_id, result)
                     while len(lease.screenshot_requests) > 20:
                         del lease.screenshot_requests[next(iter(lease.screenshot_requests))]

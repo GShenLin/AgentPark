@@ -5,10 +5,12 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from src.web_backend.profile_storage import AGENT_PROFILE_DIR, get_profile, profile_category_dir
-from src.web_backend.shared import _append_node_pending, build_text_envelope, envelope_preview
+from src.message_protocol import build_text_envelope, envelope_preview
+from src.node_storage.profile_storage import AGENT_PROFILE_DIR, get_profile, profile_category_dir
+from src.node_storage.state_store import _append_node_pending
 
 from .event_models import CompiledReceiver, CompiledReceiverGroup, RuntimeEventEnvelope
+from .workspace_changes import format_changed_files_lines
 
 
 class RuntimeEventNodeDispatch:
@@ -133,6 +135,8 @@ class RuntimeEventNodeDispatch:
             "receiver_group": group.group_id,
             "_runtime_owner_id": getattr(self.core, "runtime_owner_id", ""),
         }
+        if envelope.delivery_chain:
+            pending["runtime_event_delivery_chain"] = envelope.delivery_chain
         _append_node_pending(config_path, pending)
         self.core.graph_runtime._ensure_graph_runner(receiver.graph_id)
         self.core.graph_runtime._wake_graph_runner(receiver.graph_id)
@@ -188,10 +192,13 @@ def _dispatch_message(
         "runtime_events_path",
         "user_context_path",
         "long_term_memory_path",
-        "final_message_preview",
     )
     for key in summary_keys:
         value = payload.get(key)
         if value:
             lines.append(f"{key}: {str(value)[:1200]}")
+    lines.extend(format_changed_files_lines(payload))
+    preview = payload.get("final_message_preview")
+    if preview:
+        lines.append(f"final_message_preview: {str(preview)[:1200]}")
     return "\n".join(lines)

@@ -11,6 +11,32 @@ from src.file_transaction import atomic_write_text
 from .file_lock import file_lease
 
 
+_SESSION_STATE_LOCK_TIMEOUT = 2.0
+
+
+def _read_validated_pointer(root: Path, pointer: Path) -> Path:
+    state = json.loads(pointer.read_text(encoding="utf-8"))
+    if (not isinstance(state, dict) or type(state.get("schema")) is not int or state["schema"] != 1
+            or not isinstance(state.get("directory"), str)
+            or re.fullmatch(r"[0-9a-f]{24}|[0-9a-f]{32}", state["directory"]) is None):
+        raise ValueError(f"Invalid Harness current session: {pointer}")
+    directory = root / state["directory"]
+    if not directory.is_dir():
+        raise ValueError(f"Harness current session directory is missing: {directory}")
+    return directory
+
+
+def peek_state_directory(root: Path) -> Path | None:
+    """Read the existing current-session pointer without creating directories or files."""
+    pointer = root / "current-session.json"
+    if not pointer.is_file():
+        return None
+    try:
+        return _read_validated_pointer(root, pointer)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def resolve_state_directory(root: Path, *, previous_binding: list[str]) -> Path:
     """Adopt the exact existing binding once, then always use the saved pointer.
 
@@ -18,17 +44,15 @@ def resolve_state_directory(root: Path, *, previous_binding: list[str]) -> Path:
     from this path. Never choose another historical conversation by recency.
     """
     pointer = root / "current-session.json"
-    with file_lease(root / ".session-state.lock", exclusive=True):
+    lock_path = root / ".session-state.lock"
+    if pointer.exists():
+        with file_lease(lock_path, exclusive=False, timeout=_SESSION_STATE_LOCK_TIMEOUT):
+            if pointer.exists():
+                return _read_validated_pointer(root, pointer)
+
+    with file_lease(lock_path, exclusive=True, timeout=_SESSION_STATE_LOCK_TIMEOUT):
         if pointer.exists():
-            state = json.loads(pointer.read_text(encoding="utf-8"))
-            if (not isinstance(state, dict) or type(state.get("schema")) is not int or state["schema"] != 1
-                    or not isinstance(state.get("directory"), str)
-                    or re.fullmatch(r"[0-9a-f]{24}|[0-9a-f]{32}", state["directory"]) is None):
-                raise ValueError(f"Invalid Harness current session: {pointer}")
-            directory = root / state["directory"]
-            if not directory.is_dir():
-                raise ValueError(f"Harness current session directory is missing: {directory}")
-            return directory
+            return _read_validated_pointer(root, pointer)
 
         previous_id = hashlib.sha256(json.dumps(previous_binding, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
         directory = root / previous_id

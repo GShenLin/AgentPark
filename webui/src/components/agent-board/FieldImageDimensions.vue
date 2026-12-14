@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+
 import { computed, ref, watch } from 'vue'
 
 type FieldOption = { value: string; label: string }
@@ -22,6 +24,9 @@ const width = ref(1024)
 const height = ref(1024)
 const linked = ref(true)
 const validationMessage = ref('')
+watch(() => t('nodeUi.positiveDimensions'), () => {
+  if (validationMessage.value) validationMessage.value = validateDimensions(width.value, height.value)
+})
 const lastEmittedValue = ref('')
 
 const tierOptions = computed(() => normalizeOptions(props.fieldSchema?.options))
@@ -85,17 +90,17 @@ function currentRatio(): number {
 
 function validateDimensions(nextWidth: number, nextHeight: number): string {
   if (!Number.isInteger(nextWidth) || !Number.isInteger(nextHeight) || nextWidth <= 0 || nextHeight <= 0) {
-    return 'Width and height must be positive integers.'
+    return t('nodeUi.positiveDimensions')
   }
   const pixels = nextWidth * nextHeight
   if (minPixels.value != null && pixels < minPixels.value) {
-    return `At least ${minPixels.value.toLocaleString()} pixels are required.`
+    return t('nodeUi.minimumPixels', { count: minPixels.value.toLocaleString() })
   }
   if (maxPixels.value != null && pixels > maxPixels.value) {
-    return `At most ${maxPixels.value.toLocaleString()} pixels are allowed.`
+    return t('nodeUi.maximumPixels', { count: maxPixels.value.toLocaleString() })
   }
   const ratio = nextWidth / nextHeight
-  if (ratio < 1 / 16 || ratio > 16) return 'Aspect ratio must stay between 1:16 and 16:1.'
+  if (ratio < 1 / 16 || ratio > 16) return t('nodeUi.ratioBounds')
   return ''
 }
 
@@ -211,17 +216,17 @@ watch(
 
 <template>
   <div class="image-dimensions">
-    <div class="dimension-section-label">Aspect ratio</div>
+    <div class="dimension-section-label">{{ t('nodeUi.aspectRatio') }}</div>
     <div class="ratio-grid">
       <button
         type="button"
         class="ratio-option"
         :class="{ active: selectedRatio === '' }"
-        aria-label="Automatic aspect ratio"
+        :aria-label="t('nodeUi.autoRatio')"
         @click.prevent.stop="selectRatio('')"
       >
         <span class="ratio-icon ratio-auto">⌗</span>
-        <span>Auto</span>
+        <span>{{ t('nodeUi.auto') }}</span>
       </button>
       <button
         v-for="option in ratioOptions"
@@ -229,7 +234,7 @@ watch(
         type="button"
         class="ratio-option"
         :class="{ active: selectedRatio === option.value }"
-        :aria-label="`Aspect ratio ${option.label}`"
+        :aria-label="t('nodeUi.ratioLabel', { ratio: option.label })"
         @click.prevent.stop="selectRatio(option.value)"
       >
         <span class="ratio-icon" :style="{ aspectRatio: option.value.replace(':', ' / ') }"></span>
@@ -237,7 +242,7 @@ watch(
       </button>
     </div>
 
-    <div class="dimension-section-label">Resolution</div>
+    <div class="dimension-section-label">{{ t('nodeUi.resolution') }}</div>
     <div class="tier-grid">
       <button
         v-for="option in tierOptions"
@@ -249,20 +254,20 @@ watch(
       >
         {{ option.label }}
       </button>
-      <span v-if="selectedTier === CUSTOM_TIER" class="tier-option active custom-tier">Custom</span>
+      <span v-if="selectedTier === CUSTOM_TIER" class="tier-option active custom-tier">{{ t('nodeUi.custom') }}</span>
     </div>
 
-    <div class="dimension-section-label">Size</div>
+    <div class="dimension-section-label">{{ t('nodeUi.size') }}</div>
     <div class="size-row">
       <label class="size-input">
-        <span>W</span>
+        <span>{{ t('nodeUi.width') }}</span>
         <input
           type="number"
           min="1"
           step="1"
           :value="width"
           :disabled="!customDimensionsSupported"
-          aria-label="Image width"
+          :aria-label="t('nodeUi.imageWidth')"
           @blur="updateWidth"
           @keydown.enter.prevent="updateWidth"
         />
@@ -271,20 +276,20 @@ watch(
         type="button"
         class="link-button"
         :class="{ active: linked }"
-        :aria-label="linked ? 'Unlock aspect ratio' : 'Lock aspect ratio'"
+        :aria-label="linked ? t('nodeUi.unlockRatio') : t('nodeUi.lockRatio')"
         @click.prevent.stop="linked = !linked"
       >
         {{ linked ? '↔' : '×' }}
       </button>
       <label class="size-input">
-        <span>H</span>
+        <span>{{ t('nodeUi.height') }}</span>
         <input
           type="number"
           min="1"
           step="1"
           :value="height"
           :disabled="!customDimensionsSupported"
-          aria-label="Image height"
+          :aria-label="t('nodeUi.imageHeight')"
           @blur="updateHeight"
           @keydown.enter.prevent="updateHeight"
         />
@@ -292,33 +297,33 @@ watch(
     </div>
     <div class="size-meta">
       <span v-if="validationMessage" class="dimension-error">{{ validationMessage }}</span>
-      <span v-else-if="customDimensionsSupported">{{ pixelCount.toLocaleString() }} pixels</span>
-      <span v-else>Dimensions are derived from resolution and aspect ratio.</span>
+      <span v-else-if="customDimensionsSupported">{{ t('nodeUi.pixelCount', { count: pixelCount.toLocaleString() }) }}</span>
+      <span v-else>{{ t('nodeUi.derivedDimensions') }}</span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .image-dimensions { display: flex; flex-direction: column; gap: 9px; }
-.dimension-section-label { color: rgba(148, 163, 184, 0.92); font-size: 11px; }
-.ratio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 6px; border-radius: 12px; background: rgba(15, 23, 42, 0.48); }
-.ratio-option, .tier-option, .link-button { border: 1px solid transparent; color: rgba(226, 232, 240, 0.9); background: transparent; cursor: pointer; }
+.dimension-section-label { color: var(--text-secondary); font-size: 11px; }
+.ratio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 6px; border-radius: 12px; background: var(--bg-secondary); }
+.ratio-option, .tier-option, .link-button { border: 1px solid transparent; color: var(--text-primary); background: transparent; cursor: pointer; }
 .ratio-option { min-height: 48px; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 11px; }
-.ratio-option:hover, .tier-option:hover, .link-button:hover { background: rgba(51, 65, 85, 0.62); }
-.ratio-option.active, .tier-option.active { border-color: rgba(94, 234, 212, 0.38); background: rgba(15, 118, 110, 0.18); color: #f8fafc; }
+.ratio-option:hover, .tier-option:hover, .link-button:hover { background: var(--bg-secondary); }
+.ratio-option.active, .tier-option.active { border-color: var(--ui-selection-active-border, var(--border-medium)); background: var(--bg-active); color: var(--text-primary); }
 .ratio-icon { display: block; width: 19px; max-height: 15px; border: 2px solid currentColor; border-radius: 3px; }
 .ratio-auto { width: auto; border: 0; font-size: 17px; line-height: 15px; }
 .tier-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)); gap: 6px; }
-.tier-option { min-height: 38px; border-radius: 9px; background: rgba(15, 23, 42, 0.66); }
+.tier-option { min-height: 38px; border-radius: 9px; background: var(--bg-secondary); }
 .custom-tier { display: flex; align-items: center; justify-content: center; font-size: 11px; }
 .size-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr); gap: 5px; align-items: center; }
-.size-input { min-width: 0; display: flex; align-items: center; gap: 6px; border-radius: 9px; padding: 8px; background: rgba(15, 23, 42, 0.66); color: rgba(148, 163, 184, 0.95); font-size: 11px; }
-.size-input input { min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: #f8fafc; text-align: right; font: inherit; }
-.size-input input:disabled { color: rgba(203, 213, 225, 0.72); cursor: not-allowed; }
-.link-button { width: 28px; height: 28px; padding: 0; border-radius: 50%; color: rgba(148, 163, 184, 0.8); }
-.link-button.active { color: #5eead4; }
-.size-meta { min-height: 15px; color: rgba(148, 163, 184, 0.76); font-size: 10px; text-align: right; }
-.dimension-error { color: #fca5a5; }
+.size-input { min-width: 0; display: flex; align-items: center; gap: 6px; border-radius: 9px; padding: 8px; background: var(--bg-secondary); color: var(--text-secondary); font-size: 11px; }
+.size-input input { min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: var(--text-primary); text-align: right; font: inherit; }
+.size-input input:disabled { color: var(--text-secondary); cursor: not-allowed; }
+.link-button { width: 28px; height: 28px; padding: 0; border-radius: 50%; color: var(--text-secondary); }
+.link-button.active { color: var(--text-accent); background: var(--bg-active); }
+.size-meta { min-height: 15px; color: var(--text-secondary); font-size: 10px; text-align: right; }
+.dimension-error { color: var(--ui-danger-text); }
 @media (max-width: 420px) {
   .ratio-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .size-row { grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); }

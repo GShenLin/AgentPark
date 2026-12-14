@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ClipboardMessage } from '../messageClipboard'
 import type { MessageEnvelope } from '../api'
 import MemoryMetadataDisclosure from './MemoryMetadataDisclosure.vue'
 import MemoryMessageParts from './MemoryMessageParts.vue'
@@ -16,7 +17,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'save', text: string): void
-  (event: 'copy', text: string): void
+  (event: 'copy', message: ClipboardMessage): void
   (event: 'delete', message: MessageEnvelope | MessageEnvelope[]): void
   (event: 'requestLoad'): void
 }>()

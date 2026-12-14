@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src.web_backend.node_run_terminal import build_node_run_terminal_event
+from src.node_storage.node_run_terminal import build_node_run_terminal_event
 
 
 def test_node_run_terminal_event_carries_failure_contract():

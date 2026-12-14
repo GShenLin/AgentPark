@@ -5,7 +5,7 @@ from pathlib import Path
 from src.agent_groups.contracts import GroupBounds, GroupError
 from src.agent_groups.spatial_membership import SpatialMember
 from src.board_layout_settings import read_board_layout_settings
-from .graph_grid_layout import normalize_node_grid_ui
+from src.node_storage.graph_grid_layout import normalize_node_grid_ui
 
 
 def read_group_layout(graph_dir: str, bounds: GroupBounds, is_private) -> list[SpatialMember]:
@@ -27,5 +27,5 @@ def read_group_layout(graph_dir: str, bounds: GroupBounds, is_private) -> list[S
                 ui["grid_y"] * height + ui.get("height", settings["nodeHeight"]) / 2,
                 is_private(path.parent.name)))
         except (OSError, ValueError) as exc:
-            raise GroupError(f"无法读取节点布局 {path.parent.name}: {exc}") from exc
+            raise GroupError(f"无法读取智能体布局 {path.parent.name}: {exc}") from exc
     return result

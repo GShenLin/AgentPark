@@ -11,7 +11,7 @@ from nodes.agent_history import load_agent_history_messages
 from src.conversation_context.checkpoint import FILENAME, estimate_tokens
 from src.conversation_context.settings import ConversationSettings
 from src.providers import create_agent
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 
 
 def records():
@@ -47,6 +47,7 @@ def answer(provider, folder, history):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", default="GPT_Official")
+    parser.add_argument("--profile", default="DouBao")
     parser.add_argument("--output", default="artifacts/conversation-context-comparison")
     args = parser.parse_args()
     started = time.monotonic()
@@ -54,10 +55,10 @@ def main():
         folder = Path(temp)
         source = records()
         (folder / "messages.jsonl").write_text("".join(json.dumps(item) + "\n" for item in source), encoding="utf-8")
-        cfg = ConversationSettings(input_tokens=6000, retain_tokens=1000, summary_tokens=1000, provider=args.provider)
+        cfg = ConversationSettings(input_tokens=6000, retain_tokens=1000, summary_tokens=1000, profile_id=args.profile)
         kwargs = dict(memory_path=str(folder / "memory.md"), messages_path=str(folder / "messages.jsonl"),
                       current_message={"id": "current", "role": "user", "content": "continue"},
-                      provider_id=args.provider, public_base_url="", settings=cfg, reserved_tokens=500)
+                      provider_id=args.provider, public_base_url="", settings=cfg)
         print("Compacting synthetic conversation...", flush=True)
         window = load_agent_history_messages(**kwargs)
         checkpoint = json.loads((folder / FILENAME).read_text(encoding="utf-8"))

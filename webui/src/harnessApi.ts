@@ -46,8 +46,30 @@ export type HarnessProcess = {
 }
 export const harnessNodeTypes = new Set([
   'codex_node', 'claude_node', 'openclaw_node', 'deepseek_harness_node', 'minimax_code_node',
-  'opencode_node', 'antigravity_node', 'pi_node', 'hermes_agent_node',
+  'opencode_node', 'antigravity_node', 'gemini_cli_node', 'pi_node', 'hermes_agent_node', 'acp_agent_node',
 ])
+export type AcpConfig = { target: string; selections: Record<string, string | boolean> }
+export type AcpTargetOption = {
+  value: string
+  label: string
+  status: 'ready' | 'busy' | 'error'
+  error: string
+}
+export type AcpField = {
+  id: string
+  type?: 'select' | 'boolean' | 'text'
+  label: string
+  current: string | boolean
+  options?: { value: string; label: string }[]
+}
+export function listAcpTargets(): Promise<{ targets: AcpTargetOption[] }> {
+  return requestApiJson(getActiveApiBase(), '/api/acp/targets', { cache: 'no-store' })
+}
+export function discoverAcp(config: AcpConfig, change?: [string, string | boolean]): Promise<{fields: AcpField[]}> {
+  return requestApiJson(getActiveApiBase(), '/api/acp/controls', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, change }),
+  })
+}
 export function listHarnessProcesses(id: string): Promise<{ processes: HarnessProcess[] }> {
   return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/processes`)
 }

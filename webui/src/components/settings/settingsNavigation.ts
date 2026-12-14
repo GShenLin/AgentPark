@@ -1,8 +1,10 @@
 import { inject, onBeforeUnmount, onMounted, ref, type InjectionKey, type Ref } from 'vue'
 
+type DetailBack = (compact: boolean) => boolean
+
 export interface SettingsNavigation {
   compact: Ref<boolean>
-  detailBack: Ref<(() => boolean) | null>
+  detailBack: Ref<DetailBack | null>
 }
 
 export const settingsNavigationKey: InjectionKey<SettingsNavigation> = Symbol('settings-navigation')
@@ -13,15 +15,17 @@ export function createSettingsPageNavigation(options: {
   hasChanges: Ref<boolean>
   confirmDiscard: () => boolean
   exit: () => void
+  sectionOnly?: boolean
 }) {
-  const sectionOpen = ref(false)
-  const detailBack = ref<(() => boolean) | null>(null)
+  const sectionOpen = ref(!!options.sectionOnly)
+  const detailBack = ref<DetailBack | null>(null)
   const confirmLeave = () => !options.busy.value
     && (!options.hasChanges.value || options.confirmDiscard())
   const handleBack = () => {
     if (options.busy.value) return
-    if (options.compact.value && sectionOpen.value) {
-      if (detailBack.value?.()) return
+    const compact = options.compact.value
+    if ((!compact || sectionOpen.value) && detailBack.value?.(compact)) return
+    if (compact && sectionOpen.value && !options.sectionOnly) {
       sectionOpen.value = false
       return
     }
@@ -43,20 +47,23 @@ export function useCompactSettings() {
   return compact
 }
 
-// Every master/detail panel retains its draft when returning to its list.
-export function useSettingsDetail() {
-  const detailOpen = ref(false)
+export function useSettingsDetailBack(back: DetailBack) {
   const navigation = inject(settingsNavigationKey, null)
-  const openDetail = () => { detailOpen.value = true }
-  const closeDetail = () => { detailOpen.value = false }
-  const back = () => {
-    if (!navigation?.compact.value || !detailOpen.value) return false
-    closeDetail()
-    return true
-  }
   onMounted(() => { if (navigation) navigation.detailBack.value = back })
   onBeforeUnmount(() => {
     if (navigation?.detailBack.value === back) navigation.detailBack.value = null
+  })
+}
+
+// Every master/detail panel retains its draft when returning to its list.
+export function useSettingsDetail() {
+  const detailOpen = ref(false)
+  const openDetail = () => { detailOpen.value = true }
+  const closeDetail = () => { detailOpen.value = false }
+  useSettingsDetailBack(compact => {
+    if (!compact || !detailOpen.value) return false
+    closeDetail()
+    return true
   })
   return { detailOpen, openDetail, closeDetail }
 }

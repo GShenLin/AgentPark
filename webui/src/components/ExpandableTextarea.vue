@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 import DialogCloseButton from './DialogCloseButton.vue'
+import MentionTextInput from './MentionTextInput.vue'
 
 defineOptions({
   inheritAttrs: false,
@@ -16,15 +18,17 @@ const props = withDefaults(
     ariaLabel?: string
     disabled?: boolean
     readonly?: boolean
+    inlineOnly?: boolean
     minHeight?: string
     maxHeight?: string
     maxLength?: number
+    fileMentions?: boolean
   }>(),
   {
     rows: 3,
     placeholder: '',
-    title: 'Text Editor',
-    ariaLabel: 'Text input',
+    title: '',
+    ariaLabel: '',
     disabled: false,
     readonly: false,
     minHeight: '78px',
@@ -46,72 +50,93 @@ const dialog = ref<HTMLElement | null>(null)
 useDialogLifecycle(dialog, expanded, closeEditor)
 const inputTextarea = ref<HTMLTextAreaElement | null>(null)
 const expandedTextarea = ref<HTMLTextAreaElement | null>(null)
-let inputResizeObserver: ResizeObserver | null = null
-let observedInputWidth = 0
+const mentionInput = ref<InstanceType<typeof MentionTextInput> | null>(null)
+const expandedMentionInput = ref<InstanceType<typeof MentionTextInput> | null>(null)
+
+function focusInput() {
+  if (props.fileMentions) mentionInput.value?.focus({ preventScroll: true })
+  else inputTextarea.value?.focus({ preventScroll: true })
+}
+function getTextarea() {
+  return expanded.value ? expandedTextarea.value : inputTextarea.value
+}
+defineExpose({ focusInput, getTextarea })
 
 function updateValue(event: Event) {
   const textarea = event.target as HTMLTextAreaElement
   emit('update:modelValue', textarea.value)
-  resizeInputToContent(textarea)
-}
-
-function resizeInputToContent(textarea = inputTextarea.value) {
-  if (!textarea) return
-
-  textarea.style.height = '0px'
-  const borderHeight = textarea.offsetHeight - textarea.clientHeight
-  textarea.style.height = `${textarea.scrollHeight + borderHeight}px`
-  textarea.style.overflowY = textarea.scrollHeight > textarea.clientHeight ? 'auto' : 'hidden'
 }
 
 async function openEditor() {
+  const selection = inputTextarea.value
+    ? [inputTextarea.value.selectionStart, inputTextarea.value.selectionEnd] as const
+    : null
   expanded.value = true
   await nextTick()
   expandedTextarea.value?.focus()
+  if (selection) expandedTextarea.value?.setSelectionRange(...selection)
+  expandedMentionInput.value?.focus()
 }
 
-function closeEditor() {
+async function closeEditor() {
+  const selection = expandedTextarea.value
+    ? [expandedTextarea.value.selectionStart, expandedTextarea.value.selectionEnd] as const
+    : null
   expanded.value = false
+  await nextTick()
+  if (selection) inputTextarea.value?.setSelectionRange(...selection)
 }
 
-watch(
-  () => props.modelValue,
-  async () => {
-    await nextTick()
-    resizeInputToContent()
-  },
-  { flush: 'post' },
-)
+if (typeof CSS !== 'undefined' && !CSS.supports('field-sizing', 'content')) {
+  let observer: ResizeObserver | undefined
+  let frame: number | undefined
+  let observedWidth = 0
 
-onMounted(async () => {
-  await nextTick()
-  resizeInputToContent()
-
-  inputResizeObserver = new ResizeObserver(([entry]) => {
-    const width = entry?.contentRect.width || 0
-    if (width === observedInputWidth) return
-    observedInputWidth = width
-    resizeInputToContent()
-  })
-  if (inputTextarea.value) {
-    inputResizeObserver.observe(inputTextarea.value)
+  function scheduleResize() {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      const textarea = inputTextarea.value
+      if (!textarea) return
+      textarea.style.height = '0px'
+      const borderHeight = textarea.offsetHeight - textarea.clientHeight
+      textarea.style.height = `${textarea.scrollHeight + borderHeight}px`
+    })
   }
-})
 
-onBeforeUnmount(() => {
-  inputResizeObserver?.disconnect()
-})
+  watch(() => props.modelValue, scheduleResize, { flush: 'post' })
+  onMounted(() => {
+    scheduleResize()
+    const textarea = inputTextarea.value
+    if (!textarea || typeof ResizeObserver === 'undefined') return
+    observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width === observedWidth) return
+      observedWidth = entry.contentRect.width
+      scheduleResize()
+    })
+    observer.observe(textarea)
+  })
+  onBeforeUnmount(() => {
+    observer?.disconnect()
+    if (frame !== undefined) cancelAnimationFrame(frame)
+  })
+}
 </script>
 
 <template>
   <div
     class="expandable-textarea"
+    :class="{ 'inline-only': inlineOnly }"
     :style="{
       '--expandable-textarea-min-height': minHeight,
       '--expandable-textarea-max-height': maxHeight,
     }"
   >
-    <textarea
+    <MentionTextInput v-if="fileMentions" ref="mentionInput" v-bind="$attrs" class="expandable-textarea__input"
+      :model-value="modelValue" :placeholder="placeholder" :aria-label="ariaLabel" :disabled="disabled" :readonly="readonly"
+      @update:model-value="emit('update:modelValue', $event)" @keydown="emit('keydown', $event)"
+      @paste="emit('paste', $event)" @dragover="emit('dragover', $event)" @dragleave="emit('dragleave', $event)" @drop="emit('drop', $event)" />
+    <textarea v-else
       ref="inputTextarea"
       v-bind="$attrs"
       class="expandable-textarea__input"
@@ -119,7 +144,7 @@ onBeforeUnmount(() => {
       :value="modelValue"
       :rows="rows"
       :placeholder="placeholder"
-      :aria-label="ariaLabel"
+      :aria-label="ariaLabel || t('nodeUi.textInput')"
       :disabled="disabled"
       :readonly="readonly"
       @input="updateValue"
@@ -131,10 +156,11 @@ onBeforeUnmount(() => {
     ></textarea>
 
     <button
+      v-if="!inlineOnly"
       class="expandable-textarea__expand"
       type="button"
-      aria-label="Open large text editor"
-      title="Open large text editor"
+      :aria-label="t('nodeUi.expandEditor')"
+      :title="t('nodeUi.expandEditor')"
       :disabled="disabled"
       @click="openEditor"
     >
@@ -144,7 +170,7 @@ onBeforeUnmount(() => {
 
   <Teleport to="body">
     <div
-      v-if="expanded"
+      v-if="expanded && !inlineOnly"
       class="expandable-textarea__backdrop"
       role="presentation"
       @click.self="closeEditor"
@@ -155,20 +181,24 @@ onBeforeUnmount(() => {
         class="expandable-textarea__dialog"
         role="dialog"
         aria-modal="true"
-        :aria-label="title"
+        :aria-label="title || t('nodeUi.textEditor')"
       >
         <header class="expandable-textarea__header">
-          <strong>{{ title }}</strong>
-          <DialogCloseButton aria-label="Close large text editor" @click="closeEditor" />
+          <strong>{{ title || t('nodeUi.textEditor') }}</strong>
+          <DialogCloseButton :aria-label="t('nodeUi.closeEditor')" @click="closeEditor" />
         </header>
 
-        <textarea
+        <MentionTextInput v-if="fileMentions" ref="expandedMentionInput" class="expandable-textarea__editor"
+          :model-value="modelValue" :placeholder="placeholder" :aria-label="ariaLabel" :disabled="disabled" :readonly="readonly"
+          @update:model-value="emit('update:modelValue', $event)" @paste="emit('paste', $event)"
+          @dragover="emit('dragover', $event)" @dragleave="emit('dragleave', $event)" @drop="emit('drop', $event)" />
+        <textarea v-else
           ref="expandedTextarea"
           class="expandable-textarea__editor"
           :maxlength="maxLength"
           :value="modelValue"
           :placeholder="placeholder"
-          :aria-label="ariaLabel"
+          :aria-label="ariaLabel || t('nodeUi.textInput')"
           :readonly="readonly"
           @input="updateValue"
           @paste="emit('paste', $event)"
@@ -181,143 +211,4 @@ onBeforeUnmount(() => {
   </Teleport>
 </template>
 
-<style scoped>
-.expandable-textarea {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-}
-
-.expandable-textarea__input {
-  display: block;
-  width: 100%;
-  min-height: var(--expandable-textarea-min-height, 78px);
-  max-height: var(--expandable-textarea-max-height, none);
-  overflow-y: hidden;
-  resize: none;
-  border: 1px solid var(--theme-panel-node-side-editor-input-border, rgba(148, 163, 184, 0.22));
-  border-radius: 10px;
-  outline: none;
-  background: var(--theme-panel-node-side-editor-input-background, rgba(15, 23, 42, 0.88));
-  color: var(--theme-panel-node-side-editor-input-text, #f8fafc);
-  padding: 10px 42px 10px 12px;
-  font: inherit;
-  font-size: var(--theme-panel-node-side-editor-input-font-size, 13px);
-  line-height: 1.4;
-  box-sizing: border-box;
-  transition:
-    border-color var(--transition-normal),
-    background-color var(--transition-normal),
-    color var(--transition-normal),
-    box-shadow var(--transition-normal);
-}
-
-.expandable-textarea__input:focus {
-  border-color: var(--theme-panel-node-side-editor-input-focus-border, rgba(56, 189, 248, 0.7));
-}
-
-.expandable-textarea__input:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.expandable-textarea__expand {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: grid;
-  width: 26px;
-  height: 26px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--theme-panel-node-side-editor-input-border, rgba(148, 163, 184, 0.28));
-  border-radius: 6px;
-  background: var(--theme-panel-node-side-editor-input-background, rgba(15, 23, 42, 0.94));
-  color: var(--theme-panel-node-side-editor-muted-text, #94a3b8);
-  cursor: pointer;
-}
-
-.expandable-textarea__expand:hover:not(:disabled) {
-  border-color: var(--theme-panel-node-side-editor-input-focus-border, rgba(56, 189, 248, 0.7));
-  color: var(--theme-panel-node-side-editor-input-text, #f8fafc);
-}
-
-.expandable-textarea__expand:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.expandable-textarea__expand-icon {
-  width: 11px;
-  height: 11px;
-  border: 1.5px solid currentColor;
-  border-radius: 1px;
-  box-sizing: border-box;
-}
-
-.expandable-textarea__backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: var(--ui-dialog-backdrop);
-  backdrop-filter: blur(3px);
-}
-
-.expandable-textarea__dialog {
-  display: flex;
-  width: min(1100px, calc(100vw - 48px));
-  height: min(78vh, 800px);
-  min-height: 360px;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--ui-dialog-border);
-  border-radius: var(--ui-dialog-radius);
-  background: var(--ui-dialog-background);
-  box-shadow: var(--ui-dialog-shadow);
-}
-
-.expandable-textarea__header {
-  display: flex;
-  min-height: 52px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 14px 10px 18px;
-  border-bottom: 1px solid var(--ui-dialog-divider);
-  color: var(--theme-panel-node-side-editor-input-text, #f8fafc);
-}
-
-.expandable-textarea__editor {
-  min-height: 0;
-  flex: 1;
-  resize: none;
-  border: 0;
-  outline: 0;
-  background: var(--theme-panel-node-side-editor-input-background, #0f172a);
-  color: var(--theme-panel-node-side-editor-input-text, #f8fafc);
-  padding: 22px 24px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-size: 18px;
-  line-height: 1.6;
-  tab-size: 2;
-}
-
-@media (max-width: 640px) {
-  .expandable-textarea__backdrop {
-    padding: 10px;
-  }
-
-  .expandable-textarea__dialog {
-    width: calc(100vw - 20px);
-    height: calc(100vh - 20px);
-    min-height: 0;
-  }
-
-  .expandable-textarea__editor {
-    padding: 16px;
-  }
-}
-</style>
+<style scoped src="./ExpandableTextarea.css"></style>

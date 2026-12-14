@@ -12,12 +12,10 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from src.file_transaction import atomic_write_text
 
 from .contracts import Signal
-from .portal_ice import PortalIceCandidate
+from .portal_ice import PortalIceCandidate, PortalFailure
 
 
 SIGNAL_TTL_SECONDS = 120
-# Only the future bound permits clock skew. Expired signals remain invalid.
-SIGNAL_CLOCK_SKEW_SECONDS = 5
 
 
 def canonical(payload: dict) -> bytes:
@@ -59,14 +57,15 @@ class DeviceIdentity:
     def sign(self, payload: dict) -> str:
         return base64.b64encode(self.key.sign(canonical(payload))).decode("ascii")
 
-    def signal(self, kind: str, target: str, session_id: str, sdp: str = "") -> dict:
+    def signal(self, kind: str, target: str, session_id: str, sdp: str = "", *, protocol: str = "") -> dict:
         body = dict(kind=kind, target=target, session_id=session_id, sdp=sdp,
                     public_key=self.public_key, expires_at=int(time.time()) + SIGNAL_TTL_SECONDS)
-        return Signal(**body, signature=self.sign(body)).model_dump()
+        return Signal(**body, signature=self.sign({"protocol": protocol, **body} if protocol else body)).model_dump()
 
 
-def verify_signal(signal: Signal | PortalIceCandidate, target: str) -> str:
-    if signal.target != target or not 0 < signal.expires_at - time.time() <= SIGNAL_TTL_SECONDS + SIGNAL_CLOCK_SKEW_SECONDS:
+def verify_signal(signal: Signal | PortalIceCandidate | PortalFailure, target: str, *, protocol: str = "") -> str:
+    if signal.target != target or signal.expires_at <= 0:
         raise ValueError("Signal target or expiry is invalid.")
-    verify(signal.public_key, signal.signature, signal.model_dump(exclude={"signature"}))
+    body = signal.model_dump(exclude={"signature"})
+    verify(signal.public_key, signal.signature, {"protocol": protocol, **body} if protocol else body)
     return peer_id(signal.public_key)

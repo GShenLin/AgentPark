@@ -1,4 +1,5 @@
 import type { NodeInfo, ProviderInfo } from '../../api'
+import { nodeSupportModeLabel } from '../../i18n/nodeTypePresentation'
 
 const SUPPORT_MODE_ORDER = [
   'chat',
@@ -11,9 +12,6 @@ const SUPPORT_MODE_ORDER = [
   'model_texture_generation',
   'audio_generation',
 ] as const
-
-const SUPPORT_MODE_LABELS: Record<string, string> = {
-}
 
 export type NodeSupportModeGroup = {
   id: string
@@ -34,7 +32,7 @@ export function groupNodesBySupportMode(nodes: NodeInfo[]): NodeSupportModeGroup
       seen.add(id)
       const group = groups.get(id) || {
         id,
-        label: id === 'general' ? 'General' : (SUPPORT_MODE_LABELS[id] || mode),
+        label: nodeSupportModeLabel(id, mode),
         nodes: [],
       }
       group.nodes.push(node)

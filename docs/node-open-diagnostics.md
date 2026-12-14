@@ -107,7 +107,7 @@ separate responsibilities.
 
 The same in-memory Package1 output (1,136,463 characters, 21,355 logical lines)
 was opened in the in-app browser without restarting the backend. Final trace
-`016a97f6-0a7e-4352-a1e8-5ae0dda6511d` has a 103 ms longest task, versus the
+`example-id` has a 103 ms longest task, versus the
 earlier multi-second stalls. Update frame opportunities occurred at 242 and
 263 ms after selection; these are not exact paint times. The settled DOM held
 18 lines / 871 characters and was at the end (zero remaining scroll distance).

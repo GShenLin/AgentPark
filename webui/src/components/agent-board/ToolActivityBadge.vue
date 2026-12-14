@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { RuntimeEvent, RuntimeToolCall } from '../../api'
+import { t } from '../../i18n'
+import { MODEL_RECOVERY_STAGE } from '../../liveActivity'
 import { buildRuntimeToolCallViews, latestRuntimeNotice } from './toolRuntimeEvents'
 
 const props = defineProps<{
@@ -49,6 +51,12 @@ const activity = computed(() => {
 function noticeActivity(event: RuntimeEvent): Activity | null {
   if (event.type !== 'runtime_notice') return null
   const stage = String(event.stage || '').trim()
+  if (stage === MODEL_RECOVERY_STAGE) {
+    return { label: '', name: t('memory.modelRecoveryWaiting'), tone: 'attention' }
+  }
+  if (stage === 'network_reconnecting' || stage === 'network_reconnected') {
+    return { label: '', name: event.message, tone: 'running' }
+  }
   if (stage === 'node_run_summary') {
     const payload = parseJsonObject(event.message)
     const outputChars = numberField(payload, 'output_chars')
@@ -119,10 +127,10 @@ function formatDuration(value: number) {
   gap: 6px;
   margin-bottom: 6px;
   padding: 3px 6px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--border-light);
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.42);
-  color: rgba(226, 232, 240, 0.78);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
   font-size: 10px;
   overflow: hidden;
 }
@@ -137,7 +145,7 @@ function formatDuration(value: number) {
 
 .tool-label {
   flex: 0 0 auto;
-  color: rgba(203, 213, 225, 0.82);
+  color: var(--text-secondary);
 }
 
 .tool-name {

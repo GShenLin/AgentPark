@@ -40,7 +40,7 @@ describe('persistent voice history', () => {
     const assistant: MessageEnvelope = { ...user, id: 'a1', role: 'assistant' }
     const entries = useMemoryTurnEntries(ref([user, message, assistant])).value
     expect(entries).toHaveLength(2)
-    expect(entries[0]).toMatchObject({ type: 'turn', progressMessages: [], finalResponse: assistant, finalMessages: [] })
+    expect(entries[0]).toMatchObject({ type: 'turn', progressMessages: [], dialogueMessages: [assistant], metadataMessages: [] })
     expect(entries[1]).toMatchObject({ type: 'message', message })
   })
 
@@ -63,6 +63,6 @@ describe('persistent voice history', () => {
     expect(voiceRecordData(message.parts[0])).toEqual(record)
     expect(voiceRecordData({ type: 'structured', data: { ...record, lines: [{ role: 'system' }] } })).toBeNull()
     expect(extractMemoryMessageText(message)).toContain('输入语音：question')
-    expect(extractMemoryMessageText(message)).toContain('节点（未完成）：answer')
+    expect(extractMemoryMessageText(message)).toContain('智能体（未完成）：answer')
   })
 })

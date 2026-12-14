@@ -9,7 +9,7 @@ CURRENT_WINDOW = {
     'app': 'process:C:\\UnrealEditor.exe',
     'pid': 23024,
     'process_started': '2026-09-20T06:40:40.558000+00:00',
-    'title': 'XYJ - Unreal Editor',
+    'title': 'DemoGame - Unreal Editor',
 }
 
 

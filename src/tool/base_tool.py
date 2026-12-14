@@ -265,10 +265,9 @@ class BaseTool:
             attempts += 1
 
     def _send_with_optional_kwargs(self, tools=None, run_tools=None):
-        from src.providers.agent_config import AgentSendContext
-        from src.providers.agent_invocation import send_agent
+        from src.tool_contracts import send_registered_agent
 
-        return send_agent(self.agent, AgentSendContext(tools=tools, run_tools=run_tools))
+        return send_registered_agent(self.agent, tools=tools, run_tools=run_tools)
 
     def _has_tool_activity_since(self, start_index):
         for msg in self.agent.messages[start_index:]:

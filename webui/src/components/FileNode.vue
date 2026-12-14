@@ -169,17 +169,17 @@ function onContextMenu(event: MouseEvent) {
   padding-top: 3px;
   padding-bottom: 3px;
   cursor: pointer;
-  color: var(--theme-panel-file-panel-item-text, rgba(226, 232, 240, 0.9));
+  color: var(--theme-panel-file-panel-item-text, var(--text-primary));
   border-radius: 6px;
 }
 
 .file-row:hover {
-  background: var(--theme-panel-file-panel-item-hover-background, rgba(51, 65, 85, 0.5));
+  background: var(--theme-panel-file-panel-item-hover-background, var(--bg-hover));
 }
 
 .file-row.is-selected {
-  background: rgba(13, 148, 136, 0.2);
-  color: #ccfbf1;
+  background: var(--bg-active);
+  color: var(--text-primary);
 }
 
 .expander,
@@ -190,10 +190,10 @@ function onContextMenu(event: MouseEvent) {
 }
 
 .expander {
-  border: 1px solid var(--theme-panel-file-panel-button-border, rgba(148, 163, 184, 0.35));
+  border: 1px solid var(--theme-panel-file-panel-button-border, var(--border-light));
   border-radius: 4px;
-  background: var(--theme-panel-file-panel-button-background, rgba(15, 23, 42, 0.7));
-  color: var(--theme-panel-file-panel-button-text, rgba(226, 232, 240, 0.95));
+  background: var(--theme-panel-file-panel-button-background, var(--bg-primary));
+  color: var(--theme-panel-file-panel-button-text, var(--text-primary));
   font-size: 11px;
   line-height: 16px;
   padding: 0;
@@ -205,15 +205,15 @@ function onContextMenu(event: MouseEvent) {
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  border: 1px solid rgba(148, 163, 184, 0.42);
+  border: 1px solid var(--border-light);
   border-radius: 5px;
-  color: #99f6e4;
+  color: var(--text-accent, var(--accent-blue));
   font-size: 12px;
 }
 
 .file-row.is-selected .selection-mark {
-  border-color: rgba(45, 212, 191, 0.65);
-  background: rgba(13, 148, 136, 0.28);
+  border-color: var(--accent-blue);
+  background: var(--accent-blue-soft, var(--bg-active));
 }
 
 .type-tag {
@@ -221,16 +221,18 @@ function onContextMenu(event: MouseEvent) {
   letter-spacing: 0.4px;
   border-radius: 4px;
   padding: 1px 4px;
-  border: 1px solid rgba(148, 163, 184, 0.4);
+  border: 1px solid var(--border-light);
+  color: var(--text-secondary);
 }
 
 .type-tag.dir {
-  background: rgba(30, 64, 175, 0.2);
-  border-color: rgba(96, 165, 250, 0.45);
+  background: var(--accent-blue-soft, var(--bg-tertiary));
+  border-color: var(--border-medium);
+  color: var(--text-primary);
 }
 
 .type-tag.file {
-  background: rgba(30, 41, 59, 0.45);
+  background: var(--bg-secondary);
 }
 
 .name {
@@ -244,18 +246,18 @@ function onContextMenu(event: MouseEvent) {
 .loading {
   margin-left: auto;
   font-size: 10px;
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.85));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
 }
 
 .error {
-  color: #fca5a5;
+  color: var(--ui-danger-text, var(--accent-red));
   font-size: 11px;
   padding-top: 2px;
   padding-bottom: 2px;
 }
 
 .empty {
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.7));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
   font-size: 11px;
   padding-top: 3px;
   padding-bottom: 3px;

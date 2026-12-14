@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { ref } from 'vue'
 import { groupApi, type GroupMember } from './groupApi'
 
@@ -38,7 +39,7 @@ async function save() {
     <template v-if="!editing"><p>{{ member.role || '未设角色' }}</p><div class="member-actions"><button @click="begin">编辑角色</button><slot /></div></template>
     <form v-else @submit.prevent="save">
       <label>职责与分工<textarea v-model="role" rows="3" maxlength="2000" :aria-label="`${member.node_id} 的角色`" /></label>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="error" role="alert">{{ appErrorMessage(error) }}</p>
       <div><button type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存角色' }}</button><button type="button" :disabled="saving" @click="editing = false">取消</button></div>
     </form>
   </div>

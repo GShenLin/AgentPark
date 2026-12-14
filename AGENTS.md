@@ -7,6 +7,7 @@
 
 ## Implementation Constraints
 
+- When adding a library, update the relevant dependency manifests and lockfiles in the same change, then verify installation and the affected build or tests.
 - Project-owned HTTP/HTTPS requests must use the existing `src.providers.curl_transport.CurlHttpTransport`. Extend that transport instead of adding another client or wrapper. Do not use `urllib.request` for networking, `requests`, `httpx`, or `aiohttp` in production code. URL parsing/file-URI conversion, WebSocket/WebRTC, third-party SDK internals, and test clients are separate concerns. Run `tests/test_http_transport_boundary.py` when changing networking.
 - Do not introduce heuristic shortcuts for quick fallback behavior.
 - Do not relax type and protocol contracts just to accept unstructured returns.

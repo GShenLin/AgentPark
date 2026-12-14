@@ -26,7 +26,7 @@
 
 .line-gutter {
   width: 52px;
-  background: rgba(0, 0, 0, 0.2);
+  background: var(--bg-secondary);
   border-right: 1px solid rgba(148, 163, 184, 0.14);
   color: rgba(148, 163, 184, 0.8);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
@@ -61,24 +61,38 @@
   scrollbar-gutter: stable both-edges;
 }
 
+.message-feed-area {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+  isolation: isolate;
+}
+
 .message-feed {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  font-family: inherit;
   white-space: normal;
   min-height: 0;
   max-height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  overflow-anchor: none;
+  scrollbar-gutter: auto;
+  isolation: isolate;
 }
 
 .interactive-bar {
   flex: 0 0 auto;
   border-top: 1px solid rgba(34, 211, 238, 0.22);
-  background: rgba(8, 47, 73, 0.32);
+  background: var(--bg-secondary);
   padding: 8px 10px;
   --form-control-border: rgba(34, 211, 238, 0.32);
-  --form-control-background: rgba(15, 23, 42, 0.82);
+  --form-control-background: var(--ui-control-background);
   --form-control-focus: rgba(34, 211, 238, 0.65);
 }
 
@@ -130,7 +144,7 @@
   bottom: 0;
   left: 0;
   width: 52px;
-  background: rgba(0, 0, 0, 0.2);
+  background: var(--bg-secondary);
   border-right: 1px solid rgba(148, 163, 184, 0.14);
   pointer-events: none;
 }

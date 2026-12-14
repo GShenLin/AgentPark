@@ -1,31 +1,89 @@
-.gateway-usage-card { display: grid; gap: 14px; }
-.usage-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.usage-head h2 { margin: 0 0 4px; font-size: 16px; }
-.usage-head p, .usage-empty { margin: 0; color: var(--text-muted, #94a3b8); font-size: 12px; }
-.date-filter { display: flex; align-items: center; gap: 8px; }
-.date-filter input { min-width: 150px; }
-.usage-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 8px; }
-.usage-summary > div { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border-color, #303846); border-radius: 8px; }
-.usage-summary span { color: var(--text-muted, #94a3b8); font-size: 11px; }
-.usage-summary strong { font-size: 17px; }
-.usage-warning, .usage-error { padding: 9px 11px; border-radius: 7px; font-size: 12px; }
-.usage-warning { color: #fcd34d; background: rgba(245, 158, 11, .13); }
-.usage-error { color: #fda4af; background: rgba(244, 63, 94, .18); }
-.usage-ip-list { display: grid; gap: 10px; }
-.usage-ip-card { overflow: hidden; border: 1px solid var(--border-color, #303846); border-radius: 8px; }
-.usage-ip-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: rgba(148, 163, 184, .07); }
-.usage-ip-card > header code { color: #93c5fd; font-weight: 600; }
-.usage-ip-card > header span { color: var(--text-muted, #94a3b8); font-size: 12px; }
-.usage-table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { padding: 8px 12px; border-top: 1px solid var(--border-color, #303846); text-align: right; white-space: nowrap; }
-th { color: var(--text-muted, #94a3b8); font-weight: 500; }
-th:first-child, td:first-child { text-align: left; }
-td code { color: inherit; }
-@media (max-width: 760px) {
-  .usage-head { align-items: stretch; flex-direction: column; }
-  .date-filter { width: 100%; }
-  .date-filter input { min-width: 0; }
-  .usage-summary { grid-template-columns: repeat(2, minmax(100px, 1fr)); }
-  .usage-ip-card > header { align-items: flex-start; flex-direction: column; }
+.billing {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-control-radius, 10px);
+  background: var(--bg-primary);
+}
+
+.billing-toolbar {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: inherit;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.billing-controls, .billing-control-panel, .billing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.billing-actions { margin-inline-start: auto; }
+
+.billing-control-panel {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
+.billing-control-panel[hidden] { display: none; }
+
+.billing-field {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline-start: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.billing-field > span {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.billing-field :deep(:is(.form-select, .form-text-input)) {
+  width: auto;
+  min-width: 0;
+  max-width: 11rem;
+  min-height: 30px;
+  padding-block: 2px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+}
+
+.billing-field:focus-within { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+.billing-field :deep(:is(.form-select, .form-text-input):focus) { outline: none; }
+.billing-controls :deep(.action-button.compact) { min-height: 32px; border-radius: 6px; }
+.billing-controls :deep(.action-button[aria-expanded='true']) { border-color: var(--accent-blue); }
+.billing-date-value { margin-inline-start: 4px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+.billing-state { margin: 0; padding: 16px 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.billing-error { color: var(--ui-danger-text); background: var(--ui-danger-background); }
+
+.billing-notices {
+  display: grid;
+  gap: 5px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-primary));
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.billing-notices summary { width: fit-content; cursor: pointer; }
+.billing-notices p { margin: 0; }
+.billing-notices ul { margin: 6px 0 2px; padding-inline-start: 20px; }
+
+@media (max-width: 600px) {
+  .billing-toolbar { padding: 8px; }
+  .billing-state, .billing-notices { padding-inline: 8px; }
 }

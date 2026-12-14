@@ -8,7 +8,7 @@ def _client(monkeypatch, tmp_path):
     import src.web_backend as backend
     from fastapi.testclient import TestClient
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
@@ -157,7 +157,7 @@ def test_delete_graph_removes_event_rules_and_undo_restores_them(monkeypatch, tm
 
 
 def test_delete_dialogue_can_be_undone(monkeypatch, tmp_path):
-    from src.web_backend.node_memory_store import append_node_memory_entry
+    from src.node_storage.node_memory_store import append_node_memory_entry
 
     client = _client(monkeypatch, tmp_path)
     graph_id = f"undo_message_{uuid.uuid4().hex[:8]}"
@@ -195,7 +195,7 @@ def test_delete_dialogue_can_be_undone(monkeypatch, tmp_path):
 
 
 def test_delete_dialogue_group_uses_one_undo_step(monkeypatch, tmp_path):
-    from src.web_backend.node_memory_store import append_node_memory_entry
+    from src.node_storage.node_memory_store import append_node_memory_entry
 
     client = _client(monkeypatch, tmp_path)
     graph_id = f"undo_message_group_{uuid.uuid4().hex[:8]}"
@@ -229,7 +229,7 @@ def test_delete_dialogue_group_uses_one_undo_step(monkeypatch, tmp_path):
 
 
 def test_delete_turn_includes_unloaded_records_and_can_be_undone(monkeypatch, tmp_path):
-    from src.web_backend.node_memory_store import append_node_memory_entry
+    from src.node_storage.node_memory_store import append_node_memory_entry
 
     client = _client(monkeypatch, tmp_path)
     graph_id = f"undo_turn_{uuid.uuid4().hex[:8]}"
@@ -291,9 +291,9 @@ def test_delete_turn_includes_unloaded_records_and_can_be_undone(monkeypatch, tm
 
 
 def test_delete_latest_turn_exposes_previous_turn_to_latest_turn_reader(monkeypatch, tmp_path):
-    from src.web_backend.node_memory_store import append_node_memory_entry
+    from src.node_storage.node_memory_store import append_node_memory_entry
 
-    monkeypatch.setattr("src.web_backend.node_memory_store._read_max_active_memory_entries", lambda: 2)
+    monkeypatch.setattr("src.node_storage.memory.writer._read_max_active_memory_entries", lambda: 2)
     client = _client(monkeypatch, tmp_path)
     graph_id = f"delete_latest_turn_{uuid.uuid4().hex[:8]}"
     node_id = "speaker"
@@ -368,7 +368,7 @@ def test_undo_retention_uses_configured_max_steps(monkeypatch, tmp_path):
 
 def test_begin_removes_only_stale_undo_temp_directories(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.deletion_undo_store import DeletionUndoStore
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
@@ -398,7 +398,7 @@ def test_begin_removes_only_stale_undo_temp_directories(monkeypatch, tmp_path):
 
 def test_undo_commit_uses_stable_entry_directory(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.web_backend.deletion_undo_store import DeletionUndoStore
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import time
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
@@ -10,7 +11,12 @@ from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
 
 def probe_server(root: Path, expected_pid: int) -> dict:
     identity = json.loads((root / ".runtime" / "agentpark-server.pid").read_text(encoding="utf-8"))
-    if identity.get("pid") != expected_pid or identity.get("app") != "AgentPark":
+    server_pid = identity.get("pid")
+    # Windows virtual environments launch the interpreter as a child of python.exe.
+    matches_launch = server_pid == expected_pid or (
+        os.name == "nt" and identity.get("parent_pid") == expected_pid
+    )
+    if type(server_pid) is not int or server_pid <= 0 or not matches_launch or identity.get("app") != "AgentPark":
         raise ValueError("Server PID file does not identify the newly launched process.")
     if Path(identity["workspace_root"]).resolve() != root.resolve():
         raise ValueError("Server PID file belongs to another workspace.")
@@ -20,7 +26,7 @@ def probe_server(root: Path, expected_pid: int) -> dict:
     url = f"http://{authority}:{int(identity['port'])}/api/system/status"
     response = CurlHttpTransport().request(url=url, timeout_sec=2, trust_env=False).raise_for_status()
     status = response.json()
-    if status.get("ok") is not True or status.get("pid") != expected_pid:
+    if status.get("ok") is not True or status.get("pid") != server_pid:
         raise ValueError("HTTP status does not identify the newly launched server.")
     if not isinstance(status.get("instance_id"), str) or not status["instance_id"]:
         raise ValueError("HTTP status has no server instance ID.")
@@ -47,7 +53,7 @@ def main() -> int:
     try:
         pid = int(args.process_file.read_text(encoding="utf-8-sig").strip())
         status = wait_for_server(args.workspace_root, pid)
-        print(f"[INFO] AgentPark server ready: PID={pid}, instance={status['instance_id']}", flush=True)
+        print(f"[INFO] AgentPark server ready: PID={status['pid']}, instance={status['instance_id']}", flush=True)
         return 0
     except Exception as exc:
         print(f"[ERROR] Startup readiness failed: {exc}", flush=True)

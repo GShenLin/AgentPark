@@ -9,16 +9,18 @@ from .cli_session import string_field
 
 
 class AntigravityEvents:
-    def __init__(self, events: HarnessEvents, *, model: str, conversation: str,
+    def __init__(self, events: HarnessEvents, *, model: str | None, conversation: str,
                  on_init: Callable[[str], None]):
         self.events = events
-        self.model = model
+        self.model = str(model or "").strip() or None
         self.conversation = conversation
         self.on_init = on_init
         self.initialized = False
         self.result: dict | None = None
         self.completed_tools: set[str] = set()
         self.diagnostics: list[str] = []
+        self.response_steps: dict[int, str] = {}
+        self.completed_responses: set[int] = set()
 
     def diagnostic(self, line: str) -> None:
         self.diagnostics.append(line.rstrip())
@@ -36,8 +38,16 @@ class AntigravityEvents:
             if self.conversation and conversation != self.conversation:
                 raise ValueError("Antigravity resumed a different conversation.")
             init = frame.get("init")
-            if not isinstance(init, dict) or init.get("model") != self.model:
-                raise ValueError("Antigravity selected a different model than requested.")
+            if not isinstance(init, dict):
+                raise ValueError("Antigravity init payload must be an object.")
+            actual_model = init.get("model")
+            if self.model is not None:
+                if actual_model != self.model:
+                    raise ValueError("Antigravity selected a different model than requested.")
+            else:
+                if not isinstance(actual_model, str) or not actual_model.strip():
+                    raise ValueError("Antigravity init did not report an active model.")
+                self.model = actual_model.strip()
             self.conversation, self.initialized = conversation, True
             self.on_init(conversation)
         elif event == "step_update":
@@ -72,12 +82,18 @@ class AntigravityEvents:
         if state not in {"ACTIVE", "DONE", "ERROR"}:
             raise ValueError(f"Unsupported Antigravity step state: {state!r}")
         if kind == "agent_response":
+            if index in self.completed_responses:
+                raise ValueError("Antigravity updated an already completed response.")
             if "text_delta" in step:
                 delta = step["text_delta"]
                 if not isinstance(delta, str):
                     raise ValueError("Antigravity text_delta must be a string.")
                 if delta:
+                    self.response_steps[index] = self.response_steps.get(index, "") + delta
                     self.events.text_delta(delta)
+            if state == "DONE":
+                self.events.commit_message(self.response_steps.pop(index, ""))
+                self.completed_responses.add(index)
         elif kind == "tool":
             call_id = f"{self.conversation}:{index}"
             name = string_field(step, "tool_name")

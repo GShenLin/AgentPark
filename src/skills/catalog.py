@@ -27,16 +27,16 @@ class SkillCatalog:
             candidate = self.root
         else:
             if not _is_valid_skill_reference(reference) or "\\" in reference or "//" in reference or reference != reference.strip():
-                raise SkillCatalogError("目录名称须以英文字母或数字开头，仅可包含字母、数字、下划线、短横线和点；层级用 / 分隔。")
+                raise SkillCatalogError("目录名称须以英文字母、数字或点开头，仅可包含字母、数字、下划线、短横线和点；不能使用 . 或 .. 作为目录名，层级用 / 分隔。")
             for part in reference.split("/"):
                 if part.endswith(".") or re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part):
                     raise SkillCatalogError("文件夹名不能以点结尾或使用系统保留名称。")
             candidate = self.root.joinpath(*reference.split("/"))
         # Reject links at every level, including a linked skill root or .agents.
         if any(is_link(p) for p in (candidate, *candidate.parents)):
-            raise SkillCatalogError("链接或 junction 目录不能通过 Skill 管理页操作。")
+            raise SkillCatalogError("技能管理页无法操作符号链接或目录联接。")
         if not candidate.resolve().is_relative_to(self.root.resolve()):
-            raise SkillCatalogError("路径超出项目 Skill 目录。")
+            raise SkillCatalogError("路径超出技能根目录。")
         return candidate
 
     def entries(self) -> list[dict]:
@@ -47,7 +47,7 @@ class SkillCatalog:
 
         def visit(parent: Path) -> None:
             for path in sorted(parent.iterdir(), key=lambda p: p.name.casefold()):
-                if path.name.startswith(".") or not path.is_dir():
+                if not path.is_dir():
                     continue
                 relative = path.relative_to(self.root).as_posix()
                 issue = ""
@@ -96,7 +96,7 @@ class SkillCatalog:
         folder = self.resolve(reference)
         document = folder / "SKILL.md"
         if not document.is_file():
-            raise FileNotFoundError("Skill 不存在。")
+            raise FileNotFoundError("技能不存在。")
         if is_link(document):
             raise SkillCatalogError("SKILL.md 为链接，无法读取。")
         content = document.read_text(encoding="utf-8")
@@ -118,13 +118,13 @@ class SkillCatalog:
             if ancestor == self.root:
                 break
             if (ancestor / "SKILL.md").exists():
-                raise SkillCatalogError("Skill 是完整单元，不能把分类或其他 Skill 放进它的内部。")
+                raise SkillCatalogError("技能目录只能存放该技能自身的文件。")
         return path
 
     def bundle(self, reference: str) -> Path:
         path = self.resolve(reference)
         if not path.is_dir():
-            raise FileNotFoundError("文件夹或 Skill 不存在。")
+            raise FileNotFoundError("文件夹或技能不存在。")
         parent = path.parent.relative_to(self.root).as_posix()
         self.category("" if parent == "." else parent)
         return path

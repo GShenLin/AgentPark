@@ -47,7 +47,6 @@ def test_shared_provider_schema_and_reset_preserve_workspace(tmp_path):
 
 @pytest.mark.parametrize("values", [
     {"provider_id": ""}, {"access_role": "nondeveloper"},
-    {"timeout_seconds": False}, {"timeout_seconds": float("nan")},
     {"working_path": "Z:/missing-harness-workspace"},
 ])
 def test_invalid_request_never_launches(tmp_path, values):
@@ -92,7 +91,7 @@ def test_adapter_resumes_native_db_and_closes_on_failure(tmp_path, monkeypatch):
         def is_alive(self):
             return not self.closed
 
-        def reset(self, timeout, cancel_source):
+        def set_cancel_source(self, cancel_source):
             pass
 
         def close(self):

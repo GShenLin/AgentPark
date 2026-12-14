@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from src.provider_auth.credentials import uses_openai_oauth
+
 from .contracts import CanonicalTool
 from .contracts import CodexProtocolError
 from .doubao_seed_response import SeedResponseNormalizer
@@ -50,7 +52,7 @@ class ResponsesPassthrough:
             if provider_type == "doubao"
             else None
         )
-        if str(self.config.get("authMode") or "").strip().lower() == "codex":
+        if uses_openai_oauth(self.config):
             # ChatGPT's Codex Responses endpoint is stateless and rejects stored responses.
             request["store"] = False
             # Codex controls its own output budget and rejects the public Responses field.

@@ -1,5 +1,9 @@
 # Troubleshooting
 
+[Platform concepts](platform-concepts.md) · [Diagnostics](settings/diagnostics.md) · [Runtime state](runtime-state-machine.md)
+
+Start with the actual failing boundary: configuration, model request, tool execution, scheduling, UI or external environment. A successful startup or saved configuration is not proof that the task completed.
+
 ## Command Execution Environment
 
 The Web server, CLI and standalone remote worker detect their execution environment
@@ -97,9 +101,11 @@ Startup and runner recovery follow the state contract in `docs/runtime-state-mac
 
 Useful signals:
 
-- `startup_node_state_recovered` in `memories/<graph_id>/runner.events.jsonl`
+- `restart_recovery_enqueued` and managed-restart diagnostics in Graph/startup logs
 - `node_working_recovered` in `memories/<graph_id>/runner.events.jsonl`
-- `pending_count`, `inflight`, `_stop_requested`, and `state` in the node config
+- `pending_count`, `inflight`, `_stop_requested`, and `state` in the current runtime/config API projection, not the disk config file
+
+Normal startup resets the process-local runtime state. Managed restart checkpoints are a separate recovery path; do not assume an interrupted process automatically saved all queued work. Use **CopyNodePath** to locate the actual node records, especially with a custom memories root.
 
 If a node is stuck in `working` without `inflight`, start or wake the graph runner. It should return the node to `idle` and keep pending work queued. If a node is `working` with `inflight`, do not manually requeue it unless the process is known dead; use node stop/cancel first so the active operation has a chance to finish or observe cancellation.
 

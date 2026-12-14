@@ -7,7 +7,7 @@ author: Ark Doc Team
 
 # ark-doc：火山方舟文档工具
 
-本节点已配置 **Ark Docs MCP**。优先直接调用该 MCP 提供的工具，不要为了完成普通查询而安装额外 CLI：
+本智能体已配置 **Ark Docs MCP**。优先直接调用该 MCP 提供的工具，不要为了完成普通查询而安装额外 CLI：
 
 - `ark_search_docs`：搜索火山方舟文档。
 - `ark_list_docs` / `ark_fetch_doc`：列出和读取文档。

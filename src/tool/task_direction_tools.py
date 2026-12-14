@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from src.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_store import TaskDirectionStore
 from src.tool.task_direction_schema import STATE_SCHEMA
 from src.tool.task_direction_schema import UPDATE_PROPERTIES
 from src.tool.task_direction_schema import UPDATE_REQUIRED

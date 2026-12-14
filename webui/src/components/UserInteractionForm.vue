@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { getActiveApiBase, type UserInteractionRequest } from '../api'
 import { uploadFiles } from '../uploadApi'
@@ -31,7 +32,7 @@ watch(draft, value => {
   if (!value) return
   try { saveInteractionDraft(props.request.id, scope, value, localStorage); draftError.value = '' }
   catch (error) { draftError.value = `草稿保存失败：${String(error)}` }
-}, { deep: true, flush: 'sync' })
+}, { deep: true, flush: 'pre' })
 
 function selectFiles(id: string, files: File[]) {
   if (!draft.value) return
@@ -67,15 +68,15 @@ async function submitForm() {
       <span v-if="request.agent?.graph_id">{{ request.agent.graph_id }}</span>
     </div>
     <p v-if="request.schema.description" class="interaction-description">{{ request.schema.description }}</p>
-    <div v-if="request.desktop?.status === 'failed'" class="interaction-error" role="alert">独立窗口未能打开：{{ request.desktop.error }}</div>
+    <div v-if="request.desktop?.status === 'failed'" class="interaction-error" role="alert">独立窗口未能打开：{{ appErrorMessage(request.desktop.error) }}</div>
     <fieldset v-if="draft" class="interaction-fields" :disabled="busy || request.status !== 'pending'">
       <UserInteractionField v-for="field in fields" :key="`${request.id}:${field.id}`" :field="field" :value="draft.values[field.id]"
         :error="fieldErrors[field.id]" :files="[...(draft.uploaded[field.id] || []), ...(draft.selectedFiles[field.id] || [])].map(file => file.name)"
         @value="draft.values[field.id] = $event; delete fieldErrors[field.id]" @files="selectFiles(field.id, $event)" />
     </fieldset>
-    <div v-if="error || draftError" class="interaction-error" role="alert">{{ error || draftError }}</div>
+    <div v-if="error || draftError" class="interaction-error" role="alert">{{ appErrorMessage(error || draftError) }}</div>
     <footer class="interaction-actions">
-      <ActionButton :disabled="busy" @click="emit('cancel', request.id)">取消请求</ActionButton>
+      <ActionButton :disabled="busy" @click="emit('cancel', request.id)">{{ request.schema.cancel_label ?? '取消请求' }}</ActionButton>
       <ActionButton type="submit" variant="primary" :disabled="busy || !draft || request.status !== 'pending'">
         {{ uploading ? '正在准备提交…' : submitting ? '正在提交…' : request.schema.confirm_label }}
       </ActionButton>

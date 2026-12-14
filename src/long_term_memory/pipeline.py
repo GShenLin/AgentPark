@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from src.file_transaction import atomic_write_text
-from .contracts import Consolidation, Extraction, MemoryModel, digest, encode
+from .contracts import Consolidation, Extraction, MemoryModel, encode
 from .jobs import LeaseLost, PipelineLease
 from .privacy import redact
 from .prompts import instructions
@@ -98,7 +98,8 @@ class MemoryPipeline:
             output = Consolidation.parse(self.model.complete("consolidate", instructions("consolidate"), payload), set(current))
         # Recheck the source files after slow inference, not just the old DB snapshot.
         self.store.sync(load_sources(self.store.node_dir))
-        generation = digest(manifest) + "-" + uuid.uuid4().hex
+        # The manifest already carries content identity. A short generation ID keeps session paths usable on Windows.
+        generation = uuid.uuid4().hex
         folder = self.store.root / "generations" / generation
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")

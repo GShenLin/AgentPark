@@ -5,9 +5,7 @@ import os
 from typing import Any
 
 from src.file_transaction import atomic_write_text, run_with_interprocess_lock
-from src.web_backend import runtime_paths
-
-
+from src.node_storage import runtime_paths
 CONFIG_FILENAME = "events.json"
 
 

@@ -7,6 +7,9 @@ from fastapi import Request
 from starlette.responses import PlainTextResponse, Response
 from starlette.staticfiles import StaticFiles
 
+from .request_access import has_owner_access
+from src.node_storage.node_session_drafts import DRAFT_FILENAME
+
 
 class VisibilityAwareMemoriesStaticFiles(StaticFiles):
     def __init__(self, *, directory: str, core: object) -> None:
@@ -17,6 +20,8 @@ class VisibilityAwareMemoriesStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope) -> Response:
         normalized_path = str(path or "").replace("\\", "/").lstrip("/")
         parts = [part for part in PurePosixPath(normalized_path).parts if part not in {"", "."}]
+        if any(DRAFT_FILENAME in part.casefold() for part in parts):
+            return PlainTextResponse("Not Found", status_code=404)
         # Background work stores contain private messages and delivery state.
         # Expose only authorized operations, never database files or journals.
         private_stores = {name + suffix for name in ("groups.sqlite3", "cron.sqlite3")
@@ -25,6 +30,8 @@ class VisibilityAwareMemoriesStaticFiles(StaticFiles):
             return PlainTextResponse("Not Found", status_code=404)
         if parts:
             request = Request(scope)
+            if len(parts) >= 3 and parts[2].lower() == "sessions" and not has_owner_access(request):
+                return PlainTextResponse("Not Found", status_code=404)
             graph_id = str(parts[0]).strip()
             try:
                 self._core.graph_api.require_graph_visible(graph_id, request)

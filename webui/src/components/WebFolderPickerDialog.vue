@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { listFiles, type FileItem, type FileListResponse } from '../api'
+import { computed, ref, toRef, watch } from 'vue'
+import { type FileItem } from '../api'
+import { useDialogLifecycle } from '../composables/useDialogLifecycle'
+import { useDialogGeometry } from '../composables/useDialogGeometry'
+import { localDirectories, type DirectoryAccess } from '../folderPickerApi'
 import ActionButton from './ActionButton.vue'
 import DialogCloseButton from './DialogCloseButton.vue'
 
@@ -8,7 +11,7 @@ const props = withDefaults(defineProps<{
   open: boolean
   initialPath?: string
   title?: string
-  directoryLoader?: (path: string) => Promise<FileListResponse & { parent_path?: string | null; roots?: FileItem[] }>
+  directoryAccess?: DirectoryAccess
 }>(), {
   initialPath: '',
   title: '选择工作路径',
@@ -27,7 +30,20 @@ const loadError = ref('')
 const remoteParent = ref<string | null | undefined>(undefined)
 const roots = ref<FileItem[]>([])
 const enteredPath = ref('')
+const newFolderOpen = ref(false)
+const newFolderName = ref('')
+const createError = ref('')
+const creating = ref(false)
+const dialog = ref<HTMLElement | null>(null)
+const geometry = useDialogGeometry(dialog)
+const busy = computed(() => loading.value || creating.value)
 let requestId = 0
+
+function close() {
+  if (!creating.value) emit('close')
+}
+
+useDialogLifecycle(dialog, toRef(props, 'open'), close)
 
 const parentPath = computed(() => remoteParent.value === undefined ? getParentDirectory(currentPath.value) : remoteParent.value)
 const canGoUp = computed(() => {
@@ -67,7 +83,7 @@ async function loadDirectory(path: string) {
   loading.value = true
   loadError.value = ''
   try {
-    const response = await (props.directoryLoader || listFiles)(String(path || '').trim())
+    const response = await (props.directoryAccess || localDirectories).list(String(path || '').trim())
     if (activeRequestId !== requestId) return
     currentPath.value = String(response.current_path || '').trim()
     enteredPath.value = currentPath.value
@@ -103,9 +119,32 @@ function selectCurrentDirectory() {
   emit('select', selectedPath)
 }
 
+async function createFolder() {
+  if (busy.value || !currentPath.value || !newFolderName.value.trim()) return
+  const version = requestId
+  creating.value = true
+  createError.value = ''
+  try {
+    const created = await (props.directoryAccess || localDirectories).create(currentPath.value, newFolderName.value)
+    if (version !== requestId || !props.open) return
+    newFolderOpen.value = false
+    newFolderName.value = ''
+    creating.value = false
+    await loadDirectory(created.path)
+  } catch (cause) {
+    if (version === requestId) createError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    if (version === requestId) creating.value = false
+  }
+}
+
 watch(
-  () => [props.open, props.directoryLoader] as const,
+  () => [props.open, props.directoryAccess] as const,
   ([open]) => {
+    newFolderOpen.value = false
+    newFolderName.value = ''
+    createError.value = ''
+    creating.value = false
     if (!open) {
       requestId += 1
       return
@@ -122,28 +161,38 @@ watch(loadError, (message) => {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="folder-picker-backdrop" @mousedown.self="emit('close')">
-      <section class="folder-picker-dialog" role="dialog" aria-modal="true" :aria-label="title">
+    <div v-if="open" class="folder-picker-backdrop" @mousedown.self="close">
+      <section ref="dialog" class="folder-picker-dialog" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1"
+        data-flexible-dialog @pointerdown="geometry.onPointerDown">
         <header class="folder-picker-head">
           <div class="folder-picker-heading">
             <div class="folder-picker-title">{{ title }}</div>
             <div class="folder-picker-current" :title="currentPath">{{ currentPath || '加载路径中...' }}</div>
           </div>
-          <DialogCloseButton aria-label="关闭目录选择" @click="emit('close')" />
+          <DialogCloseButton aria-label="关闭目录选择" :disabled="creating" @click="close" />
         </header>
 
         <div class="folder-picker-toolbar">
-          <ActionButton compact :disabled="loading || !canGoUp" @click="goUp">
+          <ActionButton compact :disabled="busy || !canGoUp" @click="goUp">
             ↑ 上一级
           </ActionButton>
-          <ActionButton compact :disabled="loading" @click="refresh">刷新</ActionButton>
+          <ActionButton compact :disabled="busy" @click="refresh">刷新</ActionButton>
+          <ActionButton compact :disabled="busy || !!loadError || !currentPath" @click="newFolderOpen = !newFolderOpen; createError = ''">新建文件夹</ActionButton>
         </div>
-        <form v-if="directoryLoader" class="folder-picker-toolbar" @submit.prevent="loadDirectory(enteredPath)">
-          <input v-model="enteredPath" aria-label="远程目录路径" placeholder="输入远端绝对目录" />
-          <ActionButton compact type="submit" :disabled="loading">前往</ActionButton>
+        <form v-if="newFolderOpen" class="folder-picker-create" @submit.prevent="createFolder">
+          <label for="folder-picker-name">文件夹名称</label>
+          <div class="folder-picker-create-row">
+            <input id="folder-picker-name" v-model="newFolderName" :disabled="creating" placeholder="输入新文件夹名称" autocomplete="off" />
+            <ActionButton compact variant="primary" type="submit" :disabled="busy || !newFolderName.trim()">{{ creating ? '创建中…' : '创建并进入' }}</ActionButton>
+          </div>
+          <div v-if="createError" role="alert" class="folder-picker-create-error">{{ createError }}</div>
+        </form>
+        <form v-if="directoryAccess" class="folder-picker-toolbar" @submit.prevent="!busy && loadDirectory(enteredPath)">
+          <input v-model="enteredPath" :disabled="busy" aria-label="远程目录路径" placeholder="输入远端绝对目录" />
+          <ActionButton compact type="submit" :disabled="busy">前往</ActionButton>
         </form>
         <div v-if="roots.length" class="folder-picker-toolbar folder-picker-roots">
-          <ActionButton v-for="root in roots" :key="root.path" compact :disabled="loading" @click="enterDirectory(root.path)">{{ root.name }}</ActionButton>
+          <ActionButton v-for="root in roots" :key="root.path" compact :disabled="busy" @click="enterDirectory(root.path)">{{ root.name }}</ActionButton>
         </div>
 
         <div class="folder-picker-body">
@@ -160,6 +209,7 @@ watch(loadError, (message) => {
               class="folder-picker-directory"
               type="button"
               :title="directory.path"
+              :disabled="creating"
               @click="enterDirectory(directory.path)"
             >
               <span class="folder-picker-icon">▰</span>
@@ -170,201 +220,19 @@ watch(loadError, (message) => {
         </div>
 
         <footer class="folder-picker-actions">
-          <ActionButton @click="emit('close')">取消</ActionButton>
+          <ActionButton :disabled="creating" @click="close">取消</ActionButton>
           <ActionButton
             variant="primary"
-            :disabled="loading || !!loadError || !currentPath"
+            :disabled="busy || !!loadError || !currentPath"
             @click="selectCurrentDirectory"
           >
             选择当前文件夹
           </ActionButton>
         </footer>
+        <span class="dialog-resize-handle" aria-hidden="true" />
       </section>
     </div>
   </Teleport>
 </template>
 
-<style scoped>
-.folder-picker-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 12100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: var(--ui-dialog-backdrop);
-}
-
-.folder-picker-dialog {
-  width: min(560px, 100%);
-  max-height: min(76vh, 680px);
-  max-height: min(76dvh, 680px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--ui-dialog-border);
-  border-radius: var(--ui-dialog-radius);
-  background: var(--ui-dialog-background);
-  color: var(--ui-dialog-text);
-  box-shadow: var(--ui-dialog-shadow);
-}
-
-/* Avoid Android Chrome dropping composited button layers while this list scrolls. */
-.folder-picker-dialog button {
-  -webkit-appearance: none;
-  appearance: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-  transform: none;
-  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
-}
-
-.folder-picker-dialog button:hover,
-.folder-picker-dialog button:active {
-  box-shadow: none;
-  transform: none;
-}
-
-.folder-picker-head,
-.folder-picker-toolbar,
-.folder-picker-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-}
-
-.folder-picker-head {
-  justify-content: space-between;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-.folder-picker-heading {
-  min-width: 0;
-}
-
-.folder-picker-title {
-  font-size: 16px;
-  font-weight: 750;
-}
-
-.folder-picker-current {
-  margin-top: 4px;
-  overflow: hidden;
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.folder-picker-toolbar {
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-}
-.folder-picker-toolbar input { min-width: 0; flex: 1; padding: 8px; background: transparent; color: inherit; border: 1px solid #8898; border-radius: 6px; }
-.folder-picker-roots { flex-wrap: wrap; }
-
-.folder-picker-body {
-  flex: 1 1 auto;
-  min-height: 180px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px 14px;
-}
-
-.folder-picker-directory {
-  width: 100%;
-  min-height: 48px;
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 18px;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.64);
-  color: rgba(226, 232, 240, 0.96);
-  text-align: left;
-  cursor: pointer;
-}
-
-.folder-picker-directory:hover,
-.folder-picker-directory:active {
-  border-color: rgba(56, 189, 248, 0.64);
-  background: rgba(14, 116, 144, 0.2);
-}
-
-.folder-picker-icon {
-  color: rgba(56, 189, 248, 0.9);
-  font-size: 15px;
-}
-
-.folder-picker-name {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.folder-picker-enter {
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 22px;
-}
-
-.folder-picker-status {
-  min-height: 160px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 18px;
-  color: rgba(148, 163, 184, 0.94);
-  font-size: 13px;
-  text-align: center;
-}
-
-.folder-picker-status.error {
-  flex-direction: column;
-  color: rgba(252, 165, 165, 0.96);
-}
-
-.folder-picker-actions {
-  justify-content: flex-end;
-  padding-bottom: calc(12px + env(safe-area-inset-bottom));
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-@media (max-width: 640px) {
-  .folder-picker-backdrop {
-    align-items: flex-end;
-    padding: 0;
-  }
-
-  .folder-picker-dialog {
-    width: 100%;
-    height: min(82vh, 720px);
-    height: min(82dvh, 720px);
-    max-height: none;
-    border-right: 0;
-    border-bottom: 0;
-    border-left: 0;
-    border-radius: 14px 14px 0 0;
-  }
-
-  .folder-picker-body {
-    min-height: 0;
-  }
-
-  .folder-picker-directory {
-    flex: 0 0 auto;
-  }
-}
-</style>
+<style scoped src="./folder-picker/folderPicker.css"></style>

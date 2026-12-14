@@ -2,6 +2,8 @@
 
 [Settings 索引](README.md) · [第一次配置](../GettingStart.md#4-配置第一个-provider)
 
+Provider 定义模型服务连接，Model 指定请求模型，Harness 则定义执行 Agent 的原生运行时。先确定任务所需的运行时，再配置对应连接与授权；对象关系见[平台概念](../platform-concepts.md)。
+
 <a id="model-provider"></a>
 ## 模型提供商 / Model Provider
 
@@ -12,19 +14,19 @@
 1. 在左侧搜索已有连接，或输入唯一 Provider ID 并点击添加。
 2. 在“连接、授权与模型”中选择 Type、Base URL、授权和模型。
 3. 展开其他字段组，只配置服务确实支持的参数。
-4. 点击页顶保存，再到实际节点选择此 Provider 与一个明确模型，完成最小请求验证。
+4. 点击页顶保存，再到实际智能体选择此 Provider 与一个明确模型，完成最小请求验证。
 
-Duplicate 复制配置草稿，并在保存时处理对应的 ProviderLimit 复制；它不创建新的服务账号。Provider ID 是其他配置使用的引用键；重命名或删除前，检查节点、预设和网关对它的引用，不应假定已有引用会自动改名。所有这类草稿变更都要保存。
+Duplicate 复制配置草稿，并在保存时处理对应的 ProviderLimit 复制；它不创建新的服务账号。Provider ID 是其他配置使用的引用键；重命名或删除前，检查智能体、预设和网关对它的引用，不应假定已有引用会自动改名。所有这类草稿变更都要保存。
 
 ### 连接字段
 
 | 字段 | 如何填写 | 如何判断正确 |
 | --- | --- | --- |
-| Provider ID | 工作区内唯一的连接标识，如 `my-chat` | 节点能找到同一个 ID |
+| Provider ID | 工作区内唯一的连接标识，如 `my-chat` | 智能体能找到同一个 ID |
 | Type | 对应已实现的适配器类型 | 与上游协议一致，不能仅按品牌猜测 |
 | Base URL | API 根地址，保留服务要求的版本前缀 | 没有重复拼接业务 endpoint；以测试返回的 Endpoint 核对 |
 | API Key Name | 选择本机密钥别名 | 下拉无 `(missing)`，授权请求成功 |
-| Models | 一行一个模型项目，通过添加按钮新增 | 模型 ID 与服务目录一致；节点明确选中其中一个 |
+| Models | 一行一个模型项目，通过添加按钮新增 | 模型 ID 与服务目录一致；智能体明确选中其中一个 |
 | Description | 连接用途说明 | 便于区分生产、测试和不同账号 |
 
 Type 选项包括 `alpha_matting`、`agnes`、`openai`、`claude`、`deepseek`、`doubao`、`gemini`、`grok`、`kimi`、`zhipu`、`hyper3d`。各自支持范围由代码适配器与服务共同决定。
@@ -39,6 +41,9 @@ OpenAI 兼容服务通常填写到 `/v1` 或服务指定的兼容根路径；Cla
 | 命名 API Key 账号 | Accounts 区输入账号名称、唯一标识和 Key → 添加 → 选择账号 → 保存 Provider | 同一授权 Provider 下管理多个账号 |
 | 官方 OAuth | 点 OAuth 开启 → 登录 → 完成浏览器/设备授权 → 选择账号 → 保存 Provider | 仅用于已实现官方授权协议的类型 |
 | 同步本机 Codex 凭据 | OpenAI OAuth 区点击同名按钮 → 查看同步结果 → 选择账号 | 明确从运行后端的设备、同一系统用户的本机 Codex 登录文件导入 |
+| 导入本机 Codex 账号 | OpenAI OAuth 区点击同名按钮 → 在列表选择账号 → 保存 Provider | 保留其他账号，已有匹配账号会更新凭据 |
+
+OpenAI OAuth 的手动选择只切换当前 Provider 的绑定，点击页顶保存后生效。每个 Codex OAuth 账号显示上游提供的额度窗口、剩余百分比和重置时间，可单独刷新。
 
 账号列表显示 kind、当前 Provider 绑定和全局活动账号。选中账号会设置 `authAccountId`；修改后仍需保存当前 Provider 草稿。移除账号会影响使用该账号的连接，不能以“列表中还有别的账号”判断原绑定仍可用。
 
@@ -59,27 +64,29 @@ OpenAI 兼容服务通常填写到 `/v1` 或服务指定的兼容根路径；Cla
 | Reasoning Summary / `reasoningSummary` | 推理摘要选项，依协议支持情况发送 |
 | Thinking / `thinking` | 思考模式，按所选适配器支持情况设置 |
 
-保存 Provider 后，后续请求读取新配置；正在执行的请求不因此改写。节点层可能另有思考/搜索字段，需同时核对实际节点选择。
+保存 Provider 后，后续请求读取新配置；正在执行的请求不因此改写。智能体层可能另有思考/搜索字段，需同时核对实际智能体选择。
 
 ### 协议与功能开关
 
 | 字段 | 用法与当前边界 |
 | --- | --- |
-| Private / `private` | 对非本机客户端隐藏该 Provider 的节点配置选项；不是撤销账号或停止任务 |
+| Private / `private` | 对非本机客户端隐藏该 Provider 的智能体配置选项；不是撤销账号或停止任务 |
 | Responses API / `responsesApi` | 声明服务支持项目 Responses 合同；开启后走对应协议并校验必需字段 |
 | Responses WebSocket / `responsesWebSocket` | Responses 流式传输的可选 WebSocket 路径；先确认服务支持，不能当作通用网络修复开关 |
-| Fast Mode / `fastMode` | 仅 OpenAI 类型且启用 Responses 时可用，映射到请求 `service_tier: priority`；返回成功不保证上游实际采用该层级 |
+| 服务层级 / `serviceTier` | OpenAI 类型启用 Responses API 后可选自动、Fast 和 UltraFast。Fast 发送 `service_tier: "priority"`，UltraFast 发送 `service_tier: "ultrafast"` |
 | Replay Reasoning / `responsesReplayReasoningItems` | 是否回放 Responses reasoning 协议项；仅在服务验证支持时开启，不等于增大思考强度 |
 | Tool Compaction / `toolContextCompactionEnabled` | 启用工具上下文压缩触发机制，配合下表阈值使用 |
 | Item-level Streaming / `responsesItemLevelStreaming` | 当前表单仍显示此字段，但 Responses 主路径固定按 item 处理，代码没有读取它作为运行模式开关；不要靠切换它排查流式行为 |
 
 Responses HTTP 续聊从本地显式重建逻辑上下文；不要添加已经退出合同的 `responsesContinuationMode`。协议选项的准确校验见 `src/responses_provider_config.py`。
 
+Fast 和 UltraFast 的可用性取决于所选模型和上游账号。以响应中的 `service_tier` 确认本次实际使用的层级。频繁调用工具时，OpenAI 建议为 UltraFast 启用 Responses WebSocket。参见 [Fast 文档](https://developers.openai.com/api/docs/guides/fast-mode)和 [UltraFast 文档](https://developers.openai.com/api/docs/guides/ultrafast-mode)。
+
 ### 工具、搜索与上下文
 
 | 字段 | 用途 |
 | --- | --- |
-| Support Modes / `supportmode` | 能力声明，影响创建菜单与节点字段；多选不等于服务自动获得该能力 |
+| Support Modes / `supportmode` | 能力声明，影响创建菜单与智能体字段；多选不等于服务自动获得该能力 |
 | Web Search Sources / `webSearchSources` | 服务支持的搜索来源列表 |
 | Web Search Max Keyword / `webSearchMaxKeyword` | 对应搜索接口的关键词数量上限 |
 | Web Search Limit / `webSearchLimit` | 对应搜索接口的结果数量上限 |
@@ -88,7 +95,7 @@ Responses HTTP 续聊从本地显式重建逻辑上下文；不要添加已经�
 | Compaction Output / `toolContextCompactionOutputTokens` | 压缩窗口内累计输出 Token 触发阈值；0 关闭该条件 |
 | Tool Result Max Chars / `toolResultSubmissionMaxChars` | 单次工具结果提交模型前的字符硬上限；不是工具实际输出文件的大小上限 |
 
-这些压缩项管理一次运行中的工具上下文，与默认设置里的“历史对话压缩”和“节点长期记忆”分别配置。高级 JSON 还可配置当前输入阈值、模型窗口与会话压缩等后端字段，具体以配置校验为准；表单未展示的字段不应凭名称猜值。
+这些压缩项管理一次运行中的工具上下文，与默认设置里的“历史对话压缩”和“智能体长期记忆”分别配置。高级 JSON 还可配置当前输入阈值、模型窗口与会话压缩等后端字段，具体以配置校验为准；表单未展示的字段不应凭名称猜值。
 
 ### 高级 JSON：执行记录与整会话压缩
 
@@ -96,7 +103,7 @@ Responses HTTP 续聊从本地显式重建逻辑上下文；不要添加已经�
 
 | 字段 | 默认/约束 | 用途 |
 | --- | --- | --- |
-| `agentStepLedgerEnabled` | false，布尔值 | 开启节点 `agent_steps.jsonl`，记录模型请求、重试、工具开始/结束及最终回答 |
+| `agentStepLedgerEnabled` | false，布尔值 | 开启智能体 `agent_steps.jsonl`，记录模型请求、重试、工具开始/结束及最终回答 |
 | `modelContextWindowTokens` | 正整数，按实际模型窗口设置 | 提供压缩判断的上下文窗口，不会自动探测服务商上限 |
 | `sessionContextCompactionEnabled` | false，布尔值 | 开启请求前整会话 checkpoint；开启时必须配置模型窗口 |
 | `sessionContextCompactionThresholdPercent` | 80，1–100 | 达到窗口压力阈值时尝试整理较早完整前缀 |
@@ -112,9 +119,9 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 
 ### 多模态和语音
 
-`supportmode` 表单提供 `chat`、`image_generation`、`image_matting`、`vision_understand`、`video_generation`、`video_change_person`、`model_generation`、`model_texture_generation`、`audio_generation`。节点会按 Provider 能力显示相应的尺寸、参考图、音色等字段。聊天图片作为多模态输入，不需要另造一个图片聊天模式。
+`supportmode` 表单提供 `chat`、`image_generation`、`image_matting`、`vision_understand`、`video_generation`、`video_change_person`、`model_generation`、`model_texture_generation`、`audio_generation`。智能体会按 Provider 能力显示相应的尺寸、参考图、音色等字段。聊天图片作为多模态输入，不需要另造一个图片聊天模式。
 
-普通 Agent 的主模式为 chat、图片生成、视频生成、音频生成、视觉理解；抠图、视频换人、3D 与贴图另有专用节点。按创建菜单选择对应节点，不能仅勾选一个 supportmode 就期待普通聊天节点完成所有媒体协议。
+普通 Agent 的主模式为 chat、图片生成、视频生成、音频生成、视觉理解；抠图、视频换人、3D 与贴图另有专用智能体。按创建菜单选择对应智能体，不能仅勾选一个 supportmode 就期待普通聊天智能体完成所有媒体协议。
 
 豆包音频相关配置可能额外显示：
 
@@ -127,14 +134,14 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 
 在 **Doubao Speech Management** 中，选择操作后核对 JSON payload，再点击 Run operation。当前有内置音色列表、训练克隆音色、查询、升级和设计音色五种操作。克隆时选择音频文件，前端上限 10 MB；根据服务要求补齐 speaker ID、文本与参数。Reset payload 恢复该操作模板。操作会调用真实服务，结果与错误显示在面板，成功读取音色后可写入 `config/audio_speaker.json`。先保存 Provider 的授权与连接，再执行管理请求。
 
-节点的聊天语音选择也使用节点自己的 Provider、Model、Voice 字段；当前 OpenAI 语音支持条件由 `src/voice_settings.py` 校验。没有独立全局语音菜单时，在节点配置中检查，不要修改过时的全局语音项。
+智能体的聊天语音选择也使用智能体自己的 Provider、Model、Voice 字段；当前 OpenAI 语音支持条件由 `src/voice_settings.py` 校验。没有独立全局语音菜单时，在智能体配置中检查，不要修改过时的全局语音项。
 
 ### 常见问题
 
 | 问题 | 检查顺序 |
 | --- | --- |
 | 保存成功但推理 401 | Key/账号存在 → 当前账号绑定 → OAuth 状态 → 服务端权限 |
-| 模型不出现在节点选项 | Provider 已保存 → Models 非空 → supportmode 匹配 → 私有/远程可见性 |
+| 模型不出现在智能体选项 | Provider 已保存 → Models 非空 → supportmode 匹配 → 私有/远程可见性 |
 | 参数被拒绝 | Type 和协议 → 提供商测试的 unsupported / inconclusive → 当前模型支持范围 |
 | Responses 工具续聊出错 | reasoning 回放支持 → 工具结果限制 → 原始请求错误与审计 |
 | 等待很久 | Pressure 的排队与限流 → 请求空闲超时 → 上游生成状态 |
@@ -148,31 +155,37 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 
 1. 找到目标运行时卡片，点击 **Check**，核对版本、来源、包名、可执行路径与错误。
 2. 未安装时点击 **Install**；已由项目管理的安装可重装。等待作业完成，展开输出查看真实安装结果。
-3. 完成该运行时要求的原生登录；OpenCode/Antigravity 的账号不由 AgentPark Provider 表单代管。
-4. 返回画板创建对应类型节点，填写该类型要求的模型、工作目录和执行选项。
+3. 为智能体将使用的 AgentPark Provider 完成授权；安装/使用原生软件本身还有要求时按实际错误处理，原生登录不能替代智能体的 Provider 配置。
+4. 返回画板创建对应类型智能体，填写该类型要求的模型、工作目录和执行选项。
 5. 先验证简单对话，再验证一次明确的文件读取；命令执行还需匹配权限模式。
 
-| 卡片 | 节点类型 | 模型与会话方式 |
+| 卡片 | 智能体类型 | 模型与会话方式 |
 | --- | --- | --- |
 | Codex | `codex_node` | 现有 app-server 适配，保留原生会话与权限映射 |
 | Claude Code | `claude_node` | 现有 SDK 适配，保留其会话与权限规则 |
-| OpenClaw | `openclaw_node` | 选择 AgentPark Provider/Model；本地 CLI 最终 JSON 输出，不提供同等细度的实时 delta |
+| OpenClaw | `openclaw_node` | Provider/Model 绑定，智能体拥有的 Gateway WebSocket 会话与进度事件 |
 | DeepSeek Harness | `deepseek_harness_node` | Provider/Model 绑定，ACP 会话 |
 | MiniMax Code | `minimax_code_node` | Provider/Model 绑定，ACP 会话与原生 permission mode |
-| Pi | `pi_node` | Provider/Model 绑定，原生 JSON stream 和节点历史 |
+| Pi | `pi_node` | Provider/Model 绑定，常驻 RPC 进程、实时事件与智能体历史 |
 | Hermes Agent | `hermes_agent_node` | 独立 Python 环境中运行真实 SDK，使用当前 Provider/Model 绑定 |
-| OpenCode CLI | `opencode_node` | 原生 `provider/model` 目录、原生 agent 与 effort，不选择 AgentPark Provider |
-| Antigravity CLI | `antigravity_node` | 原生 Google 登录与模型目录，不经过 AgentPark Provider 网关 |
+| OpenCode CLI | `opencode_node` | Provider/Model 绑定；原生 ACP 使用 `agentpark/selected` 路由别名，`agent_mode` 选择 build / plan 等模式 |
+| Antigravity CLI | `antigravity_node` | Provider/Model 绑定；原生 CLI 模型标识用于能力配置，实际请求由本地网关绑定到所选模型 |
 
-OpenCode 与 Antigravity 卡片可刷新原生模型列表，节点必须选择实际可用的 ID。原生模型免费或付费状态由运行时提供方决定，不承诺某个内置默认一直可用。
+各智能体选择的 Provider/Model 决定实际模型请求；原生执行器内的路由别名或能力标识不能当作上游模型或免费额度承诺。模型可用性应通过当前 Provider 目录和实际请求验证。
+
+### 智能体进程与会话
+
+当前进程管理以智能体目录为隔离边界，可主动预热，也可在发送消息时启动；正常完成后保留进程供后续请求复用。同类型的两个智能体不共用一个原生会话。手动关闭保留持久化会话，下一次执行重新启动并按对应协议恢复。
+
+Harness 更新会协调关闭该类型的相关进程，安装验证成功后恢复原先需要运行的实例，不重放用户消息；失败显示安装或逐智能体恢复错误。进程已启动不代表模型请求已经验证成功。源码与历史验收见[Harness 合同](../harness.md)。
 
 ### 升级、卸载和工作目录
 
-- **Check** 可报告新版本；升级按钮仅在支持且有可用升级时开放。运行中的节点与安装作业互斥，先结束相关执行。
+- **Check** 可报告新版本；升级按钮仅在支持且有可用升级时开放。更新流程会协调该类型智能体进程的关闭和恢复；安装作业与执行互斥，实际失败或忙碌状态以返回结果为准。
 - 来源显示 managed 时由项目管理；external 表示外部安装。卸载仅对允许由项目删除的安装开放，不能通过卡片随意删除外部环境。
 - 失败时检查作业输出、实际 Python/Node 版本和安装路径，不把“已创建进程”当作已可用。
-- 普通新 Harness 的空工作路径会使用节点所属的隔离工作区；显式工作目录应已存在。原生工具与 Skill 发现由该运行时负责，不自动复制 AgentPark 的项目能力。
-- 节点会话保存在节点 `.harness/` 及相应原生运行时存储中。卸载软件不等于清空会话；清空节点历史对各类型的具体影响见专题。
+- 普通新 Harness 的空工作路径会使用智能体所属的隔离工作区；显式工作目录应已存在。原生工具与 Skill 发现由该运行时负责，不自动复制 AgentPark 的项目能力。
+- 智能体会话保存在智能体 `.harness/` 及相应原生运行时存储中。卸载软件不等于清空会话；清空智能体历史对各类型的具体影响见专题。
 - 部分 Harness 需要 Developer 身份，且无法在 headless 协议中完成交互审批或问卷。出现明确拒绝时，按运行时文档配置可支持的执行模式。
 
 进一步阅读：[通用 Harness](../harness.md)、[OpenCode](../opencode-harness.md)、[Antigravity](../antigravity-harness.md)、[提供商测试](diagnostics.md#provider-test)。

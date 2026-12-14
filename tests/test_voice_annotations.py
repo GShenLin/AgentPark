@@ -84,7 +84,7 @@ def test_cloud_owner_draws_directly_and_cross_site_request_is_rejected(api):
         request.state.peer_principal = CloudBoardAdministrator('peer', 'owner')
         return await next_handler(request)
     with TestClient(app, client=('portal:owner', 0)) as client:
-        assert client.post('/voice/node/session/annotations', json=DRAWING, headers={'origin':'https://47.109.29.75'}).status_code == 200
+        assert client.post('/voice/node/session/annotations', json=DRAWING, headers={'origin':'https://203.0.113.10'}).status_code == 200
         assert client.post('/voice/node/session/annotations', json=DRAWING, headers={'sec-fetch-site':'cross-site'}).status_code == 403
 
 

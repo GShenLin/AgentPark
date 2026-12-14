@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
+from src.knowledge.ownership import FILENAME as OWNERSHIP_MARKER, LOCK_FILENAME, ensure_graph
 
 from src.long_term_memory.cloning import clone_memory
+from src.node_storage.node_session_drafts import DRAFT_FILENAME
+from src.knowledge.deposit_marker import FILENAME as DEPOSIT_MARKER
 
-from . import runtime_paths
-from .graph_grid_layout import graph_layout_lock, repair_missing_node_grid_positions, resolve_available_node_ui
-from .node_config_errors import NodeConfigReadError
-from .node_config_service import RUNTIME_STATE_FIELDS, node_config_service
+from src.node_storage import runtime_paths
+from src.node_storage.graph_grid_layout import graph_layout_lock, repair_missing_node_grid_positions, resolve_available_node_ui
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_config_service import RUNTIME_STATE_FIELDS, node_config_service
 from .node_instance_artifacts import rename_node_artifacts
+from src.node_storage.pending_message_store import PENDING_MESSAGES_FILENAME
 from .service_host import HostBoundService
 from .shared import HTTPException, _write_json_dict
 
@@ -74,11 +79,18 @@ class NodeInstanceCloning(HostBoundService):
                     self.graph_runtime._graph_dir(safe_target_graph_id),
                     ui_raw,
                     exclude_node_ids={safe_new_node_id},
+                    # Read after repair, under the allocation lock. Automatic
+                    # same-graph copies stay beside the current source, without
+                    # client-side counters or stale occupancy snapshots.
+                    right_of=node_config_service.read_strict(old_config_path)["ui"]
+                    if ui_raw is None and safe_target_graph_id == safe_source_graph_id else None,
                 )
                 shutil.copytree(
                     old_dir, new_dir,
-                    ignore=lambda directory, names: {"long_term_memory"}
-                    if os.path.normcase(os.path.abspath(directory)) == os.path.normcase(os.path.abspath(old_dir)) else set(),
+                    ignore=lambda directory, names: {name for name in names if DRAFT_FILENAME in name.casefold()} | (
+                        {"long_term_memory", DEPOSIT_MARKER, OWNERSHIP_MARKER, LOCK_FILENAME, PENDING_MESSAGES_FILENAME}
+                        if os.path.normcase(os.path.abspath(directory)) == os.path.normcase(os.path.abspath(old_dir)) else set()
+                    ),
                 )
                 clone_memory(old_dir, new_dir, safe_source_graph_id, safe_target_graph_id,
                              safe_node_id, safe_new_node_id)
@@ -88,10 +100,10 @@ class NodeInstanceCloning(HostBoundService):
                 next_cfg = node_config_service.read_strict(config_path)
                 next_cfg["node_id"] = safe_new_node_id
                 next_cfg["graph_id"] = safe_target_graph_id
-                next_cfg["name"] = (
+                next_cfg["DisplayName"] = (
                     new_name_raw.strip()
                     if isinstance(new_name_raw, str) and new_name_raw.strip()
-                    else str(source_cfg.get("name") or safe_new_node_id).strip() or safe_new_node_id
+                    else source_cfg["DisplayName"]
                 )
                 next_cfg["ui"] = resolved_ui
                 next_cfg["state"] = "idle"
@@ -100,6 +112,7 @@ class NodeInstanceCloning(HostBoundService):
                 next_cfg["state"] = "idle"
                 if not _write_json_dict(config_path, next_cfg):
                     raise HTTPException(status_code=500, detail="failed to update cloned node config")
+                ensure_graph(Path(runtime_paths._get_runtime_root()), Path(new_dir).parent)
             event_copy = self.core.runtime_events.copy_source_event_rules(
                 safe_source_graph_id,
                 safe_node_id,

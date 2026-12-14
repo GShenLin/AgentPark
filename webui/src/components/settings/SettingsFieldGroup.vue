@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { inject, ref } from 'vue'
 import { settingsNavigationKey } from './settingsNavigation'
-defineProps<{ title: string; expanded?: boolean }>()
+defineProps<{ title: string; expanded?: boolean; collapsed?: boolean }>()
 const compact = inject(settingsNavigationKey, null)?.compact ?? ref(false)
 </script>
 
 <template>
-  <details class="settings-field-group" :open="!compact || expanded">
+  <details class="settings-field-group" :open="!collapsed && (!compact || expanded)">
     <summary>{{ title }}</summary>
     <div class="settings-field-group-body"><slot /></div>
   </details>

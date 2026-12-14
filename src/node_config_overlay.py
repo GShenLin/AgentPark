@@ -1,8 +1,8 @@
 import json
 import os
 
-from src.web_backend.node_config_service import read_node_config_optional
-from src.web_backend.node_config_service import RUNTIME_STATE_FIELDS
+from src.node_storage.node_config_service import read_node_config_optional
+from src.node_storage.node_config_service import RUNTIME_STATE_FIELDS
 
 
 def load_node_config_file(node_dir: str, *, filename: str = "config.json") -> dict:

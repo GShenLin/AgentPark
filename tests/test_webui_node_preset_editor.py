@@ -58,11 +58,9 @@ def test_node_preset_editor_reuses_node_configuration_fields():
     assert ':fields="draftFields"' in editor
     assert '@update-field="setNodeField"' in editor
     assert "getNodeTemplate" in editor
-    assert "normalizeSchemaFieldValue" in editor
+    assert "buildPresetFields" in editor
     assert "NodePreset JSON" not in editor
     assert "Format JSON" not in editor
-    assert "delete fields.instruction" in editor
-    assert "delete fields.system_prompt" in editor
     assert "updateAgentProfile" in editor
     assert "window.confirm(t('settings.discardNodePreset'))" in editor
     assert '@dirty="nodePresetDirty = $event"' in _read("webui/src/components/SettingsPage.vue")
@@ -131,14 +129,10 @@ def test_desktop_node_config_auto_applies_non_text_fields():
     assert "pendingByNode" in auto_apply
 
 
-def test_node_preset_editor_does_not_persist_unedited_template_defaults():
+def test_node_preset_editor_saves_edits_against_stored_fields():
     editor = _read("webui/src/components/settings/NodePresetEditor.vue")
-
-    assert "persistedFieldKeys" in editor
-    assert "editedFieldKeys" in editor
-    assert "const includedKeys = new Set" in editor
-    assert "...persistedFieldKeys.value" in editor
-    assert "...Object.keys(editedFieldKeys.value)" in editor
+    assert "selectedProfile.value?.fields || {}, draftFields.value, Object.keys(editedFieldKeys.value)" in editor
+    assert "event_rules: parsePresetEventRules(eventRulesContent.value)" in editor
 
 
 def test_node_preset_editor_has_delete_action_and_name_only_profile_list():
@@ -271,8 +265,8 @@ def test_provider_settings_supports_frontend_multi_account_selection():
     assert "addProviderApiKeyAccount" in account_control
     assert "activateProviderAccount" in account_control
     assert "deleteProviderAccount" in account_control
-    assert "添加 API Key 账号" in account_control
-    assert "当前 Provider" in account_control
+    assert "provider.addKeyAccount" in account_control
+    assert "settingsDetail.currentProviderAccount" in account_control
     assert "export async function addProviderApiKeyAccount" in api
 
 
@@ -302,7 +296,7 @@ def test_provider_settings_exposes_strict_local_alpha_matting_contract():
 
     assert '<option value="alpha_matting">alpha_matting</option>' in auth_fields
     assert "!['codex', 'oauth', 'none'].includes(authMode)" in auth_fields
-    assert 'v-if="authMode !== \'none\' && providerType !== \'workbuddy\'"' in auth_fields
+    assert 'v-if="authMode !== \'none\'"' in auth_fields
     assert "image_matting: 'image_matting'" in support_modes
 
 

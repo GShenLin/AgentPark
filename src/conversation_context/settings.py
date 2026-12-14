@@ -6,11 +6,15 @@ class ConversationSettings:
     input_tokens: int = 24000
     retain_tokens: int = 6000
     summary_tokens: int = 2000
-    profile_id: str = "DouBao"
+    profile_id: str = ""
 
     @classmethod
-    def from_config(cls, config: dict) -> "ConversationSettings":
-        raw = config.get("conversationContext", {})
+    def from_config(cls, config: dict, model_id: str = "") -> "ConversationSettings":
+        from src.context_compaction_settings import compaction_catalog
+        return cls.from_values(compaction_catalog(config).resolve(model_id).history_fields())
+
+    @classmethod
+    def from_values(cls, raw: dict) -> "ConversationSettings":
         if not isinstance(raw, dict):
             raise ValueError("conversationContext must be an object")
         defaults = cls()
@@ -23,8 +27,6 @@ class ConversationSettings:
             if isinstance(value, int) and value < 1:
                 raise ValueError(f"conversationContext.{key} must be positive")
         result = cls(**raw)
-        if not result.profile_id.strip():
-            raise ValueError("conversationContext.profile_id must be non-empty")
         if result.input_tokens < 4096:
             raise ValueError("conversationContext.input_tokens must be at least 4096")
         if result.retain_tokens + result.summary_tokens + 1024 >= result.input_tokens:

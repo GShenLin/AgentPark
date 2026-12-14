@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { groupApi, type AgentGroup, type GroupDelivery, type GroupEvent, type GroupTask } from './groupApi'
 import { taskDelivery, taskFeedback } from './taskFeedback'
@@ -39,7 +40,7 @@ async function add() {
   <section class="group-task-list">
     <header class="group-task-heading"><h3>任务 <span>{{ active.length }}</span></h3></header>
     <form class="group-task-create" @submit.prevent="add"><input v-model="title" placeholder="添加一个任务" aria-label="新任务标题" maxlength="240" /><button :disabled="!title.trim() || adding || !ready">{{ adding ? '添加中…' : '添加' }}</button></form>
-    <p v-if="error" class="group-error" role="alert">{{ error }}</p>
+    <p v-if="error" class="group-error" role="alert">{{ appErrorMessage(error) }}</p>
     <p v-if="feedback" class="group-task-save-feedback" role="status">{{ feedback }}</p>
     <p v-if="!active.length" class="group-muted">暂无未完成任务。可以添加任务并指定负责人。</p>
     <div class="group-active-tasks">

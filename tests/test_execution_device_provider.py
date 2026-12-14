@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.remote_workspace.device_state import device_state
 from tests.test_responses_item_runtime import _openai_agent, _emit_item_events
 

@@ -23,8 +23,8 @@ from src.providers.responses_runtime_support import abort_responses_item_tool_ru
 from src.providers.responses_runtime_support import close_responses_item_tool_runner
 from src.providers.responses_runtime_support import consume_responses_mid_turn_input_items
 from src.providers.responses_runtime_support import emit_responses_turn_debug
+from src.providers.responses_runtime_support import finish_responses_tools
 from src.providers.responses_runtime_outcomes import handle_empty_response, finish_response_turn
-from src.providers.tool_call_execution import execute_tool_call_items_parallel
 from src.runtime_cancellation import CancellationRequested
 from src.tool.tool_call_protocol import to_openai_tool_call
 from src.tool.dynamic_registry import consume_registered_tool_change
@@ -55,7 +55,8 @@ def send_via_responses(
     mode_decision = resolve_responses_runtime_mode(self)
     use_item_level_mode = mode_decision.mode == "item_level"
     use_stream, empty_message_feedback, request_index = (
-        callable(stream_handler) or callable(thinking_stream_handler) or use_item_level_mode,
+        callable(stream_handler) or callable(thinking_stream_handler) or use_item_level_mode
+        or self.config.get("authMode") == "chatgpt_plan",
         EmptyMessageFeedbackController(),
         0,
     )
@@ -80,6 +81,15 @@ def send_via_responses(
 
     tool_recovery = ResponsesToolRecovery()
     while True:
+        refreshed_tools, registry_changed = consume_registered_tool_change(self, regular_active_tools)
+        if registry_changed:
+            regular_active_tools = active_tools = refreshed_tools
+            request_tools = regular_active_tools
+            if self._session_context_compaction_active_now():
+                request_tools = self._session_context_compaction_active_tools(request_tools)
+            elif self._tool_context_compaction_gate_active_now():
+                request_tools = self._tool_context_compaction_active_tools(request_tools)
+            tools_payload = self._build_responses_tools(request_tools, web_search_mode)
         session_gate_started = run_tools and self._prepare_session_context_compaction_if_needed(
             regular_active_tools
         )
@@ -92,12 +102,8 @@ def send_via_responses(
             explicit_context_input = list(current_input)
         item_tool_runner = ResponsesItemLevelToolRunner(self, run_tools=run_tools) if use_item_level_mode else None
 
-        _close_item_tool_runner = partial(
-            close_responses_item_tool_runner, item_tool_runner
-        )
-        _abort_item_tool_runner = partial(
-            abort_responses_item_tool_runner, item_tool_runner
-        )
+        _close_item_tool_runner = partial(close_responses_item_tool_runner, item_tool_runner)
+        _abort_item_tool_runner = partial(abort_responses_item_tool_runner, item_tool_runner)
 
         stream_text.reset()
         thinking_text.reset()
@@ -266,25 +272,10 @@ def send_via_responses(
 
             continuation_items = (recovered_tools.continuation_items if recovered_tools is not None
                                   else self._responses_continuation_input_items(result, function_calls))
-            if recovered_tools is not None:
-                executions = recovered_tools.executions
-            elif item_tool_runner is not None:
-                executions = item_tool_runner.wait_for_executions(function_calls)
-            else:
-                executions = execute_tool_call_items_parallel(
-                    tool_call_items=function_calls,
-                    execute_tool_call_envelopes=self._execute_tool_call_envelopes_parallel,
-                )
-            self._emit_responses_tool_results_ready(
-                response_id=response_id,
-                function_call_count=len(function_calls),
-                execution_count=len(executions),
-                stream=use_stream,
+            executions, followup_items = finish_responses_tools(
+                self, item_tool_runner, function_calls, response_id=response_id,
+                stream=use_stream, recovered=recovered_tools, headers=headers,
             )
-            followup_items = self._build_responses_followup_items(executions)
-            if recovered_tools is not None:
-                followup_items.append(recovered_tools.notice)
-            _close_item_tool_runner()
 
             compaction_changed = bool(getattr(self, "_tool_context_compaction_changed", False))
             session_compaction_completed = self._session_context_compaction_gate_completed(executions)
@@ -330,7 +321,13 @@ def send_via_responses(
                 )
                 continue
 
-            if not followup_items or (self._responses_requires_response_id_for_tool_followup() and not response_id):
+            # Interrupted tools continue with explicit calls and outputs, even
+            # if the stream failed before a response ID became available.
+            missing_required_id = (
+                recovered_tools is None and not response_id
+                and self._responses_requires_response_id_for_tool_followup()
+            )
+            if not followup_items or missing_required_id:
                 _emit_turn_debug(
                     response_id=response_id,
                     content=content,

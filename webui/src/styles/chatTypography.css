@@ -1,13 +1,22 @@
 /* Prose typography shared by desktop and mobile conversation renderers. */
+:root[data-chat-font-size='small'] { --workspace-chat-font-size: 13px; }
+:root[data-chat-font-size='large'] { --workspace-chat-font-size: 18px; }
+
 #app .chat-appearance .feed-text {
   color: var(--chat-ink);
   font-family: var(--chat-font);
-  font-size: 16px;
+  font-size: var(--workspace-chat-font-size, 16px);
   font-weight: 400;
   line-height: 1.75;
   letter-spacing: normal;
   word-break: normal;
   overflow-wrap: anywhere;
+}
+#app .mobile-shell.chat-appearance :is(.feed-text, .live-body, .live-stream-text .log-text) {
+  font-size: var(--workspace-chat-font-size, 14px);
+}
+:root[data-chat-font-size]:not([data-chat-font-size='standard']) #app .chat-appearance :is(.live-body, .live-stream-text .log-text) {
+  font-size: var(--workspace-chat-font-size);
 }
 #app .chat-appearance .feed-text.markdown-part p { margin: 0 0 1em; }
 #app .chat-appearance .feed-text.markdown-part p:last-child { margin-bottom: 0; }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { ref } from 'vue'
 import { exitServer } from '../../api'
 import DangerButton from '../DangerButton.vue'
@@ -9,16 +11,16 @@ const error = ref('')
 
 async function requestExit() {
   if (exiting.value) return
-  const confirmed = window.confirm('Exit AgentPark backend?')
+  const confirmed = window.confirm(t('settingsDetail.exitBackendConfirm'))
   if (!confirmed) return
   exiting.value = true
   status.value = ''
   error.value = ''
   try {
     await exitServer()
-    status.value = 'Exit requested'
+    status.value = t('settingsDetail.exitRequested')
   } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc || 'Failed to exit backend')
+    error.value = exc instanceof Error ? exc.message : String(exc || t('settingsDetail.exitFailed'))
     exiting.value = false
   }
 }
@@ -27,12 +29,12 @@ async function requestExit() {
 <template>
   <div class="system-exit-panel">
     <section class="exit-section">
-      <h2>Exit</h2>
+      <h2>{{ t('settings.exit') }}</h2>
       <DangerButton :disabled="exiting" @click="requestExit">
-        {{ exiting ? 'Exiting...' : 'Exit backend' }}
+        {{ t(exiting ? 'settingsDetail.exiting' : 'settingsDetail.exitBackend') }}
       </DangerButton>
       <div v-if="status" class="exit-status">{{ status }}</div>
-      <div v-if="error" class="exit-error">{{ error }}</div>
+      <div v-if="error" class="exit-error">{{ appErrorMessage(error) }}</div>
     </section>
   </div>
 </template>
@@ -41,8 +43,6 @@ async function requestExit() {
 .system-exit-panel {
   flex: 1;
   min-height: 0;
-  padding: 20px;
-  background: var(--bg-primary);
 }
 
 .exit-section {
@@ -56,21 +56,21 @@ async function requestExit() {
 .exit-section h2 {
   margin: 0 0 16px;
   color: var(--text-primary);
-  font-size: 15px;
+  font-size: var(--settings-heading-size, var(--desktop-section-size));
   font-weight: 600;
 }
 
 .exit-status,
 .exit-error {
   margin-top: 14px;
-  font-size: 13px;
+  font-size: var(--settings-control-size, var(--desktop-control-size));
 }
 
 .exit-status {
-  color: #86efac;
+  color: var(--accent-green);
 }
 
 .exit-error {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
 }
 </style>

@@ -14,13 +14,16 @@ from src.providers.voice_registry import voice_provider
 from src.providers.voice_provider import VoiceCall, RtcVoiceCall, VoiceTaskUpdate
 from src.providers.voice_control import VoiceControl
 from src.voice_settings import node_voice_settings
-from .node_memory_store import read_node_memory_text
-from .node_config_service import node_config_service
+from src.node_storage.node_memory_store import read_node_memory_text
+from src.node_storage.node_config_service import node_config_service
 from .node_voice_progress import voice_task_progress
 from .node_request_tracking import find_completed_request
 from .node_voice_records import VoiceFinish
 from .node_voice_receipts import VoiceReceiptStore
-from .node_voice_context import context_cursor, context_updates
+from .node_voice_context import context_cursor, context_updates, voice_history_paths
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID, SessionArchived, SessionNotFound, live_target, read_session
+from src.node_storage.node_session_turns import inflight_sessions
+from .request_access import has_owner_access
 from .node_voice_draft import VoiceDraft
 from .node_voice_annotations import VoiceAnnotations
 from .execution_annotations import ExecutionAnnotationHost
@@ -71,6 +74,7 @@ class VoiceLease:
     screenshot_requests: dict[str, tuple] = field(default_factory=dict)
     visual_lock: object = field(default_factory=threading.RLock)
     visual_generation: int = 0
+    conversation_id: str = DEFAULT_SESSION_ID
 
     def close(self):
         self.screenshots.clear()
@@ -112,28 +116,42 @@ class NodeVoiceApi:
             raise HTTPException(404, "语音会话不存在或已结束。")
         return lease
 
-    def _context(self, node_id, graph_id, request):
+    def _validate_conversation(self, node_id, graph_id, conversation_id, request):
+        if conversation_id != DEFAULT_SESSION_ID and not has_owner_access(request):
+            raise HTTPException(403, "智能体会话需要设备所有者权限。")
+        path = self.core.graph_runtime._node_config_path(node_id, graph_id)
+        if not path:
+            raise HTTPException(404, "智能体不存在。")
+        try:
+            read_session(path, conversation_id, active=True)
+        except SessionNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except SessionArchived as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def _context(self, node_id, graph_id, request, conversation_id=DEFAULT_SESSION_ID):
         cfg = self.core.node_ops.get_node_instance_config(node_id, graph_id, request=request)["node"]
         if cfg.get("type_id") != "agent_node":
-            raise HTTPException(400, "语音通话仅适用于 Agent 节点。")
+            raise HTTPException(400, "语音通话仅适用于 AI 智能体。")
         settings = node_voice_settings(cfg)
         provider_id = settings.provider_id
         if not provider_id:
-            raise HTTPException(400, "请先在节点的“语音设置”中选择语音 Provider。")
+            raise HTTPException(400, "请先在智能体的“语音设置”中选择语音 Provider。")
         config = ConfigLoader().get_provider_config(provider_id)
         runtime = self.core.graph_runtime
-        history = read_node_memory_text(runtime._node_memory_path(node_id, graph_id),
-                                        runtime._node_messages_path(node_id, graph_id), max_chars=12000)
-        context = (f"节点：{cfg.get('name') or node_id}\n"
-                   f"节点设定：{cfg.get('system_prompt', '')}\n"
-                   f"最近历史（仅作背景，完整历史可向原节点查询）：\n{history}")
+        history = read_node_memory_text(*voice_history_paths(runtime, node_id, graph_id, conversation_id), max_chars=12000)
+        context = (f"智能体：{cfg.get('DisplayName') or node_id}\n"
+                   f"智能体设定：{cfg.get('system_prompt', '')}\n"
+                   f"最近历史（仅作背景，完整历史可向原智能体查询）：\n{history}")
         return config, context, settings
 
-    async def describe(self, node_id: str, request: Request, graph_id: str = "default"):
+    async def describe(self, node_id: str, request: Request, graph_id: str = "default",
+                       conversation_id: str = DEFAULT_SESSION_ID):
         graph_id = self.core.graph_runtime._sanitize_graph_id(graph_id)
         self.core.node_ops.require_node_visible(node_id, graph_id, request)
+        self._validate_conversation(node_id, graph_id, conversation_id, request)
         try:
-            config, _, settings = await asyncio.to_thread(self._context, node_id, graph_id, request)
+            config, _, settings = await asyncio.to_thread(self._context, node_id, graph_id, request, conversation_id)
             provider = voice_provider(config)
             provider.validate(settings)
             result = {"transport": provider.transport, "protocol": provider.protocol}
@@ -144,13 +162,16 @@ class NodeVoiceApi:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    async def start(self, node_id: str, payload: VoiceOffer, request: Request, graph_id: str = "default"):
+    async def start(self, node_id: str, payload: VoiceOffer, request: Request, graph_id: str = "default",
+                    conversation_id: str = DEFAULT_SESSION_ID):
         graph_id = self.core.graph_runtime._sanitize_graph_id(graph_id)
         self.core.node_ops.require_node_visible(node_id, graph_id, request)
+        self._validate_conversation(node_id, graph_id, conversation_id, request)
         owner = self._owner(request)
         try:
-            cursor = await asyncio.to_thread(context_cursor, self.core.graph_runtime, node_id, graph_id)
-            config, context, settings = await asyncio.to_thread(self._context, node_id, graph_id, request)
+            cursor = await asyncio.to_thread(context_cursor, self.core.graph_runtime, node_id, graph_id,
+                                             conversation_id=conversation_id)
+            config, context, settings = await asyncio.to_thread(self._context, node_id, graph_id, request, conversation_id)
             provider = voice_provider(config)
             provider.validate(settings)
             if payload.protocols is None or provider.protocol not in payload.protocols:
@@ -171,10 +192,10 @@ class NodeVoiceApi:
                 for key in list(self._leases):
                     if self._leases[key].expires <= now:
                         self._leases.pop(key).close()
-                lease = VoiceLease(node_id, graph_id, owner, now + 3600,
+                lease = VoiceLease(node_id, graph_id, owner, now + 3600, conversation_id=conversation_id,
                                    call=answer, delegation=provider.delegation, context_cursor=cursor)
                 self._receipts.register(node_id, graph_id, session_id, owner, lease.started_at,
-                                        node_owned_dialogue=provider.node_owned_dialogue)
+                                        node_owned_dialogue=provider.node_owned_dialogue, conversation_id=conversation_id)
                 self._leases[session_id] = lease
         except BaseException:
             if answer.session is not None:
@@ -227,7 +248,7 @@ class NodeVoiceApi:
             if lease.finished is not None:
                 raise HTTPException(409, "语音通话已结束。")
             if not lease.delegation:
-                raise HTTPException(400, "此语音供应商不支持节点任务委派。")
+                raise HTTPException(400, "此语音供应商不支持智能体任务委派。")
             identity = payload.model_dump_json()
             previous = lease.tasks.get(payload.delegation_id)
             if previous:
@@ -238,11 +259,15 @@ class NodeVoiceApi:
                 raise HTTPException(409, "本次通话的任务数量已达上限，请重新开始通话。")
             if not payload.text.strip():
                 raise HTTPException(400, "语音任务内容不能为空。")
+            self._validate_conversation(node_id, graph_id, lease.conversation_id, request)
             request_id = uuid.uuid4().hex
-            self.core.node_ops.enqueue_node_instance_pending(node_id, {
+            item = {
                 "payload": payload.composer.message(payload.text) if payload.composer else payload.text, "trace_id": request_id,
                 "source": "voice_call", "idempotency_key": f"voice:{session_id}:{payload.delegation_id}",
-            }, graph_id, request)
+            }
+            if lease.conversation_id != DEFAULT_SESSION_ID or has_owner_access(request):
+                item["session_id"] = lease.conversation_id
+            self.core.node_ops.enqueue_node_instance_pending(node_id, item, graph_id, request)
             lease.tasks[payload.delegation_id] = (request_id, identity)
             return {"request_id": request_id, "duplicate": False}
 
@@ -254,7 +279,7 @@ class NodeVoiceApi:
             if lease.finished is not None:
                 raise HTTPException(409, "语音通话已结束。")
             cursor = lease.context_cursor if after is None else after
-        return context_updates(self.core.graph_runtime, node_id, graph_id, cursor)
+        return context_updates(self.core.graph_runtime, node_id, graph_id, cursor, conversation_id=lease.conversation_id)
 
     def task(self, node_id: str, session_id: str, request_id: str,
              request: Request, graph_id: str = "default"):
@@ -273,11 +298,12 @@ class NodeVoiceApi:
                           "text": completed["message"]}
                 lease.results[request_id] = result
                 return result
-            live = self.core.node_live_outputs.get(graph_id, node_id)
+            store, key = live_target(self.core, node_id, lease.conversation_id)
+            live = store.get(graph_id, key)
             if live.get("trace_id") == request_id:
                 return {"status": "running", "text": voice_task_progress(live)}
             pending = cfg.get("pending") or []
-            inflight = cfg.get("inflight") or {}
+            inflight = inflight_sessions(cfg).get(lease.conversation_id, {})
             if inflight.get("trace_id") == request_id:
                 return {"status": "running", "text": ""}
             if any(item.get("trace_id") == request_id for item in pending):

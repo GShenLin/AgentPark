@@ -14,6 +14,8 @@ import type {
 import type { BoardGridSettings, NodeGridUi } from './boardGrid'
 import type { NodeNotes } from '../../nodeNotes'
 import type { BoardGroups } from '../../groups/useBoardGroups'
+import type { MessageSendTiming } from '../../messageSendTiming'
+import type { useBoardViewport } from './useBoardViewport'
 
 export type LinkEndpoint = {
   node: string
@@ -77,16 +79,10 @@ export type DragSession =
 export type SelectAndFocusNodeOptions = {
   refreshConfig?: boolean
   focusViewport?: boolean
+  sessionId?: string
 }
 
-export type PanSession = {
-  startPointerX: number
-  startPointerY: number
-  startScrollLeft: number
-  startScrollTop: number
-  startCanvasPaddingLeft: number
-  startCanvasPaddingTop: number
-} | null
+export type ConversationSessionRequest = { graphId: string; nodeId: string; id: string }
 
 export type NodeRunState = {
   runId: string
@@ -101,6 +97,7 @@ export type AgentBoardContext = {
   renamingNodeId: Ref<string | null>
   lastError: Ref<string | null>
   memoryMode: Ref<'agent' | 'file' | 'graph'>
+  conversationSessionRequest: Ref<ConversationSessionRequest | null>
   graphSnapshot: Ref<GraphConfig | null>
   graphLoadRequest: Ref<GraphConfig | null>
   currentGraphId: Ref<string | null>
@@ -113,20 +110,14 @@ export type AgentBoardContext = {
   nodeConfigs: Ref<Record<string, NodeInstanceConfig>>
   nodeNotes: Ref<NodeNotes>
 
-  boardRef: Ref<HTMLElement | null>
-  canvasRef: Ref<HTMLElement | null>
+  viewport: ReturnType<typeof useBoardViewport>
   canvasScale: Ref<number>
   gridSettings: Ref<BoardGridSettings>
   applyBoardLayoutDefaults: (value: unknown) => void
-  canvasWidth: Ref<number>
-  canvasHeight: Ref<number>
-  canvasPaddingLeft: Ref<number>
-  canvasPaddingTop: Ref<number>
   selectionRect: Ref<{ x: number; y: number; width: number; height: number } | null>
   suppressClickUntil: Ref<number>
   dragSession: Ref<DragSession>
   dragHoverTargetId: Ref<string | null>
-  panSession: Ref<PanSession>
   linkSession: Ref<LinkSession | null>
 
   nodeStates: Ref<Record<string, NodeInstanceState>>
@@ -140,7 +131,7 @@ export type AgentBoardContext = {
   focusNodeInViewport: (id: string) => Promise<boolean>
   cancelBoardViewportScroll: () => void
   openNodeSettings: (id: string) => void
-  openNodeFolder: (id: string) => Promise<void>
+  canConfigure?: Readonly<Ref<boolean>>
   openWorkFolder: (id: string) => Promise<void>
   setNodePrivacy: (id: string, privateNode: boolean) => Promise<void>
   openGraphPanel: () => void
@@ -155,13 +146,13 @@ export type AgentBoardContext = {
   ) => Promise<string | null>
   previewMessage: (value: string | null) => string
   onNodePaletteDragStart: (node: NodeInfo, event: DragEvent) => void
-  sendNodeMessage: (nodeId: string, message: string | MessageEnvelope) => Promise<void>
+  sendNodeMessage: (nodeId: string, message: string | MessageEnvelope, timing?: MessageSendTiming) => Promise<void>
   renameNodeCard: (nodeId: string, nextName: string) => Promise<void>
   startNodeRename: (nodeId: string) => void
   finishNodeRename: (nodeId: string) => void
   duplicateNodeCard: (nodeId: string) => Promise<string | null>
   setNodeNote: (nodeId: string, note: string) => Promise<void>
-  deleteNodeCard: (nodeId: string) => Promise<void>
+  deleteNodeCard: (nodeId: string, graphId: string) => Promise<void>
   refreshNodeConfigsAndMemory: () => Promise<void>
   ensureNodeConfig: (nodeId: string) => Promise<void>
   refreshNodeConfig: (nodeId: string, options?: { signal?: AbortSignal }) => Promise<void>
@@ -182,12 +173,10 @@ export type AgentBoardContext = {
   onBoardPointerMove: (event: PointerEvent) => void
   onBoardPointerLeave: () => void
   onBoardMouseDownCapture: (event: MouseEvent) => void
-  onBoardWheel: (event: WheelEvent) => void
   onBoardDragOver: (event: DragEvent) => void
   onBoardDrop: (event: DragEvent) => void
   onNodeCardDragOver: (id: string, event: DragEvent) => void
   onNodeCardDrop: (id: string, event: DragEvent) => Promise<void>
-  onWindowResize: () => void
 
   startLink: (id: string, outputIndex: number, event: PointerEvent) => void
   completeLink: (targetId: string, inputIndex: number, event: PointerEvent) => void

@@ -5,13 +5,14 @@ import threading
 from copy import deepcopy
 from typing import Any
 
-from src.web_backend.profile_storage import AGENT_PROFILE_DIR, get_profile, profile_category_dir, validate_profile_id
+from src.node_storage.profile_storage import AGENT_PROFILE_DIR, get_profile, profile_category_dir, validate_profile_id
 
 from .event_config_store import load_or_create_event_config, write_event_config
 from .event_models import CompiledReceiver, CompiledReceiverGroup, CompiledRule, EMPTY_REGISTRY, RuntimeEventRegistry
 from .event_rule_config import canonicalize_rules_payload, compile_rules_payload, iter_rules
 from .event_rule_deletion import delete_configured_event, remove_active_event
 from .event_schema import ACTIONS, CONTEXT_ROLES, EVENTS, PRIORITIES, TTLS
+from .existing_node_dispatch import ACTION as SEND_ACTION, DeliveryTargetMissing, ExistingNodeDelivery
 from .file_context import validate_context_file_path
 from .source_rule_transfer import (
     count_source_event_handlers,
@@ -247,6 +248,28 @@ class RuntimeEventRegistryManager:
             target = _text(raw_rule.get("target"))
             if event not in EVENTS:
                 errors.append(_error(path, "event", f"unsupported event: {event}", handler_index))
+            raw_only_when_files_changed = raw_rule.get("only_when_files_changed", False)
+            if type(raw_only_when_files_changed) is not bool:
+                errors.append(
+                    _error(
+                        path,
+                        "only_when_files_changed",
+                        "only_when_files_changed must be boolean",
+                        handler_index,
+                    )
+                )
+                only_when_files_changed = False
+            else:
+                only_when_files_changed = raw_only_when_files_changed
+                if only_when_files_changed and event != "WorkPersisted":
+                    errors.append(
+                        _error(
+                            path,
+                            "only_when_files_changed",
+                            "only_when_files_changed is only valid for WorkPersisted",
+                            handler_index,
+                        )
+                    )
             if action not in ACTIONS:
                 errors.append(_error(path, "action", f"unsupported action: {action}", handler_index))
             if action != "context.append_file" and not target:
@@ -266,6 +289,24 @@ class RuntimeEventRegistryManager:
                 errors.append(_error(path, "params", "params must be an object", handler_index))
                 params = {}
             compiled_params = _compile_params(params, errors, path, handler_index)
+            delivery = None
+            if action == SEND_ACTION:
+                try:
+                    if not isinstance(raw_rule.get("target"), str):
+                        raise ValueError("target must be a node ID string")
+                    delivery = ExistingNodeDelivery.compile(target, params, event)
+                    if (delivery.graph_id.casefold(), delivery.node_id.casefold()) == (source_graph.casefold(), source_node.casefold()):
+                        raise ValueError("target must be a different node")
+                    if strict_sources:
+                        try:
+                            _, resolved_node = delivery.target_config(self.core.graph_runtime)
+                        except DeliveryTargetMissing as exc:
+                            warnings.append(f"{path}: {exc}; handler inactive")
+                            continue
+                        if delivery.graph_id.casefold() == source_graph.casefold() and resolved_node == source_node:
+                            raise ValueError("target must be a different node")
+                except (ValueError, RuntimeError) as exc:
+                    errors.append(_error(path, "params", str(exc), handler_index))
             if action == "context.append_file":
                 paths_raw = params.get("paths")
                 if not isinstance(paths_raw, list) or not paths_raw:
@@ -361,6 +402,8 @@ class RuntimeEventRegistryManager:
                     action=action,
                     target=target,
                     params=compiled_params,
+                    delivery=delivery,
+                    only_when_files_changed=only_when_files_changed,
                 )
             )
 

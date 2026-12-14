@@ -3,16 +3,30 @@ from __future__ import annotations
 import json
 import os
 import threading
+from dataclasses import dataclass
 from datetime import date
 from datetime import datetime
 from datetime import timezone
-from typing import Any
+from ipaddress import ip_address
+from typing import Any, Literal
 
 from src.providers.provider_request_usage import extract_provider_usage
 from src.providers.provider_request_usage import sanitize_provider_usage
+from src.providers.provider_pressure import get_provider_pressure_manager
+
+from .stream_diagnostics import describe_stream_error, stream_response_id
+from .task_usage import billing_task_id
 
 
 _WRITE_LOCK = threading.Lock()
+UsageBreakdown = Literal["device", "gateway_key", "provider_account"]
+BillingBreakdown = Literal["device", "gateway_key", "provider_account", "account_device"]
+
+
+@dataclass(frozen=True)
+class BillingDevice:
+    id: str
+    name: str
 
 
 class GatewayUsageStoreError(Exception):
@@ -26,6 +40,9 @@ class GatewayUsageAccumulator:
         self.protocol = str(protocol or "").strip()
         self._usage: dict[str, int] = {}
         self._buffer = bytearray()
+        self.upstream_stream_error: dict[str, str | int] | None = None
+        self._response_id: str | None = None
+        self._stream_finished = False
 
     def consume_json(self, payload: object) -> None:
         usage = _usage_from_payload(self.protocol, payload)
@@ -41,12 +58,43 @@ class GatewayUsageAccumulator:
             frame_end, separator_length = boundary
             frame = bytes(self._buffer[:frame_end])
             del self._buffer[: frame_end + separator_length]
-            payload = _decode_sse_payload(frame)
-            if payload is not None:
-                self.consume_json(payload)
+            self._consume_frame(frame)
+
+    def finish_stream(self) -> None:
+        if self._buffer:
+            self._consume_frame(bytes(self._buffer))
+            self._buffer.clear()
+
+    def _consume_frame(self, frame: bytes) -> None:
+        payload = _decode_sse_payload(frame) or {}
+        self.consume_json(payload)
+        self._response_id = stream_response_id(payload) or self._response_id
+        if self.upstream_stream_error is None:
+            self.upstream_stream_error = describe_stream_error(frame, payload, self._response_id)
+        event = payload.get("type")
+        if event in ("response.completed", "message_stop", "image_generation.completed", "image_edit.completed"):
+            self._stream_finished = True
+        if self.protocol == "chat_completions" and frame.strip() == b"data: [DONE]":
+            self._stream_finished = True
+
+    def stream_failure(self) -> str | None:
+        if self.upstream_stream_error is not None:
+            return "upstream_stream_error"
+        # Image providers can use different terminal event names.
+        if self.protocol in ("responses", "messages", "chat_completions") and not self._stream_finished:
+            return "stream_ended_without_completion"
+        return None
 
     def usage(self) -> dict[str, int]:
         return _complete_usage(self._usage)
+
+    def record_provider_pressure(self, provider_id: str) -> None:
+        if "input_tokens" in self._usage or "output_tokens" in self._usage:
+            get_provider_pressure_manager().record_tokens(
+                provider_id,
+                input_tokens=self._usage.get("input_tokens", 0),
+                output_tokens=self._usage.get("output_tokens", 0),
+            )
 
 
 class PublicGatewayUsageStore:
@@ -63,7 +111,12 @@ class PublicGatewayUsageStore:
         model_id: str,
         protocol: str,
         usage: object,
+        key_name: str | None = None,
+        key_id: str | None = None,
+        account_provider: str | None = None,
+        account_id: str | None = None,
         source: str = "public_gateway",
+        task_id: str | None = None,
         recorded_at: datetime | None = None,
     ) -> None:
         moment = recorded_at or datetime.now().astimezone()
@@ -77,11 +130,17 @@ class PublicGatewayUsageStore:
             "timezoneOffset": local_moment.strftime("%z"),
             "requestId": str(request_id),
             "clientIp": str(client_ip),
+            "keyName": key_name,
+            "keyId": key_id,
+            "accountProvider": account_provider,
+            "accountId": account_id,
             "modelId": str(model_id),
             "protocol": str(protocol),
             "source": str(source),
             "usage": normalized or None,
         }
+        if task_id is not None:
+            entry["taskId"] = task_id
         path = self._path_for_date(entry["date"])
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
         os.makedirs(self.root, exist_ok=True)
@@ -90,11 +149,20 @@ class PublicGatewayUsageStore:
                 handle.write(line + "\n")
                 handle.flush()
 
-    def aggregate(self, date_text: str) -> dict[str, Any]:
+    def aggregate(
+        self, date_text: str, breakdown: BillingBreakdown = "gateway_key", *,
+        device: BillingDevice | None = None, by_task: bool = False,
+    ) -> dict[str, Any]:
         selected_date = _parse_date(date_text).isoformat()
         path = self._path_for_date(selected_date)
         records = self._read_records(path, selected_date)
-        by_ip: dict[str, dict[str, Any]] = {}
+        groups: dict[str, dict[str, Any]] = {}
+        device_group: dict[str, Any] | None = None
+        if breakdown == "device":
+            if device is None:
+                raise ValueError("Device billing requires the workspace device identity.")
+            device_group = {"id": f"device:{device.id}", "kind": "device", "keyName": None, "deviceName": device.name}
+            groups[device_group["id"]] = {**device_group, **_empty_totals(), "models": {}}
         totals = _empty_totals()
         timezone_offset = ""
         seen_requests: set[tuple[str, str]] = set()
@@ -108,34 +176,34 @@ class PublicGatewayUsageStore:
                 continue
             if request_key[1]:
                 seen_requests.add(request_key)
-            client_ip = str(record.get("clientIp") or "unknown")
             model_id = str(record.get("modelId") or "unknown")
             usage = sanitize_provider_usage(record.get("usage"))
             timezone_offset = timezone_offset or str(record.get("timezoneOffset") or "")
-            ip_entry = by_ip.setdefault(
-                client_ip,
-                {"ip": client_ip, **_empty_totals(), "models": {}},
+            identity = device_group if device_group is not None else _usage_group(record, breakdown)
+            group = groups.setdefault(
+                identity["id"], {**identity, **_empty_totals(), "models": {}},
             )
-            model_entry = ip_entry["models"].setdefault(
-                model_id,
-                {"modelId": model_id, **_empty_totals()},
-            )
+            group["keyName"] = identity["keyName"]
             _add_request(totals, usage)
-            _add_request(ip_entry, usage)
+            _add_request(group, usage)
+            task = billing_task_id(record) if by_task else None
+            model = {"modelId": model_id, **_empty_totals()}
+            if task is not None:
+                model["taskId"] = task
+            model_entry = group["models"].setdefault((model_id, task), model)
             _add_request(model_entry, usage)
 
-        ips: list[dict[str, Any]] = []
-        for ip_entry in by_ip.values():
-            models = list(ip_entry.pop("models").values())
+        entries = list(groups.values())
+        for group in entries:
+            models = list(group["models"].values())
             models.sort(key=lambda item: (-item["totalTokens"], item["modelId"].lower()))
-            ip_entry["models"] = models
-            ips.append(ip_entry)
-        ips.sort(key=lambda item: (-item["totalTokens"], item["ip"].lower()))
+            group["models"] = models
+        entries.sort(key=lambda item: (-item["totalTokens"], (item["keyName"] or "").casefold(), item["kind"]))
         return {
             "date": selected_date,
             "timezoneOffset": timezone_offset,
             "totals": totals,
-            "ips": ips,
+            "groups": entries,
         }
 
     def _path_for_date(self, date_text: str) -> str:
@@ -159,6 +227,48 @@ class PublicGatewayUsageStore:
                     if isinstance(value, dict) and value.get("date") == selected_date:
                         records.append(value)
         return records
+
+
+def _provider_account_group(record: dict[str, Any]) -> dict[str, Any]:
+    provider, account_id = record.get("accountProvider"), record.get("accountId")
+    if isinstance(provider, str) and provider and isinstance(account_id, str) and account_id:
+        return {"id": f"account:{provider}:{account_id}", "kind": "provider_account", "keyName": None,
+                "accountProvider": provider, "accountId": account_id}
+    return {"id": "unattributed", "kind": "unattributed", "keyName": None}
+
+
+def _billing_origin(record: dict[str, Any]) -> tuple[str, str | None]:
+    if record.get("source") == "agent_node":
+        return "device", None
+    client_ip = record.get("clientIp")
+    if not isinstance(client_ip, str):
+        return "unknown_client", None
+    try:
+        address = ip_address(client_ip)
+    except ValueError:
+        return "unknown_client", None
+    address = getattr(address, "ipv4_mapped", None) or address
+    if address.is_loopback:
+        return "device", None
+    return "gateway_client", str(address)
+
+
+def _usage_group(record: dict[str, Any], breakdown: BillingBreakdown) -> dict[str, Any]:
+    if breakdown == "provider_account":
+        return _provider_account_group(record)
+    if breakdown == "account_device":
+        account = _provider_account_group(record)
+        origin, address = _billing_origin(record)
+        return {**account, "providerAccountId": account["id"], "origin": origin, "clientAddress": address,
+                "id": json.dumps([account["id"], origin, address], separators=(",", ":"))}
+    if record.get("source") == "agent_node":
+        return {"id": "agent_node", "kind": "agent_node", "keyName": None}
+    key_name, key_id = record.get("keyName"), record.get("keyId")
+    if isinstance(key_name, str) and key_name:
+        identity = f"key:{key_id}" if isinstance(key_id, str) and key_id else f"key-name:{key_name}"
+        return {"id": identity, "kind": "key", "keyName": key_name}
+    kind = "no_key" if "keyName" in record else "legacy"
+    return {"id": kind, "kind": kind, "keyName": None}
 
 
 def extract_gateway_usage(protocol: str, payload: object) -> dict[str, int]:

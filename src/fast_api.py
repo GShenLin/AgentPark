@@ -10,11 +10,12 @@ import uvicorn
 from uvicorn.config import LOGGING_CONFIG
 
 from src.project_process_environment import apply_project_process_environment
+from src.packaged_restart import is_packaged_windows, wait_for_previous_server
 from src.runtime_supervision import runtime_supervisor
 from src.desktop_runtime import DesktopServer
 from src.server_pid_file import get_server_pid_file_path, install_server_pid_file, remove_server_pid_file
 from src.web_backend import create_app
-from src.web_backend import runtime_paths
+from src.node_storage import runtime_paths
 from src.workspace_session_shutdown import start_workspace_session_shutdown
 from src.windows_parent_monitor import start_env_parent_exit_monitor
 from src.windows_parent_monitor import start_frozen_parent_exit_monitor
@@ -51,7 +52,7 @@ def _build_uvicorn_log_config() -> dict:
     return cfg
 
 
-def _run_server(app, *, host: str, port: int, log_config: dict) -> None:
+def _run_server(app, *, host: str, port: int, log_config: dict, open_workspace: bool) -> None:
     runtime_supervisor.configure_listener(host, port)
     runtime_supervisor.start()
     runtime_supervisor.record("uvicorn_run_entered", host=host, port=port)
@@ -63,7 +64,7 @@ def _run_server(app, *, host: str, port: int, log_config: dict) -> None:
         workers=1,
         log_config=log_config,
     )
-    server = DesktopServer(config)
+    server = DesktopServer(config, open_workspace=open_workspace)
     exit_requested = threading.Event()
     force_exit_scheduled = threading.Event()
 
@@ -136,6 +137,11 @@ def _run_server(app, *, host: str, port: int, log_config: dict) -> None:
 
 
 def main(argv=None):
+    if is_packaged_windows():
+        wait_for_previous_server()
+    if getattr(sys, "frozen", False):
+        # External plugins can import sibling modules from the release directory.
+        sys.path.append(get_workspace_root())
     apply_project_process_environment()
     argv = list(argv or [])
     if argv and argv[0] in {"doctor", "capabilities", "config", "chat"}:
@@ -155,13 +161,19 @@ def main(argv=None):
     parser.add_argument("--host", type=str, default=server_settings["host"])
     parser.add_argument("--port", type=int, default=server_settings["port"])
     parser.add_argument("--workspace-root", type=str, default="")
-    parser.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)
+    window_options = parser.add_mutually_exclusive_group()
+    window_options.add_argument("--open-workspace", action="store_true", help="Open the Windows desktop workspace on startup")
+    window_options.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.workspace_root:
         expected_root = os.path.abspath(get_workspace_root())
         provided_root = os.path.abspath(args.workspace_root)
         if os.path.normcase(provided_root) != os.path.normcase(expected_root):
             raise ValueError(f"--workspace-root must match the resolved workspace root: {expected_root}")
+    from src.context_compaction_migration import migrate_workspace_compaction
+    backups = migrate_workspace_compaction()
+    if backups:
+        print(f"[server] context compaction settings migrated; backups: {', '.join(backups)}")
     actual_port = args.port if preserve_listener else find_available_server_port(args.host, args.port)
     if actual_port != int(args.port):
         print(f"[server] preferred port {args.port} unavailable, using {actual_port}")
@@ -175,6 +187,7 @@ def main(argv=None):
         host=args.host,
         port=actual_port,
         log_config=_build_uvicorn_log_config(),
+        open_workspace=args.open_workspace,
     )
 
 
@@ -182,4 +195,3 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
     main(sys.argv[1:])
-

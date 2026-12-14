@@ -2,9 +2,40 @@ import json
 import os
 
 
+def test_explorer_moves_in_front_without_leaving_the_window_pinned():
+    from types import SimpleNamespace
+
+    from src.windows_explorer import _show_window
+
+    class ForegroundDenied(OSError):
+        pass
+
+    def deny_focus(_hwnd):
+        raise ForegroundDenied()
+
+    order = []
+    gui = SimpleNamespace(
+        IsIconic=lambda _hwnd: False,
+        GetForegroundWindow=lambda: 11,
+        SetForegroundWindow=deny_focus,
+        GetWindowLong=lambda _hwnd, _field: 0,
+        SetWindowPos=lambda _hwnd, position, *_args: order.append(position),
+        GetWindow=lambda _hwnd, _direction: 0,
+    )
+    constants = SimpleNamespace(
+        SW_RESTORE=9, SWP_NOMOVE=2, SWP_NOSIZE=1, SWP_NOACTIVATE=16, SWP_SHOWWINDOW=64,
+        GWL_EXSTYLE=-20, WS_EX_TOPMOST=8, HWND_TOPMOST=-1, HWND_NOTOPMOST=-2, GW_HWNDPREV=3,
+    )
+
+    _show_window(22, 11, gui, constants, ForegroundDenied)
+
+    assert order == [constants.HWND_TOPMOST, constants.HWND_NOTOPMOST]
+
+
 def test_node_folder_routes_open_distinct_directories(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import node_instance_registry, runtime_paths
+    from src.web_backend import node_instance_registry
+    from src.node_storage import runtime_paths
 
     graph_id = "folder_routes"
     node_id = "node1"
@@ -31,6 +62,16 @@ def test_node_folder_routes_open_distinct_directories(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     client = TestClient(backend.create_app())
+    path_response = client.get(f"/api/nodes/instances/{node_id}/path?graph_id={graph_id}")
+    assert path_response.status_code == 200
+    assert path_response.json() == {
+        "node_id": node_id,
+        "graph_id": graph_id,
+        "path": os.path.abspath(node_dir),
+    }
+    assert opened_paths == []
+    missing_response = client.get(f"/api/nodes/instances/missing/path?graph_id={graph_id}")
+    assert missing_response.status_code == 404
     node_response = client.post(f"/api/nodes/instances/{node_id}/open-node-folder?graph_id={graph_id}")
     work_response = client.post(f"/api/nodes/instances/{node_id}/open-work-folder?graph_id={graph_id}")
 
@@ -45,7 +86,8 @@ def test_node_folder_routes_open_distinct_directories(monkeypatch, tmp_path):
 
 def test_open_work_folder_uses_graph_working_path_when_node_path_is_empty(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import node_instance_registry, runtime_paths
+    from src.web_backend import node_instance_registry
+    from src.node_storage import runtime_paths
 
     graph_id = "graph_work_folder"
     node_id = "node1"
@@ -89,7 +131,8 @@ def test_open_work_folder_uses_graph_working_path_when_node_path_is_empty(monkey
 def test_open_work_folder_uses_project_folder_when_node_and_graph_paths_are_empty(monkeypatch, tmp_path):
     import src.web_backend as backend
     from src.providers import agent_environment_context
-    from src.web_backend import node_instance_registry, runtime_paths
+    from src.web_backend import node_instance_registry
+    from src.node_storage import runtime_paths
 
     graph_id = "project_work_folder"
     node_id = "node1"

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src.memory_root import get_memories_root
-from src.web_backend.node_config_service import node_config_service
+from src.node_storage.node_config_service import node_config_service
 
 
 WORKSPACE_WATCH_DIRS = (".runtime", ".cache")

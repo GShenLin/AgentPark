@@ -9,8 +9,8 @@ from src.agent_groups.membership import GroupMembership
 from src.agent_groups.repository import GroupRepository
 
 from .graph_output_routes import normalize_output_routes
-from .node_config_errors import NodeConfigReadError, NodeConfigWriteError
-from .node_config_service import node_config_service
+from src.node_storage.node_config_errors import NodeConfigReadError, NodeConfigWriteError
+from src.node_storage.node_config_service import node_config_service
 from .request_access import has_owner_access
 from .service_host import HostBoundService
 from .shared import HTTPException

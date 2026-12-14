@@ -205,6 +205,7 @@ class OpenAITransportTimeouts:
     request_seconds: float
     stream_idle_seconds: float
     websocket_connect_seconds: float
+    first_byte_seconds: float | None = None
 
     @classmethod
     def from_config(cls, config: Mapping[str, object]) -> "OpenAITransportTimeouts":
@@ -223,6 +224,10 @@ class OpenAITransportTimeouts:
                 config,
                 "websocketConnectTimeoutMs",
                 default=DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
+            ),
+            first_byte_seconds=(
+                _timeout_seconds(config, "firstByteTimeoutMs", default=DEFAULT_REQUEST_TIMEOUT_MS)
+                if "firstByteTimeoutMs" in config else None
             ),
         )
 

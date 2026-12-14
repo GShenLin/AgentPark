@@ -16,9 +16,10 @@
 }
 
 .turn-stats-title {
+  margin: 0;
   color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--settings-heading-size, var(--desktop-section-size));
+  font-weight: 600;
 }
 
 .turn-stats-head p {
@@ -48,12 +49,12 @@
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
   padding: 9px 10px;
-  background: rgba(15, 23, 42, 0.22);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .turn-token-metrics span {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--settings-caption-size, var(--desktop-caption-size));
   text-transform: uppercase;
 }
 
@@ -61,14 +62,14 @@
   display: block;
   margin-top: 6px;
   color: var(--text-primary);
-  font-size: 20px;
+  font-size: var(--settings-heading-size, var(--desktop-section-size));
 }
 
 .turn-usage-warning {
   border: 1px solid rgba(245, 158, 11, 0.34);
   border-radius: 7px;
   padding: 10px 12px;
-  color: #fbbf24;
+  color: var(--accent-amber);
   background: rgba(245, 158, 11, 0.08);
   font-size: 12px;
 }
@@ -87,7 +88,7 @@
 }
 
 .turn-stats-foot .turn-error {
-  color: #fca5a5;
+  color: var(--ui-danger-text);
 }
 
 .turn-token-kind-switch {
@@ -224,7 +225,7 @@
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.18);
+  background: var(--settings-card, var(--bg-secondary));
 }
 
 .turn-chart-stack {
@@ -378,7 +379,7 @@
   border-radius: 999px;
   padding: 5px 9px;
   color: var(--text-tertiary);
-  background: rgba(15, 23, 42, 0.22);
+  background: var(--settings-card, var(--bg-secondary));
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }

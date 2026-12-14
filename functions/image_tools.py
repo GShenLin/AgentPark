@@ -1,6 +1,6 @@
 import json
 
-from src.providers.agent_environment_context import resolve_agent_relative_path
+from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 from src.runtime_cancellation import cancel_source_from_agent, raise_if_cancel_requested
 from src.tool.local_image import prepare_local_image
 

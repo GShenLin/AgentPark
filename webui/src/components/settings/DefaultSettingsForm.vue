@@ -1,55 +1,29 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-
-import ActionButton from '../ActionButton.vue'
-import DangerButton from '../DangerButton.vue'
-import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
+import FormSelect from '../FormSelect.vue'
+import FormCheckbox from '../FormCheckbox.vue'
 import PasteAgentProfileSettingsGroup from './PasteAgentProfileSettingsGroup.vue'
 import StorageSettingsGroup from './StorageSettingsGroup.vue'
+import AgentCreationDefaultsGroup from './AgentCreationDefaultsGroup.vue'
+import SubagentDefaultsGroup from './SubagentDefaultsGroup.vue'
+import type { ProviderInfo } from '../../api'
 import { t } from '../../i18n'
-import type { LongTermMemorySettings } from '../../longTermMemorySettings'
-import LongTermMemorySettingsGroup from './LongTermMemorySettingsGroup.vue'
-import ConversationContextSettingsGroup from './ConversationContextSettingsGroup.vue'
-import type { ConversationContextSettings } from '../../conversationContextSettings'
 import { DEFAULT_AGENT_PANEL_SETTINGS } from '../../agentPanelSettings'
+import { completionSoundModes, readCompletionPopupEnabled, readCompletionSoundMode } from '../../workAlertSettings'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   data: Record<string, unknown>
-  memoryDefaults?: LongTermMemorySettings
-  conversationDefaults?: ConversationContextSettings
+  providers?: ProviderInfo[]
+  availableTools?: string[]
   runtime?: {
     active_memories_root?: string
     configured_memories_root?: string
   }
-}>()
+}>(), { providers: () => [], availableTools: () => [] })
 
 const emit = defineEmits<{
   'update:data': [value: Record<string, unknown>]
 }>()
-
-const selectedMcpName = ref('')
-const newMcpName = ref('')
-
-const mcpServers = computed<Record<string, Record<string, unknown>>>(() => {
-  const value = props.data.mcpServers
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, Record<string, unknown>>
-    : {}
-})
-
-const mcpNames = computed(() => Object.keys(mcpServers.value))
-const selectedMcp = computed(() => mcpServers.value[selectedMcpName.value] || null)
-
-watch(
-  mcpNames,
-  (names) => {
-    if (!names.includes(selectedMcpName.value)) {
-      selectedMcpName.value = names[0] || ''
-    }
-  },
-  { immediate: true },
-)
 
 function cloneData() {
   return JSON.parse(JSON.stringify(props.data || {})) as Record<string, unknown>
@@ -63,6 +37,16 @@ function section(name: string) {
 function fieldText(sectionName: string, key: string) {
   const value = section(sectionName)[key]
   return value === null || value === undefined ? '' : String(value)
+}
+
+function agentCreationDefaults() {
+  const value = section('agentNode').creationDefaults
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function subagentDefaults() {
+  const value = section('agentNode').subagentDefaults
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
 function setNestedField(sectionName: string, key: string, value: unknown) {
@@ -85,60 +69,6 @@ function setNestedNumber(sectionName: string, key: string, value: string) {
   const text = String(value || '').trim()
   setNestedField(sectionName, key, text ? Number(text) : '')
 }
-
-function mcpFieldText(key: string) {
-  const value = selectedMcp.value?.[key]
-  return value === null || value === undefined ? '' : String(value)
-}
-
-function setMcpField(key: string, value: unknown) {
-  const name = selectedMcpName.value
-  if (!name || !selectedMcp.value) return
-  const next = cloneData()
-  const servers = { ...mcpServers.value }
-  const server = { ...selectedMcp.value }
-  if (value === '' || value === null || value === undefined) {
-    delete server[key]
-  } else {
-    server[key] = value
-  }
-  servers[name] = server
-  next.mcpServers = servers
-  emit('update:data', next)
-}
-
-function setMcpNumber(key: string, value: string) {
-  const text = String(value || '').trim()
-  setMcpField(key, text ? Number(text) : '')
-}
-
-function addMcpServer() {
-  const name = newMcpName.value.trim()
-  if (!name || mcpServers.value[name]) return
-  const next = cloneData()
-  next.mcpServers = {
-    ...mcpServers.value,
-    [name]: {
-      label: name,
-      transport: 'streamable-http',
-      url: '',
-    },
-  }
-  emit('update:data', next)
-  selectedMcpName.value = name
-  newMcpName.value = ''
-}
-
-function deleteMcpServer() {
-  const name = selectedMcpName.value
-  if (!name) return
-  const next = cloneData()
-  const servers = { ...mcpServers.value }
-  delete servers[name]
-  next.mcpServers = servers
-  emit('update:data', next)
-  selectedMcpName.value = Object.keys(servers)[0] || ''
-}
 </script>
 
 <template>
@@ -150,6 +80,36 @@ function deleteMcpServer() {
     />
 
     <PasteAgentProfileSettingsGroup />
+
+    <section class="settings-group">
+      <h2>{{ t('defaults.notifications') }}</h2>
+      <div class="form-grid">
+        <label>
+          <span>{{ t('defaults.completionSound') }}</span>
+          <FormSelect :model-value="readCompletionSoundMode(section('notifications').completionSound)"
+            @update:model-value="setNestedField('notifications', 'completionSound', $event)">
+            <option v-for="mode in completionSoundModes" :key="mode" :value="mode">{{ t(`defaults.completionSound.${mode}`) }}</option>
+          </FormSelect>
+          <small>{{ t('defaults.completionSoundHelp') }}</small>
+        </label>
+        <label class="toggle-field">
+          <span class="toggle-header">
+            <FormCheckbox :model-value="readCompletionPopupEnabled(section('notifications').completionPopup)"
+              @update:model-value="setNestedField('notifications', 'completionPopup', $event)" />
+            <span>{{ t('defaults.completionPopup') }}</span>
+          </span>
+          <small>{{ t('defaults.completionPopupHelp') }}</small>
+        </label>
+      </div>
+    </section>
+
+    <AgentCreationDefaultsGroup :model-value="agentCreationDefaults()" :providers="providers" :available-tools="availableTools"
+      @update:model-value="setNestedField('agentNode', 'creationDefaults', $event)" />
+
+    <SubagentDefaultsGroup :model-value="subagentDefaults()" :providers="providers"
+      @update:model-value="setNestedField('agentNode', 'subagentDefaults', $event)" />
+
+    <slot name="expert-models" />
 
     <section class="settings-group">
       <h2>{{ t('defaults.agentPanel') }}</h2>
@@ -170,15 +130,6 @@ function deleteMcpServer() {
       </div>
     </section>
 
-    <ConversationContextSettingsGroup
-      :data="section('conversationContext')" :defaults="conversationDefaults"
-      @update:data="emit('update:data', { ...props.data, conversationContext: $event })"
-    />
-    <LongTermMemorySettingsGroup
-      :data="section('longTermMemory')" :defaults="memoryDefaults"
-      @update:data="emit('update:data', { ...props.data, longTermMemory: $event })"
-    />
-
     <section class="settings-group">
       <h2>{{ t('defaults.boardLayout') }}</h2>
       <div class="form-grid">
@@ -187,8 +138,7 @@ function deleteMcpServer() {
           <FormTextInput
             :model-value="fieldText('boardLayout', 'gridCellWidth') || '300'"
             type="number"
-            min="230"
-            max="2000"
+            min="1"
             @update:model-value="setNestedNumber('boardLayout', 'gridCellWidth', $event)"
           />
         </label>
@@ -197,8 +147,7 @@ function deleteMcpServer() {
           <FormTextInput
             :model-value="fieldText('boardLayout', 'gridCellHeight') || '320'"
             type="number"
-            min="250"
-            max="2000"
+            min="1"
             @update:model-value="setNestedNumber('boardLayout', 'gridCellHeight', $event)"
           />
         </label>
@@ -207,8 +156,7 @@ function deleteMcpServer() {
           <FormTextInput
             :model-value="fieldText('boardLayout', 'nodeWidth') || '230'"
             type="number"
-            min="230"
-            max="720"
+            min="1"
             @update:model-value="setNestedNumber('boardLayout', 'nodeWidth', $event)"
           />
           <small>{{ t('defaults.nodeWidthHelp') }}</small>
@@ -218,8 +166,7 @@ function deleteMcpServer() {
           <FormTextInput
             :model-value="fieldText('boardLayout', 'nodeHeight') || '250'"
             type="number"
-            min="250"
-            max="760"
+            min="1"
             @update:model-value="setNestedNumber('boardLayout', 'nodeHeight', $event)"
           />
           <small>{{ t('defaults.nodeHeightHelp') }}</small>
@@ -297,71 +244,7 @@ function deleteMcpServer() {
         </label>
       </div>
     </section>
-
-    <section class="settings-group mcp-group">
-      <div class="group-head">
-        <h2>{{ t('defaults.mcpServers') }}</h2>
-        <div class="mcp-add">
-          <FormTextInput v-model="newMcpName" :placeholder="t('defaults.newServer')" @keydown.enter.prevent="addMcpServer" />
-          <ActionButton compact @click="addMcpServer">{{ t('common.add') }}</ActionButton>
-        </div>
-      </div>
-
-      <div class="mcp-layout">
-        <label class="settings-mobile-selector"><span>{{ t('defaults.mcpServers') }}</span><FormSelect v-model="selectedMcpName"><option v-for="name in mcpNames" :key="name" :value="name">{{ name }}</option></FormSelect></label>
-        <nav class="mcp-list">
-          <button
-            v-for="name in mcpNames"
-            :key="name"
-            type="button"
-            class="mcp-item"
-            :class="{ active: selectedMcpName === name }"
-            @click="selectedMcpName = name"
-          >
-            <span>{{ name }}</span>
-            <small>{{ mcpServers[name]?.url || mcpServers[name]?.transport || '' }}</small>
-          </button>
-        </nav>
-
-        <div v-if="selectedMcp" class="mcp-fields">
-          <div class="form-head">
-            <h3>{{ selectedMcpName }}</h3>
-            <DangerButton @click="deleteMcpServer">{{ t('common.delete') }}</DangerButton>
-          </div>
-          <div class="form-grid">
-            <label>
-              <span>{{ t('defaults.label') }}</span>
-              <FormTextInput :model-value="mcpFieldText('label')" @update:model-value="setMcpField('label', $event)" />
-            </label>
-            <label>
-              <span>{{ t('defaults.transport') }}</span>
-              <FormSelect :model-value="mcpFieldText('transport')" @change="setMcpField('transport', $event)">
-                <option value="">{{ t('defaults.unset') }}</option>
-                <option value="streamable-http">streamable-http</option>
-                <option value="stdio">stdio</option>
-              </FormSelect>
-            </label>
-            <label>
-              <span>{{ t('defaults.url') }}</span>
-              <FormTextInput :model-value="mcpFieldText('url')" @update:model-value="setMcpField('url', $event)" />
-            </label>
-            <label>
-              <span>{{ t('defaults.readTimeout') }}</span>
-              <FormTextInput :model-value="mcpFieldText('readTimeoutSeconds')" type="number" min="1" @update:model-value="setMcpNumber('readTimeoutSeconds', $event)" />
-            </label>
-          </div>
-        </div>
-      </div>
-    </section>
   </div>
 </template>
-
-<style scoped>
-.settings-mobile-selector { display: none; }
-@media (max-width: 960px) {
-  .settings-mobile-selector { display: grid; gap: 6px; }
-  .mcp-list { display: none; }
-}
-</style>
 
 <style scoped src="./DefaultSettingsForm.css"></style>

@@ -15,7 +15,7 @@ export function createBoardGraphPersistence(options: {
   nodeNotes: Ref<NodeNotes>
   links: Ref<LinkItem[]>
   gridSettings: Ref<BoardGridSettings>
-  saveGraph: (graphId: string, config: GraphConfig, options?: { saveReason?: string; sourceGraphId?: string }) => Promise<unknown>
+  saveGraph: (graphId: string, config: GraphConfig, options?: { saveReason?: string; preserveName?: boolean }) => Promise<unknown>
 }) {
   let saveRunning = false
   let savePending = false
@@ -57,7 +57,7 @@ export function createBoardGraphPersistence(options: {
         id: graphId,
         name: options.currentGraphName.value || snapshot.name || graphId,
       }
-      await options.saveGraph(graphId, payload, { saveReason })
+      await options.saveGraph(graphId, payload, { saveReason, preserveName: true })
       traceGraphSave({
         reason: saveReason,
         graphId,

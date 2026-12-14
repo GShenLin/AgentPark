@@ -65,12 +65,14 @@ def test_health_checks_actual_http_server_and_expected_process(tmp_path):
     thread.start()
     runtime = tmp_path / ".runtime"
     runtime.mkdir()
-    identity = {"app": "AgentPark", "pid": 123, "host": "0.0.0.0", "port": server.server_port,
+    identity = {"app": "AgentPark", "pid": 123, "parent_pid": 456, "host": "0.0.0.0", "port": server.server_port,
                 "workspace_root": str(tmp_path)}
     path = runtime / "agentpark-server.pid"
     path.write_text(json.dumps(identity), encoding="utf-8")
     try:
         assert probe_server(tmp_path, 123)["instance_id"] == "new"
+        if os.name == "nt":
+            assert probe_server(tmp_path, 456)["pid"] == 123
         with pytest.raises(ValueError, match="newly launched"):
             probe_server(tmp_path, 999)
         identity["pid"] = 999
@@ -91,17 +93,17 @@ def test_readiness_failure_contains_probe_evidence(tmp_path):
 def test_repair_turn_runs_without_web_server_and_persists_its_selected_model(monkeypatch, tmp_path):
     from src import startup_repair, workspace_settings
     from src.config_loader import ConfigLoader
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.cli_commands import chat
     from src import project_process_environment
 
     monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
     monkeypatch.setattr(project_process_environment, "apply_project_process_environment", lambda: None)
-    monkeypatch.setattr(ConfigLoader, "get_all_providers", lambda self: {"p": {"models": ["a", "b"], "supportmode": ["chat"]}})
+    providers = {"p": {"models": ["a", "b"], "supportmode": ["chat"]}}    monkeypatch.setattr(ConfigLoader, "get_provider_catalog", lambda self: providers)    monkeypatch.setattr(ConfigLoader, "get_all_providers", lambda self: providers)
     source = tmp_path / "memories" / "Companion" / "Companion" / "config.json"
     source.parent.mkdir(parents=True)
-    from src.web_backend import profile_storage
+    from src.node_storage import profile_storage
     monkeypatch.setattr(profile_storage, "get_workspace_root", lambda: str(tmp_path))
     preset = tmp_path / "agent" / "Companion.json"
     preset.parent.mkdir()
@@ -128,6 +130,27 @@ def test_repair_turn_runs_without_web_server_and_persists_its_selected_model(mon
     assert Path(calls[0][0].config_path).with_name("failure-context.txt").is_file()
 
 
+def test_repair_skips_an_unconfigured_companion(monkeypatch, tmp_path, capsys):
+    from src import project_process_environment, startup_repair, workspace_settings
+    from src.node_storage import runtime_paths
+
+    monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
+    monkeypatch.setattr(project_process_environment, "apply_project_process_environment", lambda: None)
+    source = tmp_path / "memories" / "Companion" / "Companion" / "config.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("{}", encoding="utf-8")
+    log = tmp_path / "failed.log"
+    log.write_text("compiler error TS2322", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["startup_repair", "--workspace-root", str(tmp_path), "--failure-log", str(log)])
+
+    assert startup_repair.main() == startup_repair.REPAIR_UNAVAILABLE_EXIT_CODE
+    output = capsys.readouterr()
+    assert "repair skipped" in output.out and "Settings > Companion" in output.out
+    assert not output.err
+    assert not (tmp_path / ".runtime" / "startup-repair").exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows batch process quoting")
 def test_batch_server_launch_preserves_workspace_paths_with_spaces(tmp_path):
     root = tmp_path / "workspace with spaces"
@@ -151,12 +174,12 @@ def test_batch_server_launch_preserves_workspace_paths_with_spaces(tmp_path):
     deadline = time.monotonic() + 5
     while not (root / "arguments.json").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert json.loads((root / "arguments.json").read_text()) == ["--workspace-root", str(root)]
+    assert json.loads((root / "arguments.json").read_text()) == ["--open-workspace", "--workspace-root", str(root)]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows canonical build failure integration")
-@pytest.mark.parametrize('runtime_exit', [0, 9])
-def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runtime_exit):
+@pytest.mark.parametrize('runtime_exit,repair_exit,expected_exit', [(0, 0, 42), (9, 0, 1), (0, 78, 42)])
+def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runtime_exit, repair_exit, expected_exit):
     import shutil
     root = tmp_path / "isolated build"
     scripts = root / "scripts"
@@ -166,30 +189,31 @@ def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runti
     binaries.mkdir()
     (scripts / "sync_before_restart.ps1").write_text("exit 0\n", encoding="utf-8")
     (scripts / "ensure_node_window_runtime.ps1").write_text(f"exit {runtime_exit}\n", encoding="utf-8")
-    trust = root / "deploy" / "peer-network" / "client-trust"
-    trust.mkdir(parents=True)
-    (trust / "install-windows.ps1").write_text("exit 0\n", encoding="utf-8")
     (binaries / "rg.cmd").write_text("@exit /b 0\n", encoding="utf-8")
     (binaries / "npm.cmd").write_text(
         '@echo off\nif "%~1"=="install" exit /b 0\necho error TS2322: intentional fixture failure\nexit /b 42\n',
         encoding="utf-8")
     (scripts / "bootstrap_windows_toolchain.bat").write_text(
         f'@set "PYTHON_EXE={sys.executable}"\n@exit /b 0\n', encoding="utf-8")
-    (scripts / "repair_startup.bat").write_text('@exit /b 0\n', encoding="utf-8")
+    (scripts / "repair_startup.bat").write_text(f'@exit /b {repair_exit}\n', encoding="utf-8")
     canonical = Path(__file__).resolve().parents[1] / "build_and_run.bat"
-    shutil.copyfile(canonical, root / "build_and_run.bat")
+    shutil.copyfile(canonical, root / "build_and_run.bat")    shutil.copyfile(canonical.parent / "scripts/windows_build_cache.py", scripts / "windows_build_cache.py")
     log = root / "build.log"
     env = {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
            "AGENTPARK_NO_PAUSE": "1", "AGENTPARK_STARTUP_LOG": str(log)}
     result = subprocess.run(["cmd.exe", "/d", "/c", str(root / "build_and_run.bat")],
                             env=env, cwd=root, capture_output=True, timeout=15)
-    assert result.returncode == (1 if runtime_exit else 42), result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
+    assert result.returncode == expected_exit, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
     transcript = log.read_text(encoding="utf-8")
     if runtime_exit:
         assert 'Failed to prepare node window runtime dependencies' in transcript
         assert 'Compiling WebUI' not in transcript
     else:
         assert "error TS2322: intentional fixture failure" in transcript
+    if repair_exit == 78:
+        assert transcript.count("intentional fixture failure") == 1
+        assert "Companion repair unavailable; retaining startup exit code 42" in transcript
+        assert b"Settings > Companion" in result.stdout
     assert "Starting AgentPark CLI" not in transcript
 
 

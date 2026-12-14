@@ -261,8 +261,9 @@ class GroupBoundaryTests(unittest.TestCase):
         messages = []
         agent = SimpleNamespace(Message=lambda *args, **kwargs: messages.append((args, kwargs)))
         agent.tools = BaseTool(agent)
+        builtin = set(agent.tools.function_map)
         self.assertTrue(bind_group_tools(agent, node_directory=str(self.graph / "engine"), node_id="engine", role="system"))
-        self.assertEqual(len(agent.tools.tool_declarations), 8)
+        self.assertEqual(len(set(agent.tools.function_map) - builtin), 8)
         schema = next(item['function']['parameters'] for item in agent.tools.tool_declarations
                       if item['function']['name'] == 'group_update_task')
         self.assertEqual(schema['properties']['dependencies']['type'], 'array')
@@ -299,11 +300,12 @@ class GroupBoundaryTests(unittest.TestCase):
                 "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
             }}, lambda tool_name=tool_name: {"capability": tool_name})
             original = agent.tools.function_map[tool_name]
+            existing = set(agent.tools.function_map)
             self.assertTrue(bind_group_tools(agent, node_directory=str(self.graph / node), node_id=node, role="system"))
             self.assertIs(agent.tools.function_map[tool_name], original)
             self.assertEqual(invoke_tool_function(original, {}, agent=agent), {"capability": tool_name})
             self.assertEqual((agent.provider_id, agent.skills), (provider, [tool_name]))
-            self.assertEqual(len(agent.tools.tool_declarations), 9)
+            self.assertEqual(len(set(agent.tools.function_map) - existing), 8)
             agents.append(agent)
         self.assertNotIn("inspect_dialogue", agents[0].tools.function_map)
         self.assertNotIn("compile_level", agents[1].tools.function_map)

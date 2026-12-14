@@ -6,6 +6,7 @@ export type WorkspaceVoiceSession = {
   id: number
   graphId: string
   nodeId: string
+  conversationId?: string
   room: ReturnType<typeof createVoiceRoom>
 }
 
@@ -16,24 +17,28 @@ export function createWorkspaceVoice() {
   const composers = createVoiceComposers()
   let sequence = 0
 
-  function find(graphId: string, nodeId: string) {
-    return sessions.find(({ graphId: graph, nodeId: initialNode, room }) => graph === graphId && room.active.value
-      && (room.opened.value ? room.participants.value.some(p => p.node === nodeId && p.active) : initialNode === nodeId))
+  function matchesConversation(left?: string, right?: string) {
+    return (left || 'default') === (right || 'default')
   }
-  function status(graphId: string, nodeId: string): 'connecting' | 'connected' | null {
-    const session = find(graphId, nodeId)
+  function find(graphId: string, nodeId: string, conversationId?: string) {
+    return sessions.find(({ graphId: graph, nodeId: initialNode, conversationId: initialConversation, room }) => graph === graphId && room.active.value
+      && (room.opened.value ? room.participants.value.some(p => p.node === nodeId && p.active && matchesConversation(p.conversationId, conversationId))
+        : initialNode === nodeId && matchesConversation(initialConversation, conversationId)))
+  }
+  function status(graphId: string, nodeId: string, conversationId?: string): 'connecting' | 'connected' | null {
+    const session = find(graphId, nodeId, conversationId)
     if (!session) return null
     return session.room.participants.value.some(p => p.node === nodeId && p.active && p.connected) ? 'connected' : 'connecting'
   }
-  function start(graphId: string, nodeId: string) {
+  function start(graphId: string, nodeId: string, conversationId?: string) {
     expanded.value = true
-    if (find(graphId, nodeId)) return
+    if (find(graphId, nodeId, conversationId)) return
     const room = createVoiceRoom()
-    sessions.push({ id: ++sequence, graphId, nodeId, room })
+    sessions.push({ id: ++sequence, graphId, nodeId, room, conversationId })
     // Start capture synchronously within the user's click, required on mobile browsers.
-    void room.start(nodeId)
+    void room.start(nodeId, conversationId)
   }
-  function hangup(graphId: string, nodeId: string) { find(graphId, nodeId)?.room.leave(nodeId) }
+  function hangup(graphId: string, nodeId: string, conversationId?: string) { find(graphId, nodeId, conversationId)?.room.leave(nodeId) }
   function dismiss(id: number) {
     const index = sessions.findIndex(session => session.id === id)
     if (index < 0 || sessions[index]!.room.active.value) return

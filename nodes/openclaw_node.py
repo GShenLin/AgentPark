@@ -3,6 +3,7 @@ from src.harness.config import CLI_DEFAULTS, CLI_SCHEMA, REASONING_SCHEMA
 
 
 class Node(HarnessNode):
+    live_user_input = True
     harness_id = "openclaw"
     provider_reasoning_options = True
     name = "OpenClaw"

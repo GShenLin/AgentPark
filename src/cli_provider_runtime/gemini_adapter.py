@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
-from src.provider_auth.credentials import resolve_provider_api_key
+from src.provider_auth_contracts import resolve_provider_request_credentials
 
 from .contracts import CanonicalMessage
 from .contracts import CanonicalRequest
@@ -29,9 +29,10 @@ class GeminiGenerateContentAdapter:
         self._tools_by_wire = {}
 
     def complete(self, request: CanonicalRequest) -> CanonicalResult:
+        url, headers = self._target(request.model, stream=False)
         response = open_json_request(
-            url=self._url(request.model, stream=False),
-            headers={},
+            url=url,
+            headers=headers,
             payload=self._payload(request),
             policy=resolve_upstream_request_policy(self.config),
             stream=False,
@@ -42,9 +43,10 @@ class GeminiGenerateContentAdapter:
         response_id = str(response_id or "").strip() or f"resp_agentpark_{uuid.uuid4().hex}"
         result = CanonicalResult(response_id=response_id)
         emitter = ResponsesEmitter(response_id, request.model)
+        url, headers = self._target(request.model, stream=True)
         response = open_json_request(
-            url=self._url(request.model, stream=True),
-            headers={},
+            url=url,
+            headers=headers,
             payload=self._payload(request),
             policy=resolve_upstream_request_policy(self.config),
             stream=True,
@@ -176,16 +178,17 @@ class GeminiGenerateContentAdapter:
             namespace=tool.namespace,
         )
 
-    def _url(self, model: str, *, stream: bool) -> str:
-        base_url = str(self.config.get("baseUrl") or "").rstrip("/")
+    def _target(self, model: str, *, stream: bool) -> tuple[str, dict[str, str]]:
+        auth_config = {**self.config, "type": str(self.config.get("type") or "gemini")}
+        creds = resolve_provider_request_credentials(auth_config)
+        base_url = creds.base_url.rstrip("/")
         if not base_url:
             raise ValueError("Provider baseUrl is required.")
         method = "streamGenerateContent" if stream else "generateContent"
         path = f"{base_url}/models/{urllib.parse.quote(model, safe='')}:{method}"
-        query = {"key": resolve_provider_api_key(self.config)}
         if stream:
-            query["alt"] = "sse"
-        return f"{path}?{urllib.parse.urlencode(query)}"
+            return f"{path}?alt=sse", creds.headers
+        return path, creds.headers
 
 
 def _gemini_parts(raw: str | list[dict[str, Any]]) -> list[dict[str, Any]]:

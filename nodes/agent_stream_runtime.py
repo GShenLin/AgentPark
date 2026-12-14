@@ -5,6 +5,9 @@ from functions.console_session_registry import console_session_scope
 from src.tool.tool_tasks import tool_task_scope
 from src.providers.agent_config import AgentSendContext
 from src.providers.agent_invocation import send_agent
+from src.providers.network_recovery import NetworkRecoveryNotice, node_network_recovery
+from src.providers.provider_runtime_events import emit_provider_runtime_notice
+from src.runtime_cancellation import cancel_source_from_agent
 
 from src.node_stream_protocol import build_node_message_delta
 from src.node_stream_protocol import build_node_message_done
@@ -30,6 +33,7 @@ class AgentStreamRuntime:
         self.refusal_text = ""
         self.server_tool_calls: dict[str, dict] = {}
         self.runtime_tool_calls: dict[str, dict] = {}
+        self.plan_entries: list[dict] = []
 
     def on_stream_delta(self, delta: object, full_text: object | None = None) -> None:
         delta_text = str(delta or "")
@@ -58,6 +62,10 @@ class AgentStreamRuntime:
                     }
             elif event_type == "response_refusal":
                 self.refusal_text = str(event.get("text") or "")
+            elif event_type == "plan_update":
+                raw_entries = event.get("entries")
+                if isinstance(raw_entries, list):
+                    self.plan_entries = [dict(item) for item in raw_entries if isinstance(item, dict)]
             elif event_type in {"tool_call_start", "tool_call_end"}:
                 call_id = str(event.get("call_id") or "").strip()
                 if call_id:
@@ -75,11 +83,32 @@ class AgentStreamRuntime:
                 self.tool_event_callback(dict(event))
             self._emit(self._public_tool_event(event))
 
+    def on_assistant_message_committed(self, event: dict) -> None:
+        # Providers begin a fresh text buffer on their next inference request.
+        self.streamed_text = ""
+        self.thinking_text = ""
+        self._emit(event)
+
     def send(self, agent: object, context: AgentSendContext | None = None) -> object:
         previous_tool_event_callback = getattr(agent, "tool_event_callback", None)
         agent.tool_event_callback = self.on_tool_event
         try:
-            with console_session_scope(agent), tool_task_scope(agent):
+            config = getattr(agent, "config", {})
+
+            def notice(event: NetworkRecoveryNotice) -> None:
+                emit_provider_runtime_notice(
+                    self.on_tool_event,
+                    provider=getattr(agent, "provider_name", ""),
+                    source="network_recovery",
+                    stage=event.stage,
+                    message=event.message,
+                    retry=event.retry,
+                )
+
+            with console_session_scope(agent), tool_task_scope(agent), node_network_recovery(
+                cancel_source_from_agent(agent), notice,
+                retries=config.get("requestMaxRetries", config.get("maxRetries", 1)),
+            ):
                 return send_agent(agent, context)
         finally:
             agent.tool_event_callback = previous_tool_event_callback
@@ -105,13 +134,16 @@ class AgentStreamRuntime:
         )
 
     def attach_runtime_tool_calls(self, structured_result: object) -> object:
-        if not self.runtime_tool_calls:
+        if not self.runtime_tool_calls and not self.plan_entries:
             return structured_result
         result = dict(structured_result) if isinstance(structured_result, dict) else {
             "response": "" if structured_result is None else str(structured_result)
         }
         metadata = dict(result.get("response_metadata") or {})
-        metadata["runtime_tool_calls"] = list(self.runtime_tool_calls.values())
+        if self.runtime_tool_calls:
+            metadata["runtime_tool_calls"] = list(self.runtime_tool_calls.values())
+        if self.plan_entries:
+            metadata["plan_entries"] = [dict(item) for item in self.plan_entries]
         result["response_metadata"] = metadata
         return result
 

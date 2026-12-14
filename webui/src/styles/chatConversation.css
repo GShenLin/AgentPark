@@ -1,29 +1,15 @@
 /* Message structure and disclosure controls; no visibility or behavior changes. */
 #app .chat-appearance .turn-group,
-#app .chat-appearance .feed-item,
+#app .chat-appearance .feed-item .feed-message-content,
 #app .chat-appearance .mobile-memory-card {
   min-width: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
-#app .chat-appearance .turn-group .turn-head,
-#app .chat-appearance .turn-group.expanded .turn-head {
-  border-radius: 0;
-  border-bottom: 1px solid #ededed;
-  background: #fff;
-  box-shadow: none;
-  color: var(--chat-muted);
-}
-#app .chat-appearance .turn-toggle { padding: 10px 0; gap: 8px; }
-#app .chat-appearance .turn-label { color: #737373; font-size: 11px; font-weight: 500; }
-#app .chat-appearance .turn-summary { color: #737373; font-family: var(--chat-font); font-size: 12px; }
-#app .chat-appearance .turn-caret { color: #8a8a8a; }
-#app .chat-appearance .turn-time { color: #8a8a8a; font-family: var(--chat-font); font-size: 10px; }
-#app .chat-appearance .turn-actions { margin-right: 0; }
 #app .chat-appearance .turn-content,
 #app .chat-appearance .turn-group.compact .turn-content { padding: 20px 0 4px; gap: 20px; }
-#app .chat-appearance .turn-message {
+#app .chat-appearance .turn-message .feed-message-content {
   min-width: 0;
   border: 0;
   border-radius: 0;
@@ -33,13 +19,15 @@
   align-self: flex-end;
   width: fit-content;
   max-width: 88%;
+}
+#app .chat-appearance .turn-message.role-user .feed-message-content {
+  align-self: flex-end;
+  max-width: 100%;
   border: 0;
   border-radius: 22px;
   padding: 10px 18px;
   background: #f3f3f3;
 }
-#app .chat-appearance .turn-message-head,
-#app .chat-appearance .feed-head,
 #app .chat-appearance .mobile-memory-card-head {
   padding: 0 0 8px;
   border: 0;
@@ -49,10 +37,9 @@
   font-size: 12px;
   font-weight: 500;
 }
-#app .chat-appearance .turn-message-head span:last-child,
-#app .chat-appearance .feed-time,
 #app .chat-appearance .mobile-memory-card-head span:last-child { color: #8a8a8a; font-size: 10px; }
-#app .chat-appearance .feed-parts { min-width: 0; padding: 0; gap: 12px; }
+#app .chat-appearance :is(.feed-parts, .feed-part-list) { padding: 0; }
+#app .chat-appearance .feed-parts { gap: 12px; }
 #app .chat-appearance .feed-actions { align-self: flex-start; margin-top: 0; }
 #app .chat-appearance .role-user .feed-actions { align-self: flex-end; }
 #app .chat-appearance .message-actions { gap: 2px; }
@@ -104,8 +91,6 @@
 #app .chat-appearance .feed-resource-uri { color: #737373; }
 
 @media (max-width: 760px) {
-  #app .chat-appearance .turn-message.role-user { max-width: 94%; padding: 10px 14px; }
-  #app .chat-appearance .turn-group.compact .turn-toggle { padding: 8px 0; }
-  #app .chat-appearance .turn-group.compact .turn-time { padding-left: 19px; font-size: 10px; }
-  #app .chat-appearance .turn-group.compact .turn-message-head { font-size: 11px; }
+  #app .chat-appearance .turn-message.role-user { max-width: 94%; }
+  #app .chat-appearance .turn-message.role-user .feed-message-content { padding: 10px 14px; }
 }

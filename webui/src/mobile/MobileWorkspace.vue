@@ -1,55 +1,134 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { AccessStatus, MessageEnvelope, MobileGraph, MobileNode, ResourceKind } from '../api'
-import { restartServer } from '../api'
+import { appErrorMessage } from '../appErrorMessage'
+import { beginMessageSend } from '../messageSendTiming'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import type { MessageEnvelope, MobileGraph, MobileNode, WorkspaceBootstrap } from '../api'
+import { getActiveApiBase, restartServer } from '../api'
+import { canDeleteProject } from '../projectDeletion'
+import { clearProjectMemory } from '../projectMemory'
 import { cloudBoardRestart } from '../portal/restartContext'
 import { cloudBoardSession } from '../portal/boardSession'
+import { cloudBoardControls } from '../portal/boardControls'
+import PortalDisconnectAction from '../portal/PortalDisconnectAction.vue'
+import { mobileOfflineHistory } from '../portal/offlineHistory'
+import type { NodeSession, SessionTarget } from '../nodeSessionsApi'
 const restartConnectedServer = inject(cloudBoardRestart, restartServer)
-import { uploadFiles, type UploadedFileItem } from '../uploadApi'
+import { composeMessage, type MessageAttachment } from '../composables/messageAttachments'
+import { useMessageAttachments } from '../composables/useMessageAttachments'
+import FileOpenLink from '../components/FileOpenLink.vue'
 import MemorySaveDialog from '../components/MemorySaveDialog.vue'
-import MemoryTurnGroup from '../components/MemoryTurnGroup.vue'
-import { useMemoryTurnEntries } from '../components/memoryFeedTools'
+import ConversationHistoryFeed from '../components/ConversationHistoryFeed.vue'
+import { getNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
+import { memoryDeleteDisabled } from '../components/memoryActionPolicy'
+import NodeSessionsPanel from '../components/NodeSessionsPanel.vue'
+import DeviceChatInbox from '../components/device-chat/DeviceChatInbox.vue'
 
 import CliSessionPicker from '../components/CliSessionPicker.vue'
 import AppErrorToast from '../components/AppErrorToast.vue'
 import ActionButton from '../components/ActionButton.vue'
+import MobileActionSheet from '../components/MobileActionSheet.vue'
+import WorkspaceDirectoryIcon from '../components/WorkspaceDirectoryIcon.vue'
+import QueuedMessages from '../components/QueuedMessages.vue'
 import DangerButton from '../components/DangerButton.vue'
-import FormSelect from '../components/FormSelect.vue'
-import FormTextInput from '../components/FormTextInput.vue'
-import MobileMemoryMessageCard from './MobileMemoryMessageCard.vue'
-import MobileLiveMessage from './MobileLiveMessage.vue'
+import ProjectCreateDialog from '../components/ProjectCreateDialog.vue'
 import MobileNodeCreateDialog from './MobileNodeCreateDialog.vue'
 import MobileNodeConfigDialog from './MobileNodeConfigDialog.vue'
 import MobileNodeListItem from './MobileNodeListItem.vue'
 import MobileGroups from './MobileGroups.vue'
+import MobileWorkspaceTabs from './MobileWorkspaceTabs.vue'
+import MobileWorkspaceDirectory from './MobileWorkspaceDirectory.vue'
+import MobileDirectoryNodeActions from './MobileDirectoryNodeActions.vue'
+import MobileProjectActions from './MobileProjectActions.vue'
+import MobileWorkspaceSections from './MobileWorkspaceSections.vue'
+import ScheduledTasksPanel from '../components/ScheduledTasksPanel.vue'
+import { presetProjectKey } from '../components/settings/presetProject'
 import SettingsPage from '../components/SettingsPage.vue'
+import type { FocusedSettingsSection } from '../components/settings/settingsSections'
 import { useMemoryMessageExport } from '../composables/useMemoryMessageExport'
+import { useMemoryFilePreview } from '../composables/useMemoryFilePreview'
+import MemoryFilePreview from '../components/MemoryFilePreview.vue'
 import { recordDeletionUndo } from '../composables/useDeletionUndo'
 import VoiceCallButton from '../voice/VoiceCallButton.vue'
-import { useWorkAlerts } from '../composables/useWorkAlerts'
+import { useWorkAlerts, type WorkAlertNavigationRequest } from '../composables/useWorkAlerts'
+import { useWorkAlertPresence } from '../workAlertNodeWindow'
 import { useMobileWorkspace } from './useMobileWorkspace'
 import { useMobileBoardLocation } from './useMobileBoardLocation'
-import { useMobileChatScroll } from './useMobileChatScroll'
-import { buildMessageSignature } from './mobileMessageRender'
-import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import { t } from '../i18n'
 import { isCloudBoard } from '../portal/environment'
+import { phoneDeviceDirectoryPath } from '../portal/portalLocation'
 import { downloadMarkdown } from './downloadMarkdown'
 import { useVoiceComposer } from '../voice/voiceComposer'
+import MessageComposerLayout from '../components/MessageComposerLayout.vue'
+import { mobileWorkspaceKey } from './mobileWorkspaceContext'
+import MentionPicker from '../components/MentionPicker.vue'
+import MentionTextInput from '../components/MentionTextInput.vue'
+import { withSkillSelection } from '../skillMentions'
+import { fileMentionNodeTypes } from '../fileMentions'
+import { workspacePreferences } from '../workspacePreferences'
+import { useAndroidPageBack } from './androidBackNavigation'
+import { supportsNodeSessions } from '../nodeSessionSupport'
+import MobileSessionHistory from './MobileSessionHistory.vue'
+const NodeGitDialog = defineAsyncComponent(() => import('../components/git/NodeGitDialog.vue'))
 
-const props = defineProps<{ access: AccessStatus }>()
+const props = defineProps<{ bootstrap: WorkspaceBootstrap }>()
+const emit = defineEmits<{ switchAccount: [] }>()
+provide(mobileWorkspaceKey, true)
 const cloudBoard = isCloudBoard()
-const boardHomePath = cloudBoard ? window.location.pathname : ''
-const workspace = useMobileWorkspace({ initialPcId: cloudBoard ? 'local' : undefined })
-const boardLocation = useMobileBoardLocation(workspace, cloudBoard)
+const offlineHistory = inject(mobileOfflineHistory, null)
+const workspace = useMobileWorkspace({
+  onNewCliSession: focusChatInput,
+  ownerFeatures: props.bootstrap.access.is_developer,
+  onHistory: offlineHistory ? rememberNodeHistory : undefined,
+})
+
+function rememberNodeHistory(messages: MessageEnvelope[]) {
+  const node = workspace.selectedNode.value
+  const graph = workspace.selectedGraph.value
+  if (!node || !graph) return
+  rememberHistory({ graphId: graph.id, nodeId: node.id }, '', node.name, messages)
+}
+
+function rememberSessionHistory(target: SessionTarget, session: NodeSession, messages: MessageEnvelope[]) {
+  rememberHistory(target, session.id, session.title, messages)
+}
+
+function rememberHistory(target: SessionTarget, sessionId: string, title: string, messages: MessageEnvelope[]) {
+  const node = workspace.selectedNode.value
+  const graph = workspace.selectedGraph.value
+  if (!offlineHistory?.access.value || workspace.selectedPc.value?.id !== 'local'
+    || !node || node.id !== target.nodeId || !graph || graph.id !== target.graphId) return
+  offlineHistory.save({ ...target, sessionId, title, node: node.name, graph: graph.name }, messages)
+}
+provide(presetProjectKey, {
+  graphId: computed(() => workspace.selectedGraph.value?.id ?? null),
+  nodeIds: () => workspace.nodes.value.map(node => node.id),
+  refreshNodes: workspace.refreshNodes,
+})
+const sessionsPanel = ref<InstanceType<typeof NodeSessionsPanel> | null>(null)
+function backFromNode() {
+  const node = workspace.selectedNode.value
+  if (workspace.view.value === 'chat' && node && supportsNodeSessions(node.type_id)) {
+    void workspace.selectNode(node)
+    return
+  }
+  if (!sessionsPanel.value?.backToList()) workspace.backToNodes()
+}
+const filePreview = useMemoryFilePreview(() => ({
+  nodeId: workspace.selectedNode.value?.id || '', graphId: workspace.selectedGraph.value?.id || '',
+}))
+const boardLocation = useMobileBoardLocation(workspace, true, {
+  conversation: props.bootstrap.desktop_conversation,
+  startupGraphId: props.bootstrap.startup_graph.id,
+}, () => sessionsPanel.value?.selectedSessionId)
 const boardSession = inject(cloudBoardSession, null)
+const boardControls = inject(cloudBoardControls, null)
 const unregisterBoardSession = boardSession?.register({
   suspend: workspace.suspendConnection,
   async restore() {
     if (boardLocation.initialized.value) await workspace.resumeConnection()
     else {
       await boardLocation.initialize()
-      if (!boardLocation.initialized.value) throw new Error(workspace.error.value || '无法恢复当前页面。')
+      if (!boardLocation.initialized.value) throw new Error(workspace.error.value || t('nodeUi.restorePageFailed'))
     }
   },
   activate: workspace.activateConnection,
@@ -64,13 +143,30 @@ const {
   openSaveMessageDialog,
   confirmSaveMessageDialog,
   cancelSaveMessageDialog,
-  copyMessageText,
+  copyMessage,
 } = useMemoryMessageExport()
 const draft = ref('')
-const feedRef = ref<HTMLElement | null>(null)
+const selectedSkills = ref<string[]>([])
+const chatHistory = ref<InstanceType<typeof ConversationHistoryFeed> | null>(null)
+provide(memoryDeleteDisabled, computed(() => !!props.bootstrap.access.device_read_only))
+const scrollScope = computed(() => JSON.stringify([
+  cloudBoard ? window.location.pathname : getActiveApiBase(), workspace.selectedPc.value?.id,
+  props.bootstrap.access.username,
+]))
+const chatTarget = computed(() => {
+  const graphId = workspace.selectedGraph.value?.id
+  const nodeId = workspace.selectedNode.value?.id
+  return graphId && nodeId ? { graphId, nodeId } : null
+})
+const chatPosition = computed(() => chatTarget.value
+  ? getNodeSessionScrollPosition(chatTarget.value, 'default', scrollScope.value) : null)
+const chatInput = ref<InstanceType<typeof MentionTextInput> | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
-const attachments = ref<UploadedFileItem[]>([])
-const uploadingFiles = ref(false)
+const attachments = ref<MessageAttachment[]>([])
+const { isUploading: uploadingFiles, addFiles, remove: removeAttachment, paste } = useMessageAttachments({
+  text: draft, attachments, context: () => JSON.stringify([scrollScope.value, chatTarget.value]),
+  onError: message => { workspace.error.value = message },
+})
 useVoiceComposer(() => workspace.view.value === 'chat' && workspace.selectedNode.value && workspace.selectedGraph.value ? {
   node: workspace.selectedNode.value.id, graph: workspace.selectedGraph.value.id,
   text: draft.value, attachments: attachments.value, uploading: uploadingFiles.value, locked: composerLocked.value,
@@ -78,25 +174,55 @@ useVoiceComposer(() => workspace.view.value === 'chat' && workspace.selectedNode
 const submittingDraft = ref(false)
 const configOpen = ref(false)
 const createNodeOpen = ref(false)
-const settingsOpen = ref(false)
-const isDeveloper = computed(() => props.access.is_developer === true)
-const isRestarting = ref(false)
-const graphNameInput = ref('')
-const selectedGraphProfileId = ref('')
+const settingsView = ref<FocusedSettingsSection | 'schedule' | 'catalog'>()
+const settingsOpen = computed(() => settingsView.value !== undefined)
+const settingsPage = ref<InstanceType<typeof SettingsPage> | null>(null)
+const scheduledTasks = ref<InstanceType<typeof ScheduledTasksPanel> | null>(null)
+const activeTab = ref<'projects' | 'discover' | 'personal'>('projects')
+const directoryOpen = ref(false)
+const directoryNodeActions = ref<MobileNode | null>(null)
+const gitNodeTarget = ref<MobileNode | null>(null)
+const projectCatalog = computed(() => workspace.graphInstances.value.flatMap(instance =>
+  instance.graphs.map(graph => ({ id: graph.id, name: graph.name }))))
+const workspaceActionsOpen = ref(false)
+const manageProjectsOpen = ref(false)
+const projectActions = ref<MobileGraph | null>(null)
+
+function showProjectActions(graph: MobileGraph) {
+  if (!isDeveloper.value) return
+  projectActions.value = graph
+}
+const isDeveloper = computed(() => props.bootstrap.access.is_developer)
+const canUseDeviceChat = computed(() => isDeveloper.value && workspace.selectedPc.value?.id === 'local')
+const projectActionsReady = computed(() => !boardSession || boardSession.phase.value === 'ready')
+const deviceName = computed(() => workspace.pcs.value.find(pc => pc.id === 'local')?.name
+  || workspace.selectedPc.value?.name || t('personal.thisDevice'))
 const graphStatus = ref('')
 const graphSaving = ref(false)
-const graphProfileCreating = ref(false)
 const goalArmedByNode = ref<Record<string, boolean>>({})
 const workspaceMounted = ref(false)
 
 const headerTitle = computed(() => {
-  if (settingsOpen.value) return t('common.settings')
-  if (workspace.view.value === 'pcs') return t('mobile.selectPc')
+  if (activeTab.value === 'discover') return t('mobile.discover')
+  if (activeTab.value === 'personal') return t('personal.title')
+  if (workspace.view.value === 'pcs') return t('mobile.selectDevice')
   if (workspace.view.value === 'graphs') return workspace.selectedPc.value?.name || t('mobile.selectGraph')
-  if (workspace.view.value === 'nodes') return workspace.selectedGraph.value?.display_name || t('mobile.selectNode')
+  if (workspace.view.value === 'nodes') return workspace.selectedGraph.value?.name || t('mobile.selectNode')
+  if (workspace.view.value === 'sessions' && sessionsPanel.value?.selectedSessionTitle) return sessionsPanel.value.selectedSessionTitle
   return workspace.selectedNode.value?.name || workspace.selectedNode.value?.id || t('mobile.nodeMessages')
 })
-const isNodeChatView = computed(() => workspace.view.value === 'chat')
+const isNodeChatView = computed(() => workspace.view.value === 'chat' || workspace.view.value === 'sessions')
+useWorkAlertPresence(() => {
+  if (!boardLocation.initialized.value || boardLocation.restoring.value || activeTab.value !== 'projects'
+    || !isNodeChatView.value || settingsOpen.value || configOpen.value
+    || workspace.selectedPc.value?.id !== 'local') return null
+  const graphId = workspace.selectedGraph.value?.id
+  const nodeId = workspace.selectedNode.value?.id
+  if (!graphId || !nodeId) return null
+  return workspace.view.value === 'sessions'
+    ? { graphId, nodeId, sessionId: sessionsPanel.value?.selectedSessionId ?? null }
+    : { graphId, nodeId }
+})
 
 function saveMessage(text: string) {
   if (cloudBoard) downloadMarkdown(text)
@@ -104,12 +230,10 @@ function saveMessage(text: string) {
 }
 
 const messages = computed(() => workspace.conversation.value?.messages || [])
-const feedEntries = useMemoryTurnEntries(messages)
 const liveMessage = computed(() => String(workspace.conversation.value?.live_message || ''))
 const thinkingMessage = computed(() => String(workspace.conversation.value?.thinking_message || ''))
 const activityMessage = computed(() => String(workspace.conversation.value?.activity_message || ''))
 const activityBlocks = computed(() => workspace.conversation.value?.activity_blocks || [])
-const messageSignature = computed(() => buildMessageSignature(messages.value))
 const selectedGoalState = computed(() => {
   const state = workspace.selectedNode.value?.goal_state
   return state && typeof state === 'object' ? state as Record<string, unknown> : null
@@ -142,42 +266,56 @@ const selectedNodeRunning = computed(() => {
   return state === 'working' || pendingCount > 0 || !!node.has_inflight || !!node.stop_requested
 })
 const selectedNodeStopRequested = computed(() => !!workspace.selectedNode.value?.stop_requested)
-const composerLocked = computed(() => submittingDraft.value || workspace.sending.value)
-const canSendDraft = computed(() => !composerLocked.value && (!!draft.value.trim() || attachments.value.length > 0))
+const composerBusy = computed(() => submittingDraft.value || workspace.sending.value)
+const composerLocked = computed(() => !projectActionsReady.value || composerBusy.value)
+const runningNode = computed(() => workspace.selectedNode.value?.state === 'working')
+const waitingToSend = computed(() => runningNode.value && workspacePreferences.queueSend === 'wait')
+const canSendDraft = computed(() => !composerLocked.value && !waitingToSend.value && (!!draft.value.trim() || attachments.value.length > 0))
+const draftSendAction = computed(() => !projectActionsReady.value ? 'mobile.offlineCannotSend' : composerBusy.value ? 'mobile.sending'
+  : waitingToSend.value ? 'preferences.queue.waiting' : runningNode.value ? 'nodeUi.queue' : 'mobile.send')
+const skillTarget = computed(() => {
+  const graph = workspace.selectedGraph.value
+  const node = workspace.selectedNode.value
+  return isDeveloper.value && graph && node && fileMentionNodeTypes.has(node.type_id) ? { graphId: graph.id, nodeId: node.id } : null
+})
+watch(() => skillTarget.value && JSON.stringify(skillTarget.value), () => { selectedSkills.value = [] })
 
 type DraftSnapshot = {
   text: string
-  attachments: UploadedFileItem[]
-}
-
-function canDeleteGraph(graph: MobileGraph) {
-  if (typeof graph.deletable === 'boolean') return graph.deletable
-  return !graph.readonly
+  attachments: MessageAttachment[]
 }
 
 function canEditGraph(graph: MobileGraph | null) {
-  if (!graph) return false
+  if (!graph || !isDeveloper.value || !projectActionsReady.value) return false
   if (typeof graph.editable === 'boolean') return graph.editable
   return !graph.readonly
 }
 
+function canConfigureNode(node: MobileNode) {
+  return projectActionsReady.value && isDeveloper.value && !node.readonly
+}
+
 async function sendDraft() {
-  if (composerLocked.value) return
+  if (!canSendDraft.value) return
   const text = draft.value.trim()
   if (!text && attachments.value.length === 0) return
+  const timing = beginMessageSend()
   const snapshot = takeDraftSnapshot()
-  const payload = composeDraftPayload(text, snapshot.attachments)
+  const payload = withSkillSelection(composeMessage(text, snapshot.attachments, 'mobile_chat'), selectedSkills.value)
   submittingDraft.value = true
   let sent = false
   try {
-    await persistGoalForSend(payload)
-    await workspace.sendMessage(payload)
+    if (workspace.selectedNode.value?.state !== 'working') await persistGoalForSend(payload)
+    await workspace.sendMessage(payload, timing)
     sent = true
     clearDraftComposer()
     await nextTick()
-    scrollFeedToBottom()
+    chatHistory.value?.scrollToBottom()
   } catch (e: any) {
-    if (!sent) restoreDraftSnapshot(snapshot)
+    if (!sent) {
+      timing.mark('failed')
+      restoreDraftSnapshot(snapshot)
+    }
     workspace.error.value = String(e?.message || e)
   } finally {
     submittingDraft.value = false
@@ -199,6 +337,7 @@ function restoreDraftSnapshot(snapshot: DraftSnapshot) {
 function clearDraftComposer() {
   draft.value = ''
   attachments.value = []
+  selectedSkills.value = []
 }
 
 function openFilePicker() {
@@ -210,64 +349,12 @@ async function onFileSelected(event: Event) {
   const files = Array.from(input.files || []).filter((file) => file instanceof File)
   input.value = ''
   if (!files.length) return
-  uploadingFiles.value = true
   workspace.error.value = ''
-  try {
-    const uploaded = await uploadFiles(files, 'mobile-node-chat')
-    for (const item of uploaded.files || []) {
-      if (!attachments.value.some((existing) => existing.path === item.path)) {
-        attachments.value.push(item)
-      }
-    }
-  } catch (e: any) {
-    workspace.error.value = String(e?.message || e)
-  } finally {
-    uploadingFiles.value = false
-  }
-}
-
-function removeAttachment(index: number) {
-  attachments.value.splice(index, 1)
+  await addFiles(files)
 }
 
 function clearAttachments() {
   attachments.value = []
-}
-
-function guessResourceKind(item: UploadedFileItem): ResourceKind | 'file' {
-  const kind = String(item.kind || '').trim().toLowerCase()
-  if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'doc' || kind === 'url') return kind
-  const mime = String(item.mime || '').toLowerCase()
-  if (mime.startsWith('image/')) return 'image'
-  if (mime.startsWith('video/')) return 'video'
-  if (mime.startsWith('audio/')) return 'audio'
-  const lower = String(item.path || item.name || '').toLowerCase()
-  if (/\.(png|jpg|jpeg|webp|gif|bmp|svg)$/.test(lower)) return 'image'
-  if (/\.(mp4|mov|mkv|webm|avi|flv|m4v)$/.test(lower)) return 'video'
-  if (/\.(mp3|wav|ogg|flac|m4a)$/.test(lower)) return 'audio'
-  if (/\.(pdf|doc|docx|ppt|pptx|xls|xlsx|txt|md)$/.test(lower)) return 'doc'
-  return 'file'
-}
-
-function composeDraftPayload(text: string, files: UploadedFileItem[]): string | MessageEnvelope {
-  if (!files.length) return text
-  const parts: MessageEnvelope['parts'] = []
-  if (text) parts.push({ type: 'text', text })
-  for (const file of files) {
-    const uri = String(file.path || '').trim()
-    if (!uri) continue
-    parts.push({
-      type: 'resource',
-      resource: {
-        uri,
-        name: String(file.name || ''),
-        kind: guessResourceKind(file),
-        mime: String(file.mime || ''),
-        source: 'mobile_chat',
-      },
-    })
-  }
-  return { role: 'user', parts }
 }
 
 function payloadGoalText(payload: string | MessageEnvelope) {
@@ -335,93 +422,119 @@ async function stopSelectedNode() {
   }
 }
 
-async function openConfig() {
-  if (!isDeveloper.value || workspace.view.value !== 'chat' || !workspace.selectedNode.value) return
-  configOpen.value = true
-  await Promise.all([
+function refreshNodeEditor() {
+  return Promise.all([
+    workspace.refreshNodes(),
     workspace.refreshEditorCatalog(),
     workspace.refreshGraphConfig(),
     workspace.refreshSelectedNodeConfig(),
     workspace.refreshAgentProfiles(),
-  ]).catch((e: any) => {
+  ])
+}
+
+async function openConfig() {
+  const node = workspace.selectedNode.value
+  if (!isNodeChatView.value || !node || !canConfigureNode(node)) return
+  configOpen.value = true
+  await refreshNodeEditor().catch((e: any) => {
     workspace.error.value = String(e?.message || e)
   })
 }
 
-function openSettings() {
-  if (!isDeveloper.value || workspace.view.value !== 'graphs') return
-  settingsOpen.value = true
+function openSessionOptions() {
+  if (!sessionsPanel.value?.toggleSessionActions()) void openConfig()
+}
+
+function openSettings(section?: FocusedSettingsSection | 'schedule') {
+  if (!isDeveloper.value) return
+  settingsView.value = section ?? 'catalog'
 }
 
 function closeSettings() {
-  settingsOpen.value = false
+  settingsView.value = undefined
 }
 
-async function saveMobileGraph() {
-  const name = graphNameInput.value.trim()
-  if (!name) {
-    graphStatus.value = t('mobile.graphNameRequired')
-    return
+useAndroidPageBack(() => {
+  if (settingsOpen.value) {
+    const panel = settingsPage.value ?? scheduledTasks.value
+    if (panel) panel.requestBack()
+    else closeSettings()
+    return true
   }
+  if (activeTab.value !== 'projects') {
+    activeTab.value = 'projects'
+    return true
+  }
+  if (isNodeChatView.value) {
+    backFromNode()
+    return true
+  }
+  if (workspace.view.value !== 'nodes') return false
+  workspace.backToGraphs()
+  return true
+})
+
+async function configureDirectoryNode(node: MobileNode) {
+  directoryNodeActions.value = null
+  if (!canConfigureNode(node) || workspace.selectedGraph.value?.id !== node.graph_id) return
+  if (workspace.selectedNode.value?.id !== node.id) await workspace.selectNode(node)
+  if (workspace.selectedNode.value?.id === node.id && workspace.selectedGraph.value?.id === node.graph_id) await openConfig()
+}
+
+async function renameDirectoryNode(node: MobileNode, name: string) {
+  if (!canConfigureNode(node) || workspace.selectedGraph.value?.id !== node.graph_id) {
+    throw new Error(t('nodeUi.locationMissingNode', { id: node.id }))
+  }
+  if (workspace.selectedNode.value?.id !== node.id) await workspace.selectNode(node)
+  if (workspace.selectedNode.value?.id !== node.id || workspace.selectedGraph.value?.id !== node.graph_id) {
+    throw new Error(t('nodeUi.locationMissingNode', { id: node.id }))
+  }
+  await workspace.renameSelectedNode(name)
+}
+
+function openCreateProject() {
+  if (!isDeveloper.value || !workspace.selectedPc.value) return
+  graphStatus.value = ''
+  manageProjectsOpen.value = true
+}
+
+async function clearMobileProjectMemory(projectId: string) {
+  try {
+    await clearProjectMemory(projectId)
+  } finally {
+    if (workspace.selectedGraph.value?.id === projectId) {
+      await workspace.refreshCurrent().catch((cause: unknown) => {
+        workspace.error.value = cause instanceof Error ? cause.message : String(cause)
+      })
+    }
+  }
+}
+
+async function saveMobileGraph(name: string, folder: string) {
+  if (graphSaving.value) return
   graphSaving.value = true
   graphStatus.value = ''
   try {
-    const result = await workspace.saveGraphByName(name)
-    graphNameInput.value = result.name || result.id
-    graphStatus.value = t('mobile.graphSaved', { name: result.name || result.id })
-  } catch (e: any) {
-    graphStatus.value = String(e?.message || e)
+    await workspace.createProject(name, folder)
+    manageProjectsOpen.value = false
+  } catch (cause) {
+    graphStatus.value = appErrorMessage(cause, '无法保存项目，请重试。')
   } finally {
     graphSaving.value = false
   }
 }
 
-async function createMobileGraphFromProfile() {
-  const profileId = String(selectedGraphProfileId.value || '').trim()
-  if (!profileId) {
-    graphStatus.value = t('mobile.selectGraphPreset')
-    return
-  }
-  const profile = workspace.graphProfiles.value.find((item) => item.id === profileId)
-  const defaultGraphId = String(profile?.graph?.id || profile?.id || '').trim()
-  const targetGraphId = String(window.prompt(t('mobile.graphId'), defaultGraphId) || '').trim()
-  if (!targetGraphId) return
-  graphProfileCreating.value = true
-  graphStatus.value = ''
-  try {
-    const result = await workspace.createGraphFromPreset(profileId, targetGraphId)
-    graphNameInput.value = result.graph.name || result.graph.id
-    const name = result.graph.name || result.graph.id
-    graphStatus.value = result.selected
-      ? t('mobile.graphCreated', { name })
-      : t('mobile.graphCreatedRefresh', { name })
-  } catch (e: any) {
-    graphStatus.value = String(e?.message || e)
-  } finally {
-    graphProfileCreating.value = false
-  }
-}
-
-async function deleteMobileGraph(graph: { id: string; name?: string; display_name?: string }) {
-  const graphId = String(graph.id || '').trim()
-  if (!graphId) return
-  const name = String(graph.display_name || graph.name || graphId)
-  const ok = window.confirm(t('mobile.deleteGraphConfirm', { name }))
-  if (!ok) return
-  graphStatus.value = ''
-  try {
-    await workspace.deleteGraphById(graphId)
-    graphStatus.value = t('mobile.graphDeleted', { name })
-  } catch (e: any) {
-    graphStatus.value = String(e?.message || e)
-  }
+async function deleteMobileProject(project: MobileGraph) {
+  await workspace.deleteProject(project)
+  graphStatus.value = t('mobile.graphDeleted', { name: project.name })
 }
 
 async function openCreateNode() {
-  if (workspace.view.value !== 'nodes' || !workspace.selectedGraph.value) return
+  const graph = workspace.selectedGraph.value
+  if (!graph || !canEditGraph(graph)) return
   try {
-    await Promise.all([workspace.refreshEditorCatalog(), workspace.refreshAgentProfiles()])
-    createNodeOpen.value = true
+    await workspace.refreshEditorCatalog()
+    if (workspace.selectedGraph.value?.id === graph.id) createNodeOpen.value = true
   } catch (e: any) {
     workspace.error.value = String(e?.message || e)
   }
@@ -430,15 +543,6 @@ async function openCreateNode() {
 async function createMobileNode(payload: { typeId: string; nodeName: string; fields: Record<string, unknown> }) {
   try {
     await workspace.createNode(payload.typeId, payload.nodeName, payload.fields)
-    createNodeOpen.value = false
-  } catch (e: any) {
-    workspace.error.value = String(e?.message || e)
-  }
-}
-
-async function createMobileNodeFromProfile(profileId: string) {
-  try {
-    await workspace.createNodeFromProfile(profileId)
     createNodeOpen.value = false
   } catch (e: any) {
     workspace.error.value = String(e?.message || e)
@@ -476,7 +580,13 @@ async function duplicateMobileNode(node: MobileNode) {
 async function onChooseCliSession(sessionId: string) {
   await workspace.chooseCliSession(sessionId)
   await nextTick()
-  scrollFeedToBottom()
+  chatHistory.value?.scrollToBottom()
+}
+
+function focusChatInput() {
+  if (activeTab.value === 'projects' && !configOpen.value && !settingsOpen.value && workspace.view.value === 'chat') {
+    chatInput.value?.focus({ preventScroll: true })
+  }
 }
 
 async function clearMemory() {
@@ -487,10 +597,11 @@ async function clearMemory() {
   if (!ok) return
   await workspace.clearSelectedNodeMemory()
   await nextTick()
-  scrollFeedToBottom()
+  chatHistory.value?.scrollToBottom()
 }
 
 async function deleteMobileMessages(target: MessageEnvelope | MessageEnvelope[] | { kind: 'turn'; userMessage: MessageEnvelope }) {
+  if (props.bootstrap.access.device_read_only || !projectActionsReady.value) return
   if (!Array.isArray(target) && (target as any)?.kind === 'turn') {
     const userMessage = (target as { kind: 'turn'; userMessage: MessageEnvelope }).userMessage
     const userMessageId = String((userMessage as any)?.id || '').trim()
@@ -537,34 +648,20 @@ async function onConfigSaved() {
   })
 }
 
-async function restartWorkspace() {
-  if (isRestarting.value) return
-  isRestarting.value = true
-  workspace.error.value = ''
-  try {
-    await restartConnectedServer()
-  } catch (e: any) {
-    workspace.error.value = String(e?.message || e)
-    isRestarting.value = false
-  }
-}
-
-const { scrollToBottom: scrollFeedToBottom } = useMobileChatScroll(
-  feedRef,
-  () => workspace.view.value === 'chat'
-    ? `${workspace.selectedPc.value?.id}:${workspace.selectedGraph.value?.id}:${workspace.selectedNode.value?.id}`
-    : '',
-  () => workspace.conversation.value !== null,
-  [messageSignature, liveMessage, thinkingMessage, activityMessage, activityBlocks],
-)
-
-async function openNodeTarget(request: { graphId: string; nodeId: string }) {
-  settingsOpen.value = false
-  try { await workspace.openGraphNode(request.graphId, request.nodeId) }
+async function openNodeTarget(request: { graphId: string; nodeId: string; sessionId?: string }) {
+  closeSettings()
+  activeTab.value = 'projects'
+  directoryOpen.value = false
+  try { await workspace.openGraphNode(request.graphId, request.nodeId, request.sessionId) }
   catch (error: unknown) { workspace.error.value = String((error as { message?: unknown })?.message || error) }
 }
 
-function consumeWorkAlertNavigation(request: { graphId: string; nodeId: string; nonce: number }) {
+function consumeWorkAlertNavigation(request: WorkAlertNavigationRequest) {
+  const panel = settingsPage.value ?? scheduledTasks.value
+  if (panel && !panel.confirmLeave()) {
+    completeWorkAlertNavigation(request.nonce)
+    return
+  }
   void openNodeTarget(request).finally(() => completeWorkAlertNavigation(request.nonce))
 }
 
@@ -590,40 +687,58 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="boardLocation.restoring.value" class="mobile-shell restoring-chat" role="status">正在恢复当前页面…</div>
+  <div v-if="boardLocation.restoring.value" class="mobile-shell restoring-chat" role="status">{{ t('nodeUi.restorePage') }}</div>
   <div v-else-if="!boardLocation.initialized.value && workspace.error.value" class="mobile-shell restoring-chat" role="alert">
-    <p>{{ workspace.error.value }}</p>
-    <button type="button" @click="boardLocation.initialize">重试</button>
-    <a v-if="cloudBoard" :href="boardHomePath">返回 Board 列表</a>
+    <p>{{ appErrorMessage(workspace.error.value, '无法恢复工作台，请重新连接。') }}</p>
+    <button type="button" @click="boardLocation.initialize">{{ t('nodeUi.retry') }}</button>
+    <a v-if="cloudBoard && !boardControls?.boundDeviceId.value" :href="phoneDeviceDirectoryPath">{{ t('mobile.backToPc') }}</a>
   </div>
-  <div v-else class="mobile-shell" :class="{ 'chat-appearance': isNodeChatView && !settingsOpen }">
-    <header v-if="!settingsOpen" class="mobile-header">
-      <button v-if="!cloudBoard && workspace.view.value === 'graphs'" class="icon-btn" type="button" :aria-label="t('mobile.backToPc')" @click="workspace.backToPcs">&lt;</button>
-      <button v-else-if="workspace.view.value === 'nodes'" class="icon-btn" type="button" :aria-label="t('mobile.backToGraph')" @click="workspace.backToGraphs">&lt;</button>
-      <button v-else-if="workspace.view.value === 'chat'" class="icon-btn" type="button" :aria-label="t('mobile.backToNodes')" @click="workspace.backToNodes">&lt;</button>
-      <div v-else class="header-spacer"></div>
-      <div class="header-title">{{ headerTitle }}</div>
-      <div class="header-actions">
-        <button v-if="isDeveloper && !settingsOpen && workspace.view.value === 'graphs'" class="text-icon-btn" type="button" :aria-label="t('mobile.openSettings')" @click="openSettings">{{ t('common.settings') }}</button>
-        <LanguageSwitcher v-if="!isNodeChatView" compact />
-        <DangerButton v-if="!settingsOpen && workspace.view.value === 'chat' && !workspace.selectedNode.value?.readonly" :aria-label="t('mobile.clearMemory')" @click="clearMemory">{{ t('mobile.clearMemory') }}</DangerButton>
-        <button v-if="isDeveloper && !settingsOpen && workspace.view.value === 'chat' && !workspace.selectedNode.value?.readonly" class="text-icon-btn" type="button" :aria-label="t('mobile.openNodeConfig')" @click="openConfig">{{ t('common.config') }}</button>
-        <button v-if="!settingsOpen && !isNodeChatView" class="text-icon-btn restart-btn" type="button" :disabled="isRestarting" :aria-label="t('common.restart')" @click="restartWorkspace">
-          {{ isRestarting ? t('common.restarting') : t('common.restart') }}
-        </button>
+  <div v-else class="mobile-shell" :class="{ 'chat-appearance': activeTab === 'projects' && isNodeChatView && !settingsOpen }">
+    <header v-show="!settingsOpen" class="mobile-header" :class="{ 'has-directory': activeTab === 'projects' }">
+      <ActionButton v-if="activeTab === 'projects'" icon class="icon-btn" :aria-label="t('workspace.directory')"
+        :aria-expanded="directoryOpen" :aria-controls="directoryOpen ? 'mobile-workspace-directory' : undefined"
+        @click="directoryOpen = !directoryOpen">
+        <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <rect x="2.5" y="4" width="15" height="12" rx="2" /><path d="M7.5 4v12" />
+        </svg>
+      </ActionButton>
+      <h1 class="header-title">{{ headerTitle }}</h1>
+      <div v-if="activeTab === 'projects' || canUseDeviceChat" class="header-actions">
+        <template v-if="activeTab === 'projects'">
+          <ActionButton v-if="workspace.view.value === 'nodes'" icon class="icon-btn" :aria-label="t('mobile.backToGraph')" @click="workspace.backToGraphs">‹</ActionButton>
+          <ActionButton v-else-if="isNodeChatView" icon class="icon-btn" :aria-label="t('common.back')" @click="backFromNode">‹</ActionButton>
+        </template>
+        <DeviceChatInbox v-if="canUseDeviceChat" icon-only />
+        <template v-if="activeTab === 'projects'">
+          <ActionButton v-if="workspace.view.value === 'chat' && !workspace.selectedNode.value?.readonly" icon class="icon-btn more"
+            :aria-label="t('mobile.moreActions')" @click="workspaceActionsOpen = true">···</ActionButton>
+          <ActionButton v-else-if="workspace.view.value === 'sessions' && isDeveloper && !workspace.selectedNode.value?.readonly" icon class="icon-btn more"
+            :aria-label="sessionsPanel?.selectedSessionTitle ? '会话配置' : t('mobile.openNodeConfig')"
+            :aria-expanded="sessionsPanel?.selectedSessionTitle ? sessionsPanel.sessionActionsOpen : undefined" @click="openSessionOptions">···</ActionButton>
+        </template>
       </div>
     </header>
 
-    <main class="mobile-main" :class="{ 'mobile-settings-main': settingsOpen }">
-      <SettingsPage
-        v-if="settingsOpen"
+    <main v-if="settingsOpen" class="mobile-main mobile-settings-main">
+      <ScheduledTasksPanel v-if="settingsView === 'schedule'" ref="scheduledTasks" :projects="projectCatalog"
+        :current-project-id="workspace.selectedGraph.value?.id ?? null" :current-node-id="workspace.selectedNode.value?.id ?? null"
+        :back-label="t('common.back')" @close="closeSettings" />
+      <SettingsPage v-else ref="settingsPage"
+        :focused-section="settingsView === 'catalog' ? undefined : settingsView"
+        :exclude-peer-network="!!boardControls"
+        phone-skin
         :back-label="t('common.back')"
         @back="closeSettings"
         @open-node="openNodeTarget"
         @providers-updated="workspace.refreshEditorCatalog"
         @tools-updated="workspace.availableTools.value = $event"
-      />
-      <template v-else>
+      >
+        <template v-if="boardControls" #device-network-actions>
+          <PortalDisconnectAction :logout="boardControls.logout" />
+        </template>
+      </SettingsPage>
+    </main>
+    <main v-show="!settingsOpen && activeTab === 'projects'" class="mobile-main">
         <AppErrorToast
           :message="workspace.error.value"
           placement="mobile"
@@ -634,77 +749,71 @@ onMounted(async () => {
         <section v-if="workspace.view.value === 'pcs'" class="mobile-list">
         <button v-for="pc in workspace.pcs.value" :key="pc.id" class="list-row pc-row" type="button" @click="workspace.selectPc(pc)">
           <span class="row-main">{{ pc.name }}</span>
-          <span class="row-sub">{{ t('mobile.instanceCount', { count: pc.instance_count }) }}</span>
-          <span class="row-arrow">&gt;</span>
+          <span class="row-arrow" aria-hidden="true">›</span>
         </button>
       </section>
 
       <section v-else-if="workspace.view.value === 'graphs'" class="mobile-list">
+        <div class="project-list-header">
+          <h2>{{ t('workspace.projectManagement') }}</h2>
+          <ActionButton v-if="isDeveloper" variant="primary" @click="openCreateProject">{{ t('mobile.newGraph') }}</ActionButton>
+        </div>
+        <p v-if="graphStatus && !manageProjectsOpen" class="graph-status" role="status">{{ graphStatus }}</p>
         <div v-for="instance in workspace.graphInstances.value" :key="instance.id" class="instance-group">
-          <div class="instance-head">
-            <span>{{ instance.name }}</span>
-            <small>{{ instance.path }}</small>
-          </div>
+          <h3 v-if="workspace.graphInstances.value.length > 1" class="instance-head">{{ instance.name }}</h3>
           <div v-for="graph in instance.graphs" :key="graph.id" class="graph-row-wrap">
-            <button class="list-row graph-row" type="button" @click="workspace.selectGraph(graph)">
-              <span>
-                <span class="row-main">{{ graph.display_name }}</span>
-                <span class="row-sub">{{ graph.updated_at || t('mobile.notSavedYet') }}</span>
-              </span>
-              <span class="row-arrow">&gt;</span>
+            <button class="list-row graph-row" type="button" @click="workspace.openProject(graph)">
+              <span class="row-main">{{ graph.name }}</span>
+              <span class="row-arrow" aria-hidden="true">›</span>
             </button>
-            <DangerButton v-if="canDeleteGraph(graph)" @click="deleteMobileGraph(graph)">{{ t('common.delete') }}</DangerButton>
-            <MobileGroups :key="`${workspace.selectedPc.value?.id}:${graph.id}`" :graph-id="graph.id" :pc-id="workspace.selectedPc.value?.id || 'local'" />
+            <ActionButton v-if="isDeveloper" icon class="project-more" aria-haspopup="dialog"
+              :aria-label="t('workspace.projectSettings', { name: graph.name })" @click="showProjectActions(graph)">
+              <WorkspaceDirectoryIcon kind="settings" />
+            </ActionButton>
           </div>
         </div>
-        <form class="graph-save-panel" @submit.prevent="saveMobileGraph">
-          <label class="graph-name-field">
-            <span>{{ t('mobile.graphName') }}</span>
-            <FormTextInput v-model="graphNameInput" :placeholder="t('mobile.newGraph')" />
-          </label>
-          <ActionButton variant="primary" type="submit" :disabled="graphSaving">
-            {{ graphSaving ? t('common.saving') : t('mobile.saveGraph') }}
-          </ActionButton>
-          <div v-if="graphStatus" class="graph-status">{{ graphStatus }}</div>
-        </form>
-        <section v-if="workspace.graphProfiles.value.length" class="graph-preset-panel">
-          <label class="graph-name-field">
-            <span>{{ t('mobile.graphPreset') }}</span>
-            <FormSelect v-model="selectedGraphProfileId">
-              <option value="">{{ t('mobile.profile') }}</option>
-              <option v-for="profile in workspace.graphProfiles.value" :key="profile.id" :value="profile.id">
-                {{ profile.name || profile.id }}
-              </option>
-            </FormSelect>
-          </label>
-          <ActionButton
-            variant="primary"
-            :disabled="!selectedGraphProfileId || graphProfileCreating"
-            @click="createMobileGraphFromProfile"
-          >
-            {{ graphProfileCreating ? t('common.creating') : t('mobile.createFromProfile') }}
-          </ActionButton>
-        </section>
       </section>
 
-      <section v-else-if="workspace.view.value === 'nodes'" class="mobile-list node-list">
-        <MobileGroups v-if="workspace.selectedGraph.value && workspace.selectedPc.value" :graph-id="workspace.selectedGraph.value.id" :pc-id="workspace.selectedPc.value.id" />
-        <MobileNodeListItem
-          v-for="node in workspace.nodes.value"
-          :key="node.id"
-          :node="node"
-          :graph-id="workspace.selectedGraph.value!.id"
-          @select="workspace.selectNode"
-          @delete="deleteMobileNode"
-          @trigger="triggerMobileNode"
-          @duplicate="duplicateMobileNode"
-        />
-        <ActionButton v-if="canEditGraph(workspace.selectedGraph.value)" variant="primary" block class="add-node-btn" @click="openCreateNode">{{ t('mobile.addNode') }}</ActionButton>
+      <section v-else-if="workspace.view.value === 'nodes'" class="node-list-page">
+        <div class="mobile-list node-list">
+          <MobileGroups v-if="workspace.selectedGraph.value && workspace.selectedPc.value" :graph-id="workspace.selectedGraph.value.id" :pc-id="workspace.selectedPc.value.id" />
+          <MobileNodeListItem
+            v-for="node in workspace.nodes.value"
+            :key="node.id"
+            :node="node"
+            :graph-id="workspace.selectedGraph.value!.id"
+            :can-open-git="isDeveloper && !node.readonly"
+            @select="workspace.selectNode"
+            @delete="deleteMobileNode"
+            @trigger="triggerMobileNode"
+            @duplicate="duplicateMobileNode"
+            @git="gitNodeTarget = $event"
+          />
+        </div>
+        <footer v-if="canEditGraph(workspace.selectedGraph.value)" class="node-list-footer">
+          <ActionButton variant="primary" block class="add-node-btn" @click="openCreateNode">{{ t('mobile.addNode') }}</ActionButton>
+        </footer>
       </section>
+
+      <NodeSessionsPanel v-else-if="workspace.view.value === 'sessions' && workspace.selectedGraph.value && workspace.selectedNode.value"
+        :key="JSON.stringify([workspace.selectedPc.value?.id, workspace.selectedGraph.value.id, workspace.selectedNode.value.id])"
+        ref="sessionsPanel" mobile :scroll-scope="scrollScope" :read-only="!isDeveloper" :graph-id="workspace.selectedGraph.value.id" :node-id="workspace.selectedNode.value.id"
+        :session-request="workspace.sessionRequest.value"
+        :node-type="workspace.selectedNode.value.type_id" :voice-enabled="audioInputEnabled"
+        :on-history="offlineHistory ? rememberSessionHistory : undefined"
+        :active="activeTab === 'projects' && !settingsOpen && !configOpen && (!boardSession || boardSession.phase.value === 'ready')">
+        <template #list-actions>
+          <ActionButton v-if="!isDeveloper && !bootstrap.access.device_read_only" compact @click="workspace.openNodeChat">与智能体对话</ActionButton>
+        </template>
+        <template #history="{ target, session, active, scrollPosition }">
+          <MobileSessionHistory :key="JSON.stringify([target.graphId, target.nodeId, session.id])" :scroll-position="scrollPosition" :target="target" :session="session" :active="active" :read-only="bootstrap.access.device_read_only"
+            @copy="copyMessage" @save="downloadMarkdown" />
+        </template>
+      </NodeSessionsPanel>
 
       <section v-else class="chat-view">
         <CliSessionPicker
-          v-if="workspace.cliSessionState.value?.supported"
+          v-if="workspace.selectedNode.value?.type_id !== 'acp_agent_node' && workspace.cliSessionState.value?.supported"
           :sessions="workspace.cliSessionState.value.sessions"
           :session-label="workspace.cliSessionState.value.session_label"
           :active-session-id="workspace.cliSessionState.value.active_session_id"
@@ -713,85 +822,105 @@ onMounted(async () => {
           @select="onChooseCliSession"
           @refresh="workspace.refreshCliSessions"
         />
-        <div ref="feedRef" class="chat-feed">
+        <ConversationHistoryFeed v-if="chatTarget && chatPosition" :key="JSON.stringify([scrollScope, chatTarget])" ref="chatHistory"
+          :scroll-position="chatPosition"
+          :content="{ messages, loadTurnDetails: workspace.loadTurnDetails, markdownPreview: true, compact: true,
+            liveMessage, thinkingMessage, activityMessage, activityBlocks, responseState: workspace.conversation.value ?? undefined,
+            nodeId: chatTarget.nodeId, graphId: chatTarget.graphId }"
+          :history-ready="!!workspace.conversation.value && activeTab === 'projects' && !settingsOpen"
+          @save="saveMessage" @copy="copyMessage" @delete="deleteMobileMessages">
           <div v-if="messages.length === 0 && !liveMessage && !thinkingMessage && !activityMessage && activityBlocks.length === 0" class="empty-chat">{{ t('mobile.emptyChat') }}</div>
-          <template v-for="entry in feedEntries" :key="`${workspace.selectedPc.value?.id}:${workspace.selectedGraph.value?.id}:${workspace.selectedNode.value?.id}:${entry.key}`">
-            <MobileMemoryMessageCard
-              v-if="entry.type === 'message'"
-              :message="entry.message"
-              @save="saveMessage"
-              @copy="copyMessageText"
-              @delete="deleteMobileMessages"
-            />
-            <MemoryTurnGroup
-              v-else
-              :entry="entry"
-              :load-turn-details="workspace.loadTurnDetails"
-              :markdown-preview="true"
-              compact
-              @save="saveMessage"
-              @copy="copyMessageText"
-              @delete="deleteMobileMessages"
-            />
-          </template>
-          <MobileLiveMessage
-            v-if="liveMessage || thinkingMessage || activityMessage || activityBlocks.length"
-            :key="`${workspace.selectedPc.value?.id}:${workspace.selectedGraph.value?.id}:${workspace.selectedNode.value?.id}:live`"
-            :text="liveMessage"
-            :thinking-text="thinkingMessage"
-            :activity-text="activityMessage"
-            :activity-blocks="activityBlocks"
-            :node-id="workspace.selectedNode.value?.id"
-            :graph-id="workspace.selectedGraph.value?.id"
-          />
-        </div>
+        </ConversationHistoryFeed>
 
-        <form class="composer" @submit.prevent="sendDraft">
-          <div class="composer-tools">
-            <ActionButton class="attach-btn" compact :disabled="uploadingFiles || composerLocked" @click="openFilePicker">
-              {{ uploadingFiles ? t('mobile.uploading') : t('mobile.addAttachment') }}
-            </ActionButton>
-            <DangerButton v-if="attachments.length > 0" class="clear-attachments-btn" compact :disabled="composerLocked" @click="clearAttachments">{{ t('mobile.clearAttachments') }}</DangerButton>
-            <VoiceCallButton v-if="audioInputEnabled" :node-id="workspace.selectedNode.value!.id" :graph-id="workspace.selectedGraph.value!.id"
-              :disabled="uploadingFiles || composerLocked" />
-            <button
-              v-if="!workspace.selectedNode.value?.readonly"
-              class="goal-toggle-btn"
-              type="button"
-              :class="{ active: goalActive }"
-              :title="goalTitle"
-              :disabled="!goalEnabled || composerLocked"
-              @click="toggleGoal"
-            >
-              Goal
-            </button>
-            <DangerButton
-              v-if="selectedNodeRunning"
-              class="stop-node-btn"
-              compact
-              :disabled="selectedNodeStopRequested"
-              :title="selectedNodeStopRequested ? t('mobile.stopRequested') : t('mobile.stopCurrentWork')"
-              @click="stopSelectedNode"
-            >
-              {{ selectedNodeStopRequested ? t('common.stopping') : t('common.stop') }}
-            </DangerButton>
-            <input ref="fileInputRef" class="hidden-file-input" type="file" multiple @change="onFileSelected" />
-          </div>
-          <div v-if="attachments.length > 0" class="mobile-attachments">
-            <span v-for="(file, index) in attachments" :key="file.path" class="mobile-attachment-chip">
-              <span class="attachment-label">{{ file.name || file.path }}</span>
-              <DangerButton icon compact :disabled="composerLocked" :aria-label="t('mobile.removeAttachment')" @click="removeAttachment(index)">×</DangerButton>
-            </span>
-          </div>
-          <div class="composer-row">
-            <textarea v-model="draft" rows="2" :placeholder="t('mobile.messagePlaceholder')" :disabled="composerLocked"></textarea>
-            <ActionButton variant="primary" type="submit" :disabled="!canSendDraft">{{ composerLocked ? t('mobile.sending') : t('mobile.send') }}</ActionButton>
-          </div>
+        <p v-if="bootstrap.access.device_read_only">{{ t('deviceAccess.readOnly') }}</p>
+        <form v-else class="mobile-chat-form" @submit.prevent="sendDraft">
+          <QueuedMessages v-if="workspace.selectedNode.value && workspace.selectedGraph.value"
+            :graph-id="workspace.selectedGraph.value.id" :node-id="workspace.selectedNode.value.id" :refresh-key="submittingDraft" />
+          <MessageComposerLayout mobile submit :send-label="t(draftSendAction)" :send-icon="draftSendAction === 'mobile.send'" :send-disabled="!canSendDraft">
+            <template #tools>
+              <ActionButton class="attach-btn" compact :disabled="uploadingFiles || composerLocked" @click="openFilePicker">
+                {{ uploadingFiles ? t('mobile.uploading') : t('mobile.addAttachment') }}
+              </ActionButton>
+              <DangerButton v-if="attachments.length > 0" class="clear-attachments-btn" compact :disabled="composerLocked" @click="clearAttachments">{{ t('mobile.clearAttachments') }}</DangerButton>
+              <VoiceCallButton v-if="audioInputEnabled" :node-id="workspace.selectedNode.value!.id" :graph-id="workspace.selectedGraph.value!.id"
+                :disabled="uploadingFiles || composerLocked" />
+              <button
+                v-if="!workspace.selectedNode.value?.readonly"
+                class="goal-toggle-btn"
+                type="button"
+                :class="{ active: goalActive }"
+                :title="goalTitle"
+                :disabled="!goalEnabled || composerLocked"
+                @click="toggleGoal"
+              >
+                Goal
+              </button>
+              <input ref="fileInputRef" class="hidden-file-input" type="file" multiple @change="onFileSelected" />
+            </template>
+            <template #attachments>
+              <div v-if="attachments.length > 0" class="mobile-attachments">
+                <span v-for="(file, index) in attachments" :key="file.path" class="mobile-attachment-chip">
+                  <FileOpenLink class="attachment-label" :href="file.path">{{ file.name || file.path }}</FileOpenLink>
+                  <DangerButton icon compact :disabled="composerLocked" :aria-label="t('mobile.removeAttachment')" @click="removeAttachment(index)">×</DangerButton>
+                </span>
+              </div>
+            </template>
+            <template #default>
+              <MentionPicker v-slot="inputAttrs" v-model:text="draft" v-model:skills="selectedSkills"
+                :target="skillTarget" :disabled="composerLocked">
+                <MentionTextInput ref="chatInput" v-bind="inputAttrs" v-model="draft" @paste="!composerLocked && paste($event)" :placeholder="t('mobile.messagePlaceholder')" :disabled="composerLocked" />
+              </MentionPicker>
+            </template>
+            <template #submit-actions>
+              <DangerButton
+                v-if="selectedNodeRunning"
+                class="stop-node-btn"
+                compact
+                :disabled="!projectActionsReady || selectedNodeStopRequested"
+                :title="selectedNodeStopRequested ? t('mobile.stopRequested') : t('mobile.stopCurrentWork')"
+                @click="stopSelectedNode"
+              >
+                {{ selectedNodeStopRequested ? t('common.stopping') : t('common.stop') }}
+              </DangerButton>
+            </template>
+          </MessageComposerLayout>
         </form>
         </section>
-      </template>
     </main>
+    <main v-if="!settingsOpen && activeTab !== 'projects'" class="mobile-main">
+      <MobileWorkspaceSections :tab="activeTab" :access="bootstrap.access" :device-name="deviceName"
+        :restart="restartConnectedServer"
+        @open-settings="openSettings" @schedule="openSettings('schedule')" @switch-account="emit('switchAccount')" />
+    </main>
+    <MobileWorkspaceTabs v-if="!settingsOpen" v-model="activeTab" />
+    <MobileWorkspaceDirectory v-model:open="directoryOpen"
+      :projects="workspace.graphInstances.value" :graph="workspace.selectedGraph.value"
+      :nodes="workspace.nodes.value" :node-types="bootstrap.nodes" :node-id="workspace.selectedNode.value?.id"
+      :can-create-node="canEditGraph(workspace.selectedGraph.value)" :can-create-project="isDeveloper && !!workspace.selectedPc.value"
+      :can-configure-node="canConfigureNode" :can-manage-projects="isDeveloper"
+      @project="workspace.openProject" @node="workspace.selectNode" @create-node="openCreateNode"
+      @node-actions="directoryNodeActions = $event" @create-project="openCreateProject" @project-actions="showProjectActions" />
+    <MobileDirectoryNodeActions v-if="directoryNodeActions && canConfigureNode(directoryNodeActions)" :node="directoryNodeActions"
+      :projects="projectCatalog" :ready="!boardSession || boardSession.phase.value === 'ready'"
+      :rename="renameDirectoryNode" :duplicate="workspace.copyNode" :remove="workspace.deleteNode" :refresh="workspace.refreshNodes"
+      @configure="configureDirectoryNode" @close="directoryNodeActions = null" />
 
+    <MobileActionSheet v-model:open="workspaceActionsOpen" :title="t('mobile.moreActions')">
+      <template v-if="workspace.view.value === 'chat'">
+        <ActionButton v-if="isDeveloper && workspace.selectedNode.value && !workspace.selectedNode.value.readonly" block
+          @click="workspaceActionsOpen = false; gitNodeTarget = workspace.selectedNode.value">{{ t('git.openGitView') }}</ActionButton>
+        <ActionButton v-if="isDeveloper && !workspace.selectedNode.value?.readonly" block
+          @click="workspaceActionsOpen = false; openConfig()">{{ t('mobile.openNodeConfig') }}</ActionButton>
+        <DangerButton v-if="!workspace.selectedNode.value?.readonly"
+          @click="workspaceActionsOpen = false; clearMemory()">{{ t('mobile.clearMemory') }}</DangerButton>
+      </template>
+    </MobileActionSheet>
+    <ProjectCreateDialog v-if="manageProjectsOpen" :busy="graphSaving" :error="graphStatus"
+      :initial-folder="workspace.graphConfig.value?.working_path" @create="saveMobileGraph" @cancel="manageProjectsOpen = false" />
+    <MobileProjectActions v-if="projectActions" :key="projectActions.id" :project="projectActions"
+      :deletable="canDeleteProject(projectActions)" :ready="projectActionsReady"
+      :clear-memory="clearMobileProjectMemory" :delete-project="deleteMobileProject"
+      @close="projectActions = null" @updated="workspace.updateProjectSummary" />
     <MobileNodeConfigDialog
       :open="configOpen"
       :node="workspace.selectedNode.value"
@@ -802,6 +931,7 @@ onMounted(async () => {
       :graph-id="workspace.selectedGraph.value?.id || ''"
       :nodes="workspace.nodes.value"
       :output-routes="workspace.selectedNodeOutputRoutes.value"
+      :refresh-config="refreshNodeEditor"
       :save-fields="workspace.setSelectedNodeFields"
       :save-note="workspace.setSelectedNodeNote"
       :rename-node="workspace.renameSelectedNode"
@@ -817,625 +947,30 @@ onMounted(async () => {
     <MobileNodeCreateDialog
       :open="createNodeOpen"
       :node-types="workspace.availableNodeTypes.value"
-      :agent-profiles="workspace.agentProfiles.value"
       :providers="workspace.providers.value"
       :available-tools="workspace.availableTools.value"
       @close="createNodeOpen = false"
       @create="createMobileNode"
-      @create-profile="createMobileNodeFromProfile"
       @error="workspace.error.value = $event"
     />
     <MemorySaveDialog
       v-model:filename="saveDialogFilename"
       :open="saveDialogOpen"
       :target-dir="saveDialogTargetDir"
-      :error="saveDialogError"
+      :error="appErrorMessage(saveDialogError, '保存失败，请检查目录和文件权限。')"
       :saving="saveDialogSaving"
       @confirm="confirmSaveMessageDialog"
       @cancel="cancelSaveMessageDialog"
     />
   </div>
+  <MemoryFilePreview :preview="filePreview" />
+  <NodeGitDialog
+    v-if="gitNodeTarget"
+    :graph-id="gitNodeTarget.graph_id || workspace.selectedGraph.value?.id || ''"
+    :node-id="gitNodeTarget.id"
+    :node-name="gitNodeTarget.name || gitNodeTarget.id"
+    @close="gitNodeTarget = null"
+  />
 </template>
 
-<style scoped>
-.restoring-chat { align-items: center; justify-content: center; gap: 16px; padding: 24px; color: #eaf1f4; }
-.mobile-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  background: #08111f;
-}
-
-.mobile-header {
-  height: 54px;
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-  background: rgba(8, 17, 31, 0.95);
-}
-
-.header-title {
-  min-width: 0;
-  text-align: center;
-  font-weight: 700;
-  font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.icon-btn,
-.text-icon-btn {
-  height: 36px;
-  padding: 0;
-  border-radius: 8px;
-  line-height: 1;
-}
-
-.icon-btn {
-  width: 36px;
-  font-size: 18px;
-}
-
-.text-icon-btn {
-  min-width: 46px;
-  padding: 0 10px;
-  font-size: 13px;
-}
-
-.restart-btn {
-  min-width: 74px;
-  padding: 0 9px;
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #fbbf24;
-}
-
-.restart-btn:disabled {
-  cursor: default;
-  opacity: 0.7;
-}
-
-.header-spacer {
-  width: 36px;
-}
-
-.mobile-main {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 12px;
-  overflow: hidden;
-}
-
-.mobile-settings-main { padding: 0; }
-
-.mobile-list {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow: auto;
-  padding-bottom: 12px;
-}
-
-.node-list > * {
-  flex: 0 0 auto;
-}
-
-.list-row {
-  width: 100%;
-  min-height: 72px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 12px;
-  text-align: left;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-}
-
-.row-main,
-.row-sub {
-  min-width: 0;
-  display: block;
-}
-
-.row-main {
-  color: rgba(248, 250, 252, 0.96);
-  font-weight: 700;
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-
-.row-sub,
-.instance-head small,
-.activity-text {
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.row-arrow {
-  color: rgba(125, 211, 252, 0.88);
-  font-size: 24px;
-}
-
-.instance-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.graph-row-wrap {
-  flex-wrap: wrap;
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.graph-row {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.graph-save-panel {
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.58);
-}
-
-.graph-preset-panel {
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.58);
-}
-
-.graph-name-field {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: rgba(203, 213, 225, 0.92);
-  font-size: 12px;
-}
-
-.add-node-btn {
-  flex: 0 0 auto;
-  min-height: 46px;
-  font-weight: 700;
-}
-
-.graph-status {
-  grid-column: 1 / -1;
-  color: rgba(148, 163, 184, 0.95);
-  font-size: 12px;
-}
-
-.instance-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 2px 2px 0;
-  color: rgba(226, 232, 240, 0.96);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.chat-view {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.chat-view :deep(.codex-session-picker) {
-  flex: 0 0 auto;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 10px;
-  background: rgba(8, 15, 29, 0.72);
-  overflow: visible;
-}
-
-.chat-view :deep(.codex-session-menu) {
-  left: 0;
-  right: 0;
-  z-index: 20;
-}
-
-.chat-feed {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow: auto;
-  padding: 4px 2px;
-}
-
-.bubble {
-  flex: 0 0 auto;
-  min-width: 0;
-  max-width: 88%;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(15, 23, 42, 0.76);
-}
-
-.from-user {
-  align-self: flex-end;
-  background: rgba(14, 165, 233, 0.24);
-}
-
-.from-node,
-.from-tool {
-  align-self: flex-start;
-}
-
-.bubble.from-node {
-  width: 100%;
-  max-width: none;
-}
-
-.from-tool {
-  background: rgba(129, 140, 248, 0.18);
-}
-
-.bubble-meta {
-  margin-bottom: 4px;
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 11px;
-}
-
-.mobile-message-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.mobile-message-action {
-  min-height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(15, 23, 42, 0.74);
-  color: rgba(226, 232, 240, 0.94);
-  font-size: 12px;
-}
-
-.mobile-message-action.save {
-  border-color: rgba(74, 222, 128, 0.4);
-  color: rgba(187, 247, 208, 0.96);
-}
-
-.mobile-message-action.copy {
-  border-color: rgba(125, 211, 252, 0.4);
-  color: rgba(186, 230, 253, 0.96);
-}
-
-.mobile-message-action.delete {
-  border-color: rgba(248, 113, 113, 0.45);
-  color: rgba(254, 202, 202, 0.98);
-  background: rgba(127, 29, 29, 0.28);
-}
-
-.mobile-tool-group {
-  flex: 0 0 auto;
-  min-width: 0;
-  width: min(100%, 96%);
-  align-self: flex-start;
-  border: 1px solid rgba(244, 114, 182, 0.22);
-  border-radius: 8px;
-  background: rgba(129, 140, 248, 0.14);
-  overflow: hidden;
-}
-
-.mobile-tool-group-head {
-  width: 100%;
-  min-height: 42px;
-  border: 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-  border-radius: 0;
-  background: rgba(0, 0, 0, 0.18);
-  color: rgba(248, 250, 252, 0.96);
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  text-align: left;
-}
-
-.mobile-tool-main-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.mobile-tool-left {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.mobile-tool-caret {
-  width: 12px;
-  color: rgba(244, 114, 182, 0.95);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  font-size: 11px;
-}
-
-.mobile-tool-role {
-  color: rgba(248, 250, 252, 0.96);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.mobile-tool-count,
-.mobile-tool-time,
-.mobile-tool-instruction,
-.mobile-tool-duration,
-.mobile-tool-status {
-  color: rgba(203, 213, 225, 0.8);
-  font-size: 11px;
-}
-
-.mobile-tool-time {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mobile-tool-instruction {
-  display: -webkit-box;
-  padding-left: 19px;
-  overflow: hidden;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  white-space: pre-wrap;
-}
-
-.mobile-tool-group.expanded .mobile-tool-instruction {
-  display: block;
-}
-
-.mobile-tool-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px;
-}
-
-.mobile-tool-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.mobile-tool-row + .mobile-tool-row {
-  padding-top: 8px;
-  border-top: 1px solid rgba(244, 114, 182, 0.14);
-}
-
-.mobile-tool-row-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.mobile-tool-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  flex: 0 0 auto;
-  background: rgba(125, 211, 252, 0.95);
-}
-
-.mobile-tool-dot.status-completed {
-  background: rgba(52, 211, 153, 0.95);
-}
-
-.mobile-tool-dot.status-error,
-.mobile-tool-dot.status-failed,
-.mobile-tool-dot.status-timeout {
-  background: rgba(248, 113, 113, 0.95);
-}
-
-.mobile-tool-name {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: rgba(248, 250, 252, 0.95);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  font-size: 12px;
-}
-
-:deep(.mobile-tool-row .feed-tool-call) {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.composer {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
-}
-
-.composer-tools,
-.composer-row {
-  display: flex;
-  gap: 8px;
-}
-
-.composer-tools {
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.composer-row {
-  align-items: flex-end;
-}
-
-.hidden-file-input {
-  display: none;
-}
-
-.attach-btn,
-.goal-toggle-btn,
-.stop-node-btn {
-  min-height: 34px;
-  font-size: 13px;
-}
-
-.attach-btn {
-  order: 1;
-}
-
-.goal-toggle-btn {
-  order: 2;
-  border-color: rgba(125, 211, 252, 0.32);
-  background: rgba(15, 23, 42, 0.78);
-  color: rgba(203, 213, 225, 0.92);
-}
-
-.goal-toggle-btn.active {
-  border-color: rgba(34, 197, 94, 0.62);
-  background: rgba(22, 163, 74, 0.22);
-  color: rgba(220, 252, 231, 0.98);
-}
-
-.goal-toggle-btn:disabled,
-.stop-node-btn:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.stop-node-btn {
-  order: 3;
-}
-
-.clear-attachments-btn {
-  order: 4;
-}
-
-.mobile-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mobile-attachment-chip {
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(15, 23, 42, 0.72);
-  color: rgba(226, 232, 240, 0.96);
-  font-size: 12px;
-}
-
-.attachment-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer textarea {
-  width: 100%;
-  resize: none;
-  min-height: 44px;
-  max-height: 110px;
-  padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  color: rgba(248, 250, 252, 0.96);
-  background: rgba(15, 23, 42, 0.78);
-  font-family: inherit;
-  font-size: 14px;
-}
-
-.composer-row > button {
-  width: 64px;
-  height: 44px;
-  flex: 0 0 auto;
-}
-
-.loading-line,
-.empty-chat {
-  flex: 0 0 auto;
-  padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-
-.loading-line,
-.empty-chat {
-  color: rgba(148, 163, 184, 0.95);
-}
-
-.loading-line {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 20;
-  pointer-events: none;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(15, 23, 42, 0.92);
-  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.28);
-}
-
-.graph-row-wrap > :deep(.mobile-groups) { flex: 0 0 100%; min-width: 0; }
-</style>
+<style scoped src="./mobileWorkspace.css"></style>

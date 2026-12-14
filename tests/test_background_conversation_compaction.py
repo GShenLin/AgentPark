@@ -11,14 +11,14 @@ from src.conversation_context import jobs
 from src.conversation_context.checkpoint import FILENAME
 from src.conversation_context.settings import ConversationSettings
 from src.conversation_context.window import CHECKPOINT_PREFIX
-from src.web_backend.node_memory_store import clear_node_memory
+from src.node_storage.node_memory_store import clear_node_memory
 
 
 @pytest.fixture
 def setup_history(tmp_path, monkeypatch):
     coordinator = jobs.CompactionCoordinator()
     monkeypatch.setattr(jobs, "coordinator", coordinator)
-    settings = ConversationSettings(input_tokens=4096, retain_tokens=800, summary_tokens=500)
+    settings = ConversationSettings(input_tokens=4096, retain_tokens=800, summary_tokens=500, profile_id="test")
     monkeypatch.setattr("nodes.agent_history_background.ConfigLoader.get_workspace_config",
                         lambda _: {"conversationContext": asdict(settings)})
     monkeypatch.setattr("nodes.agent_history_background.ConfigLoader.get_provider_config",
@@ -54,7 +54,6 @@ def setup_history(tmp_path, monkeypatch):
             memory_path=context["memory_path"], messages_path=context["messages_path"],
             current_message=current or {"id": "next", "role": "user", "content": "next question"},
             provider_id="test", public_base_url="", settings=settings, cancel_source=cancel,
-            historical_evidence_role="developer",
         )
 
     yield dict(records=records, path=path, write=write, calls=calls, events=events,
@@ -84,12 +83,38 @@ def test_under_budget_post_persist_check_does_not_call_model(setup_history):
     assert not (s["path"].parent / FILENAME).exists()
 
 
-def test_background_snapshot_excludes_new_input_and_future_tool_messages(setup_history):
+@pytest.mark.parametrize("profile_id,reason", [("", "profile_not_configured"), ("deleted", "profile_unavailable")])
+def test_unavailable_compaction_profile_preserves_history(setup_history, monkeypatch, profile_id, reason):
+    from src.agent_profile_inference import AgentProfileUnavailable
+
     s = setup_history
+    original = s["path"].read_bytes()
+    monkeypatch.setattr("nodes.agent_history_background.ConfigLoader.get_workspace_config", lambda _: {
+        "conversationContext": {"profile_id": profile_id, "input_tokens": 4096, "retain_tokens": 800, "summary_tokens": 500},
+    })
+    def complete(*_):
+        assert profile_id, "unconfigured compaction must not call inference"
+        raise AgentProfileUnavailable("AgentProfile not found: deleted")
+
+    monkeypatch.setattr("nodes.agent_history.ConversationModel.complete", complete)
+    s["schedule"]().result(timeout=5)
+
+    assert s["events"][-1][0] == "conversation_compaction_check_skipped"
+    assert s["events"][-1][1]["reason"] == reason
+    assert len(s["load"]()) == len(s["records"])
+    assert s["path"].read_bytes() == original
+    assert not (s["path"].parent / FILENAME).exists()
+
+
+def test_background_snapshot_excludes_tool_audit_and_new_input(setup_history):
+    s = setup_history
+    old_tool = {"id": "tool-old", "role": "tool", "content": "PREVIOUS TOOL OUTPUT"}
     additions = [{"id": "next", "role": "user", "content": "PRIVATE CURRENT INPUT"},
                  {"id": "tool-new", "role": "tool", "content": "CURRENT TOOL OUTPUT"}]
-    s["write"](s["records"] + additions)
+    s["write"]([*s["records"][:1], old_tool, *s["records"][1:], *additions])
     s["schedule"]().result(timeout=5)
+    assert s["calls"]
+    assert "PREVIOUS TOOL OUTPUT" not in json.dumps(s["calls"])
     assert "PRIVATE CURRENT INPUT" not in json.dumps(s["calls"])
     assert "CURRENT TOOL OUTPUT" not in json.dumps(s["calls"])
     result = s["load"](additions[0])

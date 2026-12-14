@@ -7,8 +7,8 @@ vi.mock('../src/gatewayApi', () => ({ getGatewaySettings: vi.fn(), updateGateway
 function snapshot(): GatewaySettings {
   return {
     enabled: true, requireApiKey: true, keys: [], sourceErrors: [],
-    providers: [{ id: 'shared', model: 'default', protocol: 'openai_chat', protocols: ['responses'], authProvider: 'openai', accounts: [], kind: 'provider' }],
-    models: ['model-a', 'model-b'].map((id) => ({ id, providerId: 'shared', accountId: '', protocols: ['responses'], enabled: true })),
+    providers: [{ id: 'shared', model: 'default', protocol: 'openai_chat', protocols: ['responses'], authProvider: 'openai', kind: 'provider' }],
+    models: ['model-a', 'model-b'].map((id) => ({ id, providerId: 'shared', protocols: ['responses'], enabled: true })),
   }
 }
 
@@ -28,13 +28,12 @@ describe('one gateway toolbar save', () => {
     const group = editor.models.groups.value[0]!
     editor.models.addModelId(group)
     group.modelIds[2]!.value = ' model-c '
-    group.settings.accountId = 'abcdef123456'
     expect(editor.dirty.value).toBe(true)
     expect(editor.settings.value?.models).toHaveLength(2)
     expect(await editor.save()).toBe(true)
     expect(updateGatewaySettings).toHaveBeenCalledExactlyOnceWith({
       enabled: false, requireApiKey: false,
-      models: ['model-a', 'model-b', 'model-c'].map((id) => ({ id, providerId: 'shared', accountId: 'abcdef123456', protocols: ['responses'], enabled: true })),
+      models: ['model-a', 'model-b', 'model-c'].map((id) => ({ id, providerId: 'shared', protocols: ['responses'], enabled: true })),
     })
     expect(editor.dirty.value).toBe(false)
     expect(editor.status.value).toContain('saved')

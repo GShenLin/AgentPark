@@ -15,7 +15,7 @@ from src.long_term_memory.settings import MemorySettings
 from src.long_term_memory.sources import load_sources
 from src.long_term_memory.store import MemoryStore, invalidate_node_memory
 from src.long_term_memory.tools import install_tools
-from src.web_backend.node_memory_records import write_jsonl_records
+from src.node_storage.node_memory_records import write_jsonl_records
 
 
 def records(trace: str, user: str, answer: str, age: int = 7200) -> list[dict]:
@@ -242,7 +242,7 @@ def test_memory_id_and_retention_are_enforced_before_usage_refresh(tmp_path):
 
 
 def test_serialized_history_clear_invalidates_publication_and_notes(tmp_path):
-    from src.web_backend.node_memory_store import clear_node_memory
+    from src.node_storage.node_memory_store import clear_node_memory
     folder, store, _, pipeline = setup_node(tmp_path)
     pipeline.run()
     store.add_note("a note")
@@ -251,13 +251,33 @@ def test_serialized_history_clear_invalidates_publication_and_notes(tmp_path):
     assert MemoryReader(store).search("opaque-739")["matches"] == []
 
 
-def test_prepare_binds_reader_without_tools_and_schedules(tmp_path, monkeypatch):
+def test_consolidation_short_references_reject_deleted_sources():
+    from src.long_term_memory.consolidation_references import ConsolidationReferences
+
+    current, deleted = "a" * 64, "b" * 64
+    references = ConsolidationReferences({
+        "sources": [{"id": current}], "previous_summary": f"memory:{deleted}",
+        "added": [], "changed": [], "deleted": [deleted],
+    })
+    assert references.payload["previous_summary"] == "memory:S2"
+    assert references.payload["deleted"] == ["S2"]
+    for invalid in ("S2", "S3"):
+        with pytest.raises(MemoryContractError, match="unknown or unselected"):
+            references.restore(encode({"memory_summary": f"memory:{invalid}", "source_ids": [invalid]}))
+
+
+def test_prepare_binds_reader_without_tools_or_background_work(tmp_path, monkeypatch):
     from src.long_term_memory import service
     folder, store, _, pipeline = setup_node(tmp_path)
     pipeline.run()
     scheduled = []
     monkeypatch.setattr(service, "configured_settings", lambda: MemorySettings())
     monkeypatch.setattr(service, "schedule_memory", lambda *a, **kw: scheduled.append((a, kw)))
+
+    def reject_history_scan(_reader):
+        pytest.fail("foreground preparation rescanned archived history")
+
+    monkeypatch.setattr(MemoryReader, "refresh", reject_history_scan)
     class Agent:
         def __init__(self):
             self.messages, self.registered = [], {}
@@ -268,12 +288,49 @@ def test_prepare_binds_reader_without_tools_and_schedules(tmp_path, monkeypatch)
             self.messages.append((role, content, persist))
     agent = Agent()
     service.prepare_node_memory(agent, node_dir=str(folder), graph_id="graph", node_id="node",
-                                provider_id="fixture", role="developer", active_trace="current")
+                                role="developer")
     assert agent.messages[0][0] == "developer" and agent.messages[0][2] is False
     assert "memory:" in agent.messages[0][1]
     assert agent.registered == {}
     assert isinstance(agent._agentpark_memory_reader, MemoryReader)
-    assert scheduled[0][1]["active_trace"] == "current"
+    assert scheduled == []
+
+
+def test_conversation_only_clear_invalidates_the_foreground_summary(tmp_path):
+    from src.node_storage.node_memory_store import clear_conversation_history
+
+    folder, store, _, pipeline = setup_node(tmp_path)
+    store.add_note("Keep the user's note")
+    pipeline.run()
+    reader = MemoryReader(store)
+    assert reader.published_summary()
+    clear_conversation_history(str(folder / "memory.md"), str(folder / "messages.jsonl"))
+    assert reader.published_summary() == ""
+    assert len(store.notes()) == 1
+
+
+@pytest.mark.parametrize("profile_id", ["", "deleted"])
+def test_unavailable_memory_profile_keeps_published_memory(tmp_path, monkeypatch, caplog, profile_id):
+    from src.long_term_memory import service
+
+    folder, store, _, pipeline = setup_node(tmp_path)
+    pipeline.run()
+    before = store.publication()
+    with store.connect() as db:
+        runs_before = db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    monkeypatch.setattr(service, "configured_settings", lambda: MemorySettings(
+        extract_profile_id=profile_id, consolidation_profile_id="unused",
+    ))
+    monkeypatch.setattr("src.node_storage.profile_storage.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(service._pool, "submit", lambda job: job())
+    service.schedule_memory(str(folder), "graph", "node", "fixture")
+
+    assert before and store.publication() == before
+    with store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == runs_before
+    if profile_id:
+        assert "AgentProfile not found: deleted" in caplog.text
 
 
 def test_move_keeps_memory_identity_and_rejects_active_pipeline(tmp_path):
@@ -341,7 +398,7 @@ def test_edit_during_selection_cannot_publish_a_mixed_snapshot(tmp_path, monkeyp
 def test_clear_memory_button_endpoint_removes_history_and_long_term_memory():
     from fastapi.testclient import TestClient
     import src.web_backend as backend
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(backend.create_app())
     response = client.post("/api/nodes/instances", json={

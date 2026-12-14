@@ -27,8 +27,14 @@ class GroupRoutingTests(unittest.TestCase):
         self.tools = GroupAgentTools(self.repo, self.group.id, 'UI')
 
     def targets(self):
-        event = self.repo.events(self.group.id)['events'][-1]
-        return {d['node_id'] for d in self.repo.pending_deliveries() if d['seq'] == event['seq']}
+        revision = self.repo.get(self.group.id).revision
+        events = self.repo.events(self.group.id)['events']
+        latest = events[-1]
+        # A dependency completion now produces a separate event for each unlocked task.
+        seqs = {e['seq'] for e in events if e['kind'] == 'task_ready' and e['payload']['group_revision'] == revision}
+        if latest['kind'] == 'task_ready':
+            return {d['node_id'] for d in self.repo.pending_deliveries() if d['seq'] in seqs}
+        return {d['node_id'] for d in self.repo.pending_deliveries() if d['seq'] == latest['seq']}
 
     def test_shared_update_persists_without_any_wakeup(self):
         event = self.tools.post_update(text='HUD implementation ready; waiting for PIE', request_id='update')

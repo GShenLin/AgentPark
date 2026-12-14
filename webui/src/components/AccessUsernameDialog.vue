@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { ref } from 'vue'
 import ActionButton from './ActionButton.vue'
 import FormTextInput from './FormTextInput.vue'
@@ -31,7 +32,7 @@ function submit() {
         <span>{{ t('access.username') }}</span>
         <FormTextInput v-model="username" maxlength="80" autocomplete="name" autofocus />
       </label>
-      <div v-if="error" class="access-error">{{ error }}</div>
+      <div v-if="error" class="access-error">{{ appErrorMessage(error) }}</div>
       <ActionButton variant="primary" type="submit" :disabled="busy || !username.trim()">
         {{ busy ? t('accessDialog.registering') : t('accessDialog.enter') }}
       </ActionButton>

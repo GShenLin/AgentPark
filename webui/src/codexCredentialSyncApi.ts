@@ -14,3 +14,9 @@ export async function syncLocalCodexCredentials(accountId?: string): Promise<Cod
     body: JSON.stringify({ accountId: accountId || null }),
   }) as Promise<CodexCredentialSyncResult>
 }
+
+export async function importLocalCodexAccount(): Promise<CodexCredentialSyncResult> {
+  return requestApiJson(getActiveApiBase(), '/api/provider-auth/codex/import-local', {
+    method: 'POST',
+  }) as Promise<CodexCredentialSyncResult>
+}

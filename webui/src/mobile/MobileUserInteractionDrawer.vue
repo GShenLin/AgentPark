@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref, watch } from 'vue'
 import ActionButton from '../components/ActionButton.vue'
 import UserInteractionForm from '../components/UserInteractionForm.vue'
@@ -27,19 +28,19 @@ watch(() => activeRequest.value?.id, () => { error.value = '' })
       <div class="mobile-interaction-grabber"></div>
       <header class="mobile-interaction-header">
         <div>
-          <div class="interaction-kicker">Agent 请求确认</div>
+          <div class="interaction-kicker">{{ t('nodeUi.agentConfirmation') }}</div>
           <h2>{{ activeRequest.schema.title }}</h2>
         </div>
         <div class="mobile-interaction-count">{{ interactions.activeIndex.value + 1 }} / {{ interactions.requests.value.length }}</div>
       </header>
       <div v-if="interactions.requests.value.length > 1" class="mobile-interaction-navigation">
-        <ActionButton compact @click="interactions.showPrevious">上一项</ActionButton>
-        <span>共 {{ interactions.requests.value.length }} 个待确认请求</span>
-        <ActionButton compact @click="interactions.showNext">下一项</ActionButton>
+        <ActionButton compact @click="interactions.showPrevious">{{ t('nodeUi.previous') }}</ActionButton>
+        <span>{{ t('nodeUi.pendingRequests', { count: interactions.requests.value.length }) }}</span>
+        <ActionButton compact @click="interactions.showNext">{{ t('nodeUi.next') }}</ActionButton>
       </div>
       <div class="mobile-interaction-content">
         <UserInteractionForm :request="activeRequest" :submitting="submitting" :error="error" @submit="submitActive"
-          @cancel="submitActive({ error: '用户取消了交互请求' }, $event, 'cancelled')" @error="error = $event" />
+          @cancel="submitActive({ error: t('nodeUi.cancelledInteraction') }, $event, 'cancelled')" @error="error = $event" />
       </div>
     </section>
   </div>
@@ -88,12 +89,12 @@ watch(() => activeRequest.value?.id, () => { error.value = '' })
 
 .mobile-interaction-header h2 {
   margin: 4px 0 0;
-  font-size: 18px;
+  font-size: 16px;
 }
 
 .mobile-interaction-count {
   flex: 0 0 auto;
-  color: #94a3b8;
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
@@ -106,7 +107,7 @@ watch(() => activeRequest.value?.id, () => { error.value = '' })
 }
 
 .mobile-interaction-navigation span {
-  color: #94a3b8;
+  color: var(--text-secondary);
   text-align: center;
   font-size: 12px;
 }
@@ -127,11 +128,15 @@ watch(() => activeRequest.value?.id, () => { error.value = '' })
   margin-top: 16px;
 }
 
+.mobile-interaction-content :deep(.interaction-label) {
+  font-weight: 400;
+}
+
 .mobile-interaction-content :deep(.interaction-actions) {
   position: sticky;
   bottom: 0;
   padding-top: 12px;
-  background: linear-gradient(transparent, rgba(15, 23, 42, 0.99) 24%);
+  background: linear-gradient(transparent, var(--ui-dialog-background) 24%);
 }
 
 .mobile-interaction-content :deep(.interaction-actions button) {

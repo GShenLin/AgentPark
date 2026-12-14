@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from src.harness.jsonl_process import JsonlProcess
+from src.harness.user_inputs import take_user_inputs
 from .resident import ResidentCliAdapter
 from .cli_session import read_event, string_field, write_json
 
@@ -35,6 +36,7 @@ class PiEvents:
                     raise ValueError("Pi assistant content must be an array.")
                 self.final_text = "".join(string_field(block, "text") for block in content
                                           if isinstance(block, dict) and block.get("type") == "text")
+                self.events.commit_message(self.final_text)
         elif kind in {"tool_execution_start", "tool_execution_end"}:
             self.events.tool(call_id=string_field(event, "toolCallId"), name=string_field(event, "toolName"),
                              phase="running" if kind.endswith("start") else "completed",
@@ -62,7 +64,7 @@ class Adapter(ResidentCliAdapter):
         if request.instruction:
             argv += ["--append-system-prompt", request.instruction]
         self.client = JsonlProcess(argv, cwd=request.cwd, env=env,
-            timeout=request.timeout, cancel_source=request.cancel_source)
+            cancel_source=request.cancel_source)
         self.client.send({"id": "initialize", "type": "get_state"})
         self._response(self.client.receive(), "initialize", "get_state")
 
@@ -76,18 +78,45 @@ class Adapter(ResidentCliAdapter):
         parser = PiEvents(events)
         request_id = uuid.uuid4().hex
         self.client.send({"id": request_id, "type": "prompt", "message": text})
-        accepted = settled = False
-        while not (accepted and settled):
-            frame = self.client.receive()
+        pending = {request_id}
+        accepted = False
+        active_runs = 0
+
+        def poll():
+            for message in take_user_inputs(request.consume_user_inputs):
+                ident = uuid.uuid4().hex
+                pending.add(ident)
+                # prompt+steer also starts a native turn when settlement won the
+                # race. Its disposition tells us whether another run must settle.
+                self.client.send({"id": ident, "type": "prompt", "message": message,
+                                  "streamingBehavior": "steer"})
+
+        while True:
+            if accepted and not active_runs and not pending:
+                poll()
+                if not pending:
+                    break
+            frame = self.client.receive(on_poll=poll)
             if frame.get("type") == "response":
-                self._response(frame, request_id, "prompt")
-                if frame.get("data", {}).get("disposition") != "started":
+                ident = frame.get("id")
+                if ident not in pending:
+                    raise ValueError("Pi returned an unknown prompt response id.")
+                self._response(frame, ident, "prompt")
+                disposition = frame.get("data", {}).get("disposition")
+                if disposition not in {"started", "queued", "handled"}:
+                    raise ValueError(f"Pi returned an unknown prompt disposition: {frame}")
+                if ident == request_id and disposition != "started":
                     raise RuntimeError(f"Pi did not start this turn: {frame}")
-                accepted = True
+                pending.remove(ident)
+                if disposition == "started":
+                    active_runs += 1
+                accepted = accepted or ident == request_id
             elif frame.get("type") == "agent_settled":
                 if frame.get("aborted") is not False:
                     raise RuntimeError("Pi turn was aborted.")
-                settled = True
+                if active_runs <= 0:
+                    raise ValueError("Pi settled without an accepted run.")
+                active_runs -= 1
             else:
                 parser.handle(json.dumps(frame, ensure_ascii=False))
         if parser.final_text is None or events.started:

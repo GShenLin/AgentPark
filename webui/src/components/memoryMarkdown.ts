@@ -1,6 +1,11 @@
 import katex from 'katex'
 import { Marked, Renderer, marked, type MarkedExtension, type Tokens } from 'marked'
 import markedKatex from 'marked-katex-extension'
+import type { FileReadContext } from '../api'
+import { fileHref } from '../fileHref'
+import { documentFilePath, localFileLinkFromHref } from './memoryFileLinks'
+
+export type MarkdownFileContext = { context?: FileReadContext | null; documentPath?: string }
 
 const displayLatexRule = /^\\\[\s*([\s\S]*?)\s*\\\](?:\n|$)/
 const inlineLatexRule = /^\\\((.+?)\\\)/
@@ -77,32 +82,29 @@ function languageClass(lang: string | undefined) {
   return ` class="language-${escapeHtml(value)}"`
 }
 
-function renderCodeBlock({ text, lang, escaped }: Tokens.Code) {
+function renderCodeBlock({ text, lang, escaped }: Pick<Tokens.Code, 'text' | 'lang' | 'escaped'>) {
   const code = escaped ? text : escapeHtml(text)
   const className = languageClass(lang)
   return `<div class="markdown-code-block"><pre><code${className}>${code}</code></pre><button type="button" class="markdown-code-copy" aria-label="Copy code" title="Copy code">Copy</button></div>`
 }
 
-function isWindowsAbsolutePath(value: string) {
-  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value)
-}
-
-export function resolveMarkdownImageHref(value: string) {
+export function resolveMarkdownImageHref(value: string, options: MarkdownFileContext = {}) {
   const href = String(value || '').trim()
-  if (!isWindowsAbsolutePath(href)) return href
-  return `/api/files/raw?path=${encodeURIComponent(href)}`
+  const file = localFileLinkFromHref(href)
+  if (!file) return href
+  return fileHref(options.documentPath ? documentFilePath(file.path, options.documentPath) : file.path, options.context)
 }
 
-function renderImage({ href, title, text }: Tokens.Image) {
-  const resolvedHref = resolveMarkdownImageHref(href)
+function renderImage({ href, title, text }: Tokens.Image, options: MarkdownFileContext) {
+  const resolvedHref = resolveMarkdownImageHref(href, options)
   const titleAttribute = title ? ` title="${escapeHtml(title)}"` : ''
   return `<img src="${escapeHtml(resolvedHref)}" alt="${escapeHtml(text)}"${titleAttribute}>`
 }
 
-function createMarkdownRenderer() {
+function createMarkdownRenderer(options: MarkdownFileContext = {}) {
   const renderer = new Renderer()
   renderer.code = renderCodeBlock
-  renderer.image = renderImage
+  renderer.image = image => renderImage(image, options)
   return renderer
 }
 
@@ -131,17 +133,188 @@ function memoryRoleLabel(roleKey: string, rawRole: string) {
   return text || 'Other'
 }
 
-export function renderMarkdownText(text: string): string {
-  const rendered = marked.parse(text, { async: false })
-  return typeof rendered === 'string' ? rendered : text
+const MD_CACHE_LIMIT = 512
+const mdCache = new Map<string, string>()
+const liveBlockCache = new Map<string, string>()
+
+function contextCacheKey(options: MarkdownFileContext): string {
+  const doc = options.documentPath || ''
+  const ctx = options.context
+  if (!ctx) return `${doc}|`
+  return `${doc}|${ctx.graphId || ''}:${ctx.nodeId || ''}`
 }
 
-export function renderMarkdownTextWithoutKatex(text: string): string {
-  const rendered = liveMarked.parse(text, { async: false })
-  return typeof rendered === 'string' ? rendered : text
+function lruGet(cache: Map<string, string>, key: string): string | undefined {
+  const hit = cache.get(key)
+  if (hit === undefined) return undefined
+  cache.delete(key)
+  cache.set(key, hit)
+  return hit
 }
 
-function renderMemoryLogMarkdown(text: string) {
+function lruSet(cache: Map<string, string>, key: string, value: string): void {
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= MD_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
+function splitTopLevelBlocks(text: string): string[] | null {
+  if (/^[ ]{0,3}\[[^\]]+\]:/m.test(text)) return null
+  const lines = text.split('\n')
+  const blocks: string[] = []
+  let current: string[] = []
+  let fenceChar = ''
+  let fenceLen = 0
+  let inListOrQuote = false
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
+    const trimmed = line.trimStart()
+    if (fenceChar) {
+      current.push(line)
+      const closeMatch = trimmed.match(new RegExp(`^(${fenceChar}{${fenceLen},})\\s*$`))
+      if (closeMatch) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+    const openMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+    if (openMatch && !(openMatch[1]!.startsWith('`') && openMatch[2]!.includes('`'))) {
+      fenceChar = openMatch[1]![0]!
+      fenceLen = openMatch[1]!.length
+      current.push(line)
+      continue
+    }
+    if (line.trim() === '') {
+      const next = lines[i + 1] ?? ''
+      // Keep multi-paragraph lists/blockquotes together when the next line continues them.
+      if (inListOrQuote && (/^(?:>|\s*(?:[-+*]|\d+[.)])\s| {2,}|\t)/.test(next))) {
+        current.push(line)
+        continue
+      }
+      if (current.length) {
+        blocks.push(current.join('\n') + '\n')
+        current = []
+        inListOrQuote = false
+      }
+      continue
+    }
+    if (!current.length) {
+      inListOrQuote = /^(?:>|\s*(?:[-+*]|\d+[.)])\s)/.test(line)
+    }
+    current.push(line)
+  }
+  if (current.length) blocks.push(current.join('\n'))
+  return blocks.length ? blocks : null
+}
+
+function parseLiveSingle(text: string, options: MarkdownFileContext, keyPrefix: string): string {
+  const key = `${keyPrefix}|${text}`
+  const cached = lruGet(liveBlockCache, key)
+  if (cached !== undefined) return cached
+  const rendered = liveMarked.parse(text, { async: false, renderer: createMarkdownRenderer(options) })
+  const html = typeof rendered === 'string' ? rendered : text
+  lruSet(liveBlockCache, key, html)
+  return html
+}
+
+export function renderMarkdownText(text: string, options: MarkdownFileContext = {}): string {
+  if (!text) return ''
+  const key = `k|${contextCacheKey(options)}|${text}`
+  const cached = lruGet(mdCache, key)
+  if (cached !== undefined) return cached
+  const rendered = marked.parse(text, { async: false, renderer: createMarkdownRenderer(options) })
+  const html = typeof rendered === 'string' ? rendered : text
+  lruSet(mdCache, key, html)
+  return html
+}
+
+/** A complete JSON reply is a single code block. Its string values are data,
+ * even when they contain links, Markdown delimiters or several pages of logs. */
+export function renderConversationMarkdown(text: string, options: MarkdownFileContext = {}): string {
+  const cacheKey = `conv|${contextCacheKey(options)}|${text}`
+  const cached = lruGet(mdCache, cacheKey)
+  if (cached !== undefined) return cached
+  const source = text.trim()
+  let html: string | null = null
+  if ((source.startsWith('{') && source.endsWith('}')) || (source.startsWith('[') && source.endsWith(']'))) {
+    let isJson = true
+    try {
+      JSON.parse(source)
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      isJson = false
+    }
+    if (isJson) html = renderCodeBlock({ text, lang: 'json' })
+  }
+  if (html === null) html = renderMarkdownText(text, options)
+  lruSet(mdCache, cacheKey, html)
+  return html
+}
+
+export function createIncrementalMarkdownRenderer() {
+  let prevCtxKey = ''
+  let prevBlocks: string[] = []
+  let prevHtmls: string[] = []
+
+  return function renderIncremental(text: string, options: MarkdownFileContext = {}): string {
+    if (!text) return ''
+    const ctxKey = contextCacheKey(options)
+    if (ctxKey !== prevCtxKey) {
+      prevCtxKey = ctxKey
+      prevBlocks = []
+      prevHtmls = []
+    }
+    const blocks = splitTopLevelBlocks(text)
+    if (!blocks) {
+      const rendered = liveMarked.parse(text, { async: false, renderer: createMarkdownRenderer(options) })
+      return typeof rendered === 'string' ? rendered : text
+    }
+    const lastIdx = blocks.length - 1
+    let sameUntil = 0
+    while (sameUntil < lastIdx && sameUntil < prevBlocks.length && blocks[sameUntil] === prevBlocks[sameUntil]) {
+      sameUntil += 1
+    }
+    const htmls: string[] = prevHtmls.slice(0, sameUntil)
+    for (let i = sameUntil; i < blocks.length; i += 1) {
+      const block = blocks[i]!
+      if (i < lastIdx) {
+        htmls.push(parseLiveSingle(block, options, ctxKey))
+      } else {
+        const rendered = liveMarked.parse(block, { async: false, renderer: createMarkdownRenderer(options) })
+        htmls.push(typeof rendered === 'string' ? rendered : block)
+      }
+    }
+    prevBlocks = blocks
+    prevHtmls = htmls
+    return htmls.join('')
+  }
+}
+
+export function renderMarkdownTextWithoutKatex(text: string, options: MarkdownFileContext = {}): string {
+  if (!text) return ''
+  const blocks = splitTopLevelBlocks(text)
+  if (!blocks || blocks.length <= 1) {
+    const rendered = liveMarked.parse(text, { async: false, renderer: createMarkdownRenderer(options) })
+    return typeof rendered === 'string' ? rendered : text
+  }
+  const ctxKey = contextCacheKey(options)
+  let out = ''
+  const lastIdx = blocks.length - 1
+  for (let i = 0; i < lastIdx; i += 1) {
+    out += parseLiveSingle(blocks[i]!, options, ctxKey)
+  }
+  const tail = blocks[lastIdx]!
+  const tailHtml = liveMarked.parse(tail, { async: false, renderer: createMarkdownRenderer(options) })
+  out += typeof tailHtml === 'string' ? tailHtml : tail
+  return out
+}
+
+function renderMemoryLogMarkdown(text: string, options: MarkdownFileContext) {
   const headerRe = /^\*\*\[([^\]]+)\]\s+(.+?)\*\*:\s?(.*)$/
   const rawLines = String(text || '').split(/\r?\n/)
   const blocks: Array<{ time: string; role: string; bodyLines: string[] }> = []
@@ -175,7 +348,7 @@ function renderMemoryLogMarkdown(text: string) {
       const roleKey = normalizeMemoryRole(block.role)
       const roleLabel = memoryRoleLabel(roleKey, block.role)
       const bodyMarkdown = block.bodyLines.join('\n').trim()
-      const bodyHtml = bodyMarkdown ? renderMarkdownText(bodyMarkdown) : ''
+      const bodyHtml = bodyMarkdown ? renderMarkdownText(bodyMarkdown, options) : ''
       return `<div class="mem-msg mem-msg-${escapeHtml(roleKey)}"><div class="mem-msg-head"><span class="mem-role mem-role-${escapeHtml(roleKey)}">${escapeHtml(roleLabel)}</span><span class="mem-time">${escapeHtml(block.time)}</span></div><div class="mem-msg-body">${bodyHtml}</div></div>`
     })
     .join('')
@@ -183,11 +356,11 @@ function renderMemoryLogMarkdown(text: string) {
   return `<div class="mem-log">${items}</div>`
 }
 
-export function renderMemoryMarkdown(text: string) {
+export function renderMemoryMarkdown(text: string, options: MarkdownFileContext = {}) {
   if (!text) return ''
   try {
-    const memoryHtml = renderMemoryLogMarkdown(text)
-    return memoryHtml ?? renderMarkdownText(text)
+    const memoryHtml = renderMemoryLogMarkdown(text, options)
+    return memoryHtml ?? renderMarkdownText(text, options)
   } catch {
     return String(text)
   }

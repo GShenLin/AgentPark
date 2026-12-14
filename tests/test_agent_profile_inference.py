@@ -7,14 +7,15 @@ import pytest
 from src import agent_profile_inference as inference
 from src.conversation_context.model import ConversationModel, PROMPT
 from src.long_term_memory.model import ProfileMemoryModel
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
 
 @pytest.fixture
 def profile_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
     profiles = tmp_path / "agent"
     profiles.mkdir()
-    monkeypatch.setattr("src.web_backend.profile_storage.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.node_storage.profile_storage.get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(inference.ConfigLoader, "get_provider_config", lambda *_: {
         "model": "default-model", "models": ["default-model", "selected-model"], "supportmode": ["chat"],
     })
@@ -35,14 +36,23 @@ def profile_runtime(tmp_path, monkeypatch):
 
         def Send(self, **options):
             self.options = options
+            if get_agent_runtime_context(self).task_id == "memory:consolidate":
+                return '{"memory_summary":"memory:S1","source_ids":["S1"]}'
             return '{"summary":"done"}'
 
     monkeypatch.setattr(inference, "create_agent", FakeAgent)
 
     def write(profile_id="custom", **fields):
+        from src.local_model_bindings import EXPERT_FILE, expert_models, model_path
+        binding = {"provider_id": fields.pop("provider_id", "test-provider"), "model": fields.pop("model", "selected-model")}
+        entries = expert_models()
+        entries[profile_id] = binding
+        target = model_path(EXPERT_FILE)
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(entries), encoding="utf-8")
         path = profiles / f"{profile_id}.json"
         path.write_text(json.dumps({"id": profile_id, "node_type_id": "agent_node", "fields": {
-            "provider_id": "test-provider", "model": "selected-model", "thinking": "enabled",
+            "thinking": "enabled",
             "reasoning_effort": "medium", "reasoning_summary": "concise",
             "system_prompt": "Preset system", "instruction": "Preset instruction",
             "tools": ["system_tools"], "web_search": "enabled", **fields,
@@ -57,7 +67,7 @@ def test_conversation_uses_profile_model_reasoning_instructions_and_actual_usage
     _, calls = profile_runtime
     tracked = []
     model = ConversationModel("custom", graph_id="g", node_id="n",
-                              tracker_factory=lambda model_id: tracked.append(model_id))
+                              tracker_factory=lambda model_id, _config: tracked.append(model_id))
     assert model.complete('{"history":"synthetic"}') == '{"summary":"done"}'
     agent = calls[0]
     assert agent.creation["provider"] == "test-provider"
@@ -77,13 +87,23 @@ def test_memory_phases_use_their_selected_profiles(profile_runtime, phase, expec
     write("extract", reasoning_effort="low")
     write("merge", reasoning_effort="high")
     model = ProfileMemoryModel("extract", "merge", graph_id="g", node_id="n")
-    model.complete(phase, "Task contract", {"text": "test-secret"})
+    source_id = "a" * 64
+    payload = {"text": "test-secret"}
+    if phase == "consolidate":
+        payload.update(sources=[{"id": source_id, "fingerprint": "b" * 64}], previous_summary="",
+                       added=[source_id], changed=[], deleted=[])
+    result = model.complete(phase, "Task contract", payload)
     agent = calls[0]
     assert agent.options["reasoning_effort"] == expected
     assert agent.creation["model_id"] == "selected-model"
     assert agent.creation["system_prompt"].endswith("Task contract")
     assert "test-secret" not in agent.messages[0][1]
     assert not agent.options["run_tools"]
+    if phase == "consolidate":
+        wire = json.loads(agent.messages[0][1])
+        assert wire["sources"] == [{"id": "S1"}]
+        assert wire["added"] == ["S1"]
+        assert json.loads(result) == {"memory_summary": f"memory:{source_id}", "source_ids": [source_id]}
 
 
 def test_profile_changes_are_loaded_for_next_call(profile_runtime):

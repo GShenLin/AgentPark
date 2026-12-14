@@ -18,7 +18,7 @@ export function voiceRecordData(part: unknown): VoiceRecord | null {
 
 export function voiceRecordText(record: VoiceRecord): string {
   return [`语音记录 · ${record.started_at} — ${record.ended_at}`,
-    ...record.lines.map(line => `${line.role === 'user' ? '输入语音' : '节点'}${line.incomplete ? '（未完成）' : ''}：${line.text}`),
+    ...record.lines.map(line => `${line.role === 'user' ? '输入语音' : '智能体'}${line.incomplete ? '（未完成）' : ''}：${line.text}`),
   ].join('\n\n')
 }
 

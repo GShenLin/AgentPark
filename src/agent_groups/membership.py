@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 
-from .contracts import AgentGroup, CreateGroup, GroupBounds, GroupConflict, GroupMember, UpdatePlan
+from .contracts import AgentGroup, CreateGroup, CreateGroupChat, GroupBounds, GroupConflict, GroupMember, UpdatePlan
 from .repository import GroupRepository, timestamp
 from .node_lifecycle import detach_member
 from .spatial_membership import SpatialMember, reconcile
@@ -12,22 +13,32 @@ class GroupMembership:
     def __init__(self, repository: GroupRepository):
         self.repo = repository
 
-    def create(self, command: CreateGroup, *, private: bool = False) -> AgentGroup:
+    def create(self, command: CreateGroup | CreateGroupChat, *, private: bool = False,
+               validate_members: Callable[[], bool] | None = None) -> AgentGroup:
         now = timestamp()
-        group = AgentGroup(id=uuid.uuid4().hex, name=command.name, objective=command.objective,
-                           bounds=command.bounds, members=command.members, leader_id=command.members[0].node_id, private=private,
+        board = isinstance(command, CreateGroup)
+        group = AgentGroup(id=uuid.uuid4().hex, name=command.name, kind="board" if board else "chat",
+                           objective=command.objective if board else "",
+                           knowledge_ids=command.knowledge_ids if board else [],
+                           bounds=command.bounds if board else None, members=command.members,
+                           leader_id=command.members[0].node_id if board else None, private=private,
                            created_at=now, updated_at=now)
         with self.repo.transaction() as db:
-            for member in group.members:
-                if db.execute("SELECT 1 FROM members WHERE node_id=?", (member.node_id,)).fetchone():
-                    raise GroupConflict(f"node already belongs to a group: {member.node_id}")
+            if validate_members is not None:
+                group.private = validate_members() or group.private
+            if board:
+                for member in group.members:
+                    if db.execute("SELECT 1 FROM members WHERE node_id=?", (member.node_id,)).fetchone():
+                        raise GroupConflict(f"node already belongs to a group: {member.node_id}")
             self.repo.save(db, group, bump=False)
-            db.executemany("INSERT INTO members VALUES(?,?)", [(m.node_id, group.id) for m in group.members])
+            if board:
+                db.executemany("INSERT INTO members VALUES(?,?)", [(m.node_id, group.id) for m in group.members])
             self.repo.event(db, group, "group_created", None, {"group": group.model_dump()}, recipients=[])
         return group
 
     def configure(self, group_id: str, expected_revision: int, *, name: str | None = None,
                   objective: str | None = None, bounds: GroupBounds | None = None,
+                  knowledge_ids: list[str] | None = None,
                   layout: list[SpatialMember] | None = None) -> AgentGroup:
         if bounds is not None and layout is None:
             raise GroupConflict("resizing requires an authoritative node layout")
@@ -36,9 +47,12 @@ class GroupMembership:
             if group.revision != expected_revision:
                 raise GroupConflict("group changed; refresh before editing")
             if bounds is not None:
+                if group.kind != "board":
+                    raise GroupConflict("group chats have no board bounds")
                 reconcile(self.repo, db, group, bounds, layout)
             changed = {}
-            for key, value in (("name", name), ("objective", objective), ("bounds", bounds)):
+            for key, value in (("name", name), ("objective", objective), ("bounds", bounds),
+                               ("knowledge_ids", knowledge_ids)):
                 if value is not None and getattr(group, key) != value:
                     changed[key] = value.model_dump() if key == "bounds" else value
             if not changed:
@@ -74,6 +88,8 @@ class GroupMembership:
             if source_id != expected_source:
                 raise GroupConflict("membership changed; refresh before moving this node")
             target = self.repo.read(db, target_group_id) if target_group_id else None
+            if target is not None and target.kind != "board":
+                raise GroupConflict("board membership cannot move into a group chat")
             if source_id == target_group_id:
                 return target
             if source_id:
@@ -138,10 +154,11 @@ class GroupMembership:
         """Keep history private when a member becomes private, even after it leaves."""
         with self.repo.transaction() as db:
             row = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
-            if row is None:
-                return
-            group = self.repo.read(db, row[0])
-            if not group.private:
-                group.private = True
-                self.repo.save(db, group)
-                self.repo.event(db, group, "group_visibility_changed", None, {"private": True}, recipients=[])
+            groups = self.repo.member_chats(db, node_id)
+            if row is not None:
+                groups.append(self.repo.read(db, row[0]))
+            for group in groups:
+                if not group.private:
+                    group.private = True
+                    self.repo.save(db, group)
+                    self.repo.event(db, group, "group_visibility_changed", None, {"private": True}, recipients=[])

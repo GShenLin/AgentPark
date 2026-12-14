@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 /** Shared by desktop, mobile, and creation forms; catalogs come from the backend. */
 type Option = { id: string; label: string }
 type Model = Option & { voices: Option[] }
@@ -11,15 +12,15 @@ function catalogs(schema: Schema): Record<string, Catalog> {
 
 export function voiceFieldOptions(schema: Schema, fields: Fields, key: string) {
   if (key !== 'voice_model' && key !== 'voice') return undefined
-  if (!fields.voice_provider_id) return [{ value: String(fields[key] || ''), label: '请先选择语音 Provider' }]
+  if (!fields.voice_provider_id) return [{ value: String(fields[key] || ''), label: t('nodeUi.chooseVoiceProvider') }]
   const catalog = catalogs(schema)[String(fields.voice_provider_id || '')]
   const model = catalog?.models.find(item => item.id === fields.voice_model)
   const values = (key === 'voice_model' ? catalog?.models : model?.voices) || []
   const options = values.map(item => ({ value: item.id, label: item.label }))
   const current = String(fields[key] || '')
   if (current && !values.some(item => item.id === current)) {
-    options.unshift({ value: current, label: `${current}（当前配置不可用，请重新选择）` })
-  } else if (!current) options.unshift({ value: '', label: '请选择' })
+    options.unshift({ value: current, label: t('nodeUi.unavailableVoice', { value: current }) })
+  } else if (!current) options.unshift({ value: '', label: t('nodeUi.chooseOption') })
   return options
 }
 
@@ -38,5 +39,5 @@ export function voiceFieldChanges(schema: Schema, fields: Fields, key: string, v
 export function voiceProviderHint(schema: Schema, fields: Fields): string {
   const provider = catalogs(schema)[String(fields.voice_provider_id)]
   if (!provider) return ''
-  return provider.delegation ? '自然语音交谈；需要执行任务时委派给原节点，沿用节点主模型、历史和工具。' : '此供应商暂不支持节点任务委派。'
+  return provider.delegation ? t('nodeUi.voiceDelegation') : t('nodeUi.voiceNoDelegation')
 }

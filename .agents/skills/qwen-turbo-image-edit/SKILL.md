@@ -20,10 +20,10 @@ description: 使用本机 ComfyUI 的 Qwen-Image-2.1-Turbo 修改一张已有图
 
 ## 运行条件
 
-- AgentPark 执行节点所在机器需运行 ComfyUI，默认 `http://127.0.0.1:8188`。需要其他本机端口时设置 AgentPark 进程环境变量 `AGENTPARK_COMFYUI_URL`；此 Skill 只接受回环地址，不会将图片传到远端。
-- 节点提供 `AGENTPARK_NODE_DIRECTORY`；原图需在该执行机器上可读。远程节点的 localhost 是远程机器，不能访问用户电脑的 ComfyUI 或本地附件路径。
+- AgentPark 执行智能体所在机器需运行 ComfyUI，默认 `http://127.0.0.1:8188`。需要其他本机端口时设置 AgentPark 进程环境变量 `AGENTPARK_COMFYUI_URL`；此 Skill 只接受回环地址，不会将图片传到远端。
+- 智能体提供 `AGENTPARK_NODE_DIRECTORY`；原图需在该执行机器上可读。远程智能体的 localhost 是远程机器，不能访问用户电脑的 ComfyUI 或本地附件路径。
 - 固定复用已验证的 Turbo INT8、Qwen3-VL INT8 编码器（CPU）与 Qwen 2.1 VAE；提交前会检查模型和节点。模型缺失或服务未运行会明确报错，不自动下载、切换模型或重启服务。
 - 使用 [assets/edit-api.json](assets/edit-api.json) 中的原生节点图，保持官方 8 步 sigma、Euler、CFG 1。CFG 1 不使用负面提示词引导。
-- 原图通过本机 `/upload/image` 复制到 ComfyUI，输出保留在 ComfyUI，并取回到当前节点的 `generated_images/qwen_turbo/<任务标识>/`。同目录保存任务凭据和实际 API 工作流，原图不被覆盖。重复取回同一任务不会重新生成。
+- 原图通过本机 `/upload/image` 复制到 ComfyUI，输出保留在 ComfyUI，并取回到当前智能体的 `generated_images/qwen_turbo/<任务标识>/`。同目录保存任务凭据和实际 API 工作流，原图不被覆盖。重复取回同一任务不会重新生成。
 
 模型来源：[Qwen 官方 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo)，[Comfy-Org 适配权重](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)。

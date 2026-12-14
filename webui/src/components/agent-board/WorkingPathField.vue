@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { listRemoteWorkerDirectories } from '../../api'
+import { t } from '../../i18n'
+
+import { computed, ref } from 'vue'
+import { remoteDirectories } from '../../folderPickerApi'
 import RemoteWorkerPicker from './RemoteWorkerPicker.vue'
 import type { RegisteredRemoteWorker } from '../../remoteWorkerApi'
 import ActionButton from '../ActionButton.vue'
@@ -33,9 +35,7 @@ function chooseWorkingPath() {
   localPickerOpen.value = true
 }
 
-function loadRemoteDirectory(path: string) {
-  return listRemoteWorkerDirectories(props.remoteWorkerId, path)
-}
+const directoryAccess = computed(() => props.remoteEnabled ? remoteDirectories(props.remoteWorkerId) : undefined)
 
 function selectLocalWorkingPath(path: string) {
   const selectedPath = String(path || '').trim()
@@ -67,14 +67,14 @@ function disconnectRemote() {
       :model-value="String(value ?? '')"
       @update:model-value="emit('update-value', $event)"
     />
-    <ActionButton icon title="选择工作路径" aria-label="选择工作路径" @click="chooseWorkingPath">…</ActionButton>
-    <button class="remote-toggle" :title="remoteWorkerId" @click="remotePickerOpen = true">{{ remoteEnabled ? 'Remote · 更换设备' : 'LinkToRemote' }}</button>
+    <ActionButton icon :title="t('nodeUi.selectWorkingPath')" :aria-label="t('nodeUi.selectWorkingPath')" @click="chooseWorkingPath">…</ActionButton>
+    <button class="remote-toggle" :title="remoteWorkerId" @click="remotePickerOpen = true">{{ remoteEnabled ? t('nodeUi.changeDevice') : t('nodeUi.linkRemote') }}</button>
   </div>
   <WebFolderPickerDialog
     :open="localPickerOpen"
     :initial-path="String(value ?? '')"
-    :title="remoteEnabled ? '选择远程工作目录' : '选择节点工作路径'"
-    :directory-loader="remoteEnabled ? loadRemoteDirectory : undefined"
+    :title="remoteEnabled ? t('nodeUi.selectRemotePath') : t('nodeUi.selectNodePath')"
+    :directory-access="directoryAccess"
     @close="localPickerOpen = false"
     @select="selectLocalWorkingPath"
     @error="emit('error', $event)"

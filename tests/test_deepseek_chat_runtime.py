@@ -349,7 +349,7 @@ def test_deepseek_stream_assembles_reasoning_content_for_tool_call_replay():
 
 
 def test_bundled_deepseek_v4_providers_use_deepseek_runtime():
-    from src.tool_context_compaction_trigger import ToolContextCompactionLimits
+    from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionLimits
 
     provider_document = json.loads(
         (Path(__file__).parents[1] / "config" / "modelProvider.json").read_text(encoding="utf-8")

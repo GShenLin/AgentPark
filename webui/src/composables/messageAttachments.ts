@@ -1,4 +1,5 @@
-import type { MessageEnvelope, ResourceKind } from '../api'
+import type { FileReadContext, MessageEnvelope, ResourceKind } from '../api'
+import { fileHref } from '../fileHref'
 
 export type MessageAttachment = { name: string; path: string; kind?: string; mime?: string }
 export type MessageResource = { uri: string; name: string; kind: ResourceKind; mime: string; source: string }
@@ -27,12 +28,6 @@ export function isImageAttachment(file: MessageAttachment) {
   return attachmentResource(file, '').kind === 'image'
 }
 
-export function attachmentPreviewHref(file: MessageAttachment) {
-  const raw = file.path.trim()
-  if (/^(https?:|data:|blob:)/i.test(raw) || raw.startsWith('/api/files/raw')) return raw
-  const normalized = raw.replace(/\\/g, '/')
-  const index = normalized.toLowerCase().indexOf('/memories/')
-  if (index >= 0) return normalized.slice(index)
-  if (normalized.toLowerCase().startsWith('memories/')) return `/${normalized}`
-  return `/api/files/raw?path=${encodeURIComponent(raw)}`
+export function attachmentPreviewHref(file: MessageAttachment, context?: FileReadContext | null) {
+  return fileHref(file.path, context)
 }

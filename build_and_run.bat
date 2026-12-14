@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
+set "GOOGLE_CLOUD_LOCATION=US"
 
 rem Switch to the script directory to ensure relative paths work
 cd /d "%~dp0"
@@ -13,13 +14,13 @@ if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_R
 if not defined AGENTPARK_STARTUP_LOG set "AGENTPARK_STARTUP_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\startup-%RANDOM%-%RANDOM%.log"
 set "AGENTPARK_STARTING=1"
 set "AGENTPARK_REPAIR_COUNT=0"
-set "AGENTPARK_FRONTEND_DEPLOY_ATTEMPTED="
 > "%AGENTPARK_STARTUP_LOG%" echo ===== AgentPark startup %date% %time% =====
 echo [INFO] Startup transcript: %AGENTPARK_STARTUP_LOG%
 
 :startup_attempt
 cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 set "AGENTPARK_SERVER_LAUNCHED="
+set "AGENTPARK_DEPENDENCY_UPDATE_FAILED="
 >> "%AGENTPARK_STARTUP_LOG%" echo [INFO] Starting build and readiness check; completed repairs: !AGENTPARK_REPAIR_COUNT!
 rem Only startup/repair output is captured; interactive Companion retains its console.
 call :prepare_startup >> "%AGENTPARK_STARTUP_LOG%" 2>&1
@@ -41,6 +42,12 @@ echo [INFO] Starting standalone Companion repair !AGENTPARK_REPAIR_COUNT!/3. See
 >> "%AGENTPARK_STARTUP_LOG%" echo [INFO] Starting standalone Companion diagnosis and repair !AGENTPARK_REPAIR_COUNT!/3.
 call "%AGENTPARK_WORKSPACE_ROOT%\scripts\repair_startup.bat" "%AGENTPARK_STARTUP_LOG%" >> "%AGENTPARK_STARTUP_LOG%" 2>&1
 set "AGENTPARK_REPAIR_EXIT=!errorlevel!"
+rem src.startup_repair returns 78 when the selected Companion Preset cannot be resolved.
+if "!AGENTPARK_REPAIR_EXIT!"=="78" (
+    echo [WARN] Automatic repair requires a valid Preset in Settings ^> Companion.
+    >> "%AGENTPARK_STARTUP_LOG%" echo [WARN] Companion repair unavailable; retaining startup exit code !AGENTPARK_START_EXIT!.
+    goto startup_failed
+)
 if not "!AGENTPARK_REPAIR_EXIT!"=="0" (
     set "AGENTPARK_START_EXIT=!AGENTPARK_REPAIR_EXIT!"
     >> "%AGENTPARK_STARTUP_LOG%" echo [ERROR] Companion repair failed with exit code !AGENTPARK_REPAIR_EXIT!.
@@ -69,14 +76,6 @@ if errorlevel 1 (
     echo [WARN] Repository update did not complete. Continuing startup.
 )
 
-echo [INFO] Checking AgentPark private CA trust...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\deploy\peer-network\client-trust\install-windows.ps1"
-if errorlevel 1 (
-    echo [ERROR] Failed to prepare AgentPark private CA trust.
-    call :maybe_pause
-    exit /b 1
-)
-
 if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_ROOT%\.runtime"
 set "AGENTPARK_DEPENDENCY_UPDATE_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\dependency-update.log"
 >>"%AGENTPARK_DEPENDENCY_UPDATE_LOG%" echo.
@@ -103,6 +102,14 @@ if errorlevel 1 (
 )
 
 call :ensure_rg
+if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!"=="1-0" (
+    "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" check
+    if !errorlevel! equ 0 (
+        echo [INFO] Reusing verified WebUI build and installed dependencies.
+        goto launch_prepared_server
+    )
+    if !errorlevel! neq 10 exit /b 1
+)
 call :register_folder_context_menu
 
 echo [INFO] Starting WebUI Build Process...
@@ -115,6 +122,8 @@ echo [INFO] Installing/updating WebUI dependencies...
 set "AGENTPARK_UPDATE_COMMAND=npm install --no-audit"
 call :run_optional_dependency_update "WebUI dependency update"
 
+"%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" begin
+if errorlevel 1 exit /b 1
 echo [INFO] Compiling WebUI...
 call npm run build
 
@@ -130,26 +139,21 @@ echo [INFO] WebUI build successful.
 rem Return to root directory
 cd ..
 
-if not defined AGENTPARK_FRONTEND_DEPLOY_ATTEMPTED (
-    set "AGENTPARK_FRONTEND_DEPLOY_ATTEMPTED=1"
-    echo [INFO] Attempting cloud frontend deployment once...
-    "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\deploy\peer-network\deploy_frontend.py"
-    if errorlevel 1 (
-        echo [WARN] Cloud frontend deployment failed. Continuing local startup.
-        echo [WARN] Deployment log: %AGENTPARK_WORKSPACE_ROOT%\.runtime\frontend-deploy\latest.log
-    )
-)
-
 echo [INFO] Installing/updating AgentPark Python dependencies...
 set "AGENTPARK_UPDATE_COMMAND="%PYTHON_EXE%" -m pip install -e ."
 call :run_optional_dependency_update "AgentPark Python dependency update"
 
-call :stop_existing_workspace_processes
-if errorlevel 1 (
-    set "AGENTPARK_START_EXIT=!errorlevel!"
-    call :maybe_pause
-    exit /b !AGENTPARK_START_EXIT!
+if not defined AGENTPARK_DEPENDENCY_UPDATE_FAILED (
+    "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" record
+    if errorlevel 1 exit /b 1
 )
+
+:launch_prepared_server
+if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!" neq "1-0" (
+    call :stop_existing_workspace_processes
+    if errorlevel 1 exit /b !errorlevel!
+)
+set "AGENTPARK_RESTART_PREPARED="
 call :start_background_server
 if errorlevel 1 (
     set "AGENTPARK_START_EXIT=!errorlevel!"
@@ -191,6 +195,7 @@ if exist "!AGENTPARK_UPDATE_TEMP!" (
     type "!AGENTPARK_UPDATE_TEMP!" >> "%AGENTPARK_DEPENDENCY_UPDATE_LOG%"
 )
 if not "!AGENTPARK_UPDATE_EXIT!"=="0" (
+    set "AGENTPARK_DEPENDENCY_UPDATE_FAILED=1"
     echo [WARN] !AGENTPARK_UPDATE_LABEL! failed with error code !AGENTPARK_UPDATE_EXIT!.
     echo [WARN] Dependency update output was printed above and saved to:
     echo [WARN]   %AGENTPARK_DEPENDENCY_UPDATE_LOG%
@@ -217,7 +222,7 @@ echo [INFO]   %AGENTPARK_WEB_STDOUT%
 echo [INFO]   %AGENTPARK_WEB_STDERR%
 rem The background server outlives this temporary build/restart launcher.
 rem Clear inherited parent ownership; explicit restart/checkpoint owns shutdown.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $python=$env:AGENTPARK_PYTHON_EXE; $root=$env:AGENTPARK_WORKSPACE_ROOT; $stdout=$env:AGENTPARK_WEB_STDOUT; $stderr=$env:AGENTPARK_WEB_STDERR; Remove-Item Env:AGENTPARK_EXIT_WHEN_PID_EXITS -ErrorAction SilentlyContinue; $arguments=@('-m','src.fast_api','--workspace-root',('\"' + $root + '\"')); $serverProcess=Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru; Set-Content -LiteralPath $env:AGENTPARK_STARTED_PROCESS_FILE -Value $serverProcess.Id -Encoding UTF8"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $python=$env:AGENTPARK_PYTHON_EXE; $root=$env:AGENTPARK_WORKSPACE_ROOT; $stdout=$env:AGENTPARK_WEB_STDOUT; $stderr=$env:AGENTPARK_WEB_STDERR; Remove-Item Env:AGENTPARK_EXIT_WHEN_PID_EXITS -ErrorAction SilentlyContinue; $arguments=@('-m','src.fast_api','--open-workspace','--workspace-root',('\"' + $root + '\"')); $serverProcess=Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru; Set-Content -LiteralPath $env:AGENTPARK_STARTED_PROCESS_FILE -Value $serverProcess.Id -Encoding UTF8"
 if errorlevel 1 (
     echo [ERROR] Failed to start AgentPark web server in background.
     exit /b %errorlevel%

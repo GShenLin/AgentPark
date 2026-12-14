@@ -16,7 +16,7 @@ from functions.console_shell import ConsoleLaunch
 from functions.console_process_runtime import start_process_pipe_readers
 from functions.console_process_runtime import terminate_process
 from functions.console_progress_watchdog import PytestProgressWatchdog
-from src.providers.agent_environment_context import resolve_agent_working_directory
+from src.runtime_context.agent_environment_context import resolve_agent_working_directory
 from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent, raise_if_cancel_requested
 from src.workspace_settings import load_workspace_settings
 from src.tool.tool_tasks import report_tool_progress

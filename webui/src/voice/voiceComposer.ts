@@ -13,9 +13,10 @@ export function createVoiceComposers() {
   const readers = new Map<() => Composer | null, (text: string) => void>()
   function resolve(target: VoiceTarget) {
     const matches = [...readers].map(([read, write]) => ({ composer: read(), write })).filter(({ composer }) => composer
-      && composer.target.base === target.base && composer.target.graph === target.graph && composer.target.node === target.node)
-    if (!matches.length) throw new Error('请先打开当前通话节点的聊天输入框。')
-    if (matches.length !== 1) throw new Error('当前节点有多个输入框，请只保留一个后重试。')
+      && composer.target.base === target.base && composer.target.graph === target.graph && composer.target.node === target.node
+      && (composer.target.conversationId || 'default') === (target.conversationId || 'default'))
+    if (!matches.length) throw new Error('请先打开当前通话智能体的聊天输入框。')
+    if (matches.length !== 1) throw new Error('当前智能体有多个输入框，请只保留一个后重试。')
     const { composer, write } = matches[0]!
     if (!composer) throw new Error('当前输入框已关闭。')
     if (composer.uploading) throw new Error('输入框附件尚在上传，请等上传完成后重试。')
@@ -44,11 +45,11 @@ export function createVoiceComposers() {
   }
 }
 
-export function useVoiceComposer(read: () => Omit<Composer, 'target'> & { node: string; graph: string } | null, write: (text: string) => void) {
+export function useVoiceComposer(read: () => Omit<Composer, 'target'> & { node: string; graph: string; conversationId?: string } | null, write: (text: string) => void) {
   const workspace = inject(workspaceVoiceKey, null)
   const unregister = workspace?.composers.register(() => {
     const value = read()
-    return value ? { ...value, target: { base: getActiveApiBase(), graph: value.graph, node: value.node } } : null
+    return value ? { ...value, target: { base: getActiveApiBase(), graph: value.graph, node: value.node, conversationId: value.conversationId } } : null
   }, write)
   onBeforeUnmount(() => unregister?.())
 }

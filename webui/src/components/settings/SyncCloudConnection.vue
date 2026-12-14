@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+import { appErrorMessage } from '../../appErrorMessage'
 import { onMounted, ref } from 'vue'
 import ActionButton from '../ActionButton.vue'
 import FormTextInput from '../FormTextInput.vue'
@@ -26,19 +28,19 @@ onMounted(() => { void run('status') })
 <template>
   <section class="sync-cloud">
     <div class="sync-cloud-row">
-      <strong>远程设备</strong>
-      <span v-if="status">{{ status.connected ? '已连接设备中心' : '尚未连接设备中心' }} · {{ status.origin }}</span>
-      <ActionButton compact :disabled="disabled || busy" @click="expanded = !expanded">{{ status?.connected ? '重新登录' : '连接远程设备' }}</ActionButton>
-      <ActionButton compact :disabled="disabled || busy" @click="emit('refresh')">刷新列表</ActionButton>
-      <ActionButton v-if="status?.connected" compact :disabled="disabled || busy" @click="run('logout')">断开</ActionButton>
+      <strong>{{ t('settingsContent.sync.remoteDevices') }}</strong>
+      <span v-if="status">{{ status.connected ? t('settingsContent.sync.connected') : t('settingsContent.sync.disconnected') }} · {{ status.origin }}</span>
+      <ActionButton compact :disabled="disabled || busy" @click="expanded = !expanded">{{ status?.connected ? t('settingsContent.sync.signInAgain') : t('settingsContent.sync.connect') }}</ActionButton>
+      <ActionButton compact :disabled="disabled || busy" @click="emit('refresh')">{{ t('settingsContent.sync.refreshList') }}</ActionButton>
+      <ActionButton v-if="status?.connected" compact :disabled="disabled || busy" @click="run('logout')">{{ t('settingsContent.sync.disconnect') }}</ActionButton>
     </div>
     <form v-if="expanded" class="sync-cloud-login" @submit.prevent="run('login')">
-      <p>使用云端设备中心的登录密码，加载同一设备中心的在线设备。服务器地址沿用“设备互联”的设置。</p>
-      <label>设备中心密码<FormTextInput v-model="password" type="password" autocomplete="current-password" required :disabled="disabled || busy" aria-label="设备中心密码" /></label>
-      <ActionButton type="submit" :disabled="disabled || busy || !password">登录并加载设备</ActionButton>
-      <small>密码不保存；登录会话仅保留在当前 AgentPark 服务内存中。服务重启后需要重新登录。</small>
+      <p>{{ t('settingsContent.sync.passwordHelp') }}</p>
+      <label>{{ t('settingsContent.sync.password') }}<FormTextInput v-model="password" type="password" autocomplete="current-password" required :disabled="disabled || busy" :aria-label="t('settingsContent.sync.password')" /></label>
+      <ActionButton type="submit" :disabled="disabled || busy || !password">{{ t('settingsContent.sync.signInAndLoad') }}</ActionButton>
+      <small>{{ t('settingsContent.sync.sessionHelp') }}</small>
     </form>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" role="alert">{{ appErrorMessage(error) }}</p>
   </section>
 </template>
 

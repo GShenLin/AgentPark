@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ConnectionTimeline } from '../src/portal/connectionProgress'
+import { prepareBoardWorker } from '../src/portal/prepareBoardWorker'
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+describe('connection preparation deadlines', () => {
+  it('reports phase timings and does not extend deadlines on duplicate events', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const fail = vi.fn(), report = vi.fn()
+    const timeline = new ConnectionTimeline(report, fail)
+    timeline.enter('cloud')
+    await vi.advanceTimersByTimeAsync(8000)
+    timeline.enter('cloud')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(fail).toHaveBeenCalledOnce()
+    expect(report).toHaveBeenCalledOnce()
+    timeline.close()
+  })
+  it('bounds the whole connection even when successive phases make progress', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const fail = vi.fn(), timeline = new ConnectionTimeline(vi.fn(), fail)
+    timeline.enter('cloud')
+    await vi.advanceTimersByTimeAsync(9000)
+    timeline.enter('device')
+    await vi.advanceTimersByTimeAsync(19000)
+    timeline.enter('transport')
+    await vi.advanceTimersByTimeAsync(12000)
+    expect(fail).toHaveBeenCalledOnce()
+    expect(timeline.events[2]?.elapsedMs).toBe(28000)
+    timeline.close()
+  })
+  it('bounds registration itself and cleans timers on failure', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { serviceWorker: { register: () => new Promise(() => {}) } })
+    const result = expect(prepareBoardWorker()).rejects.toThrow('准备超时')
+    await vi.advanceTimersByTimeAsync(15000)
+    await result
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('does not revive a cancelled timeline when an earlier async phase finishes', async () => {
+    vi.useFakeTimers()
+    const report = vi.fn(), fail = vi.fn()
+    const timeline = new ConnectionTimeline(report, fail)
+    timeline.enter('cloud')
+    timeline.close()
+    timeline.enter('device')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(report).toHaveBeenCalledOnce()
+    expect(fail).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('aborts controller waiting and removes its listener', async () => {
+    vi.useFakeTimers()
+    const worker = Object.assign(new EventTarget(), { register: vi.fn(async () => ({})), ready: Promise.resolve(), controller: null })
+    const remove = vi.spyOn(worker, 'removeEventListener')
+    vi.stubGlobal('navigator', { serviceWorker: worker })
+    const controller = new AbortController()
+    const result = expect(prepareBoardWorker(controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.advanceTimersByTimeAsync(0)
+    controller.abort()
+    await result
+    expect(remove).toHaveBeenCalledWith('controllerchange', expect.any(Function))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

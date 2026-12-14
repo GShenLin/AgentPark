@@ -3,16 +3,23 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Iterable
 
 import yaml
 
+from nodes.agent_skill_cache import (
+    get_or_load_cached_skill,
+    lookup_cached_skill_root,
+    remember_skill_root,
+)
 from nodes.agent_skill_dependencies import SkillDependencyLoadError, collect_skill_dependencies, read_skill_agent_dependencies
 from src.capabilities.discovery_cache import cached_discovery_value
+from src.workspace_settings import get_workspace_root
 from src.name_lists import NameListContract, path_reference_key
 from src.skills.resource_index import SkillResource, build_skill_resource_index, skill_resource_keys
 from src.skills.script_manifest import SkillScriptDefinition, SkillScriptManifestError, load_skill_script_manifest
-from src.skills.roots import configured_skill_roots
+from src.skills.roots import configured_skill_roots, configured_skill_sources
 from src.skills.activation_policy import read_activation_scope
 
 
@@ -36,6 +43,7 @@ class SkillDefinition:
     resources: tuple[SkillResource, ...] = ()
     script_tools: tuple[SkillScriptDefinition, ...] = ()
     activation_scope: str = "turn"
+    reference: str = ""
 
 
 class SkillLoadError(RuntimeError):
@@ -55,9 +63,9 @@ def list_available_skill_options(skill_root: str | None = None) -> list[dict[str
         return _list_available_skill_options_for_root(os.path.abspath(skill_root))
 
     options_by_name: dict[str, dict[str, str]] = {}
-    for root in default_skill_roots():
-        for option in _list_available_skill_options_for_root(root):
-            options_by_name.setdefault(path_reference_key(option["value"]), option)
+    for source in configured_skill_sources(default_skill_root(), user_skill_root()):
+        for option in _list_available_skill_options_for_root(source["path"]):
+            options_by_name.setdefault(path_reference_key(option["value"]), {**option, "source": source["kind"]})
     options = list(options_by_name.values())
     options.sort(key=lambda item: (item["label"].casefold(), item["value"].casefold()))
     return options
@@ -76,7 +84,7 @@ def _list_available_skill_options_uncached(root: str) -> list[dict[str, str]]:
     for current_dir, dirnames, filenames in os.walk(root_real):
         dirnames[:] = [
             name for name in dirnames
-            if _is_valid_skill_path_part(name) and not name.startswith(".")
+            if _is_valid_skill_path_part(name)
         ]
         if SKILL_FILENAME not in filenames:
             continue
@@ -96,10 +104,7 @@ def _list_available_skill_options_uncached(root: str) -> list[dict[str, str]]:
 
 
 def default_skill_root() -> str:
-    return os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        SKILL_ROOT_RELATIVE_PATH,
-    )
+    return os.path.join(get_workspace_root(), SKILL_ROOT_RELATIVE_PATH)
 
 
 def user_skill_root() -> str:
@@ -115,6 +120,7 @@ def load_node_skills(
     *,
     node_id: object = "",
     skill_root: str | None = None,
+    workspace_skill_root: Path | None = None,
 ) -> list[SkillDefinition]:
     names = SKILL_NAME_LIST.parse(values)
     if not names:
@@ -127,19 +133,48 @@ def load_node_skills(
         return [_load_skill(name, root, node_id=node_id) for name in names]
 
     roots = default_skill_roots()
-    return [_load_skill_from_roots(name, roots, node_id=node_id) for name in names]
+    return [_load_skill_from_roots(name, roots, node_id=node_id, workspace_skill_root=workspace_skill_root)
+            for name in names]
 
 
-def _load_skill_from_roots(name: str, roots: Iterable[str], *, node_id: object = "") -> SkillDefinition:
+def _load_skill_from_roots(name: str, roots: Iterable[str], *, node_id: object = "",
+                           workspace_skill_root: Path | None = None) -> SkillDefinition:
+    roots_tuple = tuple(os.path.abspath(root) for root in roots)
+    ref_key = path_reference_key(name)
+    cached_loc = lookup_cached_skill_root(roots_tuple, workspace_skill_root, ref_key)
+    if cached_loc is not None:
+        matched_root, is_ws = cached_loc
+        if is_ws:
+            return _load_workspace_skill(ref_key, Path(matched_root), node_id=node_id)
+        return _load_skill(name, matched_root, node_id=node_id)
+
     searched_roots: list[str] = []
-    for root in roots:
-        resolved_root = os.path.abspath(root)
+    preceding_dirs: list[tuple[str, str]] = []
+    for resolved_root in roots_tuple:
         searched_roots.append(resolved_root)
         if not os.path.isdir(resolved_root):
+            preceding_dirs.append((resolved_root, os.path.join(resolved_root, *re.split(r"[\\/]+", ref_key))))
             continue
         skill_dir = _resolve_skill_dir(resolved_root, name, node_id=node_id)
         if os.path.lexists(skill_dir):
-            return _load_skill(name, resolved_root, node_id=node_id)
+            remember_skill_root(
+                roots_tuple, workspace_skill_root, ref_key,
+                matched_root=resolved_root, is_workspace=False,
+                preceding_dirs=preceding_dirs, target_dir=skill_dir,
+            )
+            return _load_skill(name, resolved_root, node_id=node_id, skill_dir=skill_dir)
+        preceding_dirs.append((resolved_root, skill_dir))
+
+    if workspace_skill_root is not None:
+        searched_roots.append(str(workspace_skill_root))
+        target_ws_dir = workspace_skill_root / ref_key
+        if _is_valid_skill_reference(ref_key) and os.path.lexists(target_ws_dir):
+            remember_skill_root(
+                roots_tuple, workspace_skill_root, ref_key,
+                matched_root=str(workspace_skill_root), is_workspace=True,
+                preceding_dirs=preceding_dirs, target_dir=str(target_ws_dir),
+            )
+            return _load_workspace_skill(ref_key, workspace_skill_root, node_id=node_id)
 
     first_root = searched_roots[0] if searched_roots else default_skill_root()
     missing_path = os.path.join(first_root, *re.split(r"[\\/]+", name), SKILL_FILENAME)
@@ -152,6 +187,22 @@ def _load_skill_from_roots(name: str, roots: Iterable[str], *, node_id: object =
             f"SKILL.md does not exist in configured skill roots: {locations}",
         )
     )
+
+
+def _load_workspace_skill(reference: str, root: Path, *, node_id: object) -> SkillDefinition:
+    from src.skills.catalog import SkillCatalog, is_link
+    from src.skills.node_workspace import BUILTIN_SKILLS
+
+    try:
+        document = SkillCatalog(root).bundle(reference) / SKILL_FILENAME
+        if reference in BUILTIN_SKILLS or is_link(document):
+            raise ValueError("Built-in skill references and linked SKILL.md files are not allowed in the node workspace.")
+        skill = _load_skill(reference, str(root), node_id=node_id)
+        if skill.name in BUILTIN_SKILLS:
+            raise ValueError("The skill name is reserved for a built-in skill.")
+        return skill
+    except (ValueError, OSError) as exc:
+        raise SkillLoadError(_format_skill_error(node_id, reference, str(root / reference), str(exc))) from exc
 
 
 def render_skill_instructions(skills: Iterable[SkillDefinition]) -> str:
@@ -259,8 +310,19 @@ def load_skill_directory(
     return _load_skill(name, root, node_id=node_id)
 
 
-def _load_skill(name: str, root: str, *, node_id: object = "") -> SkillDefinition:
-    skill_dir = _resolve_skill_dir(root, name, node_id=node_id)
+def _load_skill(name: str, root: str, *, node_id: object = "", skill_dir: str | None = None) -> SkillDefinition:
+    if os.path.isabs(name) or not _is_valid_skill_reference(name):
+        _resolve_skill_dir(root, name, node_id=node_id)
+    return get_or_load_cached_skill(
+        root,
+        path_reference_key(name),
+        lambda: _load_skill_uncached(name, root, node_id=node_id, skill_dir=skill_dir),
+        skill_dir=skill_dir,
+    )
+
+
+def _load_skill_uncached(name: str, root: str, *, node_id: object = "", skill_dir: str | None = None) -> SkillDefinition:
+    skill_dir = skill_dir or _resolve_skill_dir(root, name, node_id=node_id)
     skill_path = os.path.join(skill_dir, SKILL_FILENAME)
     if not os.path.isfile(skill_path):
         raise SkillLoadError(_format_skill_error(node_id, name, skill_path, "SKILL.md does not exist"))
@@ -306,6 +368,7 @@ def _load_skill(name: str, root: str, *, node_id: object = "") -> SkillDefinitio
         resources=build_skill_resource_index(skill_dir),
         script_tools=script_tools,
         activation_scope=activation_scope,
+        reference=path_reference_key(name),
     )
 
 
@@ -411,7 +474,8 @@ def _is_valid_skill_reference(name: str) -> bool:
 
 
 def _is_valid_skill_path_part(value: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(value or "")))
+    text = str(value or "")
+    return text not in {".", ".."} and bool(re.fullmatch(r"[A-Za-z0-9.][A-Za-z0-9_.-]*", text))
 
 
 def _escape_tag_text(value: object) -> str:

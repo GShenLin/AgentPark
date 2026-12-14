@@ -1,9 +1,9 @@
 import { ref } from 'vue'
+import { readLiveResponseState } from '../liveResponses'
 import { nodeOpenMarker } from '../nodeOpenDiagnostics'
 import {
   getNodeInstanceLive,
   getNodeInstanceMemory,
-  readFile,
   saveFile,
   sendNodeInteractiveInput,
 } from '../api'
@@ -14,6 +14,7 @@ import {
   LIVE_STREAM_FINISHED_EVENT,
   resolveLiveCompletionHandoff,
 } from '../liveCompletionHandoff'
+import { useFileSelection } from './useFileSelection'
 import { useGlobalState } from './useGlobalState'
 import { useNodeUnread } from './useNodeUnread'
 import { consumeAudioStreamEvents } from './streamingAudioPlayback'
@@ -43,6 +44,7 @@ let pendingCommittedLiveText = ''
 let pendingCommittedLiveTraceId = ''
 
 const memoryRefreshHistoryModeByGraphEvent = new Map<string, 'completion' | 'progress'>([
+  ['node_input_committed', 'completion'],
   ['node_voice_recorded', 'completion'],
   ['node_progress_updated', 'progress'],
   [LIVE_STREAM_FINISHED_EVENT, 'completion'],
@@ -73,6 +75,7 @@ export function useMemory() {
     memoryThinkingMessage,
     memoryActivityMessage,
     memoryActivityBlocks,
+    memoryLiveResponses,
     memoryInteractiveSessionId,
     memoryInteractiveSending,
     memoryTitle,
@@ -101,6 +104,7 @@ export function useMemory() {
     memoryThinkingMessage.value = ''
     memoryActivityMessage.value = ''
     memoryActivityBlocks.value = []
+    memoryLiveResponses.value = {}
     clearPendingCommittedLive()
     memoryInteractiveSessionId.value = ''
     memoryTitle.value = ''
@@ -139,14 +143,22 @@ export function useMemory() {
       )
       if (committedLive.status === 'committed') {
         clearPendingCommittedLive()
-        memoryLiveMessage.value = ''
-      } else {
-        const nextLiveMessage = String((res as any)?.live_message || '')
-        memoryLiveMessage.value = nextLiveMessage || pendingCommittedLiveText
       }
-      memoryThinkingMessage.value = String((res as any)?.thinking_message || '')
-      memoryActivityMessage.value = ''
-      memoryActivityBlocks.value = Array.isArray((res as any)?.activity_blocks) ? (res as any).activity_blocks : []
+      // A history request can finish after a newer response boundary arrived.
+      // Apply history independently; never roll the stream back to that snapshot.
+      if (Number(res.live_version || 0) >= liveStreamVersion) {
+        if (committedLive.status === 'committed') {
+          memoryLiveMessage.value = ''
+        } else {
+          const nextLiveMessage = String((res as any)?.live_message || '')
+          memoryLiveMessage.value = nextLiveMessage || pendingCommittedLiveText
+        }
+        memoryThinkingMessage.value = String((res as any)?.thinking_message || '')
+        memoryActivityMessage.value = ''
+        memoryActivityBlocks.value = Array.isArray((res as any)?.activity_blocks) ? (res as any).activity_blocks : []
+        memoryLiveResponses.value = readLiveResponseState(res)
+        liveStreamVersion = Number(res.live_version || 0)
+      }
       memoryTitle.value = `Node ${nodeId}`
       memoryMeta.value = res.memory_path || null
       memoryReadReceipt.value = { graphId, nodeId, receipt }
@@ -167,6 +179,7 @@ export function useMemory() {
       memoryThinkingMessage.value = ''
       memoryActivityMessage.value = ''
       memoryActivityBlocks.value = []
+      memoryLiveResponses.value = {}
       clearPendingCommittedLive()
       memoryInteractiveSessionId.value = ''
       memoryTitle.value = `Node ${nodeId}`
@@ -209,6 +222,7 @@ export function useMemory() {
       memoryThinkingMessage.value = ''
       memoryActivityMessage.value = ''
       memoryActivityBlocks.value = []
+      memoryLiveResponses.value = {}
       clearPendingCommittedLive()
       return
     }
@@ -218,11 +232,13 @@ export function useMemory() {
       if (memoryMode.value !== 'agent') return
       if (resolveSelectedTargetId() !== nodeId) return
       if ((currentGraphId.value || 'default') !== graphId) return
+      if (Number((res as any)?.version || 0) < liveStreamVersion) return
       const nextLiveMessage = String((res as any)?.live_message || '')
       liveStreamVersion = Number((res as any)?.version || 0)
       memoryLiveMessage.value = nextLiveMessage || pendingCommittedLiveText
       memoryThinkingMessage.value = String((res as any)?.thinking_message || '')
       memoryActivityBlocks.value = Array.isArray((res as any)?.activity_blocks) ? (res as any).activity_blocks : []
+      memoryLiveResponses.value = readLiveResponseState(res)
       nodeOpenMarker(graphId, nodeId)?.('live_applied', { live_chars: memoryLiveMessage.value.length, thinking_chars: memoryThinkingMessage.value.length })
     } catch {
       if (signal.aborted || generation !== memorySelectionGeneration) return
@@ -233,6 +249,7 @@ export function useMemory() {
       memoryThinkingMessage.value = ''
       memoryActivityMessage.value = ''
       memoryActivityBlocks.value = []
+      memoryLiveResponses.value = {}
       clearPendingCommittedLive()
     }
   }
@@ -335,8 +352,14 @@ export function useMemory() {
       return
     }
     liveStreamVersion = version
+    if (streamType === 'snapshot' && payload.committed_message_id
+      && payload.committed_message_id !== memoryLiveResponses.value.committed_message_id) {
+      scheduleGraphMemoryRefresh('completion')
+    }
+    if (streamType === 'snapshot') memoryLiveResponses.value = readLiveResponseState(payload)
     consumeAudioStreamEvents(payload.media_chunks)
     const eventType = String(payload.event_type || payload.event?.type || '').trim()
+    if (eventType === 'node_response_started') clearPendingCommittedLive()
     const eventData = payload.event && typeof payload.event === 'object'
       ? (payload.event as Record<string, unknown>)
       : null
@@ -365,11 +388,11 @@ export function useMemory() {
       memoryThinkingMessage.value = ''
       memoryActivityMessage.value = ''
       memoryActivityBlocks.value = []
+      memoryLiveResponses.value = {}
     } else if (nextLiveMessage || !pendingCommittedLiveText) {
       memoryLiveMessage.value = nextLiveMessage
     }
-    if (nextActivityMessage) memoryActivityMessage.value = nextActivityMessage
-    else if (eventType === 'server_tool_activity') memoryActivityMessage.value = ''
+    if (nextActivityMessage !== undefined) memoryActivityMessage.value = nextActivityMessage
     const persistentSessionId = String(payload.interactive_session_id || '').trim()
     if (persistentSessionId) memoryInteractiveSessionId.value = persistentSessionId
     if (eventType === 'stdin_ready' && eventData) {
@@ -382,6 +405,7 @@ export function useMemory() {
       }
     }
     if (isLiveCompletionEvent(eventType)) scheduleGraphMemoryRefresh('completion')
+    if (eventType === 'node_input' || eventType === 'node_response_started') scheduleGraphMemoryRefresh('progress')
   }
 
   function startAgentLiveStream() {
@@ -396,6 +420,7 @@ export function useMemory() {
       memoryLiveMessage.value = ''
       memoryThinkingMessage.value = ''
       memoryActivityBlocks.value = []
+      memoryLiveResponses.value = {}
       clearPendingCommittedLive()
       memoryInteractiveSessionId.value = ''
       return
@@ -409,6 +434,7 @@ export function useMemory() {
       if (resolveSelectedTargetId() !== nodeId) return
       if ((currentGraphId.value || 'default') !== graphId) return
       if (String(payload.event || '').trim() === 'stream_gap') {
+        if (payload.reason === 'stream_epoch_reset') liveStreamVersion = 0
         void loadAgentLiveMessage()
         scheduleGraphMemoryRefresh('completion')
         return
@@ -427,23 +453,7 @@ export function useMemory() {
     void loadAgentLiveMessage()
   }
 
-  async function onFileSelected(file: { name: string; path: string }) {
-    memoryMode.value = 'file'
-    memoryTitle.value = file.name
-    memoryMeta.value = file.path
-    memoryText.value = 'Loading...'
-    memoryMessages.value = []
-    memoryLiveMessage.value = ''
-    memoryThinkingMessage.value = ''
-    clearPendingCommittedLive()
-    memoryInteractiveSessionId.value = ''
-    try {
-      const res = await readFile(file.path)
-      memoryText.value = res.content
-    } catch (e: any) {
-      memoryText.value = `Error reading file: ${e.message}`
-    }
-  }
+  const onFileSelected = useFileSelection(clearPendingCommittedLive)
 
   async function saveCurrentFile() {
     if (memoryMode.value !== 'file' || !memoryMeta.value) return
@@ -491,6 +501,7 @@ export function useMemory() {
     memoryThinkingMessage.value = ''
     memoryActivityMessage.value = ''
     memoryActivityBlocks.value = []
+    memoryLiveResponses.value = {}
     memoryInteractiveSessionId.value = ''
     memoryTitle.value = nodeId ? `Node ${nodeId}` : ''
     memoryMeta.value = null

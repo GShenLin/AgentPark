@@ -17,6 +17,7 @@ function recordChanged(id: number, pending: boolean) {
   else pendingRecords.value.delete(id)
 }
 const available = computed(() => nodes.value.filter(node => node.type_id === 'agent_node'
+  && !room.participants.value.some(participant => participant.node === node.id && participant.active)
   && !workspace.status(graphId, node.id)))
 let requestVersion = 0
 
@@ -41,9 +42,9 @@ watch(room.active, value => { if (!value) { requestVersion++; picking.value = fa
 </script>
 
 <template>
-  <section class="node-voice-call" aria-label="节点语音通话">
+  <section class="node-voice-call" aria-label="智能体语音通话">
     <div v-if="room.active.value" class="voice-toolbar">
-      <strong>{{ room.opened.value ? `通话中 · ${room.connected.value} 个节点已接通` : '正在打开麦克风…' }}</strong>
+      <strong>{{ room.opened.value ? `通话中 · ${room.connected.value} 个智能体已接通` : '正在打开麦克风…' }}</strong>
       <button type="button" :aria-pressed="room.muted.value" @click="room.toggleMute">{{ room.muted.value ? '打开麦克风' : '静音麦克风' }}</button>
       <button type="button" @click="room.stop">全部挂断</button>
     </div>
@@ -51,20 +52,20 @@ watch(room.active, value => { if (!value) { requestVersion++; picking.value = fa
     <p v-if="room.error.value" role="alert">{{ room.error.value }}</p>
     <div v-if="room.audio.value && room.opened.value" class="voice-participants">
       <ConferenceParticipant v-for="participant in room.participants.value" :key="participant.id" :participant-id="participant.id"
-        :node-id="participant.node" :graph-id="graphId" :audio="room.audio.value" :running="room.active.value && participant.active" @state="room.stateChanged"
-        :can-retry="room.active.value && !workspace.status(graphId, participant.node)" @record="recordChanged"
-        @retry="!workspace.status(graphId, participant.node) && room.add([participant.node])" />
+        :node-id="participant.node" :graph-id="graphId" :conversation-id="participant.conversationId" :audio="room.audio.value" :running="room.active.value && participant.active" @state="room.stateChanged"
+        :can-retry="room.active.value && !workspace.status(graphId, participant.node, participant.conversationId)" @record="recordChanged"
+        @retry="!workspace.status(graphId, participant.node, participant.conversationId) && room.add([participant.node], participant.conversationId)" />
     </div>
     <template v-if="room.active.value && room.opened.value">
-      <button class="voice-add" type="button" aria-label="添加节点加入通话" title="添加节点加入通话" :aria-expanded="picking" @click="pick">＋</button>
+      <button class="voice-add" type="button" aria-label="添加智能体加入通话" title="添加智能体加入通话" :aria-expanded="picking" @click="pick">＋</button>
       <div v-if="picking" class="voice-picker">
-        <strong>添加节点加入通话</strong>
-        <p class="voice-hint">从当前画板选择节点，加入后彼此能听见。</p>
-        <p v-if="loading">正在加载节点…</p>
+        <strong>添加智能体加入通话</strong>
+        <p class="voice-hint">从当前画板选择智能体，加入后彼此能听见。</p>
+        <p v-if="loading">正在加载智能体…</p>
         <p v-else-if="pickerError" role="alert">{{ pickerError }}</p>
         <template v-else>
           <div class="voice-choices"><label v-for="node in available" :key="node.id"><input v-model="selected" type="checkbox" :value="node.id">{{ node.name || node.id }}</label></div>
-          <p v-if="!available.length">没有其他可添加的节点。</p>
+          <p v-if="!available.length">没有其他可添加的智能体。</p>
           <button type="button" :disabled="!selected.length" @click="join">加入通话（{{ selected.length }}）</button>
         </template>
       </div>

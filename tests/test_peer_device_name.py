@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -6,6 +7,8 @@ from pydantic import ValidationError
 from src.peer_network.contracts import DeviceSetup
 from src.peer_network.service import PeerNetworkService
 from src.peer_network.store import PeerStore
+from src.web_backend.mobile_api import MobileApiDomain
+from src.web_backend.peer_api import PeerApiDomain
 
 
 def test_device_name_defaults_to_hostname(monkeypatch):
@@ -43,3 +46,8 @@ def test_renaming_persists_without_changing_device_identity(tmp_path):
     reloaded = PeerNetworkService(tmp_path, None)
     assert reloaded.identity.peer_id == identity
     assert PeerStore(tmp_path).public_settings()['display_name'] == '我的工作电脑'
+
+    peer_api = PeerApiDomain(None)
+    peer_api._service = reloaded
+    mobile_api = MobileApiDomain(SimpleNamespace(peer_api=peer_api))
+    assert mobile_api.list_mobile_pcs()['pcs'][0]['name'] == '我的工作电脑'

@@ -4,7 +4,7 @@ from typing import Iterable
 
 from src.file_transaction import atomic_write_text
 
-from . import runtime_paths
+from src.node_storage import runtime_paths
 from .scheduled_node_registry import ScheduledNodeRegistration
 
 

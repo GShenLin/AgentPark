@@ -6,11 +6,18 @@ from .text import match_query
 from .vectors import VectorIndex
 
 
-def search(store: Database, config, query: str, limit: int = 10, mode: str = "hybrid", embedder=None, *, workspace=None):
+def search(store: Database, config, query: str, limit: int = 10, mode: str | None = None, embedder=None, *, workspace=None):
+    if mode is None:
+        mode = 'hybrid' if config.index_configured else 'keyword'
     if mode not in {"hybrid", "semantic", "keyword"} or type(limit) is not int or not 1 <= limit <= 30:
         raise ValueError("invalid search mode or limit")
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         raise ValueError("query must contain 1..2000 characters")
+    if mode != 'keyword' and not config.index_configured:
+        raise ValueError('语义和混合检索需要配置 Embedding 模型；当前知识库可使用关键词检索')
+    if not store.path.exists():
+        return {'query': query, 'mode': mode, 'matches': [], 'index_status': 'empty',
+                'coverage': {}, 'partial': True}
     candidates = max(limit * 10, 100)
     ranks: dict[int, float] = {}
     channels: dict[int, list[str]] = {}
@@ -36,10 +43,12 @@ def search(store: Database, config, query: str, limit: int = 10, mode: str = "hy
     with store.connect() as db:
         for key in sorted(ranks, key=lambda key: (-ranks[key], key)):
             row = db.execute("SELECT c.id AS chunk_id,c.document_id,c.text,c.page,c.line,c.location,d.path,d.warning,"
+                             "d.source_kind,d.source_id,d.title,d.provenance,"
                              "d.state AS document_state FROM chunks c JOIN documents d ON d.id=c.document_id "
                              "WHERE c.id=? AND c.active=1", (key,)).fetchone()
             if row:
-                hits.append({**dict(row), "location": json.loads(row["location"]), "score": ranks[key], "channels": channels[key]})
+                hits.append({**dict(row), "location": json.loads(row["location"]),
+                             'provenance': json.loads(row['provenance']), "score": ranks[key], "channels": channels[key]})
             if len(hits) == limit:
                 break
     status = store.status()
@@ -48,10 +57,13 @@ def search(store: Database, config, query: str, limit: int = 10, mode: str = "hy
 
 
 def read_chunk(store: Database, chunk_id: int):
+    if not store.path.exists():
+        raise KeyError('知识库尚未建立索引')
     with store.connect() as db:
-        row = db.execute("SELECT c.id AS chunk_id,c.document_id,c.text,c.page,c.line,c.location,d.path,d.warning "
+        row = db.execute("SELECT c.id AS chunk_id,c.document_id,c.text,c.page,c.line,c.location,d.path,d.warning,"
+                         "d.source_kind,d.source_id,d.title,d.provenance "
                          "FROM chunks c JOIN documents d ON d.id=c.document_id WHERE c.id=? AND c.active=1",
                          (chunk_id,)).fetchone()
     if row is None:
         raise KeyError("片段不存在或已经被更新，请重新检索")
-    return {**dict(row), "location": json.loads(row["location"])}
+    return {**dict(row), "location": json.loads(row["location"]), 'provenance': json.loads(row['provenance'])}

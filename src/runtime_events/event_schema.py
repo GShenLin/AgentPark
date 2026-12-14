@@ -17,6 +17,7 @@ ACTION_NAMES: tuple[str, ...] = (
     "context.append_file",
     "notice.write",
     "node.dispatch",
+    "node.send",
 )
 
 TTL_NAMES: tuple[str, ...] = ("current_run", "next_turn", "persistent")

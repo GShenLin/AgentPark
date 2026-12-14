@@ -66,6 +66,7 @@ class OpenAITransport(
         function_call_by_call_id: dict[str, dict] = {}
         completed_response: dict | None = None
         response_completed = False
+        output_started = False
 
         def _canonical_call_id_for_item(item: dict) -> str:
             item_id = str(item.get("id") or "").strip()
@@ -259,11 +260,13 @@ class OpenAITransport(
                         raise OpenAIResponseIncompleteError(response=event.response, reason=event.reason)
                     if isinstance(event, ResponsesOutputTextDelta):
                         if event.delta:
+                            output_started = True
                             text_chunks.append(event.delta)
                             self._emit_stream_text(stream_handler, event.delta, "".join(text_chunks))
                         continue
                     if isinstance(event, ResponsesReasoningDelta):
                         if event.delta:
+                            output_started = True
                             thinking_chunks.append(event.delta)
                             self._emit_stream_thinking(
                                 thinking_stream_handler,
@@ -273,6 +276,7 @@ class OpenAITransport(
                             )
                         continue
                     if isinstance(event, ResponsesRefusalDelta):
+                        output_started = True
                         callback = getattr(self, "tool_event_callback", None)
                         if callable(callback):
                             callback(
@@ -288,6 +292,7 @@ class OpenAITransport(
                             )
                         continue
                     if isinstance(event, ResponsesOutputItemAdded) and is_server_tool_item_type(event.item_type):
+                        output_started = True
                         activity = build_server_tool_activity(
                             event.item,
                             status=str(event.item.get("status") or "in_progress"),
@@ -299,6 +304,7 @@ class OpenAITransport(
                                 callback(activity)
                         continue
                     if isinstance(event, ResponsesServerToolActivity):
+                        output_started = True
                         activity = build_server_tool_activity(
                             event.item,
                             status=event.status,
@@ -310,6 +316,7 @@ class OpenAITransport(
                                 callback(activity)
                         continue
                     if isinstance(event, ResponsesOutputItemDone):
+                        output_started = True
                         item = event.function_call.to_response_item() if event.function_call is not None else dict(event.item)
                         _append_streamed_output_item(item)
                         if is_server_tool_item_type(event.item_type):
@@ -370,7 +377,8 @@ class OpenAITransport(
                         break
                 if response_completed:
                     break
-        except (OpenAIHttpError, OpenAITransportError):
+        except (OpenAIHttpError, OpenAITransportError) as exc:
+            exc.output_started = output_started
             raise
         except CancellationRequested:
             raise

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import time
 
-from . import anthropic_oauth, codex_oauth, kimi_oauth, xai_oauth
+from . import anthropic_oauth, ark_oauth, ark_oidc_credentials, codex_oauth, deepseek_oauth, kimi_oauth, xai_oauth
+from .ark_cli import ArkOAuthError
 from .store import AuthStoreError, get_account, list_accounts, provider_auth_dir, remove_account, save_account, set_active_account
 
 
-SUPPORTED_OAUTH_PROVIDERS = ("openai", "anthropic", "kimi", "xai")
+SUPPORTED_OAUTH_PROVIDERS = ("openai", "anthropic", "kimi", "xai", "deepseek", "doubao")
 
 
 class ProviderAuthorizationError(RuntimeError):
@@ -16,7 +17,11 @@ class ProviderAuthorizationError(RuntimeError):
 def provider_status(provider: str) -> dict:
     provider_id = str(provider or "").strip().lower()
     if provider_id == "openai":
-        return {"provider": provider_id, "authModes": ["oauth", "api_key"], **codex_oauth.authorization_status()}
+        pending = codex_oauth.login_manager.login_pending()
+        return {
+            "provider": provider_id, "authModes": ["oauth", "api_key"],
+            "loginPending": pending, **codex_oauth.authorization_status(),
+        }
     accounts = list_accounts(provider_id)
     active = next((item for item in accounts if item["active"]), None)
     error = ""
@@ -31,9 +36,13 @@ def provider_status(provider: str) -> dict:
                     xai_oauth.refresh_authorization(account_id=active["id"])
                 elif provider_id == "anthropic":
                     anthropic_oauth.refresh_authorization(account_id=active["id"])
+                elif provider_id == "doubao":
+                    ark_oidc_credentials.refresh_authorization(account_id=active["id"])
         except (
             AuthStoreError,
             anthropic_oauth.AnthropicOAuthError,
+            ArkOAuthError,
+            deepseek_oauth.DeepSeekOAuthError,
             kimi_oauth.KimiOAuthError,
             xai_oauth.XaiOAuthError,
         ) as exc:
@@ -59,6 +68,16 @@ def start_login(provider: str) -> dict:
         return xai_oauth.login_manager.start()
     if provider_id == "anthropic":
         return anthropic_oauth.login_manager.start()
+    if provider_id == "deepseek":
+        try:
+            return deepseek_oauth.login_manager.start()
+        except deepseek_oauth.DeepSeekOAuthError as exc:
+            raise ProviderAuthorizationError(str(exc)) from exc
+    if provider_id == "doubao":
+        try:
+            return ark_oauth.login_manager.start()
+        except ArkOAuthError as exc:
+            raise ProviderAuthorizationError(str(exc)) from exc
     raise ProviderAuthorizationError(
         f"Provider '{provider_id}' uses API-key authorization; add an API-key account instead."
     )
@@ -66,13 +85,19 @@ def start_login(provider: str) -> dict:
 
 def submit_login_code(provider: str, code: str) -> dict:
     provider_id = str(provider or "").strip().lower()
-    if provider_id != "anthropic":
-        raise ProviderAuthorizationError(f"Provider '{provider_id}' does not accept manual authorization codes.")
-    try:
-        anthropic_oauth.login_manager.submit_code(code)
-    except anthropic_oauth.AnthropicOAuthError as exc:
-        raise ProviderAuthorizationError(str(exc)) from exc
-    return provider_status(provider_id)
+    if provider_id == "anthropic":
+        try:
+            anthropic_oauth.login_manager.submit_code(code)
+        except anthropic_oauth.AnthropicOAuthError as exc:
+            raise ProviderAuthorizationError(str(exc)) from exc
+        return provider_status(provider_id)
+    if provider_id == "doubao":
+        try:
+            ark_oauth.login_manager.submit_code(code)
+        except ArkOAuthError as exc:
+            raise ProviderAuthorizationError(str(exc)) from exc
+        return provider_status(provider_id)
+    raise ProviderAuthorizationError(f"Provider '{provider_id}' does not accept manual authorization codes.")
 
 
 def add_api_key_account(provider: str, *, api_key: str, alias: str = "", identity: str = "") -> dict:

@@ -5,8 +5,8 @@ import os
 
 from src.file_transaction import atomic_write_text
 
-from . import runtime_paths
-from .graph_output_routes import normalize_output_routes, prune_output_routes_for_removed_node, rename_output_route_node
+from src.node_storage import runtime_paths
+from .graph_output_routes import normalize_output_routes, prune_output_routes_for_removed_node
 from .graph_runtime_registry import GraphConfigReadError
 from .node_notes import NodeNotesDataError, normalize_node_notes
 from .shared import HTTPException
@@ -38,56 +38,6 @@ def rename_node_artifacts(node_dir: str, old_node_id: str, new_node_id: str) -> 
                 os.rename(src_path, dst_path)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"failed to rename node artifact: {str(exc)}")
-
-
-def rename_node_references_in_graph(
-    graph_runtime: object,
-    graph_id: str,
-    old_node_id: str,
-    new_node_id: str,
-    new_name_raw: object,
-) -> None:
-    try:
-        graph_cfg = graph_runtime._read_graph_config(graph_id)
-    except GraphConfigReadError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-
-    graph_changed = False
-    if isinstance(graph_cfg, dict) and graph_cfg:
-        graph_changed = _rename_node_items(graph_cfg, old_node_id, new_node_id, new_name_raw)
-        graph_changed = _rename_node_note(graph_cfg, old_node_id, new_node_id) or graph_changed
-        graph_changed = _rename_output_route_references(graph_cfg, old_node_id, new_node_id) or graph_changed
-        if graph_cfg.pop("links", None) is not None:
-            graph_changed = True
-
-    if not graph_changed:
-        return
-
-    graph_dir = os.path.join(runtime_paths._get_graphs_dir(), graph_id)
-    os.makedirs(graph_dir, exist_ok=True)
-    graph_cfg["id"] = graph_id
-    try:
-        atomic_write_text(
-            os.path.join(graph_dir, "config.json"),
-            json.dumps(graph_cfg, ensure_ascii=False, indent=2) + "\n",
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"failed to update graph config: {str(exc)}")
-
-
-def _rename_node_items(graph_cfg: dict, old_node_id: str, new_node_id: str, new_name_raw: object) -> bool:
-    nodes = graph_cfg.get("nodes")
-    if not isinstance(nodes, list):
-        return False
-    changed = False
-    for node_item in nodes:
-        if not isinstance(node_item, dict) or str(node_item.get("id") or "").strip() != old_node_id:
-            continue
-        node_item["id"] = new_node_id
-        if isinstance(new_name_raw, str) and new_name_raw.strip():
-            node_item["name"] = new_name_raw.strip()
-        changed = True
-    return changed
 
 
 def prune_node_references_in_graph(graph_runtime: object, graph_id: str, node_id: str) -> None:
@@ -126,23 +76,3 @@ def prune_node_references_in_graph(graph_runtime: object, graph_id: str, node_id
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"failed to update graph config: {str(exc)}")
-
-
-def _rename_output_route_references(graph_cfg: dict, old_node_id: str, new_node_id: str) -> bool:
-    output_routes = normalize_output_routes(graph_cfg.get("output_routes"))
-    next_routes, changed = rename_output_route_node(output_routes, old_node_id, new_node_id)
-    if changed:
-        graph_cfg["output_routes"] = next_routes
-    return changed
-
-
-def _rename_node_note(graph_cfg: dict, old_node_id: str, new_node_id: str) -> bool:
-    try:
-        notes = normalize_node_notes(graph_cfg.get("node_notes"))
-    except NodeNotesDataError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-    if old_node_id not in notes:
-        return False
-    notes[new_node_id] = notes.pop(old_node_id)
-    graph_cfg["node_notes"] = notes
-    return True

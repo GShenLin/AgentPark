@@ -9,29 +9,30 @@ from urllib.parse import urlencode
 
 from src.config_loader import ConfigLoader
 from src.file_transaction import atomic_write_text
-from src.provider_limit_channel import resolve_provider_test_channel
+from src.provider_limits.provider_limit_channel import resolve_provider_test_channel
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
-from src.provider_limit_schema import PROVIDER_LIMIT_SCHEMA_VERSION
-from src.provider_limit_schema import provider_limit_path
-from src.provider_limit_schema import read_provider_limit_file
+from src.provider_limits.provider_limit_schema import PROVIDER_LIMIT_SCHEMA_VERSION
+from src.provider_limits.provider_limit_schema import provider_limit_path
+from src.provider_limits.provider_limit_schema import read_provider_limit_file
 from src.provider_auth import resolve_provider_request_credentials
+from src.provider_auth.credentials import uses_openai_oauth
+from src.provider_models import account_discovery_binding
+from src.provider_auth.ark_cli import ArkOAuthError
+from src.provider_auth.ark_models import discover_ark_profile_models
 from src.provider_model_settings import append_discovered_model_ids
 
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
-class _ProviderModelCurl(CurlHttpTransport):
-    pass
-
-
-_CURL = _ProviderModelCurl()
+_CURL = CurlHttpTransport()
 
 
 def run_provider_model_discovery(
     *,
     timeout_seconds: float = 30.0,
     progress_callback: ProgressCallback | None = None,
+    provider_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     loader = ConfigLoader()
     config_path = loader.get_provider_config_path()
@@ -39,7 +40,7 @@ def run_provider_model_discovery(
     providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
     output = _load_existing_provider_limit()
     started = time.monotonic()
-    provider_items = list(providers.items())
+    provider_items = [(key, value) for key, value in providers.items() if provider_ids is None or key in provider_ids]
     total = len(provider_items)
     output.update(
         {
@@ -64,7 +65,7 @@ def run_provider_model_discovery(
             provider if isinstance(provider, dict) else {},
             timeout_seconds=max(1.0, float(timeout_seconds or 30.0)),
         )
-        if result["supported"]:
+        if result["supported"] and not account_discovery_binding(provider):
             append_discovered_model_ids(config_path, safe_provider_id, result["model_ids"])
         _merge_model_result(output, safe_provider_id, provider if isinstance(provider, dict) else {}, result)
         output["model_refresh_completed_providers"] = index
@@ -81,16 +82,36 @@ def run_provider_model_discovery(
 def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any]:
     provider_type = str(provider.get("type") or "").strip()
     tested_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    validation_error = _validate_model_config(provider, provider_type)
-    if validation_error:
-        return _model_result(False, tested_at=tested_at, reason=validation_error)
     endpoint = ""
     headers: dict[str, str] = {}
+    source = "api"
     try:
-        endpoint = _models_endpoint(provider, provider_type, timeout_seconds=timeout_seconds)
-        if not endpoint:
+        if provider_type == "openai" and provider.get("authMode") == "chatgpt_plan":
+            from src.provider_auth import chatgpt_plan
+            source = "chatgpt_plan"
+            endpoint = chatgpt_plan.RESOURCE + "/models"
+            credentials = resolve_provider_request_credentials(provider)
+            token = credentials.headers["Authorization"].removeprefix("Bearer ")
+            model_ids = chatgpt_plan.models(token, timeout=timeout_seconds)
+            return _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids,
+                                 status_code=200, source=source)
+        if provider_type in {"doubao", "ark", "volcengine"} and provider.get("authMode") == "oauth":
+            source = "ark_cli"
+            model_ids = discover_ark_profile_models(provider, timeout_seconds=timeout_seconds)
+            return _model_result(True, tested_at=tested_at, model_ids=model_ids, source=source)
+        if provider_type not in {"openai", "deepseek", "kimi", "claude", "doubao", "grok", "zhipu", "gemini"}:
             return _model_result(False, tested_at=tested_at, reason=f"provider type '{provider_type}' has no model discovery endpoint")
-        headers = _model_headers(provider, provider_type)
+        suffix = "/models"
+        if uses_openai_oauth(provider):
+            source = "codex"
+            suffix += "?" + urlencode({"client_version": _latest_codex_client_version(timeout_seconds=timeout_seconds)})
+        if str(provider.get("authMode") or "api_key").lower() == "api_key" and not provider.get("apiKey") and not provider.get("authAccountId"):
+            raise ValueError("provider.apiKey is required")
+        credentials = resolve_provider_request_credentials(provider)
+        if not credentials.base_url:
+            raise ValueError("provider.baseUrl is required")
+        endpoint = credentials.base_url.rstrip("/") + suffix
+        headers = dict(credentials.headers)
         response = _CURL._curl_get_text_once_raw(
             url=endpoint,
             headers=headers,
@@ -104,14 +125,17 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
                 endpoint=endpoint,
                 reason=_sanitize_error(f"HTTP {response.status_code}: {response.body}", headers),
                 status_code=response.status_code,
+                source=source,
             )
         payload = json.loads(response.body) if response.body.strip() else {}
         model_ids = _extract_model_ids(payload, provider_type)
-        return _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids, status_code=response.status_code)
+        return _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids, status_code=response.status_code, source=source)
+    except ArkOAuthError as exc:
+        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=str(exc), source=source)
     except CurlTransportError as exc:
-        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"curl: {exc}", headers))
+        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"curl: {exc}", headers), source=source)
     except Exception as exc:
-        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"{type(exc).__name__}: {exc}", headers))
+        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"{type(exc).__name__}: {exc}", headers), source=source)
 
 
 def _load_existing_provider_limit() -> dict[str, Any]:
@@ -129,31 +153,29 @@ def _merge_model_result(output: dict[str, Any], provider_id: str, provider: dict
     providers = output.setdefault("providers", {})
     entry = providers.get(provider_id) if isinstance(providers.get(provider_id), dict) else {}
     manual_model_ids = _normalized_model_ids(entry.get("manual_model_ids"))
+    binding = account_discovery_binding(provider)
     entry.update(
         {
             "provider_id": provider_id,
             "type": str(provider.get("type") or entry.get("type") or "").strip(),
             "model": str(provider.get("model") or entry.get("model") or ""),
-            "available_model_ids": _normalized_model_ids([*result["model_ids"], *manual_model_ids]),
+            "available_model_ids": _normalized_model_ids(result["model_ids"] if binding else [*result["model_ids"], *manual_model_ids]),
             "manual_model_ids": manual_model_ids,
             "model_discovery": {
                 "supported": result["supported"],
                 "tested_at": result["tested_at"],
+                "source": result["source"],
+                "model_count": len(result["model_ids"]),
+                **({"binding": binding} if binding else {}),
                 **({"endpoint": result["endpoint"]} if result.get("endpoint") else {}),
                 **({"reason": result["reason"]} if result.get("reason") else {}),
                 **({"status_code": result["status_code"]} if result.get("status_code") else {}),
             },
         }
     )
-    entry["test_channel"] = _default_provider_test_channel(provider)
+    entry.setdefault("test_channel", _default_provider_test_channel(provider))
     entry.setdefault("features", {})
     entry.setdefault("unsupported", {})
-    if result["supported"]:
-        entry["accessible"] = True
-        entry["status"] = "ok"
-    else:
-        entry.setdefault("accessible", False)
-        entry.setdefault("status", "unavailable")
     providers[provider_id] = entry
 
 
@@ -180,9 +202,11 @@ def _model_result(
     model_ids: list[str] | None = None,
     reason: str = "",
     status_code: int = 0,
+    source: str = "api",
 ) -> dict[str, Any]:
     return {
         "supported": bool(supported),
+        "source": source,
         "tested_at": tested_at,
         "endpoint": endpoint,
         "model_ids": list(model_ids or []),
@@ -219,49 +243,6 @@ def _model_id_from_item(item: Any, provider_type: str) -> str:
     if provider_type == "gemini" and value.startswith("models/"):
         value = value.split("/", 1)[1]
     return value.strip()
-
-
-def _models_endpoint(provider: dict[str, Any], provider_type: str, *, timeout_seconds: float = 30.0) -> str:
-    if _is_codex_auth_provider(provider):
-        query = urlencode({"client_version": _latest_codex_client_version(timeout_seconds=timeout_seconds)})
-        return f"{_base_url(provider)}/models?{query}"
-    if provider_type in {"openai", "deepseek", "kimi", "claude", "doubao", "grok", "zhipu", "gemini"}:
-        return f"{_base_url(provider)}/models"
-    return ""
-
-
-def _model_headers(provider: dict[str, Any], provider_type: str) -> dict[str, str]:
-    if _is_codex_auth_provider(provider):
-        return dict(resolve_provider_request_credentials(provider).headers)
-    if provider_type == "gemini":
-        return {"x-goog-api-key": str(provider.get("apiKey") or "")}
-    if provider_type == "claude":
-        return {
-            "x-api-key": str(provider.get("apiKey") or ""),
-            "anthropic-version": str(provider.get("anthropicVersion") or "2023-06-01"),
-        }
-    return {"Authorization": f"Bearer {str(provider.get('apiKey') or '')}"}
-
-
-def _validate_model_config(provider: dict[str, Any], provider_type: str) -> str:
-    if not provider_type:
-        return "provider.type is required"
-    if _is_codex_auth_provider(provider):
-        if provider_type != "openai":
-            return "provider.authMode 'codex' requires provider.type 'openai'"
-    elif not str(provider.get("apiKey") or "").strip():
-        return "provider.apiKey is required"
-    if not str(provider.get("baseUrl") or "").strip():
-        return "provider.baseUrl is required"
-    return ""
-
-
-def _base_url(provider: dict[str, Any]) -> str:
-    return str(provider.get("baseUrl") or "").strip().rstrip("/")
-
-
-def _is_codex_auth_provider(provider: dict[str, Any]) -> bool:
-    return str((provider or {}).get("authMode") or "api_key").strip().lower() == "codex"
 
 
 def _latest_codex_client_version(*, timeout_seconds: float) -> str:

@@ -1,7 +1,8 @@
 import { decodeBase64, encodeBase64 } from './crypto'
 import type { BrowserPeerRpc } from './rpc'
+import { prepareBoardWorker } from './prepareBoardWorker'
 
-export async function attachBoardWorker(rpc: BrowserPeerRpc): Promise<() => void> {
+export async function attachBoardWorker(rpc: BrowserPeerRpc, prepared?: Promise<void>): Promise<() => void> {
   if (!navigator.serviceWorker) throw new Error('This browser does not support the cloud Board transport.')
   const listener = (event: MessageEvent) => {
     if (event.data?.kind !== 'portal-http' || !event.ports[0]) return
@@ -15,14 +16,7 @@ export async function attachBoardWorker(rpc: BrowserPeerRpc): Promise<() => void
   }
   navigator.serviceWorker.addEventListener('message', listener)
   try {
-    await navigator.serviceWorker.register('/portal-sw.js', { scope: '/' })
-    await navigator.serviceWorker.ready
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Board request routing could not be initialized. Reload this page.')), 10000)
-        navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); resolve() }, { once: true })
-      })
-    }
+    await (prepared ?? prepareBoardWorker())
   } catch (error) { navigator.serviceWorker.removeEventListener('message', listener); throw error }
   return () => navigator.serviceWorker.removeEventListener('message', listener)
 }

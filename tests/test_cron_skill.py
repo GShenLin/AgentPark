@@ -7,7 +7,7 @@ from jsonschema import Draft202012Validator
 
 from nodes.agent_skill_activation import bind_deferred_skills
 from nodes.agent_skill_loader import load_skill_directory
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.tool.base_tool import BaseTool
 from src.cron.tools import cron_list
 from src.skills.activation_state import load_active_skills, save_active_skills

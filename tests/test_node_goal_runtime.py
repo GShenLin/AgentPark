@@ -9,7 +9,7 @@ from src.web_backend.node_goal_runtime import NodeGoalRuntime
 from src.web_backend.node_goal_runtime import has_structured_completion_audit
 from src.web_backend.node_goal_runtime import node_goal_context
 from src.web_backend.node_goal_runtime import parse_goal_evaluation
-from src.web_backend.state_store import _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _read_json_dict, _write_json_dict
 
 
 def test_parse_goal_evaluation_accepts_structured_result():

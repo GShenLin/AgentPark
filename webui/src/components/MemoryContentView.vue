@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import type { ClipboardMessage } from '../messageClipboard'
 import { computed, nextTick, onBeforeUpdate, onUpdated, ref } from 'vue'
 import { nodeOpenMarker } from '../nodeOpenDiagnostics'
 import { type GraphInfo, type GraphProfile, type LoadMemoryTurnDetails, type LiveActivityBlock, type MessageEnvelope } from '../api'
 import ActionButton from './ActionButton.vue'
 import FormTextInput from './FormTextInput.vue'
 import MemoryMessageFeed from './MemoryMessageFeed.vue'
-import MemoryLiveMessage from './MemoryLiveMessage.vue'
+import MemoryTurnNavigation from './MemoryTurnNavigation.vue'
+import type { LiveResponseState } from '../liveResponses'
 import GraphBrowserPanel from './GraphBrowserPanel.vue'
-import { handleMarkdownCodeCopyClick } from './markdownCodeCopy'
+import { useMarkdownInteractions } from '../composables/useMarkdownInteractions'
+import MarkdownInteractionDialogs from './MarkdownInteractionDialogs.vue'
 import { t } from '../i18n'
 
 type MemoryMode = 'agent' | 'file' | 'graph'
@@ -19,12 +22,14 @@ type InteractiveInputOptions = {
 
 const props = defineProps<{
   mode: MemoryMode
+  filePath?: string
   memoryText: string
   messages: MessageEnvelope[]
   liveMessage: string
   thinkingMessage: string
   activityMessage: string
   activityBlocks: LiveActivityBlock[]
+  responseState?: LiveResponseState
   nodeId: string
   graphId: string
   markdownPreview: boolean
@@ -69,7 +74,7 @@ const emit = defineEmits<{
   (event: 'toggleGraphVisibility', graph: GraphInfo): void
   (event: 'autoScrollChange', value: boolean): void
   (event: 'saveMessage', text: string): void
-  (event: 'copyMessage', text: string): void
+  (event: 'copyMessage', message: ClipboardMessage): void
   (event: 'deleteMessage', target: MessageEnvelope | MessageEnvelope[] | { kind: 'turn'; userMessage: MessageEnvelope }): void
   (event: 'sendInteractiveInput', options: InteractiveInputOptions): void
   (event: 'interactiveSubmit'): void
@@ -78,6 +83,9 @@ const emit = defineEmits<{
 }>()
 
 const memoryPanelRef = ref<HTMLElement | null>(null)
+const messageFeedRef = ref<InstanceType<typeof MemoryMessageFeed> | null>(null)
+const feedScrollTop = ref(0)
+const markdownInteractions = useMarkdownInteractions({ documentPath: () => props.mode === 'file' ? props.filePath : undefined })
 let updateStarted = 0
 let updateMarker: ReturnType<typeof nodeOpenMarker> = null
 onBeforeUpdate(() => {
@@ -112,6 +120,7 @@ function updateInteractiveInput(value: string) {
 
 function syncScroll(event: Event) {
   const target = event.target as HTMLElement
+  feedScrollTop.value = target.scrollTop
   if (gutterRef.value) {
     gutterRef.value.scrollTop = target.scrollTop
   }
@@ -152,7 +161,7 @@ defineExpose({ scrollToBottom, focusInteractiveInput })
 <template>
   <div v-if="agentImages.length > 0 && mode === 'agent'" class="agent-images">
     <div v-for="img in agentImages" :key="img" class="agent-image-item">
-      <a :href="`/memories/${img}`" target="_blank" rel="noreferrer">
+      <a :href="`/memories/${img}`" target="_blank" rel="noreferrer" @click="markdownInteractions.handleClick">
         <img :src="`/memories/${img}`" :alt="img" />
       </a>
     </div>
@@ -177,31 +186,40 @@ defineExpose({ scrollToBottom, focusInteractiveInput })
 
     <div
       v-else-if="mode === 'agent' && (messages.length > 0 || hasLiveActivity || showInteractiveBar)"
-      ref="memoryPanelRef"
-      class="panel-body message-feed"
-      @scroll="syncScroll"
+      class="message-feed-area"
     >
-      <MemoryMessageFeed
-        :key="`${graphId}:${nodeId}`"
-        :messages="messages"
-        :markdown-preview="markdownPreview"
-        :load-turn-details="loadTurnDetails"
-        @save-message="emit('saveMessage', $event)"
-        @copy-message="emit('copyMessage', $event)"
-        @delete-message="emit('deleteMessage', $event)"
-      />
-      <MemoryLiveMessage
-        :key="`${graphId}:${nodeId}:live`"
-        :live-message="liveMessage"
-        :thinking-message="thinkingMessage"
-        :activity-message="activityMessage"
-        :activity-blocks="activityBlocks"
-        :node-id="nodeId"
-        :graph-id="graphId"
-        :markdown-preview="markdownPreview"
-        :word-wrap="wordWrap"
-        @copy-message="emit('copyMessage', $event)"
-        @save-message="emit('saveMessage', $event)"
+      <div
+        ref="memoryPanelRef"
+        class="panel-body message-feed chat-appearance"
+        @scroll="syncScroll"
+      >
+        <MemoryMessageFeed
+          ref="messageFeedRef"
+          :key="`${graphId}:${nodeId}`"
+          :messages="messages"
+          :markdown-preview="markdownPreview"
+          :load-turn-details="loadTurnDetails"
+          :live-message="liveMessage"
+          :thinking-message="thinkingMessage"
+          :activity-message="activityMessage"
+          :activity-blocks="activityBlocks"
+          :response-state="responseState"
+          :node-id="nodeId"
+          :graph-id="graphId"
+          :word-wrap="wordWrap"
+          :scroll-element="memoryPanelRef"
+          @save-message="emit('saveMessage', $event)"
+          @copy-message="emit('copyMessage', $event)"
+          @delete-message="emit('deleteMessage', $event)"
+        />
+      </div>
+      <MemoryTurnNavigation
+        v-if="memoryPanelRef && messageFeedRef?.turns.length"
+        :container="memoryPanelRef"
+        :turns="messageFeedRef.turns"
+        :scroll-top="feedScrollTop"
+        :rendered-rows="messageFeedRef.virtualRows"
+        :jump-to-virtual-turn="messageFeedRef.jumpToVirtualTurn"
       />
     </div>
 
@@ -210,7 +228,7 @@ defineExpose({ scrollToBottom, focusInteractiveInput })
       ref="memoryPanelRef"
       class="panel-body markdown-body"
       v-html="renderedMarkdown"
-      @click="handleMarkdownCodeCopyClick"
+      @click="markdownInteractions.handleClick"
       @scroll="syncScroll"
     ></div>
 
@@ -290,6 +308,7 @@ defineExpose({ scrollToBottom, focusInteractiveInput })
       </ActionButton>
     </div>
   </div>
+  <MarkdownInteractionDialogs :interaction="markdownInteractions" />
 </template>
 
 <style scoped src="./memoryContentView.css"></style>

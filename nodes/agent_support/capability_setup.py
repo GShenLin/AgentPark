@@ -16,7 +16,10 @@ from nodes.agent_skill_loader import (
     load_skill_directory,
 )
 from nodes.agent_tool_loader import TOOL_NAME_LIST
-from src.knowledge.node_access import knowledge_ids, selected_libraries
+from src.knowledge.node_access import effective_knowledge_ids, selected_libraries
+from src.name_lists import path_reference_key
+from src.skills.builtins import DEFAULT_AGENT_SKILLS
+from src.skills.message_selection import SkillSelectionError
 from src.workspace_settings import get_workspace_root
 
 
@@ -30,23 +33,49 @@ class AgentCapabilityPlan:
     mcp_server_names: tuple[str, ...] = ()
     mcp_settings: dict[str, Any] = field(default_factory=dict)
 
+    def deferred_skills(self, *, memory_available: bool) -> tuple[SkillDefinition, ...]:
+        by_name = {
+            skill.name: skill
+            for skill in (*self.selected_skill_definitions, *self.plugin_capabilities.skill_definitions)
+            if memory_available or DEFAULT_AGENT_SKILLS.get(skill.name) != "chat_with_memory"
+        }
+        return tuple(by_name.values())
+
+    def activation_names(self, references: tuple[str, ...], deferred: tuple[SkillDefinition, ...]) -> tuple[str, ...]:
+        selected = {skill.reference: skill for skill in self.selected_skill_definitions}
+        available = {skill.name: skill for skill in deferred}
+        definitions = (*self.selected_skill_definitions, *self.plugin_capabilities.skill_definitions)
+        names = []
+        for reference in references:
+            skill = selected.get(path_reference_key(reference))
+            if (skill is None or available.get(skill.name) is not skill
+                    or any(other.name == skill.name and other.path != skill.path for other in definitions)):
+                raise SkillSelectionError(f"Skill is not available on this node or its name is already in use: {reference}")
+            names.append(skill.name)
+        return tuple(names)
+
 
 def resolve_agent_capabilities(
     setting: Callable[[str, Any], Any],
     *,
     node_id: str,
+    node_directory: Path | None = None,
+    requested_references: tuple[str, ...] = (),
+    include_default_interaction: bool = True,
     load_skills: Callable[..., list[SkillDefinition]] = load_node_skills,
     resolve_plugins: Callable[..., PluginCapabilitySet] = resolve_plugin_capabilities,
 ) -> AgentCapabilityPlan:
     plugin_names = PLUGIN_NAME_LIST.parse(setting("plugins", []))
     tool_names = TOOL_NAME_LIST.parse(setting("tools", []))
     plugin_capabilities = resolve_plugins(plugin_names, node_id=node_id)
-    libraries = selected_libraries(Path(get_workspace_root()), knowledge_ids(setting("knowledge_ids", [])))
-    # Knowledge has one owner: the node's library selection, including when plugins refer to it.
+    workspace = Path(get_workspace_root())
+    libraries = selected_libraries(workspace, effective_knowledge_ids(
+        workspace, setting("knowledge_ids", []), node_id=node_id, node_directory=node_directory))
+    # Effective library selection owns Knowledge activation, including plugin references.
     plugin_capabilities = replace(plugin_capabilities,
         skill_definitions=tuple(skill for skill in plugin_capabilities.skill_definitions if skill.name != "knowledge"))
     selected_skill_names = SKILL_NAME_LIST.parse([
-        *SKILL_NAME_LIST.parse(setting("skills", [])), *plugin_capabilities.skills,
+        *SKILL_NAME_LIST.parse(setting("skills", [])), *plugin_capabilities.skills, *requested_references,
     ])
     selected_skill_names = [name for name in selected_skill_names if name != "knowledge"]
     selected_skill_definitions = load_skills(selected_skill_names, node_id=node_id)
@@ -55,7 +84,9 @@ def resolve_agent_capabilities(
             os.path.join(default_skill_root(), "knowledge"), node_id=node_id))
     selected_names = {skill.name for skill in selected_skill_definitions}
     selected_names.update(skill.name for skill in plugin_capabilities.skill_definitions)
-    for name in ("node-memory",):
+    for name in DEFAULT_AGENT_SKILLS:
+        if name == "user-interaction" and not include_default_interaction:
+            continue
         if name not in selected_names:
             selected_skill_definitions.append(load_skill_directory(
                 os.path.join(default_skill_root(), name), node_id=node_id))

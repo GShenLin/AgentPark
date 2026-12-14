@@ -13,9 +13,7 @@ from typing import Any
 from src.file_transaction import atomic_write_text
 from src.workspace_settings import read_undo_settings
 
-from . import runtime_paths
-
-
+from src.node_storage import runtime_paths
 _TOKEN_RE = re.compile(r"^[a-f0-9]{32}$")
 _STALE_TEMP_SECONDS = 24 * 60 * 60
 

@@ -4,6 +4,7 @@ import type { UserInteractionRequest } from '../apiTypes'
 import { listUserInteractions, submitUserInteraction } from '../userInteractionApi'
 import { clearInteractionDraft } from '../interactionFormState'
 import { useGlobalState } from './useGlobalState'
+import { acknowledgeUserInteractionAlert } from './useWorkAlerts'
 
 const requests = ref<UserInteractionRequest[]>([])
 const activeIndex = ref(0)
@@ -88,6 +89,7 @@ async function submitResponse(requestId: string, response: Record<string, unknow
   try {
     await submitUserInteraction(safeRequestId, response, status)
     completedIds.add(safeRequestId)
+    acknowledgeUserInteractionAlert(safeRequestId)
     replaceRequests(requests.value.filter((item) => item.id !== safeRequestId))
     clearInteractionDraft(safeRequestId, getActiveApiBase(), localStorage)
     useGlobalState().memoryRefreshRequest.value += 1

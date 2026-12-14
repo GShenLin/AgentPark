@@ -9,6 +9,7 @@ from nodes.agent_image_generation_schema import materialize_image_generation_sch
 from nodes.agent_voice_schema import materialize_voice_schema
 from pathlib import Path
 from src.knowledge.node_access import library_options
+from src.skills.builtins import DEFAULT_AGENT_SKILLS
 from src.workspace_settings import get_workspace_root
 
 
@@ -34,10 +35,17 @@ def build_agent_config_schema(base_schema: dict, context: dict | None) -> dict:
         if isinstance(configured_modes, list)
         else []
     )
-    schema = materialize_image_generation_schema(schema, provider_config)
+    # Existing nodes with a removed provider can still edit their saved settings.
+    # The template endpoint reports actual provider support separately.
+    editing_preset = ctx.get("_edit_agent_preset") is True
+    editable_modes = MODE_ORDER if editing_preset or ctx.get("_edit_unbound_agent_fields") is True else provider_modes
+    if not editing_preset:
+        schema = materialize_image_generation_schema(schema, provider_config)
+    workspace_skill_root = ctx.get("_node_workspace_skill_root")
     capability_payload = (
-        CapabilityRegistry().discover_payload(context)
-        if any(capability_mode(mode) for mode in provider_modes)
+        CapabilityRegistry(workspace_skill_root=workspace_skill_root if isinstance(workspace_skill_root, Path) else None)
+        .discover_payload(context)
+        if any(capability_mode(mode) for mode in editable_modes)
         else {}
     )
     for kind, field in (
@@ -55,8 +63,11 @@ def build_agent_config_schema(base_schema: dict, context: dict | None) -> dict:
         **schema.get("knowledge_ids", {}), "type": "multiselect", "label": "Knowledge",
         "options": library_options(Path(get_workspace_root())),
     }
-    schema["skills"]["options"] = [option for option in schema["skills"]["options"]
-                                    if option.get("value") != "knowledge"]
+    schema["skills"]["options"] = [
+        {**option, "default_availability": DEFAULT_AGENT_SKILLS[reference]}
+        if (reference := option["value"]) in DEFAULT_AGENT_SKILLS else option
+        for option in schema["skills"]["options"] if option["value"] != "knowledge"
+    ]
 
     for key, raw_field in tuple(schema.items()):
         field_schema = dict(raw_field or {})
@@ -71,7 +82,7 @@ def build_agent_config_schema(base_schema: dict, context: dict | None) -> dict:
         for key, field_schema in schema.items()
         if not field_schema.get("modes")
         or "*" in field_schema.get("modes", [])
-        or any(mode in provider_modes for mode in field_schema.get("modes", []))
+        or any(mode in editable_modes for mode in field_schema.get("modes", []))
     }
 
     speaker_options = AudioSpeakerCatalog().get_provider_options(provider_id) if provider_id else []

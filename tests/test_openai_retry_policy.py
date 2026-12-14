@@ -131,12 +131,12 @@ def test_retryable_provider_code_requires_an_exact_structured_code(
     assert is_retryable_provider_code(provider_code) is expected
 
 
-def test_stream_retries_server_overloaded_with_dedicated_budget(monkeypatch):
+def test_stream_retries_server_overloaded_past_configured_limit(monkeypatch):
     agent = _agent(
         {
             "timeoutMs": 1000,
             "maxRetries": 0,
-            "overloadMaxRetries": 4,
+            "overloadMaxRetries": 1,
             "retryDelaySec": 1,
             "retryMaxDelaySec": 10,
             "retryJitterRatio": 0,
@@ -162,7 +162,7 @@ def test_stream_retries_server_overloaded_with_dedicated_budget(monkeypatch):
 
     monkeypatch.setattr(agent, "_curl_post_sse_data_lines", fake_sse_lines)
     monkeypatch.setattr(
-        "src.providers.openai_retry_transport.sleep_with_cancel",
+        "src.providers.model_recovery.sleep_with_cancel",
         lambda delay, _source: delays.append(delay),
     )
 
@@ -175,21 +175,23 @@ def test_stream_retries_server_overloaded_with_dedicated_budget(monkeypatch):
     )
 
     assert calls["count"] == 5
-    assert delays == [1.0, 2.0, 4.0, 8.0]
+    assert delays == [5] * 4
     assert result["output"][0]["content"][0]["text"] == "ok"
     retry_notices = [
-        event for event in agent.events if event.get("stage") == "openai_responses_retry"
+        event for event in agent.events if event.get("stage") == "model_recovery_retry"
     ]
     assert len(retry_notices) == 4
-    assert "Attempt 4/4" in retry_notices[-1]["message"]
+    assert retry_notices[-1]["retry"]["attempt"] == 4
+    assert retry_notices[-1]["retry"]["max_retries"] is None
 
 
-def test_stream_ordinary_503_does_not_consume_overload_budget(monkeypatch):
+@pytest.mark.parametrize("code", ["service_unavailable", "server_error", "temporarily_unavailable", "slow_down"])
+def test_stream_unavailable_without_503_remains_bounded(monkeypatch, code):
     agent = _agent(
         {
             "timeoutMs": 1000,
             "maxRetries": 1,
-            "overloadMaxRetries": 8,
+            "overloadMaxRetries": 1,
             "retryDelaySec": 0,
             "retryJitterRatio": 0,
         }
@@ -199,8 +201,7 @@ def test_stream_ordinary_503_does_not_consume_overload_budget(monkeypatch):
         "type": "response.failed",
         "response": {
             "error": {
-                "status_code": 503,
-                "code": "service_unavailable",
+                "code": code,
                 "message": "busy",
             }
         },
@@ -208,6 +209,7 @@ def test_stream_ordinary_503_does_not_consume_overload_budget(monkeypatch):
 
     def fake_sse_lines(**_kwargs):
         calls["count"] += 1
+        assert calls["count"] <= 2
         yield json.dumps(failed_event)
 
     monkeypatch.setattr(agent, "_curl_post_sse_data_lines", fake_sse_lines)
@@ -216,7 +218,7 @@ def test_stream_ordinary_503_does_not_consume_overload_budget(monkeypatch):
         lambda _delay, _source: None,
     )
 
-    with pytest.raises(RuntimeError, match="service_unavailable"):
+    with pytest.raises(RuntimeError, match=code):
         agent._stream_responses_with_retry(
             endpoint="responses",
             url="https://api.openai.test/v1/responses",
@@ -228,7 +230,7 @@ def test_stream_ordinary_503_does_not_consume_overload_budget(monkeypatch):
     assert calls["count"] == 2
 
 
-def test_websocket_status_zero_overload_uses_dedicated_budget(monkeypatch):
+def test_websocket_status_zero_overload_waits_for_model(monkeypatch):
     agent = _agent(
         {
             "timeoutMs": 1000,
@@ -253,7 +255,7 @@ def test_websocket_status_zero_overload_uses_dedicated_budget(monkeypatch):
 
     monkeypatch.setattr(agent, "_stream_responses_once", stream_once)
     monkeypatch.setattr(
-        "src.providers.openai_retry_transport.sleep_with_cancel",
+        "src.providers.model_recovery.sleep_with_cancel",
         lambda delay, _source: delays.append(delay),
     )
 
@@ -266,12 +268,13 @@ def test_websocket_status_zero_overload_uses_dedicated_budget(monkeypatch):
     )
 
     assert calls["count"] == 3
-    assert delays == [0.0, 0.0]
+    assert delays == [5, 5]
     notices = [
-        event for event in agent.events if event.get("stage") == "openai_responses_retry"
+        event for event in agent.events if event.get("stage") == "model_recovery_retry"
     ]
     assert len(notices) == 2
-    assert "Attempt 2/2" in notices[-1]["message"]
+    assert notices[-1]["retry"]["attempt"] == 2
+    assert notices[-1]["retry"]["max_retries"] is None
     assert result["output"][0]["content"][0]["text"] == "ok"
 
 

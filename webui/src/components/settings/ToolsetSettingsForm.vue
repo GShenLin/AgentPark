@@ -114,7 +114,7 @@ function remove() {
 </template>
 
 <style scoped>
-.toolsets-form { padding: 20px; min-height: 0; overflow: auto; }
+.toolsets-form { min-width: 0; }
 .intro { margin: 0 0 18px; line-height: 1.7; color: var(--text-secondary); max-width: 900px; }
 .create-row, .create-input, .detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .create-row { margin-bottom: 18px; }
@@ -141,7 +141,6 @@ h2 { margin: 0 0 5px; font-size: 18px; overflow-wrap: anywhere; }
 .unknown-tools { border: 1px solid var(--border-subtle); padding: 12px; }
 .unknown-tools > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 @media (max-width: 720px) {
-  .toolsets-form { padding: 12px; }
   .toolset-columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .set-list { max-height: 180px; }
 }

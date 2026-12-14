@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.desktop_capture.contracts import DisplayCatalog, CapturedFrame
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.providers.voice_provider import VoiceCall, RtcVoiceCall
 from src.remote_workspace.active_execution import active_node_execution, active_execution_context
 from src.web_backend.node_voice import NodeVoiceApi, VoiceLease

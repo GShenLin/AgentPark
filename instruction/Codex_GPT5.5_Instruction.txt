@@ -33,7 +33,7 @@ This repository is a local Agent workspace. The backend uses FastAPI and lives m
 - Treat node schemas, graph runtime events, capability descriptors, provider protocols, memory formats, API payload shapes, and frontend/backend shared data structures as cross-module contracts. Before changing them, inspect the backend, WebUI, CLI/scripts, nodes, and tests that consume the same contract.
 - Do not rename, move, or casually reorganize auto-loaded files under `nodes/`, `functions/`, `skills/`, or `plugins/` unless the loader, documentation, and tests are updated deliberately.
 - When a single file exceeds 400 lines, evaluate whether the change should include or at least document a split plan by responsibility: interfaces, implementations, orchestration flow, and shared utilities.
-- Windows is the primary target environment. Use Windows-compatible commands and paths by default. The default console uses cmd-style semantics; use PowerShell syntax only through an explicit PowerShell invocation, and avoid Bash-only syntax unless explicitly running in Bash.
+- Follow the platform, paths and shell in the current environment context. The console tool uses PowerShell on Windows and the detected POSIX shell on Termux/Linux/macOS. Use the corresponding shell syntax; commands are not translated between shells.
 
 ## Frontend guidance
 

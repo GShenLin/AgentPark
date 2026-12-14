@@ -1,6 +1,6 @@
 """Built-in defaults for newly initialized workspace themes."""
 
-DEFAULT_THEME_PRESET_ID = "chat-light"
+DEFAULT_THEME_PRESET_ID = "default"
 
 DEFAULT_THEME_CONFIG = {
     "schema_version": 1,
@@ -26,7 +26,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede"
             }
         },
@@ -40,7 +40,7 @@ DEFAULT_THEME_CONFIG = {
                 "blendMode": "normal"
             },
             "text": {
-                "primary": "#242424",
+                "primary": "#171717",
                 "secondary": "#626262"
             },
             "border": {
@@ -53,7 +53,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede",
                 "focusBorder": "#888888",
                 "fontSize": "13px"
@@ -93,7 +93,7 @@ DEFAULT_THEME_CONFIG = {
         },
         "app": {
             "background": {
-                "color": "#f8f8f8",
+                "color": "#ffffff",
                 "image": "",
                 "size": "cover",
                 "position": "center",
@@ -101,10 +101,10 @@ DEFAULT_THEME_CONFIG = {
                 "blendMode": "normal"
             },
             "text": {
-                "primary": "#242424",
+                "primary": "#171717",
                 "secondary": "#626262",
-                "muted": "#7a7a7a",
-                "accent": "#2563b9"
+                "muted": "#626262",
+                "accent": "#262626"
             },
             "border": {
                 "subtle": "#eeeeee",
@@ -122,9 +122,9 @@ DEFAULT_THEME_CONFIG = {
                 "blendMode": "normal"
             },
             "text": {
-                "primary": "#242424",
+                "primary": "#171717",
                 "secondary": "#626262",
-                "muted": "#7a7a7a"
+                "muted": "#626262"
             },
             "border": {
                 "color": "#e5e5e5"
@@ -140,7 +140,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede"
             }
         },
@@ -162,14 +162,14 @@ DEFAULT_THEME_CONFIG = {
                 "border": "#e9e9e9",
                 "text": "#666666",
                 "hoverBackground": "#ededed",
-                "hoverText": "#242424",
+                "hoverText": "#171717",
                 "activeBackground": "#e9e9e9",
                 "activeText": "#202020"
             },
             "editor": {
                 "background": "#ffffff",
                 "toolbarBackground": "#fafafa",
-                "text": "#242424",
+                "text": "#171717",
                 "muted": "#737373",
                 "border": "#e9e9e9"
             },
@@ -183,7 +183,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede",
                 "focusBackground": "#fafafa"
             },
@@ -210,9 +210,9 @@ DEFAULT_THEME_CONFIG = {
                 "color": "#e5e5e5"
             },
             "text": {
-                "primary": "#242424",
+                "primary": "#171717",
                 "secondary": "#626262",
-                "muted": "#7a7a7a"
+                "muted": "#626262"
             },
             "button": {
                 "background": "#ffffff",
@@ -222,7 +222,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede",
                 "focusBorder": "#888888"
             },
@@ -245,9 +245,9 @@ DEFAULT_THEME_CONFIG = {
                 "border": "#e9e9e9"
             },
             "text": {
-                "primary": "#242424",
+                "primary": "#171717",
                 "secondary": "#343434",
-                "muted": "#7a7a7a"
+                "muted": "#626262"
             },
             "font": {
                 "body": "16px",
@@ -289,7 +289,7 @@ DEFAULT_THEME_CONFIG = {
             },
             "input": {
                 "background": "#ffffff",
-                "text": "#242424",
+                "text": "#171717",
                 "border": "#dedede",
                 "focusBorder": "#888888"
             },
@@ -310,9 +310,9 @@ DEFAULT_THEME_CONFIG = {
                 "blendMode": "normal"
             },
             "text": {
-                "title": "#242424",
+                "title": "#171717",
                 "body": "#454545",
-                "muted": "#7a7a7a"
+                "muted": "#626262"
             },
             "border": {
                 "color": "#e5e5e5",

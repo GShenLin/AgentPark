@@ -2,15 +2,15 @@ import { computed, ref } from 'vue'
 import { type GatewayModel, type GatewayProtocol, type GatewayProvider } from '../../gatewayApi'
 import { t } from '../../i18n'
 
-export const gatewayProtocolOptions: Array<{ id: GatewayProtocol; label: string }> = [
-  { id: 'responses', label: 'Responses' },
-  { id: 'chat_completions', label: 'Chat Completions' },
-  { id: 'messages', label: 'Messages' },
-  { id: 'images_generations', label: 'Image generation' },
-  { id: 'images_edits', label: 'Image editing (JSON)' },
+export const gatewayProtocolOptions: Array<{ id: GatewayProtocol; labelKey: string }> = [
+  { id: 'responses', labelKey: 'gateway.protocolResponses' },
+  { id: 'chat_completions', labelKey: 'gateway.protocolChatCompletions' },
+  { id: 'messages', labelKey: 'gateway.protocolMessages' },
+  { id: 'images_generations', labelKey: 'gateway.protocolImageGeneration' },
+  { id: 'images_edits', labelKey: 'gateway.protocolImageEditing' },
 ]
 
-// The editor groups shared routing settings; the API stores one route per model ID.
+// The editor groups shared routing settings; the API stores one route per Provider and model ID.
 type ProviderSettings = Omit<GatewayModel, 'id'>
 type ModelIdEntry = { key: number; value: string }
 type ProviderGroup = { key: number; settings: ProviderSettings; modelIds: ModelIdEntry[] }
@@ -32,7 +32,7 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
     const grouped = new Map<string, ProviderGroup>()
     for (const { id, ...settings } of models) {
       const groupId = JSON.stringify([
-        settings.providerId, settings.accountId, settings.enabled, [...settings.protocols].sort(),
+        settings.providerId, settings.enabled, [...settings.protocols].sort(),
       ])
       let group = grouped.get(groupId)
       if (!group) {
@@ -52,7 +52,7 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
   function addGroup() {
     const provider = providers()[0]
     groups.value.push({ key: nextKey++, settings: {
-      providerId: provider?.id || '', accountId: '',
+      providerId: provider?.id || '',
       protocols: [...(provider?.protocols || [])], enabled: true,
     }, modelIds: [{ key: nextKey++, value: '' }] })
   }
@@ -70,7 +70,6 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
   }
 
   function selectProvider(settings: ProviderSettings) {
-    settings.accountId = ''
     settings.protocols = [...(providerFor(settings)?.protocols || [])]
   }
 
@@ -96,10 +95,11 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
         if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(id)) {
           throw new Error(t('gateway.invalidModelRow'))
         }
-        if (ids.has(id)) {
+        const routeId = JSON.stringify([group.settings.providerId, id])
+        if (ids.has(routeId)) {
           throw new Error(t('gateway.duplicateModelId', { id }))
         }
-        ids.add(id)
+        ids.add(routeId)
         models.push({ ...group.settings, id, protocols: [...group.settings.protocols] })
       }
     }

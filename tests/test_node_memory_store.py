@@ -4,14 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from src.message_protocol import build_text_envelope
-from src.web_backend.node_memory_store import NodeMemoryPersistenceError
-from src.web_backend.node_memory_store import append_node_memory_entry
-from src.web_backend.node_memory_store import append_node_tool_call_entry
-from src.web_backend.node_memory_store import current_node_memory_paths
-from src.web_backend.node_memory_store import ensure_node_memory_files
-from src.web_backend.node_memory_store import load_recent_node_memory_records
-from src.web_backend.node_memory_store import load_latest_node_memory_turn
-from src.web_backend.node_memory_store import read_node_memory_text
+from src.node_storage.node_memory_store import NodeMemoryPersistenceError
+from src.node_storage.node_memory_store import append_node_memory_entry
+from src.node_storage.node_memory_store import append_node_tool_call_entry
+from src.node_storage.node_memory_store import current_node_memory_paths
+from src.node_storage.node_memory_store import ensure_node_memory_files
+from src.node_storage.node_memory_store import load_recent_node_memory_records
+from src.node_storage.node_memory_store import load_latest_node_memory_turn
+from src.node_storage.node_memory_store import read_node_memory_text
 from src.web_backend.node_instance_runtime import _latest_turn_progress_summary, _select_latest_turn_records
 
 
@@ -207,6 +207,32 @@ def test_load_latest_node_memory_turn_defers_unrequested_large_metadata(tmp_path
     assert [item["id"] for item in _select_latest_turn_records(latest, "latest_turn")] == ["u1", "a1"]
 
 
+def test_dialogue_replay_filters_only_top_level_roles_and_keeps_archive_order(tmp_path, monkeypatch):
+    from src.node_storage import node_memory_records
+    from src.node_storage.node_memory_store import load_recent_node_memory_records
+
+    archive = tmp_path / "archive" / "2026-07-16"
+    archive.mkdir(parents=True)
+    archived = [
+        {"id": "old-user", "role": "user", "parts": []},
+        {"id": "large-tool", "role": "tool", "parts": [{"type": "data", "data": "x" * 500_000}]},
+    ]
+    (archive / "messages.jsonl").write_text("\n".join(map(json.dumps, archived)), encoding="utf-8")
+    current = tmp_path / "messages.jsonl"
+    legacy = {"parts": [{"type": "data", "data": {"role": "tool"}}], "id": "legacy", "role": "assistant"}
+    current.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    parse = node_memory_records.parse_record_line
+
+    def reject_tool_parse(line, *, line_number):
+        assert "large-tool" not in line
+        return parse(line, line_number=line_number)
+
+    monkeypatch.setattr(node_memory_records, "parse_record_line", reject_tool_parse)
+    result = load_recent_node_memory_records(str(tmp_path / "memory.md"), str(current),
+                                             limit=None, roles={"user", "assistant"})
+    assert [record["id"] for record in result] == ["old-user", "legacy"]
+
+
 def test_latest_turn_lazy_modes_split_summary_progress_and_metadata():
     records = [
         {"id": "u1", "role": "user"},
@@ -298,7 +324,7 @@ def test_latest_turn_uses_system_message_as_terminal_response():
 def test_records_over_limit_archive_old_entries_and_keep_recent_active(tmp_path, monkeypatch):
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"
-    monkeypatch.setattr("src.web_backend.node_memory_store._read_max_active_memory_entries", lambda: 2)
+    monkeypatch.setattr("src.node_storage.memory.writer._read_max_active_memory_entries", lambda: 2)
 
     for index, date_text in enumerate(["2026-06-20", "2026-06-21", "2026-06-22"], start=1):
         append_node_memory_entry(
@@ -333,7 +359,7 @@ def test_records_over_limit_archive_old_entries_and_keep_recent_active(tmp_path,
 def test_active_limit_does_not_split_or_rewrite_an_inflight_user_turn(tmp_path, monkeypatch):
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"
-    monkeypatch.setattr("src.web_backend.node_memory_store._read_max_active_memory_entries", lambda: 3)
+    monkeypatch.setattr("src.node_storage.memory.writer._read_max_active_memory_entries", lambda: 3)
 
     append_node_memory_entry(
         str(memory_path),
@@ -406,7 +432,7 @@ def test_read_node_memory_text_can_read_full_history(tmp_path):
 def test_concurrent_node_memory_appends_keep_all_records(tmp_path, monkeypatch):
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"
-    monkeypatch.setattr("src.web_backend.node_memory_store._read_max_active_memory_entries", lambda: 200)
+    monkeypatch.setattr("src.node_storage.memory.writer._read_max_active_memory_entries", lambda: 200)
 
     def append(index):
         append_node_memory_entry(
@@ -435,7 +461,7 @@ def test_concurrent_node_memory_appends_keep_all_records(tmp_path, monkeypatch):
 def test_concurrent_node_memory_appends_with_archive_keep_all_records(tmp_path, monkeypatch):
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"
-    monkeypatch.setattr("src.web_backend.node_memory_store._read_max_active_memory_entries", lambda: 5)
+    monkeypatch.setattr("src.node_storage.memory.writer._read_max_active_memory_entries", lambda: 5)
 
     def append(index):
         append_node_memory_entry(

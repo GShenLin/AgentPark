@@ -29,11 +29,19 @@ substring is enough.
 | Help `continued` / `completed` | Observe again, then resume with fresh refs. |
 | Help `cancelled` / `timed_out` | Respect rejection or the blocker; do not repeat the request. |
 | Help `disabled` | No human action was confirmed. Re-observe and follow the disabled-help rules below. |
-| Stale ref | Observe and retry the intended action once. |
+| Stale ref or target failure | Inspect the live target and choose the appropriate action. A missing, hidden or covered target is not evidence of human takeover. |
+| `precondition_failed` | Compare `target`, `field`, `expected` and `actual`, then reconsider the decision. A new context does not make the expected value true. |
+| Control revoked | Wait while the person is active, then sync and reconcile completed steps. |
 | Unknown tab/session | List current tabs/sessions; never guess IDs or use another task's session. |
 | Timeout or unknown effect | Inspect current state before retrying; the action may already have happened. |
 | `fill_value_mismatch` | Read the field: formatting may still satisfy the request. Correct only a remaining difference; no blind refill or immediate handoff. |
 | Unsupported operation | Use available capabilities; suggest updating only if the missing feature is needed. |
+| `download_path_mismatch` | The browser completed the download outside BrowserSkill's transfer directory, so `bsk download` did not produce `--out`. The browser file is left in place; find it in the Downloads list and decide whether to use or remove it before retrying. A download manager such as Chrono may have overridden the filename suggestion; when one is present, disable or pause its renaming or download takeover. The browser may also have rejected the suggested filename or used a different save location; check both before retrying. Retry only if `--out` is still needed. |
+
+If both extensions suggest a name, updating or reinstalling BrowserSkill after
+the other extension can make BrowserSkill's folder suggestion win. This changes
+which extension wins the conflict; a later update to the other extension may
+reverse it.
 
 Navigation alone (including deprecated help outcome `navigated`) is not completion.
 For other errors, follow the returned hint and inspect the current state.
@@ -47,3 +55,11 @@ may remain blocked. Report a specific blocker only when inputs/capabilities are
 missing or viable approaches are exhausted; continue independent work. Do not loop
 on identical failures, repeat unknown effects or switch backends to bypass limits.
 On an unrecoverable failure, report the blocker and stop the owned session.
+
+For observation_changed while gathering data on a changing page, use the fixed
+read/extract path (inspect action=read/extract in MCP/DSH). Do not resubmit
+arbitrary evaluate in a sync loop. When a script is still needed, state what it
+relies on (`--expect`, or `--depends-on` under strict policy) so only that is
+checked; `evaluate --unverified` is the last resort when that cannot be stated
+([scripts](cooperation.md#scripts)). A refusal is known to have no effect only
+when effect_state=none; unknown results still require application inspection.

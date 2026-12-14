@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .event_schema import ACTIONS, EVENTS, PRIORITIES, TTLS
+
+if TYPE_CHECKING:
+    from .existing_node_dispatch import ExistingNodeDelivery
 
 
 @dataclass(frozen=True)
@@ -15,6 +18,8 @@ class CompiledRule:
     action: str
     target: str
     params: dict[str, Any] = field(default_factory=dict)
+    delivery: ExistingNodeDelivery | None = None
+    only_when_files_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,7 @@ class RuntimeEventEnvelope:
     source_node_type_id: str
     trace_id: str
     payload: dict[str, Any]
+    delivery_chain: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {

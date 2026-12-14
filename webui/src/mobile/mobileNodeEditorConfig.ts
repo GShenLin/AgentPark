@@ -6,7 +6,7 @@ export async function loadMobileNodeEditorConfig(
 ): Promise<NodeInstanceConfig> {
   const expectedNodeId = String(nodeId || '').trim()
   const expectedGraphId = String(graphId || '').trim()
-  if (!expectedNodeId) throw new Error('Node id is required')
+  if (!expectedNodeId) throw new Error('Agent id is required')
   if (!expectedGraphId) throw new Error('Graph id is required')
 
   const response = await getNodeInstanceConfig(expectedNodeId, expectedGraphId)

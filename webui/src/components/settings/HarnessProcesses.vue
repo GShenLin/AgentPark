@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlHarnessProcess, listHarnessProcesses, type HarnessProcess } from '../../harnessApi'
 import ActionButton from '../ActionButton.vue'
@@ -41,9 +42,9 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
         <ActionButton compact @click="emit('openNode', { graphId: process.graph_id, nodeId: process.node_id })">{{ t('harness.process.openNode') }}</ActionButton>
         <ActionButton compact :disabled="updating || pending.has(key(process)) || process.state === 'stopping'" @click="stop(process)">{{ t('harness.process.stop') }}</ActionButton>
       </div>
-      <p v-if="process.error" role="alert">{{ process.error }}</p>
+      <p v-if="process.error" role="alert">{{ appErrorMessage(process.error) }}</p>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" role="alert">{{ appErrorMessage(error) }}</p>
   </section>
 </template>
 

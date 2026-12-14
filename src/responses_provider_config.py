@@ -10,9 +10,6 @@ RESPONSES_COMPACTION_LIMIT_KEYS = (
     "toolContextCompactionCurrentInputTokens",
     "toolContextCompactionOutputTokens",
 )
-RESPONSES_REQUIRED_FIELDS = (
-    "toolResultSubmissionMaxChars",
-)
 
 
 def validate_responses_provider_config(
@@ -20,6 +17,7 @@ def validate_responses_provider_config(
     provider: dict[str, Any],
     provider_type: str,
 ) -> None:
+    _normalize_openai_service_tier(provider_name, provider, provider_type)
     if provider.get("responsesApi") is not True:
         return
     _require_fields(provider_name, provider)
@@ -27,6 +25,28 @@ def validate_responses_provider_config(
     _validate_compaction_contract(provider_name, provider)
     _validate_session_durability_contract(provider_name, provider)
     _validate_openai_responses_contract(provider_name, provider, provider_type)
+
+
+def _normalize_openai_service_tier(
+    provider_name: str,
+    provider: dict[str, Any],
+    provider_type: str,
+) -> None:
+    legacy_fast_mode = provider.pop("fastMode", False)
+    if not isinstance(legacy_fast_mode, bool):
+        raise ValueError(f"Provider '{provider_name}' has invalid fastMode; expected a boolean.")
+    if legacy_fast_mode:
+        provider.setdefault("serviceTier", "fast")
+    if "serviceTier" not in provider:
+        return
+
+    tier = provider["serviceTier"]
+    if not isinstance(tier, str) or tier not in {"auto", "fast", "ultrafast"}:
+        raise ValueError(f"Provider '{provider_name}' has invalid serviceTier; expected auto, fast, or ultrafast.")
+    if provider_type != "openai" or provider.get("responsesApi") is not True:
+        raise ValueError(
+            f"Provider '{provider_name}' can set serviceTier only with type 'openai' and responsesApi=true."
+        )
 
 
 def _validate_session_durability_contract(
@@ -71,11 +91,6 @@ def _validate_session_durability_contract(
 
 
 def _require_fields(provider_name: str, provider: dict[str, Any]) -> None:
-    for key in RESPONSES_REQUIRED_FIELDS:
-        if key not in provider:
-            raise ValueError(
-                f"Provider '{provider_name}' has responsesApi=true but missing required field {key}."
-            )
     if not isinstance(provider.get("toolContextCompactionEnabled", False), bool):
         raise ValueError(
             f"Provider '{provider_name}' has invalid toolContextCompactionEnabled; "
@@ -84,6 +99,8 @@ def _require_fields(provider_name: str, provider: dict[str, Any]) -> None:
 
 
 def _validate_submission_limit(provider_name: str, provider: dict[str, Any]) -> None:
+    if "toolResultSubmissionMaxChars" not in provider:
+        return
     value = provider.get("toolResultSubmissionMaxChars")
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(

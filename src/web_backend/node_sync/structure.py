@@ -7,8 +7,8 @@ from pathlib import Path
 from src.agent_groups.contracts import AgentGroup, GroupMember, GroupBounds
 from src.agent_groups.repository import GroupRepository, timestamp
 from ..graph_output_routes import normalize_output_routes
-from ..node_runtime_fields import RUNTIME_STATE_FIELDS
-from ..node_config_service import node_config_service
+from src.node_storage.node_runtime_fields import RUNTIME_STATE_FIELDS
+from src.node_storage.node_config_schema import migrate_node_config, validate_node_config_fields
 from .blobs import digest, read_json, write_json
 from .contracts import SyncConflict
 
@@ -19,7 +19,7 @@ GROUP_FIELDS = {"id", "name", "objective", "bounds", "members", "private"}
 def node_configuration(path: Path) -> dict:
     value = read_json(path)
     if not isinstance(value, dict):
-        raise SyncConflict(f"节点配置不存在：{path.name}")
+        raise SyncConflict(f"智能体配置不存在：{path.name}")
     return {k: v for k, v in value.items() if k not in RUNTIME_STATE_FIELDS}
 
 
@@ -41,19 +41,19 @@ def plan_structure(directory: Path, target_graph: str, bundle, node_paths: dict[
     for node in bundle.nodes:
         incoming = copy.deepcopy(node.config)
         if not isinstance(incoming, dict):
-            raise SyncConflict("整图同步缺少节点配置。")
+            raise SyncConflict("整图同步缺少智能体配置。")
         if set(incoming) & RUNTIME_STATE_FIELDS:
-            raise SyncConflict("节点配置不能包含运行状态。")
+            raise SyncConflict("智能体配置不能包含运行状态。")
         incoming["graph_id"], incoming["node_id"] = target_graph, node.id
         if not incoming.get("type_id"):
-            raise SyncConflict("节点类型缺失。")
+            raise SyncConflict("智能体类型缺失。")
         from ..node_metadata_reader import load_node_instance
         if load_node_instance(incoming["type_id"]) is None:
-            raise SyncConflict(f"目标机器未安装节点类型：{incoming['type_id']}")
-        node_config_service._validate_capability_fields(incoming, str(node_paths[node.id]))
-        incoming = node_config_service._migrate_config(incoming, str(node_paths[node.id]))
+            raise SyncConflict(f"目标机器未安装智能体类型：{incoming['type_id']}")
+        incoming = migrate_node_config(incoming, str(node_paths[node.id]))
+        validate_node_config_fields(incoming, str(node_paths[node.id]))
         if "ui" in incoming:
-            from ..graph_grid_layout import normalize_node_grid_ui
+            from src.node_storage.graph_grid_layout import normalize_node_grid_ui
             incoming["ui"] = normalize_node_grid_ui(incoming["ui"])
         path = node_paths[node.id]
         before = read_json(path)
@@ -62,11 +62,11 @@ def plan_structure(directory: Path, target_graph: str, bundle, node_paths: dict[
         if incoming.get("private"):
             private_nodes.add(node.id)
         if before and before.get("type_id") != incoming["type_id"]:
-            raise SyncConflict(f"节点 {node.id} 在两端类型不同，不能覆盖。")
+            raise SyncConflict(f"智能体 {node.id} 在两端类型不同，不能覆盖。")
         if before != incoming:
             changes.append({"node": node.id, "before": digest(before), "after": incoming})
             fields = sorted(k for k in set(before or {}) | set(incoming) if (before or {}).get(k) != incoming.get(k))
-            descriptions.append(f"{'更新' if before else '新增'}节点 {node.id}：{', '.join(fields)}")
+            descriptions.append(f"{'更新' if before else '新增'}智能体 {node.id}：{', '.join(fields)}")
         if incoming.get("provider_id"):
             warnings.append(f"{node.id} 使用目标机器上的 Provider：{incoming['provider_id']}（账号不复制）。")
     graph = read_json(directory / "config.json", {})
@@ -94,7 +94,7 @@ def plan_structure(directory: Path, target_graph: str, bundle, node_paths: dict[
         GroupBounds.model_validate(group["bounds"])
         members = [GroupMember.model_validate(m) for m in group["members"]]
         if any(m.node_id not in all_ids for m in members):
-            raise SyncConflict("分组引用了不存在的节点。")
+            raise SyncConflict("分组引用了不存在的智能体。")
         value = copy.deepcopy(group)
         if indexed.get(group["id"], {}).get("private"):
             value["private"] = True
@@ -104,7 +104,7 @@ def plan_structure(directory: Path, target_graph: str, bundle, node_paths: dict[
         for member in group["members"]:
             node_id = member["node_id"]
             if node_id in owners:
-                raise SyncConflict(f"节点 {node_id} 将属于多个分组，请先处理目标分组。")
+                raise SyncConflict(f"智能体 {node_id} 将属于多个分组，请先处理目标分组。")
             owners[node_id] = group["id"]
     next_groups = list(indexed.values())
     for index, group in enumerate(next_groups):
@@ -142,7 +142,7 @@ def apply_structure(directory: Path, plan: dict, node_paths: dict[str, Path]):
         if current == change["after"]:
             continue
         if digest(current) != change["before"]:
-            raise SyncConflict("预览后 Graph/节点配置发生变化，请重新预览。")
+            raise SyncConflict("预览后 Graph/智能体配置发生变化，请重新预览。")
     current_groups = groups(directory)
     if digest(current_groups) not in {plan["groups_before"], digest(plan["groups"])}:
         raise SyncConflict("预览后分组发生变化，请重新预览。")
@@ -157,12 +157,14 @@ def apply_structure(directory: Path, plan: dict, node_paths: dict[str, Path]):
         if db.execute("SELECT 1 FROM deliveries WHERE state='pending' LIMIT 1").fetchone():
             raise SyncConflict("目标分组还有待投递消息，请等待队列完成后重试。")
         current = [AgentGroup.model_validate_json(r[0]) for r in db.execute("SELECT document FROM groups")]
-        active = [g.model_dump(include=GROUP_FIELDS) for g in current if not g.dissolved]
+        active = [g.model_dump(include=GROUP_FIELDS) for g in current if not g.dissolved and g.kind == "board"]
         if digest(active) not in {plan["groups_before"], digest(plan["groups"])}:
             raise SyncConflict("提交时分组被其他操作修改。")
         existing = {g.id: g for g in current}
         for value in plan["groups"]:
             if value["id"] in existing:
+                if existing[value["id"]].kind != "board":
+                    raise SyncConflict("分组 ID 与已有群聊冲突。")
                 require_task_owners(existing[value["id"]], value)
         db.execute("DELETE FROM members")
         for value in plan["groups"]:

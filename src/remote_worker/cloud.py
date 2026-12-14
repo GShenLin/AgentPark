@@ -20,7 +20,7 @@ class CloudRemoteWorker:
         self.status = status
         self.stopped = threading.Event()
         self.executor = WorkspaceExecutor(operations)
-        self.service = PeerNetworkService(state / "peer-network", self.reject_peer_call)
+        self.service = PeerNetworkService(state / "peer-network", self.reject_peer_call, egress_enabled=False)
         self.service.store.settings = NetworkSettings(
             enabled=True, signaling_url=origin.replace("https://", "wss://", 1).replace("http://", "ws://", 1) + "/connect",
             display_name=name, portal_board=False,
@@ -41,8 +41,8 @@ class CloudRemoteWorker:
         try:
             while not self.stopped.is_set():
                 state = self.service.enrollment_state
-                text = {"pending": "等待鉴权中心确认接入", "rejected": "鉴权中心已拒绝接入",
-                        "approved": "已登记到鉴权中心，可在各设备节点中选择", "disconnected": "正在连接鉴权中心"}[state]
+                text = {"rejected": "授权中心已拒绝接入",
+                        "approved": "已登记到授权中心，可在各设备智能体中选择", "disconnected": "正在连接授权中心"}[state]
                 self.status(self.service.coordinator_error or text)
                 await asyncio.sleep(.5)
         finally:

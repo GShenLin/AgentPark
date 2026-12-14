@@ -16,7 +16,7 @@ test('NewNode waits for bootstrap and consumes the URL action only once', async 
   expect(menu.value.openAt).not.toHaveBeenCalled()
   ready.value = true
   await nextTick()
-  expect(menu.value.openAt).toHaveBeenCalledExactlyOnceWith({ x: 320, y: 150 }, { x: 160, y: 75 })
+  expect(menu.value.openAt).toHaveBeenCalledExactlyOnceWith({ x: 160, y: 75 }, null)
   expect(location.href).toBe('http://127.0.0.1:8788/?keep=1')
   ready.value = false
   await nextTick()

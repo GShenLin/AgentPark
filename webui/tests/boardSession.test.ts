@@ -1,8 +1,13 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBoardSession } from '../src/portal/boardSession'
 import { captureBoardRequest, resumeBoardRequests, suspendBoardRequests } from '../src/portal/boardRequests'
 
 describe('retained Board connection lifecycle', () => {
+  afterEach(() => {
+    suspendBoardRequests()
+    vi.unstubAllGlobals()
+  })
+
   it('suspends listeners and restores access/data before activating streams', async () => {
     const session = createBoardSession()
     const events: string[] = []
@@ -54,5 +59,30 @@ describe('retained Board connection lifecycle', () => {
     expect(() => write.check()).toThrow('不会自动重复提交')
     expect(captureBoardRequest().signal?.aborted).toBe(false)
     suspendBoardRequests()
+  })
+
+  it('combines caller and connection cancellation on browsers without AbortSignal.any', () => {
+    vi.stubGlobal('AbortSignal', { timeout: AbortSignal.timeout })
+    resumeBoardRequests()
+
+    const caller = new AbortController()
+    const reason = new Error('view changed')
+    const byCaller = captureBoardRequest({ signal: caller.signal })
+    caller.abort(reason)
+    expect(byCaller.signal?.reason).toBe(reason)
+    byCaller.dispose()
+
+    const alreadyCancelled = captureBoardRequest({ signal: caller.signal })
+    expect(alreadyCancelled.signal?.reason).toBe(reason)
+    alreadyCancelled.dispose()
+
+    const anotherCaller = new AbortController()
+    const finished = captureBoardRequest({ signal: anotherCaller.signal })
+    finished.dispose()
+    const pending = captureBoardRequest({ signal: anotherCaller.signal })
+    suspendBoardRequests()
+    expect(finished.signal?.aborted).toBe(false)
+    expect(pending.signal?.aborted).toBe(true)
+    pending.dispose()
   })
 })

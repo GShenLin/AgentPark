@@ -1,5 +1,7 @@
 # Chat mode classification — 2026-09-28
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[模型设置](settings/models.md)。其他记录见[历史索引](history/README.md)。
+
 Removed the obsolete ImageChat category from Agent mode contracts, canvas menu ordering, configuration field labels, Provider mode selection, Companion selection, harness metadata/binding, public protocol selection, and provider execution adapters.
 
 `chat` owns conversation, including supported image attachments. `image_generation` owns image generation. Other existing media capabilities are unchanged. Gemini chat no longer automatically requests image output modalities based on a separate chat category; its dedicated image generation path remains. Image input mapping and inline image response preservation remain tested.

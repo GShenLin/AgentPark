@@ -9,9 +9,10 @@ from fastapi import Request
 from . import memory, structure
 from .blobs import BlobStore, digest, read_json, write_json
 from .contracts import ApplyStep, BlobKey, BlobRead, BlobWrite, Bundle, CreateGraph, Prepare, Selection, SyncConflict
-from ..node_memory_transaction import run_memory_transaction
-from ..runtime_state_memory_store import runtime_state_memory_store
-from ..runtime_paths import _get_runtime_root
+from src.node_storage.node_memory_transaction import run_memory_transaction
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.runtime_paths import _get_runtime_root
+from src.knowledge.ownership import ensure_graph
 
 
 class SyncService:
@@ -37,10 +38,10 @@ class SyncService:
                 continue
             path = Path(self.core.graph_runtime._node_config_path(node_id, graph)).resolve()
             if not path.is_relative_to(directory) or path.parent == directory:
-                raise SyncConflict("节点存储路径不合法。")
+                raise SyncConflict("智能体存储路径不合法。")
             configs[node_id] = path
         if selection.node_id and selection.node_id not in configs:
-            raise SyncConflict("所选节点不存在或无权访问。")
+            raise SyncConflict("所选智能体不存在或无权访问。")
         return directory, configs
 
     def memory_dir(self, graph: str, node: str) -> Path:
@@ -58,12 +59,12 @@ class SyncService:
             from ..graph_output_routes import normalize_output_routes
             normalize_output_routes(graph.get("output_routes"), valid_node_ids=set(configs))
             if any(m["node_id"] not in configs for g in groups for m in g["members"]):
-                raise SyncConflict("来源分组引用了不存在或无权读取的节点，不能同步不完整结构。")
+                raise SyncConflict("来源分组引用了不存在或无权读取的智能体，不能同步不完整结构。")
             from ..request_access import has_owner_access
             if not has_owner_access(request):
                 # A partial public-node projection must not leak hidden members/routes.
                 if any(p.parent.name not in configs for p in directory.glob("*/config.json")) or any(g["private"] for g in groups):
-                    raise SyncConflict("Graph 含当前连接不可访问的节点或分组，不能导出完整结构。")
+                    raise SyncConflict("Graph 含当前连接不可访问的智能体或分组，不能导出完整结构。")
         nodes, assets, warnings = [], {}, []
         for node_id, path in configs.items():
             memory_dir = self.memory_dir(selection.graph_id, node_id)
@@ -87,7 +88,7 @@ class SyncService:
         bundle = Bundle.model_validate_json(path.read_text(encoding="utf-8"))
         ids = [node.id for node in bundle.nodes]
         if len(ids) != len(set(ids)):
-            raise SyncConflict("清单包含重复节点。")
+            raise SyncConflict("清单包含重复智能体。")
         for node in bundle.nodes:
             record_ids = [e.record.id for e in node.entries]
             origins = [e.origin for e in node.entries]
@@ -104,10 +105,10 @@ class SyncService:
         if bool(target.node_id) != bool(bundle.selection.node_id):
             raise SyncConflict("两端同步范围不同。")
         if bundle.instance == self.instance and bundle.selection == target:
-            raise SyncConflict("来源和目标是同一个 Graph/节点（可能使用了不同远端别名）。")
+            raise SyncConflict("来源和目标是同一个 Graph/智能体（可能使用了不同远端别名）。")
         if target.node_id:
             if len(bundle.nodes) != 1 or bundle.graph is not None:
-                raise SyncConflict("节点同步清单不合法。")
+                raise SyncConflict("智能体同步清单不合法。")
             mapping = {bundle.nodes[0].id: target.node_id}
         else:
             if bundle.graph is None:
@@ -122,12 +123,12 @@ class SyncService:
                     raise SyncConflict("完整结构包含私有内容，需要在目标机器本机或管理员连接下同步。")
             for node in bundle.nodes:
                 if node.id in {".", ".."} or self.core.graph_runtime._sanitize_node_id(node.id) != node.id:
-                    raise SyncConflict("节点 ID 不合法。")
+                    raise SyncConflict("智能体 ID 不合法。")
                 path = Path(self.core.graph_runtime._node_config_path(node.id, target.graph_id)).resolve()
                 if not path.is_relative_to(directory) or path.parent == directory:
-                    raise SyncConflict("节点路径越界。")
+                    raise SyncConflict("智能体路径越界。")
                 if path.exists() and node.id not in configs:
-                    raise SyncConflict("整图同步包含无权访问的目标节点。")
+                    raise SyncConflict("整图同步包含无权访问的目标智能体。")
                 configs[node.id] = path
         return directory, configs, mapping
 
@@ -177,6 +178,7 @@ class SyncService:
                 def apply_graph():
                     if job["structure"]:
                         structure.apply_structure(directory, job["structure"], configs)
+                        ensure_graph(Path(_get_runtime_root()), directory)
                 runtime_state_memory_store.while_quiescent([str(p) for p in configs.values()], apply_graph)
             elif 0 <= index < len(bundle.nodes):
                 if -1 not in job["done"]:
@@ -205,7 +207,7 @@ class SyncService:
             if self.core.graph_runtime._sanitize_graph_id(data.id) != data.id:
                 raise SyncConflict("Graph ID 只能使用英文字母、数字、横线和下划线。")
             directory = Path(self.core.graph_runtime._graph_dir(data.id))
-            from ..graph_grid_layout import graph_layout_lock
+            from src.node_storage.graph_grid_layout import graph_layout_lock
             with graph_layout_lock(str(directory)):
                 if (directory / "config.json").exists():
                     raise SyncConflict("此 Graph 已存在，请从列表中选择。")

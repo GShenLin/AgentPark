@@ -7,10 +7,10 @@ from typing import Any
 
 from src.board_layout_settings import read_board_layout_settings
 
-from . import runtime_paths
+from src.node_storage import runtime_paths
 from .agent_profile_api import AgentProfileApi
-from .graph_config_file import write_graph_config
-from .graph_grid_layout import (
+from src.node_storage.graph_config_file import write_graph_config
+from src.node_storage.graph_grid_layout import (
     find_available_grid_origin,
     grid_rectangle_cells,
     node_grid_span,
@@ -19,10 +19,10 @@ from .graph_grid_layout import (
     workspace_graph_layout,
 )
 from .graph_runtime_registry import GraphConfigReadError
-from .node_config_errors import NodeConfigReadError, NodeConfigWriteError
-from .node_config_service import node_config_service
+from src.node_storage.node_config_errors import NodeConfigReadError, NodeConfigWriteError
+from src.node_storage.node_config_service import node_config_service
 from .profile_node_config import node_config_from_profile, node_profile_config
-from .profile_storage import (
+from src.node_storage.profile_storage import (
     GRAPH_PROFILE_DIR,
     ProfileStorageError,
     ProfileValidationError,

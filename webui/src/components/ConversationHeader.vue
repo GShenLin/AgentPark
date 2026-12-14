@@ -6,7 +6,7 @@ const emit = defineEmits<{ close: [] }>()
 </script>
 
 <template>
-  <header class="panel-head">
+  <header class="panel-head" data-dialog-drag>
     <div class="panel-left"><div class="panel-title">{{ title }}</div><div v-if="subtitle" class="panel-meta" :title="subtitle">{{ subtitle }}</div></div>
     <div class="conversation-header-actions"><slot /></div>
     <DialogCloseButton v-if="closable" :aria-label="closeLabel || t('common.close')" @click="emit('close')" />

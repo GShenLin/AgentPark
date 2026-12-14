@@ -14,6 +14,7 @@ import time
 import uuid
 
 from tls_workbench import INSTANCE, REMOTE_PYTHON, WORKBENCH
+from workbench_diagnostics import record_failure
 
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE_DIST = '/opt/agentpark-coordinator/webui/dist'
@@ -46,11 +47,16 @@ def deploy(log):
         if remaining <= 0:
             raise TimeoutError('Cloud deployment exceeded its 90-second time budget.')
         print('[INFO] Workbench ' + args[0], file=log, flush=True)
-        result = subprocess.run([executable, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                                encoding='utf-8', errors='replace', timeout=remaining,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        try:
+            result = subprocess.run([executable, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                    encoding='utf-8', errors='replace', timeout=remaining,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.TimeoutExpired):
+            record_failure(directory, log, args[0])
+            raise
         print(result.stdout, result.stderr, file=log, flush=True)
         if result.returncode:
+            record_failure(directory, log, args[0])
             raise RuntimeError(f'Workbench {args[0]} failed with exit code {result.returncode}.')
         return result.stdout.strip()
 

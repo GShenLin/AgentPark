@@ -1,7 +1,7 @@
 import pytest
 
 from src.message_protocol import normalize_envelope
-from src.web_backend.node_tool_history import build_tool_call_history_envelope
+from src.node_storage.node_tool_history import build_tool_call_history_envelope
 
 
 def test_build_tool_call_history_envelope_preserves_event_fields():

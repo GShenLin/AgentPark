@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 import time
 import uuid
 
@@ -11,10 +12,53 @@ from src.providers.provider_runtime_events import emit_provider_runtime_notice
 
 METRICS_MARKER = "__CURL_STREAM_METRICS__:"
 METRICS_FORMAT = '%{stderr}\n' + METRICS_MARKER + (
-    '{"http_code":"%{http_code}","connect_seconds":%{time_connect},'
+    '{"http_code":"%{http_code}","request_bytes":%{size_request},"redirects":%{num_redirects},'
+    '"connect_seconds":%{time_connect},'
     '"tls_seconds":%{time_appconnect},"first_byte_seconds":%{time_starttransfer},'
     '"total_seconds":%{time_total}}\n'
 )
+
+_METER_NUMBER = rb"\d+(?:\.\d+)?[kMGTPE]?"
+_METER_TIME = rb"(?:--:--:--|(?:\d:)?\d{2}:\d{2}|\d{2}h \d{2}m|\d{1,2}d \d{2}h|>?\d+[dmy])"
+# Curl can leave the Total, Spent and Left time columns blank.
+_PROGRESS_ROW = re.compile(
+    rb" *\d{1,3} +" + _METER_NUMBER + rb" +\d{1,3} +" + _METER_NUMBER
+    + rb" +(\d{1,3}) +(" + _METER_NUMBER + rb")"
+    + rb"(?: +" + _METER_NUMBER + rb"){2}"
+    + rb"(?: +" + _METER_TIME + rb"){0,3} +" + _METER_NUMBER + rb" *"
+)
+
+
+class CurlUploadProgress:
+    """Read curl's numeric progress meter from a separate file handle."""
+
+    def __init__(self, output):
+        self.output = output
+        self.uploaded = None
+        self.complete = False
+        self.pending = b""
+
+    def poll(self) -> bool:
+        chunk = self.output.read()
+        if not chunk:
+            return False
+        rows = (self.pending + chunk).replace(b"\r", b"\n").split(b"\n")
+        tail = rows.pop()
+        self.pending = tail[-256:]
+        advanced = False
+        for row in (*rows, tail):
+            match = _PROGRESS_ROW.fullmatch(row)
+            if match is None:
+                continue
+            percent, amount = match.groups()
+            progress = int(percent), amount
+            if progress != self.uploaded and amount != b"0":
+                self.uploaded = progress
+                advanced = True
+            if progress[0] == 100:
+                self.complete = True
+                break
+        return advanced
 
 
 def read_stream_stderr(handle) -> tuple[str, dict]:
@@ -22,6 +66,9 @@ def read_stream_stderr(handle) -> tuple[str, dict]:
     text = handle.read().decode("utf-8", errors="replace")
     errors, metrics = [], {}
     for line in text.splitlines():
+        if (_PROGRESS_ROW.fullmatch(line.encode("utf-8"))
+                or line.startswith(("  % Total", "                                 Dload"))):
+            continue
         if line.startswith(METRICS_MARKER):
             payload = line[len(METRICS_MARKER):]
             try:
@@ -43,6 +90,7 @@ class CurlStreamDiagnostics:
     acquired_at: float | None = None
     process_started: float | None = None
     first_byte: float | None = None
+    upload_completed_ms: float | None = None
     last_byte: float | None = None
     received_bytes: int = 0
     eof: bool = False
@@ -80,6 +128,7 @@ class CurlStreamDiagnostics:
         now = time.perf_counter()
         self.emit("curl_stream_end", reason=self.reason, eof=self.eof, return_code=return_code,
                   killed=killed, stderr=stderr, curl_timings=metrics, received_bytes=self.received_bytes,
+                  upload_completed_ms=self.upload_completed_ms,
                   elapsed_ms=self.ms(now - self.started),
                   queue_wait_ms=self.queue_wait_ms(),
                   first_byte_ms=None if self.first_byte is None else self.ms(self.first_byte - self.started),

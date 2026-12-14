@@ -66,3 +66,33 @@ def upgrade_task_notifications(db):
     except BaseException:
         db.rollback()
         raise
+
+
+def split_dependency_deliveries(db):
+    """Version 6: one pending dependency delivery per downstream task."""
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 6:
+            rows = db.execute("""SELECT e.*,d.node_id,g.document FROM events e
+                JOIN deliveries d ON d.event_seq=e.seq JOIN groups g ON g.id=e.group_id
+                WHERE d.state='pending' AND e.kind='task_updated'
+                AND json_extract(e.payload,'$.task.status')='done' ORDER BY e.seq""").fetchall()
+            for row in rows:
+                payload = json.loads(row['payload'])
+                group = AgentGroup.model_validate_json(row['document'])
+                node = row['node_id']
+                targets = set(payload['action_tasks'].get(node, []))
+                for task in group.tasks:
+                    if group.dissolved or task.id not in targets or task.owner_id != node or not ready(group, task):
+                        continue
+                    action = {**payload, 'task': task.model_dump(), 'action_tasks': {node: [task.id]},
+                              'dependency_id': payload['task']['id']}
+                    event = db.execute("INSERT INTO events(group_id,kind,actor_id,payload,created_at) VALUES(?,?,?,?,?)",
+                        (row['group_id'], 'task_ready', row['actor_id'], json.dumps(action, ensure_ascii=False), row['created_at']))
+                    db.execute('INSERT INTO deliveries(event_seq,node_id) VALUES(?,?)', (event.lastrowid, node))
+                db.execute("UPDATE deliveries SET state='cancelled' WHERE event_seq=? AND node_id=?", (row['seq'], node))
+            db.execute('PRAGMA user_version=6')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

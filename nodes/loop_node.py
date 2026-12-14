@@ -3,7 +3,7 @@ import os
 from nodes.base_node import BaseNode
 from src.message_protocol import normalize_envelope
 from src.value_parsing import parse_bool_value, parse_int_value
-from src.web_backend.state_store import _patch_node_config_persistent_fields, _read_json_dict
+from src.node_storage.state_store import _patch_node_config_persistent_fields, _read_json_dict
 
 
 class Node(BaseNode):

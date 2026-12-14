@@ -208,8 +208,12 @@ def test_missing_finish_checkpoint_becomes_unknown_outcome(tmp_path, monkeypatch
     assert [item.call_id for item in outcomes] == ["call-finish-failed"]
 
 
-def test_chat_provider_request_and_final_step_are_durable(tmp_path):
+def test_chat_provider_request_and_final_step_are_durable(tmp_path, monkeypatch):
     from src.providers.deepseek_agent import DeepSeekAgent
+    from src.config_loader import ConfigLoader
+
+    monkeypatch.setattr(ConfigLoader, "get_provider_config", lambda *_: _config(type="deepseek"))
+    monkeypatch.setattr(ConfigLoader, "get_workspace_config", lambda *_: {})
 
     agent = DeepSeekAgent(
         provider_id="deepseek_v4_pro",

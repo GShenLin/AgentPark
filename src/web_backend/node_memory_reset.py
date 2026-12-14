@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 
-from src.task_direction_store import clear_task_direction_states
+from src.task_direction.task_direction_store import clear_task_direction_states
 from src.long_term_memory.store import invalidate_node_memory
 from src.harness.memory_reset import clear_harness_memory
 
-from .node_memory_store import clear_node_memory
-from .node_config_service import read_node_config_optional
-from .state_store import _cancel_node_work
+from src.node_storage.node_memory_store import clear_node_memory
+from src.node_storage.node_config_service import read_node_config_optional
+from src.node_storage.state_store import _cancel_node_work
 
 
 class NodeMemoryResetBlocked(RuntimeError):

@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import { uploadThemeAsset } from '../../settingsApi'
+import { DEFAULT_THEME_PRESET_ID, orderThemePresets } from '../../theme'
 import ActionButton from '../ActionButton.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
+import { clamp, isColorField, PALETTE_COLORS, parseColor, parseHexColor, rgbaCss, rgbaToHex } from './themeFieldColors'
+import { useCompactSettings } from './settingsNavigation'
 
 const props = defineProps<{
   data: Record<string, unknown>
@@ -24,50 +29,8 @@ const savePresetId = ref('')
 const imageFileInput = ref<HTMLInputElement | null>(null)
 const pendingImageTarget = ref<{ groupId: string; key: string } | null>(null)
 const assetUploadingKey = ref('')
-const assetUploadError = ref('')
-
-const NON_COLOR_KEYS = new Set(['image', 'size', 'position', 'repeat', 'blendMode'])
-const COLOR_FIELD_RE = /(^color$|background|text|border|primary|secondary|muted|accent|danger|selected|focus|hover|active|title|body)/i
-const PANEL_LABELS: Record<string, string> = {
-  app: 'App Shell',
-  boardCanvas: 'Board Canvas',
-  graphPanel: 'Graph Panel',
-  filePanel: 'File Panel',
-  memoryPanel: 'Memory Panel',
-  nodeCard: 'Node Card',
-  nodePalette: 'Node Palette',
-  nodeSideEditor: 'Node Side Editor',
-  nodeOutputRoutes: 'Node Output Routes',
-  canvasContextMenu: 'Canvas Menu',
-  nodeContextMenu: 'Node Menu',
-  settingsPanel: 'Settings Panel',
-  topbar: 'Top Bar',
-}
-const PALETTE_COLORS = [
-  '#0f172a',
-  '#1e293b',
-  '#334155',
-  '#f8fafc',
-  '#94a3b8',
-  '#38bdf8',
-  '#60a5fa',
-  '#6366f1',
-  '#a855f7',
-  '#ec4899',
-  '#f43f5e',
-  '#f97316',
-  '#eab308',
-  '#22c55e',
-  '#14b8a6',
-  '#000000',
-]
-
-type RgbaColor = {
-  r: number
-  g: number
-  b: number
-  a: number
-}
+const assetUploadError = ref<string | null>(null)
+const compact = useCompactSettings()
 
 const panels = computed<Record<string, Record<string, unknown>>>(() => {
   const value = props.data.panels
@@ -77,6 +40,8 @@ const panels = computed<Record<string, Record<string, unknown>>>(() => {
 })
 
 const panelIds = computed(() => Object.keys(panels.value))
+const activePreset = computed(() => props.activePresetId?.trim() || DEFAULT_THEME_PRESET_ID)
+const orderedPresets = computed(() => orderThemePresets(props.presets ?? []))
 const selectedPanel = computed(() => panels.value[selectedPanelId.value] || null)
 const selectedGroups = computed(() => {
   const panel = selectedPanel.value
@@ -101,9 +66,8 @@ watch(
 )
 
 watch(
-  () => props.activePresetId,
-  (value) => {
-    const active = String(value || 'default').trim() || 'default'
+  activePreset,
+  (active) => {
     selectedPresetId.value = active
     if (!savePresetId.value) {
       savePresetId.value = active
@@ -140,8 +104,20 @@ function panelSummary(panelId: string) {
   return String(item.image || item.color || '')
 }
 
-function panelLabel(panelId: string) {
-  return PANEL_LABELS[panelId] || panelId
+// Theme files can contain custom identifiers without a built-in translation.
+function themeLabel(category: 'panel' | 'group' | 'field' | 'preset', id: string, fallback = id) {
+  const key = `themeSettings.${category}.${id}`
+  const label = t(key)
+  return label === key ? fallback : label
+}
+
+function presetLabel(id: string) {
+  const name = themeLabel('preset', id)
+  return name === id ? id : t('themeSettings.presetName', { name, id })
+}
+
+function fieldLabel(groupId: string, id: string) {
+  return themeLabel('field', `${groupId}.${id}`, themeLabel('field', id))
 }
 
 function colorPickerHex(groupId: string, key: string) {
@@ -208,13 +184,6 @@ function setPanelField(groupId: string, key: string, value: unknown) {
   emit('update:data', next)
 }
 
-function isColorField(groupId: string, key: string, value: unknown) {
-  if (NON_COLOR_KEYS.has(key)) return false
-  if (groupId === 'font' || /font(?:size)?$/i.test(key)) return false
-  const text = String(value ?? '').trim()
-  return Boolean(parseColor(text) || COLOR_FIELD_RE.test(`${groupId} ${key}`))
-}
-
 function selectOptionsFor(key: string) {
   if (key === 'size') return ['', 'cover', 'contain', 'auto']
   if (key === 'repeat') return ['', 'no-repeat', 'repeat', 'repeat-x', 'repeat-y']
@@ -241,7 +210,7 @@ function requestSavePreset() {
 function openImagePicker(groupId: string, key: string) {
   if (assetUploadingKey.value) return
   pendingImageTarget.value = { groupId, key }
-  assetUploadError.value = ''
+  assetUploadError.value = null
   if (imageFileInput.value) {
     imageFileInput.value.value = ''
     imageFileInput.value.click()
@@ -256,75 +225,21 @@ async function handleImageFileChange(event: Event) {
   if (!file || !target) return
   const uploadKey = `${target.groupId}.${target.key}`
   assetUploadingKey.value = uploadKey
-  assetUploadError.value = ''
+  assetUploadError.value = null
   try {
-    const uploaded = await uploadThemeAsset(file, props.activePresetId || selectedPresetId.value || 'default')
+    const uploaded = await uploadThemeAsset(file, activePreset.value)
     setPanelField(target.groupId, target.key, uploaded.asset_path)
-  } catch (e: any) {
-    assetUploadError.value = String(e?.message || e)
+  } catch (error) {
+    assetUploadError.value = error instanceof Error ? error.message : String(error)
   } finally {
     assetUploadingKey.value = ''
     pendingImageTarget.value = null
   }
 }
-
-function parseColor(value: string): RgbaColor | null {
-  const text = String(value || '').trim()
-  if (text.toLowerCase() === 'transparent') {
-    return { r: 0, g: 0, b: 0, a: 0 }
-  }
-  const hex = parseHexColor(text)
-  if (hex) return hex
-  const match = text.match(/^rgba?\(\s*([.\d]+)\s*,\s*([.\d]+)\s*,\s*([.\d]+)(?:\s*,\s*([.\d]+)\s*)?\)$/i)
-  if (!match) return null
-  return {
-    r: clamp(Number(match[1]), 0, 255),
-    g: clamp(Number(match[2]), 0, 255),
-    b: clamp(Number(match[3]), 0, 255),
-    a: clamp(match[4] == null ? 1 : Number(match[4]), 0, 1),
-  }
-}
-
-function parseHexColor(value: string): RgbaColor | null {
-  const text = String(value || '').trim()
-  const match = text.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i)
-  if (!match) return null
-  const raw = String(match[1] || '')
-  const hex = raw.length === 3
-    ? raw.split('').map((item) => `${item}${item}`).join('')
-    : raw
-  return {
-    r: Number.parseInt(hex.slice(0, 2), 16),
-    g: Number.parseInt(hex.slice(2, 4), 16),
-    b: Number.parseInt(hex.slice(4, 6), 16),
-    a: 1,
-  }
-}
-
-function rgbaToHex(color: RgbaColor) {
-  return `#${hexByte(color.r)}${hexByte(color.g)}${hexByte(color.b)}`
-}
-
-function rgbaCss(color: RgbaColor) {
-  return `rgba(${Math.round(color.r)}, ${Math.round(color.g)}, ${Math.round(color.b)}, ${formatAlpha(color.a)})`
-}
-
-function hexByte(value: number) {
-  return Math.round(clamp(value, 0, 255)).toString(16).padStart(2, '0')
-}
-
-function formatAlpha(value: number) {
-  return String(Math.round(clamp(value, 0, 1) * 100) / 100)
-}
-
-function clamp(value: number, min: number, max: number) {
-  if (!Number.isFinite(value)) return min
-  return Math.max(min, Math.min(max, value))
-}
 </script>
 
 <template>
-  <div class="theme-form">
+  <div class="theme-form" :class="{ 'theme-form-compact': compact }">
     <input
       ref="imageFileInput"
       class="hidden-file-input"
@@ -335,28 +250,28 @@ function clamp(value: number, min: number, max: number) {
     <section class="settings-group preset-group">
       <div class="group-head">
         <div>
-          <h2>Presets</h2>
-          <div class="preset-active">Active: {{ props.activePresetId || 'default' }}</div>
+          <h2>{{ t('themeSettings.presets') }}</h2>
+          <div class="preset-active">{{ t('themeSettings.activePreset', { preset: presetLabel(activePreset) }) }}</div>
         </div>
-        <ActionButton compact @click="emit('refresh-presets')">Refresh</ActionButton>
+        <ActionButton compact @click="emit('refresh-presets')">{{ t('common.refresh') }}</ActionButton>
       </div>
       <div class="preset-grid">
         <label>
-          <span>Load Preset</span>
+          <span>{{ t('themeSettings.loadPreset') }}</span>
           <div class="preset-row">
             <FormSelect v-model="selectedPresetId">
-              <option v-for="preset in props.presets || []" :key="preset.id" :value="preset.id">
-                {{ preset.id }}
+              <option v-for="preset in orderedPresets" :key="preset.id" :value="preset.id">
+                {{ presetLabel(preset.id) }}
               </option>
             </FormSelect>
-            <ActionButton compact :disabled="!selectedPresetId" @click="requestLoadPreset">Load</ActionButton>
+            <ActionButton compact :disabled="!selectedPresetId" @click="requestLoadPreset">{{ t('themeSettings.load') }}</ActionButton>
           </div>
         </label>
         <label>
-          <span>Save Preset</span>
+          <span>{{ t('themeSettings.savePreset') }}</span>
           <div class="preset-row">
-            <FormTextInput v-model="savePresetId" placeholder="preset_id" />
-            <ActionButton compact :disabled="!savePresetId" @click="requestSavePreset">Save</ActionButton>
+            <FormTextInput v-model="savePresetId" :placeholder="t('themeSettings.presetId')" />
+            <ActionButton compact :disabled="!savePresetId" @click="requestSavePreset">{{ t('common.save') }}</ActionButton>
           </div>
         </label>
       </div>
@@ -364,12 +279,16 @@ function clamp(value: number, min: number, max: number) {
 
     <section class="settings-group">
       <div class="group-head">
-        <h2>Theme Panels</h2>
+        <h2>{{ t('themeSettings.panels') }}</h2>
       </div>
 
       <div class="theme-layout">
-        <label class="settings-mobile-selector"><span>Theme Panel</span><FormSelect v-model="selectedPanelId"><option v-for="panelId in panelIds" :key="panelId" :value="panelId">{{ panelLabel(panelId) }}</option></FormSelect></label>
-        <nav class="panel-list">
+        <label class="settings-mobile-selector">
+          <FormSelect v-model="selectedPanelId" :aria-label="t('themeSettings.panel')">
+            <option v-for="panelId in panelIds" :key="panelId" :value="panelId">{{ themeLabel('panel', panelId) }}</option>
+          </FormSelect>
+        </label>
+        <nav class="panel-list" :aria-label="t('themeSettings.panels')">
           <button
             v-for="panelId in panelIds"
             :key="panelId"
@@ -378,73 +297,84 @@ function clamp(value: number, min: number, max: number) {
             :class="{ active: selectedPanelId === panelId }"
             @click="selectedPanelId = panelId"
           >
-            <span>{{ panelLabel(panelId) }}</span>
+            <span>{{ themeLabel('panel', panelId) }}</span>
             <small>{{ panelSummary(panelId) }}</small>
           </button>
         </nav>
 
         <div v-if="selectedPanel" class="panel-fields">
           <div class="form-head">
-            <h3>{{ panelLabel(selectedPanelId) }}</h3>
+            <h3>{{ themeLabel('panel', selectedPanelId) }}</h3>
           </div>
           <div class="panel-groups">
             <section v-for="group in selectedGroups" :key="group.id" class="theme-group">
-              <h4>{{ group.id }}</h4>
+              <h4>{{ themeLabel('group', group.id) }}</h4>
               <div class="form-grid">
-                <label v-for="[key, value] in group.entries" :key="`${group.id}.${key}`" :class="{ 'color-field': isColorField(group.id, key, value) }">
-                  <span>{{ key }}</span>
+                <component v-for="[key, value] in group.entries" :key="`${group.id}.${key}`"
+                  :is="isColorField(group.id, key, value) ? 'div' : 'label'" :class="{ 'color-field': isColorField(group.id, key, value) }">
+                  <span>{{ fieldLabel(group.id, key) }}</span>
                   <template v-if="isColorField(group.id, key, value)">
                     <div class="color-row">
                       <input
                         class="color-picker"
                         type="color"
+                        :aria-label="t('themeSettings.colorPicker', { field: fieldLabel(group.id, key) })"
                         :value="colorPickerHex(group.id, key)"
                         @input="setColorFromPicker(group.id, key, inputValue($event))"
                       />
                       <FormTextInput
                         class="color-text"
+                        :aria-label="fieldLabel(group.id, key)"
                         :model-value="fieldText(group.id, key)"
                         @update:model-value="setPanelField(group.id, key, $event)"
                       />
                     </div>
-                    <div class="palette-row" aria-label="Color palette">
-                      <button
-                        v-for="color in PALETTE_COLORS"
-                        :key="`${group.id}.${key}.${color}`"
-                        type="button"
-                        class="palette-swatch"
-                        :style="{ background: color }"
-                        :title="color"
-                        @click="setPaletteColor(group.id, key, color)"
-                      ></button>
-                      <button
-                        type="button"
-                        class="palette-swatch transparent"
-                        title="transparent"
-                        @click="setTransparent(group.id, key)"
-                      ></button>
-                    </div>
-                    <div class="opacity-row">
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        :value="colorOpacity(group.id, key)"
-                        @input="setColorOpacity(group.id, key, inputValue($event))"
-                      />
-                      <span>{{ colorOpacity(group.id, key) }}%</span>
-                    </div>
+                    <details class="color-tools" :open="!compact">
+                      <summary>{{ t('themeSettings.paletteAndOpacity') }}</summary>
+                      <div class="color-tool-content">
+                        <div class="palette-row" role="group" :aria-label="t('themeSettings.colorPalette')">
+                          <button
+                            v-for="color in PALETTE_COLORS"
+                            :key="`${group.id}.${key}.${color}`"
+                            type="button"
+                            class="palette-swatch"
+                            :style="{ background: color }"
+                            :title="color"
+                            :aria-label="color"
+                            @click="setPaletteColor(group.id, key, color)"
+                          ></button>
+                          <button
+                            type="button"
+                            class="palette-swatch transparent"
+                            :title="t('themeSettings.transparent')"
+                            :aria-label="t('themeSettings.transparent')"
+                            @click="setTransparent(group.id, key)"
+                          ></button>
+                        </div>
+                        <div class="opacity-row">
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            :aria-label="t('themeSettings.opacity', { field: fieldLabel(group.id, key) })"
+                            :value="colorOpacity(group.id, key)"
+                            @input="setColorOpacity(group.id, key, inputValue($event))"
+                          />
+                          <span>{{ colorOpacity(group.id, key) }}%</span>
+                        </div>
+                      </div>
+                    </details>
                   </template>
                   <template v-else-if="selectOptionsFor(key).length">
                     <FormSelect :model-value="fieldText(group.id, key)" @change="setPanelField(group.id, key, $event)">
-                      <option v-for="option in selectOptionsFor(key)" :key="option" :value="option">{{ option || 'Unset' }}</option>
+                      <option v-for="option in selectOptionsFor(key)" :key="option" :value="option">{{ t(`themeSettings.option.${option || 'unset'}`) }}</option>
                     </FormSelect>
                   </template>
                   <template v-else-if="key === 'image'">
                     <div class="asset-row">
                       <FormTextInput
                         :model-value="fieldText(group.id, key)"
-                        placeholder="example.png"
+                        :placeholder="t('themeSettings.imagePlaceholder')"
                         @update:model-value="setPanelField(group.id, key, $event)"
                       />
                       <ActionButton
@@ -452,252 +382,25 @@ function clamp(value: number, min: number, max: number) {
                         :disabled="assetUploadingKey !== ''"
                         @click="openImagePicker(group.id, key)"
                       >
-                        {{ assetUploadingKey === `${group.id}.${key}` ? 'Uploading' : 'Browse' }}
+                        {{ t(assetUploadingKey === `${group.id}.${key}` ? 'themeSettings.uploading' : 'themeSettings.browse') }}
                       </ActionButton>
                     </div>
                   </template>
                   <template v-else>
                     <FormTextInput
                       :model-value="fieldText(group.id, key)"
-                      :placeholder="key === 'image' ? 'example.png' : ''"
                       @update:model-value="setPanelField(group.id, key, $event)"
                     />
                   </template>
-                </label>
+                </component>
               </div>
             </section>
           </div>
-          <div v-if="assetUploadError" class="asset-error">{{ assetUploadError }}</div>
+          <div v-if="assetUploadError !== null" class="asset-error" role="alert">{{ t('themeSettings.uploadFailed', { message: appErrorMessage(assetUploadError) }) }}</div>
         </div>
       </div>
     </section>
   </div>
 </template>
 
-<style scoped>
-.settings-mobile-selector { display: none; }
-@media (max-width: 960px) {
-  .settings-mobile-selector { display: grid; gap: 6px; }
-  .panel-list { display: none; }
-}
-</style>
-
-<style scoped>
-.theme-form {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-right: 4px;
-}
-
-.hidden-file-input {
-  display: none;
-}
-
-.settings-group {
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-  padding: 12px;
-  background: rgba(15, 23, 42, 0.28);
-}
-
-.preset-group {
-  flex: 0 0 auto;
-}
-
-.settings-group h2,
-.form-head h3 {
-  margin: 0 0 10px;
-  font-size: 15px;
-}
-
-.group-head,
-.form-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.preset-active {
-  margin-top: 3px;
-  color: rgba(148, 163, 184, 0.82);
-  font-size: 12px;
-}
-
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(220px, 1fr));
-  gap: 12px;
-}
-
-.preset-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.theme-layout {
-  display: grid;
-  grid-template-columns: 220px 1fr;
-  gap: 12px;
-}
-
-.panel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.panel-item {
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.52);
-  color: rgba(226, 232, 240, 0.92);
-  padding: 8px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.panel-item.active {
-  border-color: rgba(125, 211, 252, 0.5);
-  background: rgba(14, 116, 144, 0.22);
-}
-
-.panel-item span,
-.panel-item small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.panel-item small {
-  margin-top: 3px;
-  color: rgba(148, 163, 184, 0.8);
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(220px, 1fr));
-  gap: 12px;
-}
-
-.panel-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.theme-group {
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 8px;
-  padding: 10px;
-  background: rgba(15, 23, 42, 0.26);
-}
-
-.theme-group h4 {
-  margin: 0 0 10px;
-  color: rgba(226, 232, 240, 0.96);
-  font-size: 13px;
-}
-
-label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  color: rgba(226, 232, 240, 0.94);
-  font-size: 12px;
-}
-
-.asset-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.asset-error {
-  margin-top: 10px;
-  border: 1px solid rgba(248, 113, 113, 0.28);
-  border-radius: 8px;
-  background: rgba(127, 29, 29, 0.32);
-  color: rgba(254, 202, 202, 0.96);
-  padding: 8px 10px;
-  font-size: 12px;
-}
-
-.color-field {
-  gap: 7px;
-}
-
-.color-row {
-  display: grid;
-  grid-template-columns: 44px 1fr;
-  gap: 8px;
-}
-
-.color-picker {
-  width: 44px;
-  min-width: 44px;
-  height: 36px;
-  padding: 3px;
-  cursor: pointer;
-}
-
-.color-text {
-  width: 100%;
-}
-
-.palette-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(20px, 1fr));
-  gap: 5px;
-}
-
-.palette-swatch {
-  width: 100%;
-  aspect-ratio: 1;
-  min-height: 20px;
-  border: 1px solid rgba(226, 232, 240, 0.38);
-  border-radius: 5px;
-  padding: 0;
-  cursor: pointer;
-}
-
-.palette-swatch.transparent {
-  background:
-    linear-gradient(45deg, rgba(148, 163, 184, 0.42) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(148, 163, 184, 0.42) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.42) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.42) 75%);
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-  background-size: 20px 20px;
-}
-
-.opacity-row {
-  display: grid;
-  grid-template-columns: 1fr 42px;
-  align-items: center;
-  gap: 8px;
-}
-
-.opacity-row input {
-  padding: 0;
-}
-
-.opacity-row span {
-  color: rgba(148, 163, 184, 0.86);
-  text-align: right;
-}
-
-@media (max-width: 900px) {
-  .theme-layout,
-  .preset-grid,
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-}
-</style>
+<style scoped src="./themeSettingsForm.css"></style>

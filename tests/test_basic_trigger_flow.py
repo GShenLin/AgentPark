@@ -298,7 +298,7 @@ def test_output_routes_preserve_target_input_index_for_multi_input_node(tmp_path
 
 def test_runner_recovers_working_node_without_inflight(tmp_path):
     import src.web_backend as backend
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
 
     runtime_root = str(tmp_path)
     original_get_runtime_root = backend._get_runtime_root
@@ -364,7 +364,7 @@ def test_runner_recovers_working_node_without_inflight(tmp_path):
 
 def test_startup_recovery_requeues_inflight_and_logs_reason(tmp_path):
     import src.web_backend as backend
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
 
     runtime_root = str(tmp_path)
     original_get_runtime_root = backend._get_runtime_root
@@ -402,7 +402,7 @@ def test_startup_recovery_requeues_inflight_and_logs_reason(tmp_path):
         facade = backend.WebBackendFacade()
         recovery = facade.core.graph_runtime._recover_node_runtime_state_on_startup()
 
-        from src.web_backend.state_store import _read_json_dict
+        from src.node_storage.state_store import _read_json_dict
 
         cfg = _read_json_dict(str(config_path))
         assert recovery["inflight_requeued"] == 0
@@ -422,8 +422,8 @@ def test_startup_recovery_requeues_inflight_and_logs_reason(tmp_path):
         runtime_paths_module._get_resource_root = original_runtime_paths_get_resource_root
 
 
-def test_startup_recovery_preserves_stop_state(tmp_path):
-    from src.web_backend.state_store import _read_json_dict, _recover_node_config_startup_state, _write_json_dict
+def test_startup_recovery_restores_waiting_messages_without_stale_execution_flags(tmp_path):
+    from src.node_storage.state_store import _read_json_dict, _recover_node_config_startup_state, _write_json_dict
 
     config_path = tmp_path / "node" / "config.json"
     _write_json_dict(
@@ -442,18 +442,19 @@ def test_startup_recovery_preserves_stop_state(tmp_path):
     recovery = _recover_node_config_startup_state(str(config_path))
     cfg = _read_json_dict(str(config_path))
 
-    assert recovery["recovered"] is False
-    assert recovery["reason"] == "runtime_state_memory_reset"
+    assert recovery["recovered"] is True
+    assert recovery["reason"] == "pending_messages_restored"
     assert recovery["before_state"] == "idle"
     assert recovery["after_state"] == "idle"
     assert cfg["state"] == "idle"
-    assert cfg["pending_count"] == 0
+    assert cfg["pending"] == [{"payload": "queued"}]
+    assert cfg["pending_count"] == 1
     assert "inflight" not in cfg
     assert "_stop_requested" not in cfg
 
 
 def test_stale_working_node_with_inflight_is_not_requeued_by_timeout(tmp_path):
-    from src.web_backend.state_store import _recover_node_config_stale_working, _write_json_dict
+    from src.node_storage.state_store import _recover_node_config_stale_working, _write_json_dict
 
     config_path = tmp_path / "node" / "config.json"
     old_timestamp = (datetime.now() - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S.%f")
@@ -480,7 +481,7 @@ def test_pause_during_work_holds_output_until_resume(monkeypatch, tmp_path):
 
     import src.web_backend as backend
     import src.web_backend.graph_node_execution as graph_node_execution
-    import src.web_backend.runtime_paths as runtime_paths_module
+    import src.node_storage.runtime_paths as runtime_paths_module
     from fastapi.testclient import TestClient
 
     runtime_root = str(tmp_path)
@@ -497,11 +498,11 @@ def test_pause_during_work_holds_output_until_resume(monkeypatch, tmp_path):
     runtime_paths_module._get_runtime_root = lambda: runtime_root
     runtime_paths_module._get_resource_root = lambda: resource_root
 
-    def delayed_run(nodes_dir, type_id, message, context):
+    def delayed_run(nodes_dir, type_id, message, context, *, persist_input):
         if str(context.get("node_instance_id") or "") == "source":
             started.set()
             assert release.wait(timeout=5)
-        return original_run(nodes_dir, type_id, message, context)
+        return original_run(nodes_dir, type_id, message, context, persist_input=persist_input)
 
     original_run = graph_node_execution._run_node_logic_with_routes
     monkeypatch.setattr(graph_node_execution, "_run_node_logic_with_routes", delayed_run)
@@ -580,4 +581,3 @@ def test_pause_during_work_holds_output_until_resume(monkeypatch, tmp_path):
         backend._get_resource_root = original_get_resource_root
         runtime_paths_module._get_runtime_root = original_runtime_paths_get_runtime_root
         runtime_paths_module._get_resource_root = original_runtime_paths_get_resource_root
-

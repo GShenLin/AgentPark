@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from src.conversation_context.checkpoint import fingerprint, save_checkpoint
-from .node_memory_store import _run_node_memory_transaction
+from src.node_storage.node_memory_transaction import run_memory_transaction
 
 
 def publish_conversation_checkpoint(memory_path, messages_path, expected_records, summary, reload_records):
@@ -12,4 +12,4 @@ def publish_conversation_checkpoint(memory_path, messages_path, expected_records
         if len(latest) < count or fingerprint(latest[:count]) != fingerprint(expected_records):
             raise RuntimeError("conversation history changed during compaction; checkpoint was not published")
         save_checkpoint(Path(messages_path).parent, expected_records, summary)
-    _run_node_memory_transaction(memory_path, messages_path, publish)
+    run_memory_transaction(memory_path, messages_path, publish)

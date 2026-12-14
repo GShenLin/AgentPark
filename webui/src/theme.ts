@@ -1,21 +1,38 @@
 import { getActiveApiBase } from './api'
-import { getSettingsSection } from './settingsApi'
+import { getSettingsSection, type ThemePresetInfo } from './settingsApi'
 
-export const DEFAULT_THEME_PRESET_ID = 'chat-light'
+export const DEFAULT_THEME_PRESET_ID = 'default'
+
+export function orderThemePresets(presets: readonly ThemePresetInfo[]): ThemePresetInfo[] {
+  return [...presets].sort((a, b) => Number(b.id === DEFAULT_THEME_PRESET_ID) - Number(a.id === DEFAULT_THEME_PRESET_ID))
+}
 
 let appliedVariables = new Set<string>()
+type WorkspaceTheme = { data: Record<string, unknown>; active_preset_id: string }
+let workspaceTheme: WorkspaceTheme | undefined
 
 export async function applyWorkspaceTheme() {
   const section = await getSettingsSection('theme')
-  applyThemeConfig(section.data, section.active_preset_id || '')
+  applyThemeConfig(section.data, section.active_preset_id)
 }
 
-export function applyThemeConfig(config: Record<string, unknown>, activePresetId = '') {
+export function applyThemeConfig(config: Record<string, unknown>, activePresetId = DEFAULT_THEME_PRESET_ID) {
+  workspaceTheme = { data: config, active_preset_id: activePresetId }
+  renderTheme(config, activePresetId)
+}
+
+export function applyViewportTheme(override: WorkspaceTheme | undefined) {
+  const theme = override ?? workspaceTheme
+  if (theme) renderTheme(theme.data, theme.active_preset_id)
+}
+
+function renderTheme(config: Record<string, unknown>, activePresetId: string) {
   const panels = config.panels
   if (!panels || typeof panels !== 'object' || Array.isArray(panels)) return
 
   const root = document.documentElement
-  root.dataset.themePreset = activePresetId
+  const presetId = activePresetId.trim() || DEFAULT_THEME_PRESET_ID
+  root.dataset.themePreset = presetId
   for (const name of appliedVariables) {
     root.style.removeProperty(name)
   }
@@ -23,7 +40,7 @@ export function applyThemeConfig(config: Record<string, unknown>, activePresetId
 
   for (const [panelId, panel] of Object.entries(panels as Record<string, unknown>)) {
     if (!panel || typeof panel !== 'object' || Array.isArray(panel)) continue
-    applyPanelTheme(root, `--theme-panel-${kebabCase(panelId)}`, panel as Record<string, unknown>, activePresetId)
+    applyPanelTheme(root, `--theme-panel-${kebabCase(panelId)}`, panel as Record<string, unknown>, presetId)
   }
 }
 

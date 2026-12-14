@@ -8,7 +8,7 @@ Opening a group loads the latest 100 events and scrolls to the bottom. Older his
 
 `MobileGroups.vue` owns the mobile list, active group, node status refresh, and reconnect participation. The shared panel receives explicit group data and emits close/update events rather than depending on desktop board state. `MobileWorkspace.vue` remains an integration point; new group behavior is separated because the existing workspace file already exceeds 400 lines.
 
-The `mobile_group` URL parameter works alongside `mobile_graph` for cloud Board restoration. Node navigation or leaving the graph clears stale group destinations. Reconnect retains the active panel and draft; the composer disables submissions while the session is unavailable.
+The `mobile_group` URL parameter works alongside `mobile_graph` for cloud Board restoration. Node navigation or leaving the graph clears stale group destinations. Reconnect retains the active panel and draft. The composer remains editable while disconnected; sending before recovery shows an inline explanation and preserves the draft. Background restoration never makes the page inert.
 
 ## Verification (2026-09-27)
 

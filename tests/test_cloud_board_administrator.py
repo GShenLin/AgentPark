@@ -1,7 +1,9 @@
 import asyncio
 import base64
 import json
+import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,12 +11,51 @@ from fastapi import FastAPI, HTTPException, Request
 from starlette.requests import Request as StarletteRequest
 
 from src.peer_network.contracts import BoardHttpRequest, PeerCall, PeerGrant
+from src.peer_network.identity import DeviceIdentity
+from src.peer_network.service import PeerNetworkService
 from src.peer_network.principal import CloudBoardAdministrator, PeerPrincipal
 from src.web_backend.access_api import AccessApiDomain
 from src.web_backend.peer_board_http import PeerBoardHttp
 from src.web_backend.peer_operations import PeerOperations
 from src.web_backend.request_access import has_owner_access, is_local_request
 from src.web_backend.graph_visibility import GraphVisibilityService
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_bound_device_mode_on_signed_personal_board_messages(tmp_path, read_only):
+    device = DeviceIdentity.load(tmp_path / "identity.json")
+    coordinator = DeviceIdentity.load(tmp_path / "coordinator.json")
+    browser = DeviceIdentity.load(tmp_path / "browser.json")
+    account = "a" * 32
+    app = FastAPI()
+    @app.post("/api/nodes/instances/agent/sessions/default/messages")
+    async def message(request: Request):
+        return {"owner": has_owner_access(request), **AccessApiDomain().message_access_metadata(request)}
+
+    service = PeerNetworkService(tmp_path, None)
+    service.board_dispatch = PeerBoardHttp(None, app)
+    service.store.settings.portal_board = True
+    service.coordinator_public_key = coordinator.public_key
+    service.connections.accept = AsyncMock()
+    ticket = dict(browser_id=browser.peer_id, target=device.peer_id, session_id="d"*32,
+                  expires_at=int(time.time()) + 300, personal_account=account)
+    if read_only:
+        ticket["read_only"] = True
+    asyncio.run(service.accept_portal({
+        "ticket": {**ticket, "signature": coordinator.sign(ticket)},
+        "signal": browser.signal("offer", device.peer_id, ticket["session_id"], "offer"),
+    }))
+    call = PeerCall(operation="board_http", http=BoardHttpRequest(
+        method="POST", path="/api/nodes/instances/agent/sessions/default/messages"))
+    reply = asyncio.run(service.dispatch_portal(browser.peer_id, call))
+    if read_only:
+        assert reply["status"] == 403
+        return
+    assert reply["status"] == 200
+    metadata = json.loads(base64.b64decode(reply["body"]))
+    assert metadata["owner"] is True
+    assert metadata["_access_role"] == "developer"
+    assert metadata["_access_client_id"] == "peer:" + account
 
 
 def request_for(principal=None):
@@ -53,7 +94,7 @@ def test_board_config_save_and_message_metadata_use_admin_identity():
 
 def test_ordinary_peer_cannot_use_the_admin_http_dispatcher():
     operations = PeerOperations(None, None)
-    grant = PeerGrant(peer_id='b' * 64, name='Peer', view=True, control=True, collaborate=True)
+    grant = PeerGrant(peer_id='b' * 64, name='Peer')
     with pytest.raises(PermissionError):
         operations.execute(grant, PeerCall(operation='board_http', http=BoardHttpRequest(method='GET', path='/api/settings')))
 

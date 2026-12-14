@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import sqlite3
 
 import pytest
 
@@ -121,8 +122,10 @@ def test_timezone_cron_and_invalid_contracts():
         {"kind": "every", "seconds": "60"},
         {"kind": "every", "seconds": True},
         {"kind": "every", "seconds": 0},
+        {"kind": "every", "seconds": 60, "repeat": "false"},
         {"kind": "every", "seconds": 60, "node_id": "other"},
         {"kind": "cron", "expression": "* * * * * *", "timezone": "Asia/Shanghai"},
+        {"kind": "cron", "expression": "0 9 * * *", "timezone": "Invalid/Timezone"},
     ]:
         with pytest.raises(ValueError):
             schedule_adapter.validate_python(value)
@@ -150,3 +153,37 @@ def test_past_or_impossible_schedules_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         create(repo, schedule={"kind": "cron", "expression": "0 0 31 2 *", "timezone": "UTC"})
     assert repo.list("agent")["jobs"] == []
+
+
+def test_one_shot_interval_is_consumed_once_and_can_be_scheduled_again(tmp_path):
+    repo = CronRepository(tmp_path)
+    job = create(repo, schedule={"kind": "every", "seconds": 60, "repeat": False})
+    repo.materialize_due(1059)
+    assert repo.pending_runs() == []
+    repo.materialize_due(1060)
+    run, = repo.pending_runs()
+    repo.begin_run(run["id"], "agent", 1060)
+    repo.finish_run(run["id"], 1061)
+    repo.materialize_due(5000)
+    assert repo.pending_runs() == []
+    assert repo.list("agent")["jobs"][0]["next_run"] is None
+    assert update(repo, job, now=5000, enabled=True)["next_run"] == 5060
+
+
+def test_legacy_cron_database_migrates_without_changing_explicit_or_implicit_repeats(tmp_path):
+    repo = CronRepository(tmp_path)
+    job = create(repo)
+    repo.materialize_due(1060)
+    with repo.transaction() as db:
+        db.execute("UPDATE jobs SET schedule=?", ('{"kind":"every","seconds":60}',))
+        for table in ("jobs", "runs"):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN attachments")
+            db.execute(f"ALTER TABLE {table} DROP COLUMN workspace")
+    upgraded = CronRepository(tmp_path)
+    assert create(upgraded)["id"] == job["id"]
+    assert upgraded.list("agent")["jobs"][0]["schedule"]["repeat"] is True
+    assert upgraded.list("agent")["jobs"][0]["workspace"] is None
+    assert upgraded.pending_runs()[0]["attachments"] == []
+    assert upgraded.pending_runs()[0]["workspace"] is None
+    with sqlite3.connect(upgraded.path) as db:
+        assert db.execute("SELECT next_run FROM jobs").fetchone()[0] == 1120

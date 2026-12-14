@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.message_protocol import envelope_text
-from src.web_backend.node_memory_store import load_recent_node_memory_records
+from src.node_storage.node_memory_store import load_recent_node_memory_records
 from .contracts import Source, digest
 
 
@@ -12,13 +12,12 @@ def load_sources(node_dir: Path) -> list[Source]:
     """Read a transactionally consistent node history, including archived tool evidence."""
     records = load_recent_node_memory_records(
         str(node_dir / "memory.md"), str(node_dir / "messages.jsonl"), limit=None,
+        roles={"user", "assistant", "assistant_progress", "tool", "function", "system"},
     )
     groups: dict[str, list[dict]] = {}
     legacy_turn = ""
     for record in records:
         role = record.get("role")
-        if role not in {"user", "assistant", "assistant_progress", "tool", "function", "system"}:
-            continue
         record_id = record["id"]
         if role == "user":
             legacy_turn = record_id

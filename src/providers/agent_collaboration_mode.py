@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
 
 COLLABORATION_MODE_TEXT_PREFIX = "<collaboration_mode>"

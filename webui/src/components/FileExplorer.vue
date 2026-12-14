@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { deleteFilePath, listFiles, renameFilePath, saveFile, type FileItem } from '../api'
 import ActionButton from './ActionButton.vue'
@@ -99,7 +99,8 @@ function onGlobalPointerDown() {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
+  if (event.key === 'Escape' && !event.defaultPrevented && menuOpen.value) {
+    event.preventDefault()
     closeMenu()
   }
 }
@@ -248,12 +249,12 @@ async function deleteTarget() {
 onMounted(() => {
   if (!usesProvidedItems.value) void refresh()
   window.addEventListener('pointerdown', onGlobalPointerDown)
-  window.addEventListener('keydown', onGlobalKeyDown)
+  document.addEventListener('keydown', onGlobalKeyDown)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onGlobalPointerDown)
-  window.removeEventListener('keydown', onGlobalKeyDown)
+  document.removeEventListener('keydown', onGlobalKeyDown)
 })
 
 watch(
@@ -338,7 +339,7 @@ watch(
         <template v-else>
           <div class="menu-title">{{ menuTarget.name }}</div>
           <ActionButton v-if="isMenuTargetDir" variant="menu" @click="createFileInTargetFolder">
-            Create File Here
+            {{ t('files.createFile') }}
           </ActionButton>
           <ActionButton variant="menu" @click="renameTarget">{{ t('files.rename') }}</ActionButton>
           <DangerButton variant="menu" @click="deleteTarget">{{ t('common.delete') }}</DangerButton>
@@ -354,22 +355,22 @@ watch(
   flex-direction: column;
   height: 100%;
   overflow: hidden;
-  color: var(--theme-panel-file-panel-text-primary, rgba(255, 255, 255, 0.92));
-  --form-control-border: var(--theme-panel-file-panel-input-border, rgba(148, 163, 184, 0.28));
-  --form-control-background: var(--theme-panel-file-panel-input-background, rgba(15, 23, 42, 0.55));
-  --form-control-text: var(--theme-panel-file-panel-input-text, rgba(226, 232, 240, 0.96));
-  --form-control-focus: var(--theme-panel-file-panel-input-focus-border, rgba(56, 189, 248, 0.7));
-  --ui-button-border: var(--theme-panel-file-panel-button-border, rgba(148, 163, 184, 0.35));
-  --ui-button-background: var(--theme-panel-file-panel-button-background, rgba(15, 23, 42, 0.75));
-  --ui-button-text: var(--theme-panel-file-panel-button-text, rgba(226, 232, 240, 0.95));
+  color: var(--theme-panel-file-panel-text-primary, var(--text-primary));
+  --form-control-border: var(--theme-panel-file-panel-input-border, var(--ui-control-border, var(--border-light)));
+  --form-control-background: var(--theme-panel-file-panel-input-background, var(--ui-control-background, var(--bg-primary)));
+  --form-control-text: var(--theme-panel-file-panel-input-text, var(--ui-control-text, var(--text-primary)));
+  --form-control-focus: var(--theme-panel-file-panel-input-focus-border, var(--ui-control-focus, var(--accent-blue)));
+  --ui-button-border: var(--theme-panel-file-panel-button-border, var(--border-light));
+  --ui-button-background: var(--theme-panel-file-panel-button-background, var(--bg-primary));
+  --ui-button-text: var(--theme-panel-file-panel-button-text, var(--text-primary));
 }
 
 .header-group {
   display: flex;
   flex-direction: column;
   padding: 10px;
-  border-bottom: 1px solid var(--theme-panel-file-panel-header-border, rgba(148, 163, 184, 0.15));
-  background: var(--theme-panel-file-panel-header-background, rgba(2, 6, 23, 0.55));
+  border-bottom: 1px solid var(--theme-panel-file-panel-header-border, var(--border-subtle));
+  background: var(--theme-panel-file-panel-header-background, var(--bg-secondary));
   gap: 8px;
 }
 
@@ -388,7 +389,7 @@ watch(
   width: 42px;
   flex-shrink: 0;
   font-size: 11px;
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.95));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
 }
 
 .path-input,
@@ -399,7 +400,7 @@ watch(
 
 .path-hint {
   font-size: 11px;
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.88));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -416,13 +417,13 @@ watch(
 .empty-state {
   padding: 18px 8px;
   text-align: center;
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.85));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
   font-size: 12px;
 }
 
 .error-state {
   padding: 14px 8px;
-  color: #fca5a5;
+  color: var(--ui-danger-text, var(--accent-red));
   font-size: 12px;
   white-space: pre-wrap;
 }
@@ -430,19 +431,19 @@ watch(
 .context-menu {
   position: fixed;
   min-width: 150px;
-  border: 1px solid var(--theme-panel-file-panel-button-border, rgba(148, 163, 184, 0.35));
-  background: var(--theme-panel-file-panel-button-background, rgba(15, 23, 42, 0.96));
+  border: 1px solid var(--theme-panel-file-panel-button-border, var(--ui-dialog-border, var(--border-light)));
+  background: var(--theme-panel-file-panel-button-background, var(--ui-dialog-background, var(--bg-primary)));
   border-radius: 10px;
   padding: 6px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-lg, 0 10px 26px rgba(0, 0, 0, 0.25));
   z-index: 2500;
 }
 
 .menu-title {
   font-size: 11px;
-  color: var(--theme-panel-file-panel-text-muted, rgba(148, 163, 184, 0.9));
+  color: var(--theme-panel-file-panel-text-muted, var(--text-secondary));
   padding: 4px 8px 6px;
-  border-bottom: 1px solid var(--theme-panel-file-panel-border-color, rgba(148, 163, 184, 0.2));
+  border-bottom: 1px solid var(--theme-panel-file-panel-border-color, var(--border-subtle));
   margin-bottom: 4px;
   white-space: nowrap;
   overflow: hidden;

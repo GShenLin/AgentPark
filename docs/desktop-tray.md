@@ -8,13 +8,23 @@ servers and non-Windows servers do not start a tray.
 
 ## Menu
 
+- **Open AgentPark / tray double-click**: opens the WebUI in an Electron workspace
+  window. Each server has one workspace window and a persistent session separate
+  from the system browser. Repeated opens focus the existing window without
+  reloading conversations, drafts or scroll positions; minimized windows restore.
+  The native title bar provides maximize/restore buttons and double-click to
+  maximize/restore. Closing the workspace leaves the tray and backend running.
+  External links open in the system browser; microphone access requires consent.
 - **Working**: all nodes whose canonical in-memory runtime state is `working`.
   This uses the same state as the board (including an active clock node), not
   whether a node window is open. Finished/stopped nodes disappear on next opening.
 - **Recent**: at most ten nodes ordered by successful conversation append time.
   A node may appear in both sections. Every right-click requests a fresh snapshot.
   Clicking an item opens its node window or focuses the already-open window.
-- **NewNode**: opens the local WebUI with `?desktop_action=new-node`. After bootstrap,
+- Both sections show `node name · Note · graph` using the graph's `node_notes`.
+  Empty notes are omitted; multiline notes are displayed on one line. Notes are
+  refreshed on every right-click without changing conversation recency.
+- **New agent**: opens the local WebUI with `?desktop_action=new-node`. After bootstrap,
   the current startup graph and node catalog are ready, the existing creation menu
   opens automatically. Choose a type/profile and finish the existing creation form.
   The URL action is consumed once, so reload does not reopen it.

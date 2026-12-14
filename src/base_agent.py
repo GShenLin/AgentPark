@@ -14,7 +14,7 @@ from src.providers.provider_request_summary import next_provider_request_index
 from src.providers.provider_request_usage import extract_provider_usage
 from src.providers.provider_request_usage import ProviderRequestTracker
 from src.providers.provider_request_usage import provider_usage_tpm_tokens
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.providers.provider_pressure import record_provider_token_usage
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
@@ -22,8 +22,8 @@ from src.providers.provider_runtime_events import emit_provider_runtime_notice
 from src.providers.provider_message_policy import ProviderMessagePolicyMixin
 from src.tool.base_tool import BaseTool
 from src.tool_failure_memory_notice import ToolFailureMemoryNoticeMixin
-from src.tool_context_compaction_gate import ToolContextCompactionGateMixin
-from src.tool_context_compaction_trigger import ToolContextCompactionWindow
+from src.tool_context_compaction.tool_context_compaction_gate import ToolContextCompactionGateMixin
+from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
 from src.agent_step_ledger import AgentStepLedgerMixin
 from src.session_context_compaction import SessionContextCompactionMixin
 
@@ -207,7 +207,8 @@ class BaseAgent(
         resolved_model = resolve_provider_model({**config, "id": provider_name}, selected_model)
         if resolved_model:
             config["model"] = resolved_model
-        return config
+        from src.context_compaction_settings import apply_compaction_policy
+        return apply_compaction_policy(config, ConfigLoader().get_workspace_config(), resolved_model)
 
     def _get_provider_config(self):
         return self.config

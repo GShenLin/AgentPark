@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from src.peer_network.coordinator_tls import coordinator_pin
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError, CurlHttpError
 
 from .protocol import normalize_server_origin
@@ -29,12 +30,14 @@ def resolve_endpoint(address: str, transport=None) -> RegistrationEndpoint:
     # A complete URL explicitly selects the runtime port; a host/IP uses 8788.
     runtime = normalize_server_origin(address if explicit else f"http://{host}:{parsed.port or 8788}")
     coordinator = normalize_server_origin(f"https://{host}")
+    if not explicit and coordinator_pin('https://' + parsed.netloc) is not None:
+        runtime = coordinator
     client = transport or CurlHttpTransport()
 
     def probe(origin):
         response = client.request(url=origin + "/api/remote-workers/service", timeout_sec=4,
                                   connect_timeout=3, follow_redirects=False, max_response_bytes=8192,
-                                  revocation_best_effort=True)
+                                  revocation_best_effort=True, pinned_spki_sha256=coordinator_pin(origin))
         if response.status_code == 404:
             return None
         response.raise_for_status()
@@ -50,6 +53,8 @@ def resolve_endpoint(address: str, transport=None) -> RegistrationEndpoint:
     except CurlHttpError:
         raise
     except CurlTransportError:
+        if runtime == coordinator:
+            raise
         # The configured policy explicitly falls back when 8788 is unreachable.
         # HTTP authorization errors and malformed protocol replies are not retried
         # against another service.
@@ -60,6 +65,6 @@ def resolve_endpoint(address: str, transport=None) -> RegistrationEndpoint:
         return RegistrationEndpoint("coordinator", runtime)
     if service is not None:
         raise ValueError(f"{runtime} 不是受支持的 AgentPark 服务。")
-    if probe(coordinator) != "agentpark-coordinator":
-        raise ValueError("8788 未提供 Remote 登记服务，鉴权中心也未提供 Remote 设备目录；请更新目标服务。")
+    if runtime == coordinator or probe(coordinator) != "agentpark-coordinator":
+        raise ValueError("8788 未提供 Remote 登记服务，授权中心也未提供 Remote 设备目录；请更新目标服务。")
     return RegistrationEndpoint("coordinator", coordinator)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from nodes.codex_node.runtime import executable as app_server_client
+from src.harness import codex_executable as app_server_client
 
 
 def _windows_apps_codex() -> str:

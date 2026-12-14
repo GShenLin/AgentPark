@@ -69,7 +69,11 @@ export function buildBoardPastePlan(options: {
   const newNodes = options.snapshot.nodes.map((node) => {
     const nodeId = options.makeUniqueId(`${String(node.name || node.id || 'node').trim() || 'node'}1`)
     idMap.set(node.id, nodeId)
-    return createPastedNodeCard(node, nodeId, translateX, translateY)
+    return createClonedNodeCard(node, nodeId, {
+      ...node.ui,
+      grid_x: Math.max(0, node.ui.grid_x + translateX),
+      grid_y: Math.max(0, node.ui.grid_y + translateY),
+    })
   })
   const desired = new Map<string, NodeGridUi>(newNodes.map((node) => [node.id, node.ui]))
   const available = findAvailableGridGroup(desired, options.occupied, options.grid)
@@ -121,18 +125,14 @@ function copyNodeForClipboard(node: NodeCard): NodeCard {
   }
 }
 
-function createPastedNodeCard(node: NodeCard, nodeId: string, translateX: number, translateY: number): NodeCard {
+export function createClonedNodeCard(node: NodeCard, nodeId: string, ui: NodeGridUi): NodeCard {
   return {
     id: nodeId,
     typeId: node.typeId,
     name: node.name,
     inputNum: node.inputNum,
     outputNum: node.outputNum,
-    ui: sanitizeNodeGridUi({
-      ...node.ui,
-      grid_x: Math.max(0, node.ui.grid_x + translateX),
-      grid_y: Math.max(0, node.ui.grid_y + translateY),
-    }),
+    ui: sanitizeNodeGridUi(ui),
     last_message: null,
     lastRuntimeEvent: null,
     runtimeEvents: [],

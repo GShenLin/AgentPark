@@ -4,7 +4,7 @@ import threading
 import time
 from typing import Any
 
-from .node_live_output import build_live_output_payload
+from .node_live_payload import build_live_output_payload
 
 
 DEFAULT_LIVE_PUBLISH_INTERVAL_SECONDS = 0.08
@@ -14,6 +14,8 @@ IMMEDIATE_LIVE_EVENT_TYPES = {
     "stdin_ready",
     "stdin_closed",
     "audio_stream_end",
+    "node_response_started",
+    "node_assistant_message_committed",
 }
 
 
@@ -30,7 +32,10 @@ def build_coalesced_live_payload(
     previous_thinking = str((previous or {}).get("thinking_text") or "")
     current_thinking = str(current.get("thinking_text") or "")
     same_trace = str((previous or {}).get("trace_id") or "") == str(current.get("trace_id") or "")
-    can_send_delta = bool(previous) and same_trace and current_text.startswith(previous_text) and current_thinking.startswith(previous_thinking)
+    same_response = ((previous or {}).get("response_id") == current.get("response_id")
+                     and (previous or {}).get("committed_message_id") == current.get("committed_message_id"))
+    same_completed = (previous or {}).get("completed_responses") == current.get("completed_responses")
+    can_send_delta = bool(previous) and same_trace and same_response and same_completed and current_text.startswith(previous_text) and current_thinking.startswith(previous_thinking)
     if not can_send_delta:
         return build_live_output_payload(
             graph_id,
@@ -85,6 +90,20 @@ class NodeLiveEventPublisher:
                 self._emit_locked(key, current)
             else:
                 self._condition.notify()
+
+    def evict(self, graph_id: str, node_id: str | None = None) -> None:
+        safe_graph_id = str(graph_id or "default").strip() or "default"
+        safe_node_id = str(node_id or "").strip() if node_id is not None else None
+        with self._condition:
+            keys = [
+                key
+                for key in (set(self._pending) | set(self._published) | set(self._published_at))
+                if key[0] == safe_graph_id and (safe_node_id is None or key[1] == safe_node_id)
+            ]
+            for key in keys:
+                self._pending.pop(key, None)
+                self._published.pop(key, None)
+                self._published_at.pop(key, None)
 
     def close(self) -> None:
         with self._condition:

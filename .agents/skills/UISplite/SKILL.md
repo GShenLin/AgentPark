@@ -9,7 +9,7 @@ description: 根据游戏 UI 截图或设计稿，生成风格一致的界面原
 
 ## 工具与范围
 
-- 在 AgentPark 中，先读取同级 [imagegen_gpt_official](../imagegen_gpt_official/SKILL.md)，使用实际可用的 `skill__imagegen_gpt_official__image_gen`。如果当前节点尚未启用该技能，按当前环境提供的技能加载能力加载；不要声称仅加载 UISplite 就自动获得了生图工具。
+- 在 AgentPark 中，先读取同级 [imagegen_gpt_official](../imagegen_gpt_official/SKILL.md)，使用实际可用的 `skill__imagegen_gpt_official__image_gen`。如果当前智能体尚未启用该技能，按当前环境提供的技能加载能力加载；不要声称仅加载 UISplite 就自动获得了生图工具。
 - AgentPark 当前生图工具只接收 `prompt` 和可选 `referenced_image_paths`；透明背景要求写入提示词，并验证输出 Alpha。不要传不存在的 `transparent_background` 参数。其他宿主若提供内置图片生成工具，按它的实际参数调用；有透明开关时明确开启。
 - 工具不可用或失败时报告真实缺失/错误。不要静默更换模型、后端、授权方式或用程序绘图冒充 AI 生图。模型版本以当前实际配置或返回值为证，不由文章名称推断。
 - 输出保存在用户指定目录；实验任务用独立新目录。保留原图和生成原件，复制工具返回的文件到交付目录，避免覆盖已有素材。不要把用户图片复制进本技能目录。

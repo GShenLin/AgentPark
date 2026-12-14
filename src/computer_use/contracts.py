@@ -56,3 +56,7 @@ def integer(value, name, minimum=None, maximum=None):
     if minimum is not None and value < minimum or maximum is not None and value > maximum:
         raise ComputerUseError(f'{name} is outside the supported range')
     return value
+
+
+class PatternUnavailable(ComputerUseError):
+    """The UIA provider explicitly does not implement the requested pattern."""

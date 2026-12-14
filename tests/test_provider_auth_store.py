@@ -83,4 +83,5 @@ def test_config_loader_resolves_provider_pinned_api_key_account(monkeypatch, tmp
 
     assert provider["apiKey"] == "first-key"
     assert provider["authAccountId"] == first.id
+    assert provider["resolvedAuthAccountId"] == first.id
     assert get_account("deepseek").id == second.id

@@ -14,7 +14,7 @@ it('copies message text through the native bridge when browser permission is den
   const browserCopy = vi.fn().mockRejectedValue(new Error('Write permission denied'))
   vi.stubGlobal('window', { agentParkNodeWindow: { copyText: nativeCopy }, isSecureContext: true })
   vi.stubGlobal('navigator', { clipboard: { writeText: browserCopy } })
-  await useMemoryMessageExport().copyMessageText('中文\nmessage')
+  await useMemoryMessageExport().copyMessage({ text: '中文\nmessage', attachments: [] })
   expect(nativeCopy).toHaveBeenCalledWith('中文\nmessage')
   expect(browserCopy).not.toHaveBeenCalled()
   expect(state.lastError.value).toBeNull()
@@ -27,7 +27,7 @@ it('reports native failures without silently switching clipboard implementations
     isSecureContext: true,
   })
   vi.stubGlobal('navigator', { clipboard: { writeText: browserCopy } })
-  await useMemoryMessageExport().copyMessageText('message')
+  await useMemoryMessageExport().copyMessage({ text: 'message', attachments: [] })
   expect(state.lastError.value).toBe('Failed to copy message: Clipboard unavailable')
   expect(browserCopy).not.toHaveBeenCalled()
 })

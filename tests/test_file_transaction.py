@@ -79,3 +79,19 @@ def test_interprocess_file_lock_is_reentrant_in_same_thread(tmp_path):
     result = run_with_interprocess_lock(lock_path, lambda: run_with_interprocess_lock(lock_path, lambda: "ok"))
 
     assert result == "ok"
+
+
+def test_durable_atomic_write_flushes_before_replacing(tmp_path, monkeypatch):
+    target = tmp_path / "queue.json"
+    events = []
+    replace = os.replace
+    def synced(fd):
+        assert os.fstat(fd).st_size > 0
+        events.append("fsync")
+    def replaced(source, destination):
+        events.append("replace")
+        replace(source, destination)
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "replace", replaced)
+    atomic_write_text(str(target), '{"pending":[]}', durable=True)
+    assert events == ["fsync", "replace"]

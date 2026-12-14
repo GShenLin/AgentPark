@@ -23,7 +23,7 @@ vi.mock('../composables/useNodeVoiceCall', async () => {
     const active = ref(false), connected = ref(false)
     const hangup = vi.fn(() => { active.value = false; connected.value = false })
     const call = { active, connected, hangup, start: vi.fn(async () => { active.value = true; connected.value = true }),
-      stage: ref('通话中'), error: ref(''),
+      stage: ref('通话中'), error: ref(''), playbackMuted: ref(false), togglePlayback: vi.fn(),
       contextStatus: ref(''), feedbackStatus: ref(''),
       desktopSession: () => ({ target: { base: '', node: 'Agent', graph: 'graph' }, session: 'voice' }),
       recordSaving: ref(false), recordError: ref(''), userCaption: ref(''), assistantCaption: ref(''), taskStatus: ref('') }
@@ -122,6 +122,18 @@ it('does not duplicate active participants and keeps different graphs independen
   expect(voice.sessions).toHaveLength(2)
   voice.hangup('graph', 'Agent'); await flush()
   expect(voice.status('second', 'Agent')).toBe('connected')
+})
+
+it('keeps voice call controls scoped to separate conversations of one node', async () => {
+  const { voice } = mountWorkspace()
+  voice.start('graph', 'Agent', 'conversation-a'); await flush()
+  voice.start('graph', 'Agent', 'conversation-b'); await flush()
+  expect(voice.status('graph', 'Agent', 'conversation-a')).toBe('connected')
+  expect(voice.status('graph', 'Agent', 'conversation-b')).toBe('connected')
+  expect(voice.status('graph', 'Agent')).toBeNull()
+  voice.hangup('graph', 'Agent', 'conversation-a'); await flush()
+  expect(voice.status('graph', 'Agent', 'conversation-a')).toBeNull()
+  expect(voice.status('graph', 'Agent', 'conversation-b')).toBe('connected')
 })
 
 it('cancels pending microphone permission without resurrecting the call', async () => {

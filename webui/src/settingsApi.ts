@@ -2,7 +2,7 @@ import type { ToolDefinition } from './toolsetEditor'
 import type { ToolPromptDefinition } from './toolPromptEditor'
 import { createApiNetworkError, getActiveApiBase, requestApiJson } from './api'
 import type { LongTermMemorySettings } from './longTermMemorySettings'
-import type { ConversationContextSettings } from './conversationContextSettings'
+import type { CompactionCatalog } from './conversationContextSettings'
 
 export type SettingsSectionInfo = {
   id: string
@@ -12,6 +12,8 @@ export type SettingsSectionInfo = {
 }
 
 export type SettingsDocument = {
+  embedded_android?: boolean
+  provider_ids?: string[]
   tool_catalog?: ToolDefinition[]
   tool_prompt_catalog?: ToolPromptDefinition[]
   builtin_toolsets?: string[]
@@ -21,9 +23,10 @@ export type SettingsDocument = {
   content: string
   data: Record<string, unknown>
   warnings?: string[]
+  profile_warnings?: { field: string; zh: string; en: string }[]
   restart_required?: boolean
   long_term_memory_defaults?: LongTermMemorySettings
-  conversation_context_defaults?: ConversationContextSettings
+  conversation_context_defaults?: CompactionCatalog
   group_defaults?: Record<string, unknown>
   runtime?: {
     active_memories_root?: string
@@ -90,6 +93,8 @@ export type ProviderLimitEntry = {
   model_discovery?: ProviderLimitFeature & {
     tested_at?: string
     endpoint?: string
+    source?: 'api' | 'codex' | 'ark_cli'
+    model_count?: number
   }
   features: Record<string, ProviderLimitFeature>
   unsupported: Record<string, string | Record<string, string>>
@@ -150,6 +155,7 @@ export type ProviderPressureDocument = {
 
 export type ProviderLimitTestJob = {
   job_id: string
+  reused?: boolean
   kind?: 'limit_test' | 'model_refresh'
   status: 'running' | 'finished' | 'failed' | 'not_found'
   started_at?: string
@@ -365,6 +371,7 @@ export type TurnAuditSummary = {
   trace_id: string
   graph_id: string
   node_id: string
+  session_id: string
   provider_id: string
   started_at: string
   completed_at: string
@@ -406,11 +413,20 @@ export type TurnAuditListDocument = {
   turns: TurnAuditSummary[]
 }
 
+export type TurnAuditTokenCount = {
+  total: number | null
+  reported_rounds: number
+}
+
 export type TurnAuditDetailDocument = {
   ok: boolean
   turn: TurnAuditSummary
   messages: Array<Record<string, unknown>>
   model_rounds: Array<Record<string, unknown>>
+  token_usage: {
+    input_tokens: TurnAuditTokenCount
+    output_tokens: TurnAuditTokenCount
+  }
   tool_calls: Array<Record<string, unknown>>
   server_tool_calls: Array<Record<string, unknown>>
   file_changes: TurnAuditFileChange[]
@@ -434,6 +450,7 @@ export type CodexAuthStatus = {
   authPath: string
   error: string
   activeAccountId?: string
+  loginPending?: boolean
   authModes?: string[]
   accounts?: Array<{
     id: string
@@ -448,9 +465,10 @@ export type CodexAuthStatus = {
 export type CodexLoginStart = {
   started: boolean
   authUrl: string
-  port: number
+  port?: number
   deviceCode?: string
   manualCode?: boolean
+  manualCodePrompt?: string
 }
 
 export type ApiKeyAliasCatalog = {
@@ -538,8 +556,9 @@ export async function getTurnAudit(
   traceId: string,
   graphId: string,
   nodeId: string,
+  sessionId: string,
 ): Promise<TurnAuditDetailDocument> {
-  const query = new URLSearchParams({ graph_id: graphId, node_id: nodeId })
+  const query = new URLSearchParams({ graph_id: graphId, node_id: nodeId, session_id: sessionId })
   return requestJson(
     `/api/turn-audits/${encodeURIComponent(traceId)}?${query.toString()}`,
   ) as Promise<TurnAuditDetailDocument>
@@ -628,7 +647,10 @@ export async function startCodexLogin(): Promise<CodexLoginStart> {
 }
 
 export async function getProviderAuthStatus(provider: string): Promise<CodexAuthStatus> {
-  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/status`) as Promise<CodexAuthStatus>
+  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/status`, {
+    method: 'GET',
+    cache: 'no-store',
+  }) as Promise<CodexAuthStatus>
 }
 
 export async function startProviderLogin(provider: string): Promise<CodexLoginStart> {
@@ -705,10 +727,10 @@ export async function startProviderLimitTests(
   }) as Promise<ProviderLimitTestResponse>
 }
 
-export async function startProviderModelDiscovery(timeoutSeconds = 30): Promise<ProviderLimitTestResponse> {
+export async function startProviderModelDiscovery(timeoutSeconds = 30, providerIds?: string[]): Promise<ProviderLimitTestResponse> {
   return requestJson('/api/providers/limits/models', {
     method: 'POST',
-    body: JSON.stringify({ timeout_seconds: timeoutSeconds }),
+    body: JSON.stringify({ timeout_seconds: timeoutSeconds, provider_ids: providerIds }),
   }) as Promise<ProviderLimitTestResponse>
 }
 

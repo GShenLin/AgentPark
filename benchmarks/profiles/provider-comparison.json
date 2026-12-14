@@ -1,0 +1,23 @@
+{
+  "id": "ProviderComparison",
+  "name": "Provider Comparison",
+  "node_type_id": "agent_node",
+  "fields": {
+    "provider_id": "GPT_Official",
+    "instruction": "",
+    "system_prompt": "",
+    "mode": "chat",
+    "collaboration_mode": "default",
+    "tools": ["system_tools"],
+    "plugins": [],
+    "skills": [],
+    "mcp_servers": [],
+    "web_search": "disabled",
+    "thinking": "disabled",
+    "reasoning_effort": "",
+    "reasoning_summary": "",
+    "remote_enabled": false,
+    "remote_worker_id": ""
+  },
+  "event_rules": {}
+}

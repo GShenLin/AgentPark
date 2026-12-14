@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import { computed, ref } from 'vue'
 import ActionButton from '../ActionButton.vue'
 import FormTextInput from '../FormTextInput.vue'
@@ -38,7 +39,7 @@ const normalizedOptions = computed(() => {
   const seen = new Set(known.map((item) => item.value))
   const selectedOptions = selected
     .filter((value) => !seen.has(value))
-    .map((value) => ({ value, label: value, status: 'unavailable', diagnostics: [`selected capability is not available: ${value}`] }))
+    .map((value) => ({ value, label: value, status: 'unavailable', diagnostics: [t('nodeUi.selectedCapabilityUnavailable', { name: value })] }))
   return [...selectedOptions, ...known]
 })
 
@@ -97,7 +98,7 @@ function addCustomValue() {
       <h3>{{ title }}</h3>
       <div class="capability-add">
         <FormTextInput v-model="newValue" :placeholder="addPlaceholder" @keydown.enter.prevent="addCustomValue" />
-        <ActionButton compact @click="addCustomValue">Add</ActionButton>
+        <ActionButton compact @click="addCustomValue">{{ t('common.add') }}</ActionButton>
       </div>
     </div>
     <FieldMultiSelect

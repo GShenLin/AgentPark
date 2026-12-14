@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from src.web_backend.companion_mcp import build_companion_mcp
 
 
-@pytest.mark.parametrize("base_url", ["http://192.168.34.15:8788", "http://agentpark.internal:8788"])
+@pytest.mark.parametrize("base_url", ["http://192.168.1.15:8788", "http://agentpark.internal:8788"])
 def test_companion_mcp_accepts_remote_host_and_origin(base_url):
     mcp = build_companion_mcp(object())
 

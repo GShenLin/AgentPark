@@ -1,18 +1,23 @@
 import os
 import subprocess
+import sys
 import threading
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from src.provider_options import build_provider_support_list
-from src.cli_commands.companion_restart import build_restart_command
-from src.cli_commands.companion_restart import resolve_restart_script
-from src.cli_commands.companion_restart import restart_script_label
+from src.packaged_restart import is_packaged_windows, launch_replacement
+from src.runtime_restart import (
+    build_restart_command,
+    resolve_restart_script,
+    restart_script_label,
+)
 
 from .domain_base import DomainBase
 from .request_access import has_owner_access
-from .runtime_paths import _get_runtime_root
+from src.node_storage.runtime_paths import _get_runtime_root
 from .system_file_api import FileSystemApiMixin
 
 
@@ -20,6 +25,11 @@ SERVER_INSTANCE_ID = uuid.uuid4().hex
 
 
 class SystemApiDomain(FileSystemApiMixin, DomainBase):
+    def __init__(self, core, *dependencies):
+        super().__init__(core, *dependencies)
+        self._restart_lock = threading.Lock()
+        self._replacement_pid = None
+
     def server_status(self):
         return {"ok": True, "instance_id": SERVER_INSTANCE_ID, "pid": os.getpid()}
 
@@ -31,9 +41,20 @@ class SystemApiDomain(FileSystemApiMixin, DomainBase):
         except Exception as e:
             raise HTTPException(status_code=409, detail=str(e))
 
-    def restart_server(self):
+    def restart_server(self, connection: HTTPConnection):
         runtime_root = _get_runtime_root()
         try:
+            if is_packaged_windows():
+                with self._restart_lock:
+                    if self._replacement_pid is None:
+                        exit_server = connection.app.state.request_server_exit
+                        self._replacement_pid = launch_replacement()
+                        # Let the HTTP or tray channel deliver its acknowledgement.
+                        timer = threading.Timer(0.2, exit_server, args=("restart requested",))
+                        timer.daemon = True
+                        timer.start()
+                    return {"ok": True, "script": sys.executable, "label": os.path.basename(sys.executable),
+                            "pid": self._replacement_pid, "instance_id": SERVER_INSTANCE_ID}
             restart_path = resolve_restart_script(runtime_root)
             restart_env = dict(os.environ, AGENTPARK_RESTART_LISTENER="1")
             if os.name == "nt":

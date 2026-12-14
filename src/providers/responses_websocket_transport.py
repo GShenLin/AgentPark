@@ -3,6 +3,7 @@ import json
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from src.providers.openai_responses_stream_normalizer import OpenAIResponsesStreamEventNormalizer
 from src.providers.openai_retry_policy import OpenAITransportTimeouts
 from src.providers.openai_transport_errors import OpenAIHttpError, OpenAITransportError
 from src.providers.provider_pressure import acquire_provider_pressure
@@ -85,17 +86,8 @@ def parse_websocket_message(message: Any) -> str:
 def websocket_error_message(payload: dict[str, Any]) -> tuple[int, str, str] | None:
     if str(payload.get("type") or "").strip().lower() != "error":
         return None
-    status = payload.get("status_code", payload.get("status", 0))
-    try:
-        status_code = int(status or 0)
-    except Exception:
-        status_code = 0
-    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-    message = str(error.get("message") or payload.get("message") or json.dumps(payload, ensure_ascii=False))
-    code = str(error.get("code") or error.get("type") or "").strip()
-    if code and code not in message:
-        message = f"{code}: {message}"
-    return status_code, code, message
+    failure = OpenAIResponsesStreamEventNormalizer().provider_failure(payload, "error")
+    return failure.status_code, failure.code, failure.message
 
 
 class ResponsesWebSocketTransportMixin:

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, inject, ref, watchEffect } from 'vue'
+import { computed, inject, ref, type ComponentPublicInstance } from 'vue'
 import { AgentBoardKey } from './context'
-import { BOARD_CANVAS_PADDING_PX, canvasPointFromClient } from './boardLayout'
+import { t } from '../../i18n'
+import ActionButton from '../ActionButton.vue'
 import CanvasContextMenu from './CanvasContextMenu.vue'
 import NodeContextMenu from './NodeContextMenu.vue'
 import NodeCardItem from './NodeCardItem.vue'
 import NodeOutputRoutesPanel from './NodeOutputRoutesPanel.vue'
 import GroupFrames from '../../groups/GroupFrames.vue'
-import { useDesktopNodeCreation } from './useDesktopNodeCreation'
+import { useDesktopNodeCreation, type NodeCreationMenu } from './useDesktopNodeCreation'
 
 const injected = inject(AgentBoardKey, null)
 if (!injected) {
@@ -15,34 +16,25 @@ if (!injected) {
 }
 const ctx = injected
 
-const boardEl = ref<HTMLElement | null>(null)
-const canvasEl = ref<HTMLElement | null>(null)
-const contextMenuRef = ref<{
-  openAt: (screenPoint: { x: number; y: number }, boardPoint: { x: number; y: number }) => void
-  closeMenu: () => void
-} | null>(null)
+const { board: boardEl, canvas: canvasEl, scale, surface, panning, fit, zoomTo, pointAt, onWheel } = ctx.viewport
+const contextMenuRef = ref<NodeCreationMenu | null>(null)
 const nodeContextMenuRef = ref<{
   openAt: (screenPoint: { x: number; y: number }, nodeId: string) => void
   closeMenu: () => void
 } | null>(null)
 
 const items = computed(() => ctx.nodes.value)
-const frameWidth = computed(() => Math.max(ctx.canvasWidth.value, ...ctx.groups.groups.value.map(group => group.bounds.x + group.bounds.width + 40)))
-const frameHeight = computed(() => Math.max(ctx.canvasHeight.value, ...ctx.groups.groups.value.map(group => group.bounds.y + group.bounds.height + 40)))
-const canvasStyle = computed(() => ({
-  width: `${frameWidth.value * ctx.canvasScale.value}px`,
-  height: `${frameHeight.value * ctx.canvasScale.value}px`,
-  paddingLeft: `${BOARD_CANVAS_PADDING_PX + ctx.canvasPaddingLeft.value}px`,
-  paddingTop: `${BOARD_CANVAS_PADDING_PX + ctx.canvasPaddingTop.value}px`,
-  paddingRight: `${BOARD_CANVAS_PADDING_PX}px`,
-  paddingBottom: `${BOARD_CANVAS_PADDING_PX}px`,
+const surfaceStyle = computed(() => ({
+  width: surface.value.overflowWidth === null ? '100%' : `${surface.value.overflowWidth}px`,
+  height: surface.value.overflowHeight === null ? '100%' : `${surface.value.overflowHeight}px`,
+  backgroundPosition: `${surface.value.origin.x}px ${surface.value.origin.y}px`,
+  '--board-grid-cell-width': `${ctx.gridSettings.value.cellWidth * scale.value}px`,
+  '--board-grid-cell-height': `${ctx.gridSettings.value.cellHeight * scale.value}px`,
 }))
 const contentStyle = computed(() => ({
-  width: `${frameWidth.value}px`,
-  height: `${frameHeight.value}px`,
-  transform: `scale(${ctx.canvasScale.value})`,
-  '--board-grid-cell-width': `${ctx.gridSettings.value.cellWidth}px`,
-  '--board-grid-cell-height': `${ctx.gridSettings.value.cellHeight}px`,
+  left: `${surface.value.origin.x}px`,
+  top: `${surface.value.origin.y}px`,
+  transform: `scale(${scale.value})`,
 }))
 const nodesWithOutputRoutes = computed(() => {
   const sourceIds = new Set(ctx.links.value.map((link) => link.from.node))
@@ -50,21 +42,18 @@ const nodesWithOutputRoutes = computed(() => {
 })
 
 function getBoardPoint(event: { clientX: number; clientY: number }) {
-  return canvasPointFromClient({
-    canvas: canvasEl.value,
-    clientX: event.clientX,
-    clientY: event.clientY,
-    scale: ctx.canvasScale.value,
-    contentOffsetLeft: BOARD_CANVAS_PADDING_PX + ctx.canvasPaddingLeft.value,
-    contentOffsetTop: BOARD_CANVAS_PADDING_PX + ctx.canvasPaddingTop.value,
-  })
+  return pointAt(event.clientX, event.clientY)
+}
+
+function bindCanvas(element: Element | ComponentPublicInstance | null) {
+  canvasEl.value = element instanceof HTMLElement ? element : null
 }
 
 useDesktopNodeCreation({
-  ready: () => !!ctx.currentGraphId.value && ctx.availableNodes.value.length > 0,
+  ready: () => ctx.availableNodes.value.length > 0,
   board: boardEl,
   menu: contextMenuRef,
-  toBoard: point => getBoardPoint({ clientX: point.x, clientY: point.y }),
+  toBoard: point => pointAt(point.x, point.y),
 })
 
 function onBoardContextMenu(event: MouseEvent) {
@@ -78,70 +67,85 @@ function onBoardContextMenu(event: MouseEvent) {
     }
     return
   }
-  contextMenuRef.value?.openAt({ x: event.clientX, y: event.clientY }, getBoardPoint(event))
+  contextMenuRef.value?.openAt(getBoardPoint(event), ctx.currentGraphId.value)
 }
 
-watchEffect(() => {
-  ctx.boardRef.value = boardEl.value
-  ctx.canvasRef.value = canvasEl.value
-})
 </script>
 
 <template>
-  <div
-    ref="boardEl"
-    class="agent-board"
-    :class="{ panning: ctx.panSession.value }"
-    @pointermove="ctx.onBoardPointerMove"
-    @pointerleave="ctx.onBoardPointerLeave"
-    @mousedown.capture="ctx.onBoardMouseDownCapture"
-    @wheel.capture="ctx.onBoardWheel"
-    @dragover="ctx.onBoardDragOver"
-    @drop="ctx.onBoardDrop"
-    @contextmenu="onBoardContextMenu"
-  >
-    <div
-      ref="canvasEl"
-      class="agent-canvas"
-      :style="canvasStyle"
-    >
-      <div class="canvas-content" :style="contentStyle">
-        <GroupFrames :state="ctx.groups" :grid="ctx.gridSettings.value" :point="getBoardPoint" />
-        <div
-          v-if="ctx.selectionRect.value"
-          class="selection-rect"
-          :style="{
-            left: `${ctx.selectionRect.value.x}px`,
-            top: `${ctx.selectionRect.value.y}px`,
-            width: `${ctx.selectionRect.value.width}px`,
-            height: `${ctx.selectionRect.value.height}px`,
-          }"
-        ></div>
-
-        <NodeCardItem
-          v-for="node in items"
-          :key="`node:${node.id}`"
-          :node="node"
-        />
-        <NodeOutputRoutesPanel
-          v-for="node in nodesWithOutputRoutes"
-          :key="`routes:${node.id}`"
-          :node="node"
-        />
+  <div class="board-workspace">
+    <div class="board-view-controls" role="group" :aria-label="t('workspace.boardViewControls')">
+      <ActionButton compact @click="fit()">{{ t('workspace.boardFit') }}</ActionButton>
+      <div class="board-zoom-controls">
+        <ActionButton compact icon :title="t('workspace.boardZoomOut')" :aria-label="t('workspace.boardZoomOut')"
+          @click="zoomTo(scale / 1.2)">−</ActionButton>
+        <ActionButton compact :title="t('workspace.boardZoomReset')"
+          :aria-label="`${Math.round(scale * 100)}% · ${t('workspace.boardZoomReset')}`"
+          @click="zoomTo(1)">{{ Math.round(scale * 100) }}%</ActionButton>
+        <ActionButton compact icon :title="t('workspace.boardZoomIn')" :aria-label="t('workspace.boardZoomIn')"
+          @click="zoomTo(scale * 1.2)">+</ActionButton>
       </div>
     </div>
-    <CanvasContextMenu ref="contextMenuRef" />
-    <NodeContextMenu ref="nodeContextMenuRef" />
+    <div
+      ref="boardEl"
+      class="agent-board"
+      :class="{ panning }"
+      @pointermove="ctx.onBoardPointerMove"
+      @pointerleave="ctx.onBoardPointerLeave"
+      @mousedown.capture="ctx.onBoardMouseDownCapture"
+      @wheel.capture="onWheel"
+      @dragover="ctx.onBoardDragOver"
+      @drop="ctx.onBoardDrop"
+      @contextmenu="onBoardContextMenu"
+    >
+      <div class="agent-canvas" :style="surfaceStyle">
+        <div :ref="bindCanvas" class="canvas-content" :style="contentStyle">
+          <GroupFrames :state="ctx.groups" :grid="ctx.gridSettings.value" :point="getBoardPoint" />
+          <div
+            v-if="ctx.selectionRect.value"
+            class="selection-rect"
+            :style="{
+              left: `${ctx.selectionRect.value.x}px`,
+              top: `${ctx.selectionRect.value.y}px`,
+              width: `${ctx.selectionRect.value.width}px`,
+              height: `${ctx.selectionRect.value.height}px`,
+            }"
+          ></div>
+
+          <NodeCardItem
+            v-for="node in items"
+            :key="`node:${node.id}`"
+            :node="node"
+          />
+          <NodeOutputRoutesPanel
+            v-for="node in nodesWithOutputRoutes"
+            :key="JSON.stringify([ctx.currentGraphId.value, node.id])"
+            :node="node"
+          />
+        </div>
+      </div>
+      <CanvasContextMenu ref="contextMenuRef" />
+      <NodeContextMenu ref="nodeContextMenuRef" @open-settings="ctx.openNodeSettings" />
+    </div>
   </div>
 </template>
 
 <style scoped>
+.board-workspace { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.board-view-controls {
+  display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px;
+  background: var(--bg-primary); border-bottom: 1px solid var(--border-subtle);
+  --ui-control-height-compact: 30px;
+}
+.board-zoom-controls { display: flex; gap: 2px; align-items: center; font-variant-numeric: tabular-nums; }
+.board-zoom-controls > button:nth-child(2) { min-width: 54px; }
 .agent-board {
   flex: 1;
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
-  cursor: grab;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   background-color: var(--theme-panel-board-canvas-background-color, transparent);
   background-image: var(--theme-panel-board-canvas-background-image, none);
   background-size: var(--theme-panel-board-canvas-background-size, cover);
@@ -156,17 +160,15 @@ watchEffect(() => {
 
 .agent-canvas {
   position: relative;
-  padding: 40px;
-}
-
-.canvas-content {
-  position: relative;
-  transform-origin: left top;
+  min-width: 100%;
+  min-height: 100%;
+  overflow: clip;
   background-image:
     linear-gradient(to right, rgba(148, 163, 184, 0.1) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(148, 163, 184, 0.1) 1px, transparent 1px);
   background-size: var(--board-grid-cell-width) var(--board-grid-cell-height);
 }
+.canvas-content { position: absolute; width: 0; height: 0; transform-origin: left top; }
 
 .selection-rect {
   position: absolute;

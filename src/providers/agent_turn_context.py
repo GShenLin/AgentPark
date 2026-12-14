@@ -8,8 +8,8 @@ from typing import Any
 from src.file_transaction import atomic_write_text
 from src.providers.agent_collaboration_mode import collaboration_mode_context
 from src.providers.agent_permissions_context import build_agent_permissions_context
-from src.providers.agent_project_instructions import project_instructions_text_hash
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_project_instructions import project_instructions_text_hash
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
 
 AGENT_TURN_CONTEXT_SCHEMA_VERSION = 1
@@ -194,7 +194,7 @@ def _provider_context(agent: object, config: dict[str, Any]) -> dict[str, Any]:
         "type",
         "model",
         "responsesApi",
-        "fastMode",
+        "serviceTier",
         "reasoningEffort",
         "responsesReplayReasoningItems",
     )

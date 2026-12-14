@@ -14,6 +14,5 @@ def execute(workspace: Path, arguments: dict, *, library_ids: tuple[str, ...]):
         return {"libraries": selected_libraries(workspace, library_ids)}
     key = request.library_id
     if key not in library_ids:
-        raise PermissionError(f"此知识库未被当前节点勾选：{key}")
-    config, directory = catalog.resolve(key)
-    return read_library(workspace, config, directory, request)
+        raise PermissionError(f"此知识库未被当前智能体勾选：{key}")
+    return catalog.read_index(key, lambda config, directory: read_library(workspace, config, directory, request))

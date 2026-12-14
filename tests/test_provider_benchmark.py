@@ -1,3 +1,5 @@
+import json
+import shutil
 from pathlib import Path
 
 from scripts.benchmark_harness_contract import HarnessSuite
@@ -8,7 +10,7 @@ from scripts.run_benchmark_suite import _timeout_benchmark_result
 PROJECT_ROOT = Path(__file__).parents[1]
 
 
-def test_provider_comparison_uses_one_profile():
+def test_provider_comparison_uses_one_profile(tmp_path, monkeypatch):
     suites = [
         HarnessSuite.load(PROJECT_ROOT / "benchmarks" / "manifests" / name)
         for name in ("provider-comparison-smoke.json", "provider-comparison-coding.json")
@@ -17,9 +19,17 @@ def test_provider_comparison_uses_one_profile():
     assert [len(suite.runners) for suite in suites] == [23, 12]
     for suite in suites:
         assert {runner.profile for runner in suite.runners} == {
-            "C:/Project/AgentPark/benchmarks/profiles/provider-comparison.json"
+            "benchmarks/profiles/provider-comparison.json"
         }
 
+    from scripts import benchmark_harness_evidence
+    providers = {r.provider_id: {"type": "openai"} for suite in suites for r in suite.runners}
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/modelProvider.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(PROJECT_ROOT / "scripts/benchmark_long_task.py", tmp_path / "scripts")
+    shutil.copytree(PROJECT_ROOT / "benchmarks/profiles", tmp_path / "benchmarks/profiles")
+    monkeypatch.setattr(benchmark_harness_evidence, "PROJECT_ROOT", tmp_path)
     contracts = [
         runner_execution_contract(runner)
         for suite in suites

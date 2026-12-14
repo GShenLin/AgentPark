@@ -10,7 +10,7 @@ from src.value_parsing import parse_optional_int_value
 
 class Node(BaseNode):
     name = "ChannelSender"
-    description = "Send upstream node output back through a selected external channel."
+    description = "Send upstream agent output back through a selected external channel."
     input_capabilities = ["text", "structured", "resource:file", "resource:image"]
     output_capabilities = ["text", "structured"]
     config_defaults = {

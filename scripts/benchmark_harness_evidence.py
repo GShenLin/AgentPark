@@ -8,7 +8,7 @@ from typing import Any
 
 from scripts.benchmark_harness_contract import CommandSpec, RunnerSpec, TaskSpec
 from scripts.long_task_benchmark_artifacts import resolve_agent_profile
-from src.web_backend.profile_metadata import profile_ab_comparison_contract
+from src.node_storage.profile_metadata import profile_ab_comparison_contract
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -118,16 +118,7 @@ def runner_execution_contract(runner: RunnerSpec) -> dict[str, Any]:
     profile = _read_json_object(profile_path)
     fields = profile.get("fields")
     config = dict(fields) if isinstance(fields, dict) else dict(profile)
-    profile_ab_comparison = profile_ab_comparison_contract(profile)
-    if (
-        profile_ab_comparison is not None
-        and profile_ab_comparison["provider_id"] != runner.provider_id
-    ):
-        raise ValueError(
-            f"Curated Profile {profile_ab_comparison['profile_id']!r} declares Provider "
-            f"{profile_ab_comparison['provider_id']!r}, but runner {runner.runner_id!r} "
-            f"selects {runner.provider_id!r}."
-        )
+    profile_ab_comparison = profile_ab_comparison_contract(profile, provider_id=runner.provider_id)
     return {
         **common,
         "profile": file_manifest(profile_path),

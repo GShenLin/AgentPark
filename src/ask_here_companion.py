@@ -5,14 +5,14 @@ import subprocess
 import time
 from typing import Any
 
-from src.companion_cli_window import (
+from src.companion.companion_cli_window import (
     CompanionCliWindowStatus,
     get_companion_cli_window_status,
     show_companion_cli_window,
 )
-from src.companion_paths import companion_node_config_path
-from src.web_backend import runtime_paths
-from src.web_backend.node_config_service import node_config_service
+from src.companion.companion_paths import companion_node_config_path
+from src.node_storage import runtime_paths
+from src.node_storage.node_config_service import node_config_service
 
 
 DEFAULT_CLI_START_TIMEOUT_SECONDS = 180.0

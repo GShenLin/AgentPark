@@ -16,6 +16,7 @@ from src.web_backend.theme_defaults import DEFAULT_THEME_CONFIG, DEFAULT_THEME_P
 
 
 THEME_PRESET_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+RETIRED_THEME_PRESET_IDS = {"lavender-glass", "chat-light", "copper-dusk"}
 THEME_ASSET_EXTENSIONS = {".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"}
 MAX_THEME_ASSET_BYTES = 50 * 1024 * 1024
 
@@ -60,9 +61,10 @@ def active_theme_preset_id() -> str:
     except (json.JSONDecodeError, OSError):
         return DEFAULT_THEME_PRESET_ID
     try:
-        return validate_theme_preset_id(str(payload.get("active_preset_id") or DEFAULT_THEME_PRESET_ID))
+        preset_id = validate_theme_preset_id(str(payload.get("active_preset_id") or DEFAULT_THEME_PRESET_ID))
     except ValueError:
         return DEFAULT_THEME_PRESET_ID
+    return preset_id if theme_preset_config_path(preset_id).is_file() else DEFAULT_THEME_PRESET_ID
 
 
 def set_active_theme_preset(preset_id: str) -> None:
@@ -82,6 +84,8 @@ def validate_theme_preset_id(preset_id: str) -> str:
         raise ValueError("theme preset id is required.")
     if not THEME_PRESET_ID_RE.match(safe_id):
         raise ValueError("theme preset id may only contain letters, numbers, '_' and '-'.")
+    if safe_id.casefold() in RETIRED_THEME_PRESET_IDS:
+        raise ValueError(f"theme preset has been retired: {safe_id}")
     return safe_id
 
 
@@ -111,7 +115,7 @@ def list_theme_presets() -> dict:
     root = Path(theme_root())
     presets = []
     if root.is_dir():
-        for item in sorted(root.iterdir(), key=lambda path: path.name.lower()):
+        for item in sorted(root.iterdir(), key=lambda path: (path.name != DEFAULT_THEME_PRESET_ID, path.name.lower())):
             if not item.is_dir():
                 continue
             try:
@@ -367,11 +371,8 @@ def _migrate_legacy_active_theme_state() -> None:
         return
     with open(legacy_path, "r", encoding="utf-8") as handle:
         payload = json.load(handle)
-    preset_id = validate_theme_preset_id(str(payload.get("active_preset_id") or DEFAULT_THEME_PRESET_ID))
-    os.makedirs(os.path.dirname(active_path), exist_ok=True)
-    atomic_write_text(
-        active_path,
-        json.dumps({"active_preset_id": preset_id}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    preset_id = str(payload.get("active_preset_id") or DEFAULT_THEME_PRESET_ID).strip()
+    if preset_id.casefold() in RETIRED_THEME_PRESET_IDS:
+        preset_id = DEFAULT_THEME_PRESET_ID
+    set_active_theme_preset(preset_id)
     os.remove(legacy_path)

@@ -15,7 +15,7 @@ from src.analysis_verification_models import parse_verification_gates
 from src.file_transaction import atomic_write_text
 from src.runtime_cancellation import cancel_source_from_agent
 from src.runtime_cancellation import raise_if_cancel_requested
-from src.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_store import TaskDirectionStore
 
 
 ANALYSIS_VERIFICATION_FILENAME = "analysis_verification.json"

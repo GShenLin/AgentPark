@@ -5,10 +5,10 @@ import time
 import pytest
 
 from src.web_backend.delayed_live_activity import DelayedLiveActivityGate
-from src.web_backend.node_memory_store import NodeMemoryPersistenceError
-from src.web_backend.node_memory_store import NodeMemoryPersistenceFailure
+from src.node_storage.node_memory_store import NodeMemoryPersistenceError
+from src.node_storage.node_memory_store import NodeMemoryPersistenceFailure
 from src.web_backend.node_runtime_event_sink import NodeRuntimeEventSink
-from src.web_backend.state_store import _read_json_dict, _write_json_dict
+from src.node_storage.state_store import _read_json_dict, _write_json_dict
 
 
 def _read_config(path):
@@ -45,6 +45,27 @@ def _build_sink(tmp_path):
 def _read_node_runtime_events(config_path):
     path = config_path.with_name("runtime_events.jsonl")
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_retry_activity_tracks_only_admitted_user_message(tmp_path):
+    sink, *_ = _build_sink(tmp_path)
+    updated, removed = [], []
+    sink.update_live_activity = lambda graph, node, block, **kw: updated.append(block)
+    sink.remove_live_activity = lambda graph, node, block_id, **kw: removed.append(block_id)
+    event = {"type": "runtime_notice", "message": "Retrying", "retry": {
+        "attempt": 1, "max_retries": 5, "error": "HTTP 503", "retry_at_ms": 10000}}
+    sink.handle(event)
+    assert not updated
+    sink.handle({"type": "node_response_started", "input_message_ids": ["first", "second"]})
+    sink.handle(event)
+    sink.handle({**event, "retry": {**event["retry"], "attempt": 2, "retry_at_ms": 12000}})
+    assert [b["response_id"] for b in updated] == ["second", "second"]
+    assert [b["details"]["attempt"] for b in updated] == [1, 2]
+    assert updated[0]["id"] == updated[1]["id"] == "network_retry:current"
+    sink.handle({"type": "node_message_delta", "delta": "ok", "text": "ok"})
+    assert removed == ["network_retry:current"]
+    with pytest.raises(ValueError, match="exceeds max_retries"):
+        sink.handle({**event, "retry": {**event["retry"], "attempt": 6}})
 
 
 def test_node_runtime_event_sink_updates_stream_text_and_done_log(tmp_path):

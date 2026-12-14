@@ -3,6 +3,8 @@ import { resolveDroppedPaths } from './droppedPaths'
 import { uploadFiles } from '../uploadApi'
 import { hasBoardClipboardMarker } from '../components/agent-board/boardClipboardProtocol'
 import type { MessageAttachment } from './messageAttachments'
+import { composerTextInput } from './composerTextInput'
+import { MESSAGE_CLIPBOARD_TYPE, readClipboardMessage } from '../messageClipboard'
 
 export function useMessageAttachments(options: {
   text: Ref<string>; attachments: Ref<MessageAttachment[]>; context: () => string
@@ -13,15 +15,19 @@ export function useMessageAttachments(options: {
   watch(options.context, () => { generation++; uploads.value = 0 }, { flush: 'sync' })
   onBeforeUnmount(() => { generation++ })
 
+  function appendAttachments(files: MessageAttachment[]) {
+    for (const file of files) {
+      if (!options.attachments.value.some(item => item.path === file.path)) options.attachments.value.push(file)
+    }
+  }
+
   async function receive(work: () => Promise<MessageAttachment[]>) {
     const captured = generation
     uploads.value++
     try {
       const files = await work()
       if (captured !== generation) return
-      for (const file of files) {
-        if (!options.attachments.value.some(item => item.path === file.path)) options.attachments.value.push(file)
-      }
+      appendAttachments(files)
     } catch (error) {
       if (captured === generation) options.onError(error instanceof Error ? error.message : String(error))
     } finally { if (captured === generation) uploads.value-- }
@@ -34,11 +40,32 @@ export function useMessageAttachments(options: {
     event.preventDefault(); event.stopPropagation()
     return receive(() => resolveDroppedPaths(event, 'message-composer-drop'))
   }
+  function insertText(text: string, target: EventTarget | null) {
+    if (!text) return
+    const input = composerTextInput(target)
+    const current = options.text.value
+    const start = input?.selectionStart ?? current.length
+    const end = input?.selectionEnd ?? start
+    options.text.value = current.slice(0, start) + text + current.slice(end)
+    if (input) requestAnimationFrame(() => input.setSelectionRange(start + text.length, start + text.length))
+  }
+
   function paste(event: ClipboardEvent) {
     const data = event.clipboardData
+    if (data && Array.from(data.types).includes(MESSAGE_CLIPBOARD_TYPE)) {
+      event.preventDefault()
+      try {
+        const message = readClipboardMessage(data)
+        insertText(message.text, event.target)
+        appendAttachments(message.attachments)
+      } catch (error) {
+        options.onError(error instanceof Error ? error.message : String(error))
+      }
+      return
+    }
     if (hasBoardClipboardMarker(data)) {
       event.preventDefault()
-      options.onError('请将复制的 Agent 节点粘贴到看板画布。')
+      options.onError('请将复制的智能体粘贴到看板画布。')
       return
     }
     const items = Array.from(data?.items || []).filter(item => item.kind === 'file')
@@ -46,12 +73,7 @@ export function useMessageAttachments(options: {
     if (!files.length) return
     event.preventDefault()
     if (files.some(file => !file)) { options.onError('无法读取剪贴板中的文件，请重新复制。'); return }
-    const text = data?.getData('text/plain') || ''
-    const textarea = event.target instanceof HTMLTextAreaElement ? event.target : null
-    const start = textarea?.selectionStart ?? options.text.value.length
-    const end = textarea?.selectionEnd ?? start
-    options.text.value = options.text.value.slice(0, start) + text + options.text.value.slice(end)
-    if (textarea) requestAnimationFrame(() => textarea.setSelectionRange(start + text.length, start + text.length))
+    insertText(data?.getData('text/plain') || '', event.target)
     return addFiles(files as File[])
   }
   return { isUploading: computed(() => uploads.value > 0), addFiles, drop, paste,

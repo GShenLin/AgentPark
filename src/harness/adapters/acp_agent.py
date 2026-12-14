@@ -1,0 +1,165 @@
+"""Run a registered native ACP target; never route its calls through a provider."""
+import json
+
+from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
+
+from ..acp_client import AcpClient
+from ..acp_controls import apply_control_value, configure, initialize, supports_steering
+from ..acp_events import AcpEvents
+from ..acp_host import AcpHostCapabilities
+from ..acp_permission import NodePermission
+from ..acp_question import NodeQuestion
+from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pending_tools
+from ..acp_targets import TARGETS
+from ..acp_turn import run_acp_turn
+from ..install_manager import command_argv
+from .cli_session import string_field, write_json
+from .resident import ResidentCliAdapter
+
+
+class Adapter(ResidentCliAdapter):
+    harness_id = 'acp_agent'
+    uses_provider_gateway = False
+
+    def launch_config(self, request, context):
+        target_id, selections = request.acp_config
+        target = TARGETS[target_id]
+        if context.values['_leased_installation'] != target.installation:
+            raise ValueError('ACP target changed during launch; retry the operation.')
+        return [*command_argv(target.installation), *target.launch_args(request.approval_mode)], (target_id, selections)
+
+    def __init__(self):
+        super().__init__()
+        self.host = None
+        self.session_state = None
+        self.prompt_capabilities = {}
+        self.steering_supported = False
+        self.state_dir = None
+
+    def open(self, request, argv, env, options, events):
+        target_id, selections = options
+        TARGETS[target_id].configure_env(env)
+        self.state_dir = request.state_dir
+        startup_updates: list[tuple[str, dict]] = []
+        parser = AcpEvents(
+            events,
+            artifacts_dir=request.state_dir / 'artifacts',
+            on_state_update=lambda kind, update: startup_updates.append((kind, update)),
+        )
+        self.host = AcpHostCapabilities(request.cwd, cancel_source=request.cancel_source)
+        self.client = client = AcpClient(
+            argv, cwd=request.cwd, env=env,
+            cancel_source=request.cancel_source, on_update=parser.handle,
+            on_client_request=self.host.handle_request, on_close=self.host.close,
+        )
+        init_info = initialize(client, client_capabilities=self.host.capabilities())
+        capabilities = init_info['agentCapabilities']
+        self.steering_supported = supports_steering(init_info)
+        self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
+        state = request.state_dir / 'session.json'
+        mcp_servers = (
+            [build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id)]
+            if getattr(request, 'connect_agentpark_mcp', False)
+            else []
+        )
+        params = {'cwd': request.cwd, 'mcpServers': mcp_servers}
+        if state.exists():
+            record = json.loads(state.read_text(encoding='utf-8'))
+        else:
+            record = None
+        restored_session = record is not None and record['cwd'] == request.cwd
+        if restored_session:
+            sid = string_field(record, 'session_id')
+            if 'resume' in capabilities.get('sessionCapabilities', {}):
+                method = 'session/resume'
+            elif capabilities.get('loadSession') is True:
+                method = 'session/load'
+                # load replays persisted turns; do not project them as new chat output,
+                # while still capturing control/command state updates.
+                client.on_update = lambda p: self._replay_state_only(sid, p, startup_updates)
+            else:
+                raise RuntimeError(
+                    'ACP target cannot restore this closed session (no session/resume or session/load); '
+                    'create a new session to continue.'
+                )
+            response = client.request(method, {**params, 'sessionId': sid})
+        else:
+            response = client.request('session/new', params)
+            sid = string_field(response, 'sessionId')
+        parser.bind(sid)
+        saved_meta = load_session_meta(request.state_dir)
+        saved_selections = saved_meta.get('selections') if isinstance(saved_meta.get('selections'), dict) else {}
+        effective_selections = {**selections, **saved_selections}
+        fields = configure(client, sid, response, effective_selections)
+        self.session_id = sid
+        self.session_state = AcpSessionState(
+            target_id=target_id,
+            session_id=sid,
+            capabilities=dict(capabilities),
+            steering_supported=self.steering_supported,
+            controls=fields,
+            commands=list(saved_meta.get('commands') or []),
+            session_info=dict(saved_meta.get('session_info') or {}),
+            selections=dict(effective_selections),
+            pending_tools=normalize_pending_tools(saved_meta.get('pending_tools')) if restored_session else {},
+        )
+        for kind, update in startup_updates:
+            self.session_state.apply_update(kind, update)
+        write_json(state, {'session_id': sid, 'cwd': request.cwd})
+        self.session_state.save(request.state_dir)
+
+    @staticmethod
+    def _replay_state_only(sid: str, params: dict, updates: list[tuple[str, dict]]) -> None:
+        if not isinstance(params, dict) or params.get('sessionId') != sid:
+            return
+        update = params.get('update')
+        if not isinstance(update, dict):
+            return
+        kind = update.get('sessionUpdate')
+        if kind in AcpEvents.STATE_UPDATES:
+            updates.append((kind, update))
+
+    def _handle_state_update(self, kind: str, update: dict) -> None:
+        if self.session_state is not None and self.session_state.apply_update(kind, update):
+            if self.state_dir is not None:
+                self.session_state.save(self.state_dir)
+
+    def _handle_pending_tools_update(self, pending_tools: dict) -> None:
+        if self.session_state is not None and self.session_state.set_pending_tools(pending_tools):
+            if self.state_dir is not None:
+                self.session_state.save(self.state_dir)
+
+    def set_control(self, config_id: str, value: object) -> dict:
+        if self.client is None or not self.client.is_alive() or self.session_state is None:
+            raise RuntimeError('ACP session process is not active.')
+        fields_by_id = {item['id']: dict(item) for item in self.session_state.controls}
+        updated = apply_control_value(self.client, self.session_id, fields_by_id, config_id, value)
+        self.session_state.controls = list(updated.values())
+        self.session_state.selections[config_id] = value
+        if self.state_dir is not None:
+            self.session_state.save(self.state_dir)
+        return self.session_state.to_dict()
+
+    def turn(self, text, request, events):
+        if self.host is not None:
+            self.host.cancel_source = request.cancel_source
+        permission = NodePermission(request, events, self.client.is_alive)
+        if request.approval_mode == 'yolo':
+            permission = lambda call, interrupted, _offered=None: None if interrupted() else 'allow_once'
+        question = NodeQuestion(request, events, self.client.is_alive)
+        return run_acp_turn(
+            self.client,
+            self.session_id,
+            text,
+            request,
+            events,
+            on_permission=permission,
+            on_question=question,
+            pending_tools=self.session_state.pending_tools if self.session_state is not None else None,
+            on_pending_tools_update=self._handle_pending_tools_update,
+            prompt_capabilities=self.prompt_capabilities,
+            artifacts_dir=request.state_dir / 'artifacts',
+            on_state_update=self._handle_state_update,
+            host=self.host,
+            steering_supported=self.steering_supported,
+        )

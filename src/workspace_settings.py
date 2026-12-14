@@ -2,6 +2,7 @@ import json
 import os
 import socket
 import sys
+import threading
 
 
 DEFAULT_SERVER_HOST = "0.0.0.0"
@@ -13,6 +14,9 @@ MEMORY_LOCAL_CONFIG_FILENAME = "memoryLocalConfig.json"
 
 
 def get_workspace_root() -> str:
+    configured = str(os.environ.get("AGENTPARK_WORKSPACE_ROOT") or "").strip()
+    if configured:
+        return os.path.abspath(configured)
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,24 +38,66 @@ def get_memory_local_config_path() -> str:
     return os.path.join(get_workspace_cache_dir(), MEMORY_LOCAL_CONFIG_FILENAME)
 
 
+_SETTINGS_CACHE_LOCK = threading.Lock()
+_SETTINGS_CACHE: tuple[str, tuple[int, int, int], dict] | None = None
+
+
+def _settings_stat(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (int(st.st_size), int(st.st_mtime_ns), int(st.st_ctime_ns))
+
+
+def _clone_json_value(value):
+    if isinstance(value, dict):
+        return {key: _clone_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_clone_json_value(item) for item in value]
+    return value
+
+
 def load_workspace_settings() -> dict:
+    global _SETTINGS_CACHE
     path = get_workspace_config_path()
-    if not os.path.isfile(path):
+    cache_key = os.path.normcase(os.path.abspath(path))
+    stamp = _settings_stat(path)
+    if stamp is None:
+        with _SETTINGS_CACHE_LOCK:
+            if _SETTINGS_CACHE is not None and _SETTINGS_CACHE[0] == cache_key:
+                _SETTINGS_CACHE = None
         return {}
+    with _SETTINGS_CACHE_LOCK:
+        cached = _SETTINGS_CACHE
+        if cached is not None and cached[0] == cache_key and cached[1] == stamp:
+            return _clone_json_value(cached[2])
     with open(path, "r", encoding="utf-8") as f:
         payload = json.load(f)
     if not isinstance(payload, dict):
         raise ValueError("config/config.json must contain a top-level object.")
-    return payload
+    fresh_stamp = _settings_stat(path) or stamp
+    stored = _clone_json_value(payload)
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE = (cache_key, fresh_stamp, stored)
+    return _clone_json_value(stored)
 
 
 def save_workspace_settings(payload: dict) -> None:
+    global _SETTINGS_CACHE
     if not isinstance(payload, dict):
         raise ValueError("workspace settings must be an object.")
     path = get_workspace_config_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    cache_key = os.path.normcase(os.path.abspath(path))
+    stamp = _settings_stat(path)
+    with _SETTINGS_CACHE_LOCK:
+        if stamp is None:
+            _SETTINGS_CACHE = None
+        else:
+            _SETTINGS_CACHE = (cache_key, stamp, _clone_json_value(payload))
 
 
 def validate_memory_local_config(payload: object) -> dict:

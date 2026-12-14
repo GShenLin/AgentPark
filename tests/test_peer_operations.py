@@ -34,20 +34,20 @@ def grant(**flags):
 
 
 def test_read_scope_filters_graphs_and_runtime_paths(operations):
-    assert operations.execute(grant(view=True), PeerCall(operation="graphs")) == {
+    assert operations.execute(grant(read_only=True), PeerCall(operation="graphs")) == {
         "graphs": [{"id": "shared", "name": "Shared"}]}
-    result = operations.execute(grant(view=True), PeerCall(operation="nodes", graph_id="shared"))
+    result = operations.execute(grant(read_only=True), PeerCall(operation="nodes", graph_id="shared"))
     assert "workspace_path" not in result["nodes"][0]
-    result = operations.execute(grant(view=True), PeerCall(operation="conversation", graph_id="shared", node_id="agent"))
+    result = operations.execute(grant(read_only=True), PeerCall(operation="conversation", graph_id="shared", node_id="agent"))
     assert "memory_path" not in result
     with pytest.raises(PermissionError):
-        operations.execute(grant(view=True), PeerCall(operation="nodes", graph_id="other"))
+        operations.execute(grant(read_only=True), PeerCall(operation="nodes", graph_id="other"))
 
 
-@pytest.mark.parametrize("operation,flag", [("graphs", "control"), ("message", "view"), ("agent_message", "control"), ("control", "collaborate")])
-def test_view_control_and_collaboration_permissions_are_independent(operations, operation, flag):
-    with pytest.raises(PermissionError):
-        operations.execute(grant(**{flag: True}), PeerCall(operation=operation, graph_id="shared", node_id="agent"))
+@pytest.mark.parametrize("operation", ["message", "control", "agent_message"])
+def test_read_only_device_cannot_write(operations, operation):
+    with pytest.raises(PermissionError, match="read-only"):
+        operations.execute(grant(read_only=True), PeerCall(operation=operation, graph_id="shared", node_id="agent"))
     operations.core.node_ops.enqueue_node_instance_pending.assert_not_called()
     operations.core.node_ops.control_node_instance.assert_not_called()
 
@@ -55,19 +55,19 @@ def test_view_control_and_collaboration_permissions_are_independent(operations, 
 def test_agent_delivery_is_attributed_and_receipt_does_not_claim_completion(operations):
     call = PeerCall(operation="agent_message", graph_id="shared", node_id="agent", source_graph_id="source",
                     source_node_id="sender", text="Please review the change", message_id="request-001")
-    result = operations.execute(grant(collaborate=True), call)
+    result = operations.execute(grant(), call)
     assert result["queued"] and not result["completed"]
     assert result["source"]["peer_id"] == "a" * 64
     args, kwargs = operations.core.node_ops.enqueue_node_instance_pending.call_args
     assert "source/sender" in args[1]["payload"]["content"]
     assert kwargs["request"].client.host != "127.0.0.1"
     assert kwargs["request"].state.peer_principal.peer_id == "a" * 64
-    assert operations.execute(grant(collaborate=True), call)["duplicate"]
+    assert operations.execute(grant(), call)["duplicate"]
     assert operations.core.node_ops.enqueue_node_instance_pending.call_count == 1
 
 
 def test_private_node_denial_is_preserved(operations):
     operations.core.node_ops.require_node_visible.side_effect = HTTPException(404, "private node")
     with pytest.raises(HTTPException):
-        operations.execute(grant(control=True), PeerCall(operation="message", graph_id="shared", node_id="private", text="x", message_id="x"))
+        operations.execute(grant(), PeerCall(operation="message", graph_id="shared", node_id="private", text="x", message_id="x"))
     operations.core.node_ops.enqueue_node_instance_pending.assert_not_called()

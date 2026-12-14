@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 def test_gpt1_keeps_the_single_system_tool_r30_profile():
     profile = json.loads((PROJECT_ROOT / "agent" / "GPT1.json").read_text(encoding="utf-8"))
 
-    assert profile["fields"]["provider_id"] == "GPT_Official"
+    assert "provider_id" not in profile["fields"]
     assert profile["fields"]["tools"] == ["system_tools"]
     assert profile["fields"]["plugins"] == []
     assert profile["fields"]["skills"] == ["ark-doc-cli"]

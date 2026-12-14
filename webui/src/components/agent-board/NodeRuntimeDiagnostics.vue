@@ -305,9 +305,9 @@ onBeforeUnmount(() => {
   gap: 4px;
   margin-bottom: 7px;
   padding: 5px 6px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border: 1px solid var(--border-light);
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.36);
+  background: var(--bg-secondary);
 }
 
 .runtime-group {
@@ -323,12 +323,12 @@ onBeforeUnmount(() => {
   min-width: 0;
   font-size: 10px;
   line-height: 1.3;
-  color: rgba(226, 232, 240, 0.86);
+  color: var(--text-primary);
 }
 
 .runtime-label {
   flex: 0 0 auto;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
 }
 
 .runtime-label::after {
@@ -346,19 +346,19 @@ onBeforeUnmount(() => {
 }
 
 .tone-attention .runtime-value {
-  color: #fbbf24;
+  color: var(--accent-amber);
 }
 
 .tone-ok .runtime-value,
 .tone-done .runtime-value {
-  color: #34d399;
+  color: var(--accent-green);
 }
 
 .tone-running .runtime-value {
-  color: #7dd3fc;
+  color: var(--text-accent);
 }
 
 .tone-muted .runtime-value {
-  color: rgba(203, 213, 225, 0.82);
+  color: var(--text-secondary);
 }
 </style>

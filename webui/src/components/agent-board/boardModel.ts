@@ -3,9 +3,6 @@ import type { LinkEndpoint, LinkItem, NodeCard } from './context'
 import {
   DEFAULT_NODE_HEIGHT,
   DEFAULT_NODE_WIDTH,
-  MAX_NODE_HEIGHT,
-  MAX_NODE_WIDTH,
-  MIN_NODE_RENDER_SIZE,
   gridPositionToBoardPoint,
   sanitizeNodeGridUi,
   type BoardGridSettings,
@@ -16,10 +13,6 @@ import { normalizeRuntimeEvent, normalizeRuntimeEvents, normalizeRuntimeToolCall
 export type SwitchState = 'enabled' | 'disabled'
 export const NODE_CARD_DEFAULT_WIDTH = DEFAULT_NODE_WIDTH
 export const NODE_CARD_DEFAULT_HEIGHT = DEFAULT_NODE_HEIGHT
-export const NODE_CARD_MIN_WIDTH = MIN_NODE_RENDER_SIZE
-export const NODE_CARD_MIN_HEIGHT = MIN_NODE_RENDER_SIZE
-export const NODE_CARD_MAX_WIDTH = MAX_NODE_WIDTH
-export const NODE_CARD_MAX_HEIGHT = MAX_NODE_HEIGHT
 
 export type BoardNodePlacement =
   | { kind: 'selection-anchor' }
@@ -28,25 +21,20 @@ export type BoardNodePlacement =
       point: { x: number; y: number }
     }
 
-function boundedNumber(value: unknown, fallback: number, min: number, max: number) {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.max(min, Math.min(max, parsed))
-}
-
 export function nodeCardWidth(node: NodeCard | undefined) {
-  return boundedNumber(node?.ui?.width, NODE_CARD_DEFAULT_WIDTH, NODE_CARD_MIN_WIDTH, NODE_CARD_MAX_WIDTH)
+  return node?.ui.width ?? NODE_CARD_DEFAULT_WIDTH
 }
 
 export function nodeCardHeight(node: NodeCard | undefined) {
-  return boundedNumber(node?.ui?.height, NODE_CARD_DEFAULT_HEIGHT, NODE_CARD_MIN_HEIGHT, NODE_CARD_MAX_HEIGHT)
+  return node?.ui.height ?? NODE_CARD_DEFAULT_HEIGHT
 }
 
 export function normalizePortCount(value: unknown, fallback = 1) {
+  if (value === null || value === undefined || value === '') return fallback
   const num = Number(value)
   if (!Number.isFinite(num)) return fallback
   const intNum = Math.floor(num)
-  return intNum > 0 ? intNum : fallback
+  return intNum >= 0 ? intNum : fallback
 }
 
 export function normalizePortIndex(value: unknown, fallback = 0) {
@@ -132,7 +120,7 @@ export function createNodeCardFromConfig(cfg: NodeInstanceConfig, ui: NodeGridUi
   return {
     id: nodeId,
     typeId: typeId || 'echo_node',
-    name: String((cfg as any)?.name || nodeId),
+    name: String(cfg.DisplayName || nodeId),
     inputNum: normalizePortCount((cfg as any)?.input_num, 1),
     outputNum: normalizePortCount((cfg as any)?.output_num, 1),
     ui,
@@ -163,9 +151,9 @@ export function applyNodeConfigToCard(node: NodeCard, cfg: NodeInstanceConfig, u
   const nodeId = String(cfg.node_id || node.id || '').trim()
   const typeId = String((cfg as any)?.type_id || '').trim()
   node.typeId = typeId || node.typeId || 'echo_node'
-  node.name = String((cfg as any)?.name || node.name || nodeId)
-  node.inputNum = normalizePortCount((cfg as any)?.input_num, node.inputNum || 1)
-  node.outputNum = normalizePortCount((cfg as any)?.output_num, node.outputNum || 1)
+  node.name = String(cfg.DisplayName || node.name || nodeId)
+  node.inputNum = normalizePortCount((cfg as any)?.input_num, node.inputNum ?? 1)
+  node.outputNum = normalizePortCount((cfg as any)?.output_num, node.outputNum ?? 1)
   if (ui) {
     const normalizedUi = sanitizeNodeGridUi(ui)
     node.ui.grid_x = normalizedUi.grid_x
@@ -215,7 +203,7 @@ export function mergeNodeConfigFields(options: {
   const base = options.existing || ({
     node_id: options.nodeId,
     type_id: options.fallbackTypeId || '',
-    name: options.fallbackName || '',
+    DisplayName: options.fallbackName || '',
     graph_id: options.graphId,
   } as NodeInstanceConfig)
   return {
@@ -452,6 +440,7 @@ export function getNodePortPosition(options: {
     options.side === 'input'
       ? normalizePortCount(node.inputNum, 1)
       : normalizePortCount(node.outputNum, 1)
+  if (!portCount) return null
   const index = normalizePortIndex(options.portIndex, 0)
   const safeIndex = Math.min(Math.max(0, index), portCount - 1)
   const ratio = (safeIndex + 0.5) / portCount

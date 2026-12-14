@@ -4,6 +4,7 @@ import os
 
 from fastapi import HTTPException
 
+from src.node_storage.node_session_drafts import DRAFT_FILENAME
 from .service_host import HostBoundService
 
 
@@ -20,6 +21,8 @@ class NodeInstanceFiles(HostBoundService):
             for root, directories, filenames in os.walk(node_dir):
                 directories.sort(key=str.casefold)
                 for filename in sorted(filenames, key=str.casefold):
+                    if DRAFT_FILENAME in filename.casefold():
+                        continue
                     file_path = os.path.join(root, filename)
                     relative_path = os.path.relpath(file_path, node_dir).replace("\\", "/")
                     try:

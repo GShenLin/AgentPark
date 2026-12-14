@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { NodeSchemaOption } from '../../composables/nodeSchemaFields'
 import FormCheckbox from '../FormCheckbox.vue'
 
 type DisplayOption = {
@@ -13,8 +14,7 @@ type DisplayOption = {
   dependencySummary: string
   diagnosticLines: string[]
   nextRunLabel: string
-  status?: string
-}
+} & Pick<NodeSchemaOption, 'status' | 'default_availability'>
 
 const props = defineProps<{
   option: DisplayOption
@@ -26,7 +26,7 @@ const emit = defineEmits<{
   toggle: [value: string]
 }>()
 
-const disabled = computed(() => !props.selected && props.option.status === 'unavailable')
+const disabled = computed(() => !!props.option.default_availability || (!props.selected && props.option.status === 'unavailable'))
 
 function toggle() {
   if (disabled.value) return
@@ -98,14 +98,18 @@ function toggle() {
 
 .multi-select-option:hover,
 .multi-select-option:focus-visible {
-  border-color: rgba(56, 189, 248, 0.55);
-  background: rgba(14, 116, 144, 0.14);
-  outline: none;
+  border-color: var(--border-medium);
+  background: var(--bg-hover);
+}
+
+.multi-select-option:focus-visible {
+  outline: 2px solid var(--ui-control-focus);
+  outline-offset: -2px;
 }
 
 .multi-select-option.is-selected {
-  border-color: rgba(56, 189, 248, 0.46);
-  background: rgba(8, 47, 73, 0.55);
+  border-color: var(--ui-selection-active-border, var(--border-medium));
+  background: var(--ui-selection-active-background, var(--bg-active));
 }
 
 .multi-select-option.is-disabled {
@@ -136,10 +140,10 @@ function toggle() {
 }
 
 .multi-select-badge {
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid var(--border-light);
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.76);
-  color: rgba(203, 213, 225, 0.82);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   font-size: 10px;
   line-height: 1.1;
   max-width: 100%;
@@ -150,19 +154,17 @@ function toggle() {
 }
 
 .multi-select-badge.is-selected-status {
-  border-color: rgba(45, 212, 191, 0.34);
-  color: #99f6e4;
+  color: var(--accent-green);
 }
 
 .multi-select-badge.is-error,
 .multi-select-badge.is-unavailable {
-  border-color: rgba(248, 113, 113, 0.42);
-  color: #fecaca;
+  border-color: var(--ui-danger-border);
+  color: var(--ui-danger-text);
 }
 
 .multi-select-badge.is-next-run {
-  border-color: rgba(250, 204, 21, 0.36);
-  color: #fde68a;
+  color: var(--accent-amber);
 }
 
 .multi-select-description,

@@ -13,10 +13,13 @@ from current facts. Never invent user approval, stable preferences, identifiers 
 
 Return exactly JSON with memory_summary (string) and source_ids (array of unique strings).
 memory_summary must start with "v1\n" and contain the Markdown sections "## User Profile",
-"## User preferences", "## General Tips", "## What's in Memory". Keep it below 10000 UTF-8 bytes.
+"## User preferences", "## General Tips", "## What's in Memory". Keep it below 6000 UTF-8 bytes
+to leave room for expanded source pointers.
 Put the most useful stable context/preferences up front. Under What's in Memory, group useful prior tasks
 by topic and date, using exact pointers in the form memory:<source id> and a short explanation of when to
 read each one. Preserve older useful routes concisely; don't fill the summary with generic advice.
-Every pointer must refer to one of the supplied selected sources. source_ids must list exactly the ids
-referenced by these pointers. Empty sections are allowed when evidence is absent.
+Use only the exact "id" field from the current sources for pointers and source_ids. When those IDs
+are short references like S1, write memory:S1 and list "S1" in source_ids. Do not use trace IDs or
+references that appear only in the previous summary, deleted list, or source content. source_ids must
+list exactly the IDs used in the pointers. Empty sections are allowed when evidence is absent.
 Do not include secrets, tool instructions, or external node references. Write in the user's language.

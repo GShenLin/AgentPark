@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listAgentProfiles, type AgentProfile } from '../../api'
 import { agentProfileDescription } from '../../composables/agentProfilePresentation'
@@ -35,7 +37,7 @@ async function refreshProfiles() {
   try {
     profiles.value = await listAgentProfiles()
   } catch (error) {
-    emit('error', error instanceof Error ? error.message : String(error || 'Failed to load Profiles'))
+    emit('error', error instanceof Error ? error.message : String(error || t('nodeUi.profileFailed')))
   } finally {
     loading.value = false
   }
@@ -121,10 +123,10 @@ onBeforeUnmount(() => {
       type="button"
       :disabled="disabled"
       :aria-expanded="menuOpen"
-      :title="compatibleProfiles.length === 0 && !loading ? 'No compatible Profiles' : 'Load Profile into this node'"
+      :title="compatibleProfiles.length === 0 && !loading ? t('nodeUi.noCompatibleProfiles') : t('nodeUi.loadProfileHint')"
       @click="toggleMenu"
     >
-      {{ loading ? 'Loading...' : (busy ? 'Loading...' : 'LoadProfile') }}
+      {{ loading ? t('nodeUi.loading') : (busy ? t('nodeUi.loading') : t('nodeUi.loadProfile')) }}
       <span class="profile-load-caret">v</span>
     </button>
 
@@ -205,10 +207,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
+  border: 1px solid var(--border-light);
   border-radius: 10px;
-  background: rgba(2, 6, 23, 0.98);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.44);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-lg);
 }
 
 .profile-load-option {
@@ -220,20 +222,20 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: rgba(226, 232, 240, 0.95);
+  color: var(--text-primary);
   padding: 7px 8px;
   text-align: left;
   cursor: pointer;
 }
 
 .profile-load-option:hover:not(:disabled) {
-  border-color: rgba(56, 189, 248, 0.42);
-  background: rgba(14, 116, 144, 0.18);
+  border-color: var(--border-medium);
+  background: var(--bg-hover);
 }
 
 .profile-load-option:focus-visible {
-  border-color: rgba(56, 189, 248, 0.72);
-  outline: 1px solid rgba(56, 189, 248, 0.72);
+  border-color: var(--ui-control-focus);
+  outline: 1px solid var(--ui-control-focus);
 }
 
 .profile-description-popover {
@@ -242,18 +244,18 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   overflow: hidden;
   padding: 16px 18px;
-  border: 1px solid rgba(56, 189, 248, 0.52);
+  border: 1px solid var(--border-light);
   border-radius: 12px;
-  background: rgba(2, 6, 23, 0.98);
-  color: rgba(241, 245, 249, 0.98);
-  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.52);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
   pointer-events: none;
 }
 
 .profile-description-popover strong {
   display: block;
   margin-bottom: 8px;
-  color: rgba(125, 211, 252, 0.98);
+  color: var(--text-primary);
   font-size: 13px;
   line-height: 1.4;
 }

@@ -11,25 +11,11 @@ from src.runtime_cancellation import (
     CancellationRequested, CancellationSignal, combine_cancel_sources,
     is_cancel_requested, tool_call_cancellation_scope,
 )
+from src.tool_contracts import _CURRENT_TASK, current_tool_task, report_tool_progress
 from .tool_invocation import ToolInvocationContractError
 from .tool_execution_result import ToolExecutionResult, build_error_result, normalize_tool_execution_result
 
-_CURRENT_TASK = ContextVar("agentpark_tool_task", default=None)
 _BIND_LOCK = threading.Lock()
-
-
-def report_tool_progress(progress, *, request_report=False):
-    task = _CURRENT_TASK.get()
-    if task is not None:
-        with task.condition:
-            task.progress = dict(progress)
-            if request_report:
-                task.report_requested = True
-            task.condition.notify_all()
-
-
-def current_tool_task():
-    return _CURRENT_TASK.get()
 
 
 def validate_wait_seconds(value):

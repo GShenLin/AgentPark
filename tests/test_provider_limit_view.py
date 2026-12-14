@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.provider_limit_jobs import ProviderLimitJobStore
-from src.provider_limit_view import read_current_provider_limits
+from src.provider_limits.provider_limit_jobs import ProviderLimitJobStore
+from src.provider_limits.provider_limit_view import read_current_provider_limits
 from src.web_backend.settings_api import SettingsApiDomain
 
 
@@ -95,3 +95,32 @@ def test_invalid_snapshot_is_not_masked_as_untested(documents, snapshots):
     write_json(limits_path, {"providers": snapshots})
     with pytest.raises(ValueError, match="must be an object"):
         read_current_provider_limits()
+
+
+def test_discovered_models_do_not_follow_an_account_switch(documents):
+    config_path, limits_path = documents
+    bound = {
+        "type": "openai", "authProvider": "openai", "authMode": "codex",
+        "authAccountId": "first", "model": "manual-model",
+    }
+    write_json(config_path, {"providers": {"demo": bound}})
+    write_json(limits_path, {"providers": {"demo": {
+        "available_model_ids": ["first-account-model", "manual-model"],
+        "model_discovery": {
+            "binding": ["openai", "openai", "codex", "first"],
+            "source": "codex", "model_count": 1,
+        },
+    }}})
+
+    def view():
+        return read_current_provider_limits()["providers"]["demo"]
+
+    first = view()
+    assert first["available_model_ids"] == ["first-account-model", "manual-model"]
+    assert first["model_discovery"] == {"source": "codex", "model_count": 1}
+
+    bound["authAccountId"] = "second"
+    write_json(config_path, {"providers": {"demo": bound}})
+    second = view()
+    assert second["available_model_ids"] == ["manual-model"]
+    assert "model_discovery" not in second

@@ -33,16 +33,18 @@ def test_selected_interaction_toolset_exposes_its_actual_callable_names():
     assert "user_interactive" not in names
 
 
-def test_user_interaction_skill_exposes_tools_only_while_active(tmp_path):
+@pytest.mark.parametrize("configured_skills", [[], ["user-interaction"]])
+def test_default_user_interaction_skill_exposes_tools_only_while_active(tmp_path, configured_skills):
     import json
     from nodes.agent_skill_activation import bind_deferred_skills
     from nodes.agent_support.capability_setup import resolve_agent_capabilities
     from src.tool.base_tool import BaseTool
 
     plan = resolve_agent_capabilities(
-        lambda key, default: {"tools": ["system_tools"], "skills": ["user-interaction"]}.get(key, default),
+        lambda key, default: {"tools": ["system_tools"], "skills": configured_skills}.get(key, default),
         node_id="interaction-skill-test",
     )
+    assert [skill.name for skill in plan.selected_skill_definitions].count("user-interaction") == 1
     agent = type("Agent", (), {"config": {}, "_agentpark_node_directory": str(tmp_path)})()
     agent.messages = []
     agent.tools = BaseTool(agent)
@@ -59,6 +61,28 @@ def test_user_interaction_skill_exposes_tools_only_while_active(tmp_path):
     assert closed["tools_removed"] == ["ask_user", "tips"]
     assert "ask_user" not in agent.tools.function_map
     assert "tips" not in agent.tools.function_map
+
+
+def test_filtered_interaction_is_not_added_by_default():
+    from nodes.agent_support.capability_setup import resolve_agent_capabilities
+
+    plan = resolve_agent_capabilities(
+        lambda key, default: default, node_id="restricted", include_default_interaction=False,
+    )
+    assert "user-interaction" not in {skill.name for skill in plan.selected_skill_definitions}
+
+
+def test_chat_skill_schema_marks_runtime_defaults_without_explicit_selection():
+    from nodes.agent_node_contract import AGENT_CONFIG_SCHEMA
+    from nodes.agent_node_schema import build_agent_config_schema
+
+    config = {"_edit_unbound_agent_fields": True, "skills": []}
+    options = build_agent_config_schema(AGENT_CONFIG_SCHEMA, config)["skills"]["options"]
+    assert {item["value"]: item["default_availability"] for item in options if "default_availability" in item} == {
+        "user-interaction": "chat",
+        "node-memory": "chat_with_memory",
+    }
+    assert config["skills"] == []
 
 
 def test_interaction_store_submits_response(tmp_path, monkeypatch):

@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+import FileOpenLink from './FileOpenLink.vue'
+import { memoryStatusLabel } from './memoryDetailLabels'
 defineProps<{
   part: Record<string, unknown>
 }>()
 
 function toolCallName(part: Record<string, unknown>) {
-  return String(part.name || 'tool').trim() || 'tool'
+  return String(part.name ?? '').trim() || t('memory.role.tool')
 }
 
 function toolCallStatus(part: Record<string, unknown>) {
@@ -18,7 +21,7 @@ function toolCallMeta(part: Record<string, unknown>) {
   const duration = part.duration_ms
   if (provider) chunks.push(provider)
   if (callId) chunks.push(callId)
-  if (typeof duration === 'number') chunks.push(`${Math.max(0, Math.round(duration))}ms`)
+  if (typeof duration === 'number') chunks.push(t('memory.detail.milliseconds', { count: Math.max(0, Math.round(duration)) }))
   return chunks.join(' / ')
 }
 
@@ -28,10 +31,14 @@ function toolCallPreview(part: Record<string, unknown>) {
   const preview = String(part.result_preview || '').trim()
   const resultChars = typeof part.result_chars === 'number' ? Math.max(0, Math.round(part.result_chars)) : null
   const truncated = part.result_preview_truncated === true
-  if (!preview && resultChars === 0) return '(empty result)'
+  if (!preview && resultChars === 0) return t('memory.detail.emptyToolResult')
   if (!truncated) return preview
-  const suffix = resultChars != null ? ` (${resultChars} chars total)` : ''
-  return preview ? `Result preview${suffix}: ${preview}` : `Result preview omitted${suffix}`
+  if (resultChars === null) {
+    return preview ? t('memory.detail.toolPreview', { preview }) : t('memory.detail.omittedPreview')
+  }
+  return preview
+    ? t('memory.detail.toolPreviewWithCount', { count: resultChars, preview })
+    : t('memory.detail.omittedPreviewWithCount', { count: resultChars })
 }
 
 function toolCallArguments(part: Record<string, unknown>) {
@@ -72,22 +79,22 @@ function toolCallDetails(part: Record<string, unknown>) {
     <div class="feed-tool-main">
       <span class="feed-tool-dot" :class="`status-${toolCallStatus(part)}`"></span>
       <span class="feed-tool-name">{{ toolCallName(part) }}</span>
-      <span class="feed-tool-status">{{ toolCallStatus(part) }}</span>
+      <span class="feed-tool-status">{{ memoryStatusLabel(toolCallStatus(part)) }}</span>
     </div>
     <div v-if="toolCallMeta(part)" class="feed-tool-meta">{{ toolCallMeta(part) }}</div>
     <pre v-if="toolCallArguments(part)" class="feed-tool-arguments">{{ toolCallArguments(part) }}</pre>
     <div v-if="toolCallPreview(part)" class="feed-tool-preview">{{ toolCallPreview(part) }}</div>
     <div v-if="toolCallSources(part).length" class="feed-tool-sources">
-      <a
+      <FileOpenLink
         v-for="source in toolCallSources(part)"
         :key="source.url"
         :href="source.url"
         target="_blank"
         rel="noreferrer noopener"
-      >{{ source.title || source.url }}</a>
+      >{{ source.title || source.url }}</FileOpenLink>
     </div>
     <details v-if="toolCallDetails(part)" class="feed-tool-details">
-      <summary>Complete tool result</summary>
+      <summary>{{ t('memory.detail.completeToolResult') }}</summary>
       <pre>{{ toolCallDetails(part) }}</pre>
     </details>
     <div v-if="toolCallDiagnostics(part).length" class="feed-tool-diagnostics">
@@ -128,6 +135,10 @@ function toolCallDetails(part: Record<string, unknown>) {
   background: rgba(52, 211, 153, 0.95);
 }
 
+.feed-tool-dot.status-pending {
+  background: rgba(251, 191, 36, 0.95);
+}
+
 .feed-tool-dot.status-error,
 .feed-tool-dot.status-failed,
 .feed-tool-dot.status-timeout {
@@ -140,7 +151,7 @@ function toolCallDetails(part: Record<string, unknown>) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: rgba(248, 250, 252, 0.95);
+  color: var(--text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
   font-size: 12px;
 }
@@ -148,7 +159,7 @@ function toolCallDetails(part: Record<string, unknown>) {
 .feed-tool-status,
 .feed-tool-meta,
 .feed-tool-preview {
-  color: rgba(203, 213, 225, 0.78);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -166,9 +177,9 @@ function toolCallDetails(part: Record<string, unknown>) {
   margin: 0;
   padding: 7px 8px;
   border-radius: 7px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(2, 6, 23, 0.38);
-  color: rgba(203, 213, 225, 0.9);
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   font-size: 11px;
   overflow: auto;
   white-space: pre-wrap;
@@ -195,7 +206,7 @@ function toolCallDetails(part: Record<string, unknown>) {
 
 .feed-tool-details summary {
   cursor: pointer;
-  color: rgba(203, 213, 225, 0.78);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -216,8 +227,8 @@ function toolCallDetails(part: Record<string, unknown>) {
   padding: 7px 8px;
   overflow: auto;
   border-radius: 7px;
-  background: rgba(2, 6, 23, 0.38);
-  color: rgba(203, 213, 225, 0.9);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 10px;

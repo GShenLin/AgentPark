@@ -179,11 +179,11 @@ class DoubaoVoiceSession(VoiceSession):
 
     async def deliver_update(self, delegation_id: str, result: VoiceTaskUpdate) -> VoiceDelivery:
         if self.closing is not None:
-            raise ValueError("语音会话已经结束，结果仍保留在节点记录中。")
+            raise ValueError("语音会话已经结束，结果仍保留在智能体记录中。")
         try:
             return await self.dialogue.deliver_update(delegation_id, result)
         except Exception as exc:
-            message = "回传节点工具结果失败：" + self._safe_error(exc)
+            message = "回传智能体工具结果失败：" + self._safe_error(exc)
             raise ValueError(message) from None
 
     def close(self):

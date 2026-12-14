@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AgentBoardKey, type AgentBoardContext, type NodeCard } from './context'
 import { edgeResizeCursor, edgeResizeSize, type EdgeResizeHandle } from './edgeResize'
@@ -13,16 +13,7 @@ import DangerButton from '../DangerButton.vue'
 import ActionButton from '../ActionButton.vue'
 import FormTextInput from '../FormTextInput.vue'
 import MemoryResourcePart from '../MemoryResourcePart.vue'
-import {
-  NODE_CARD_DEFAULT_HEIGHT,
-  NODE_CARD_DEFAULT_WIDTH,
-  NODE_CARD_MAX_HEIGHT,
-  NODE_CARD_MAX_WIDTH,
-  NODE_CARD_MIN_HEIGHT,
-  NODE_CARD_MIN_WIDTH,
-  nodeCardHeight,
-  nodeCardWidth,
-} from './boardModel'
+import { nodeCardHeight, nodeCardWidth } from './boardModel'
 import { t } from '../../i18n'
 import { useNodeUnread } from '../../composables/useNodeUnread'
 import HarnessProcessControls from '../HarnessProcessControls.vue'
@@ -119,12 +110,7 @@ const nodeResizeDrag = createWindowPointerDrag<ResizeSession>({
   getScale: () => ctx.canvasScale.value,
   cursor: (session) => edgeResizeCursor(session.handle),
   onMove: (_event, delta, session) => {
-    const { width, height } = edgeResizeSize(session, delta, {
-      minWidth: NODE_CARD_MIN_WIDTH,
-      maxWidth: NODE_CARD_MAX_WIDTH,
-      minHeight: NODE_CARD_MIN_HEIGHT,
-      maxHeight: NODE_CARD_MAX_HEIGHT,
-    })
+    const { width, height } = edgeResizeSize(session, delta)
     ctx.resizeNodeCard(props.node.id, { width, height }, { persist: false })
   },
   onEnd: () => {
@@ -145,8 +131,8 @@ function startNodeResize(handle: ResizeHandle, event: PointerEvent) {
   nodeResizeDrag.start({
     handle,
     pointerId: event.pointerId,
-    startWidth: nodeCardWidth(props.node) || NODE_CARD_DEFAULT_WIDTH,
-    startHeight: nodeCardHeight(props.node) || NODE_CARD_DEFAULT_HEIGHT,
+    startWidth: nodeCardWidth(props.node),
+    startHeight: nodeCardHeight(props.node),
   }, event)
 }
 
@@ -187,11 +173,11 @@ onBeforeUnmount(cleanupNodeCard)
     @dragover.prevent.stop="ctx.onNodeCardDragOver(endpointId, $event)"
     @drop.prevent.stop="ctx.onNodeCardDrop(endpointId, $event)"
   >
-    <button v-if="unreadReceipt" class="node-unread-badge" title="有新消息落盘，点击查看" aria-label="有新消息落盘" @pointerdown.stop @click.stop="selectItemOnly"></button>
+    <button v-if="unreadReceipt" class="node-unread-badge" :title="t('nodeUi.newMessageTitle')" :aria-label="t('nodeUi.newMessage')" @pointerdown.stop @click.stop="selectItemOnly"></button>
     <NodeFloatingNote v-if="!detached" :note="ctx.nodeNotes.value[props.node.id]" />
     <!-- A conversation slot owns a live composer; completion must not remount it. -->
     <div class="node-card-inner" :key="$slots.content ? 'conversation' : donePulse" :class="{ done: isDone }">
-      <div class="node-header">
+      <div class="node-header" :data-node-window-titlebar="detached ? '' : null">
         <FormTextInput
           v-if="isEditingName"
           ref="nameInputRef"
@@ -214,10 +200,10 @@ onBeforeUnmount(cleanupNodeCard)
         </div>
         <VoiceCallButton :node-id="props.node.id" :graph-id="ctx.currentGraphId.value || 'default'" status-only />
         <div v-if="isClockRunning" class="node-status-badge">{{ t('board.working') }}</div>
-        <div v-if="props.node.remoteEnabled" class="node-status-badge" :title="props.node.remoteWorkerId">Remote</div>
+        <div v-if="props.node.remoteEnabled" class="node-status-badge" :title="props.node.remoteWorkerId">{{ t('nodeUi.remote') }}</div>
         <div class="node-actions">
           <button type="button" class="node-trigger" @pointerdown.stop @click.stop="ctx.triggerNode(endpointId).catch(() => null)">
-            Trigger
+            {{ t('nodeUi.trigger') }}
           </button>
           <button v-if="isClockNode && !isClockRunning" type="button" class="node-start" @pointerdown.stop @click.stop="ctx.startClockNode(endpointId).catch(() => null)">
             {{ clockStartLabel }}
@@ -231,17 +217,18 @@ onBeforeUnmount(cleanupNodeCard)
           <button v-if="!isClockNode && isNodeRunning" type="button" class="node-stop" @pointerdown.stop @click.stop="ctx.stopNodeWork(endpointId).catch(() => null)">
             {{ isStopRequested ? t('common.stopping') : t('common.stop') }}
           </button>
-          <ActionButton v-if="detached" icon compact aria-label="最小化小 Agent" title="最小化到任务栏"
+          <slot v-if="detached" name="window-actions" />
+          <ActionButton v-if="detached" icon compact :aria-label="t('nodeUi.minimizeAgent')" :title="t('nodeUi.minimizeTaskbar')"
             @pointerdown.stop @click.stop="emit('minimize')">
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8h8" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
           </ActionButton>
-          <DangerButton
+          <DangerButton v-if="detached"
             icon
             compact
-            :aria-label="detached ? '关闭小 Agent' : t('board.deleteNode')"
-            :title="detached ? '关闭小窗，Agent 继续运行' : t('board.deleteNode')"
+            :aria-label="t('nodeUi.closeAgent')"
+            :title="t('nodeUi.closeAgentHint')"
             @pointerdown.stop
-            @click.stop="detached ? emit('close') : ctx.deleteNodeCard(props.node.id).catch(() => null)"
+            @click.stop="emit('close')"
           >
             ×
           </DangerButton>
@@ -269,6 +256,7 @@ onBeforeUnmount(cleanupNodeCard)
           v-if="!isClockRunning && previewImageResource"
           class="node-output-resource"
           :part="previewImageResource"
+          :file-context="{ nodeId: endpointId, graphId: ctx.currentGraphId.value || 'default' }"
           compact
           @pointerdown.stop
         />

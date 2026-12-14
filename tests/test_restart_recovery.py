@@ -7,7 +7,7 @@ import pytest
 
 from src.restart_recovery_context import render_restart_recovery_context
 from src.web_backend.restart_recovery import RestartRecoveryCoordinator, RestartRecoveryError
-from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
 
 class _Cancellations:
@@ -108,20 +108,14 @@ def test_restart_checkpoint_recovers_original_inflight_and_cleans_files(tmp_path
     assert state_path.is_file()
     assert old_core.node_cancellations.requested == []
 
-    runtime_state_memory_store.replace(
-        config_path,
-        {
-            "state": "idle",
-            "pending": [
-                {
-                    "payload": {"role": "user", "parts": [{"type": "text", "text": "启动时新任务"}]},
-                    "trace_id": "trace-arrived-during-startup",
-                    "_runtime_owner_id": "new-owner",
-                }
-            ],
-            "node_event_seq": 20,
-        },
-    )
+    runtime_state_memory_store.clear(config_path)
+    def arrive_during_startup(state):
+        state.update(state="idle", node_event_seq=20)
+        state.setdefault("pending", []).append({
+            "payload": {"role": "user", "parts": [{"type": "text", "text": "启动时新任务"}]},
+            "trace_id": "trace-arrived-during-startup", "_runtime_owner_id": "new-owner",
+        })
+    runtime_state_memory_store.update(config_path, arrive_during_startup)
     new_core = _Core("new-owner")
     recovered_by = RestartRecoveryCoordinator(
         new_core,
@@ -186,6 +180,98 @@ def test_checkpoint_validation_is_all_or_nothing(tmp_path):
     assert not list((restart_dir / "state").glob("*.json"))
     runtime_state_memory_store.clear(valid_path)
     runtime_state_memory_store.clear(unsafe_path)
+
+
+def test_restart_checkpoint_does_not_restore_stale_edits_or_deleted_waiting_messages(tmp_path):
+    path = _write_node(tmp_path / "memories", "work", "node")
+    runtime_state_memory_store.replace(path, {"state": "working", "inflight": {"trace_id": "active", "payload": "run"},
+        "pending": [{"queue_id": "kept", "trace_id": "kept", "payload": "old"},
+                    {"queue_id": "deleted", "trace_id": "deleted", "payload": "remove"}]})
+    def coordinator(owner):
+        return RestartRecoveryCoordinator(_Core(owner), cache_dir=str(tmp_path / "cache"), graphs_dir=str(tmp_path / "memories"))
+    coordinator("old").capture_running_nodes()
+    runtime_state_memory_store.update(path, lambda state: state.update(pending=[
+        {"queue_id": "kept", "trace_id": "kept", "payload": "edited", "queue_revision": 2},
+    ]))
+    runtime_state_memory_store.clear(path)
+    assert coordinator("new").recover_pending_nodes()["ok"]
+    pending = runtime_state_memory_store.snapshot(path)["pending"]
+    assert [item["trace_id"] for item in pending] == ["active", "kept"]
+    assert pending[1]["payload"] == "edited" and pending[1]["queue_revision"] == 2
+
+
+def test_upgrade_recovers_waiting_messages_from_an_old_memory_only_checkpoint(tmp_path):
+    from src.node_storage.pending_message_store import pending_message_store
+    path = _write_node(tmp_path / "memories", "work", "node")
+    runtime_state_memory_store.replace(path, {"state": "working", "inflight": {"trace_id": "active", "payload": "run"},
+        "pending": [{"queue_id": "waiting", "trace_id": "waiting", "payload": "keep"}]})
+    def coordinator(owner):
+        return RestartRecoveryCoordinator(_Core(owner), cache_dir=str(tmp_path / "cache"), graphs_dir=str(tmp_path / "memories"))
+    coordinator("old").capture_running_nodes()
+    pending_message_store.path(path).unlink()  # Old software did not write a queue file.
+    runtime_state_memory_store.clear(path)
+    assert coordinator("new").recover_pending_nodes()["ok"]
+    assert [item["trace_id"] for item in runtime_state_memory_store.snapshot(path)["pending"]] == ["active", "waiting"]
+
+
+def test_all_node_checkpoints_are_restored_before_the_graph_runner_starts(tmp_path):
+    paths = [_write_node(tmp_path / "memories", "work", node) for node in ("one", "two")]
+    for index, path in enumerate(paths):
+        runtime_state_memory_store.replace(path, {
+            "state": "working", "inflight": {"trace_id": f"active-{index}", "payload": "run"},
+            "pending": [{"trace_id": f"waiting-{index}", "payload": "wait"}],
+        })
+    def coordinator(core):
+        return RestartRecoveryCoordinator(core, cache_dir=str(tmp_path / "cache"), graphs_dir=str(tmp_path / "memories"))
+    coordinator(_Core("old")).capture_running_nodes()
+    for path in paths:
+        runtime_state_memory_store.clear(path)
+    core = _Core("new")
+    def start_graph(graph):
+        for index, path in enumerate(paths):
+            pending = runtime_state_memory_store.snapshot(path)["pending"]
+            assert [item["trace_id"] for item in pending] == [f"active-{index}", f"waiting-{index}"]
+        core.graph_runtime.ensured.append(graph)
+    core.graph_runtime._ensure_graph_runner = start_graph
+    assert coordinator(core).recover_pending_nodes()["ok"]
+    assert core.graph_runtime.ensured == ["work"]
+
+
+def test_restart_resumes_each_parallel_session_and_retains_partial_completion(tmp_path):
+    from src.node_storage.node_session_turns import set_inflight_sessions
+
+    graphs_dir = tmp_path / "memories"
+    cache_dir = tmp_path / ".cache"
+    path = _write_node(graphs_dir, "work", "agent")
+    session_id = "b" * 32
+    state = {"state": "working"}
+    set_inflight_sessions(state, {
+        "default": {"trace_id": "alpha", "payload": "first"},
+        session_id: {"trace_id": "beta", "payload": "second", "session_id": session_id},
+    })
+    runtime_state_memory_store.replace(path, state)
+
+    def coordinator(owner):
+        return RestartRecoveryCoordinator(_Core(owner), cache_dir=str(cache_dir), graphs_dir=str(graphs_dir))
+
+    capture = coordinator("old").capture_running_nodes()
+    runtime_state_memory_store.clear(path)
+    recover = coordinator("new")
+    assert recover.recover_pending_nodes()["ok"]
+    pending = {item["trace_id"]: item["_restart_recovery"] for item in runtime_state_memory_store.snapshot(path)["pending"]}
+    assert set(pending) == {"alpha", "beta"}
+    alpha, beta = pending["alpha"], pending["beta"]
+    assert alpha["model_state"]["interrupted_task"]["trace_id"] == "alpha"
+    assert beta["model_state"]["interrupted_task"]["trace_id"] == "beta"
+    assert recover.complete_node_recovery(alpha)["removed"] is False
+    assert Path(capture["nodes"][0]["tag_path"]).exists()
+
+    runtime_state_memory_store.clear(path)
+    recover = coordinator("newer")
+    assert recover.recover_pending_nodes()["ok"]
+    assert [item["trace_id"] for item in runtime_state_memory_store.snapshot(path)["pending"]] == ["beta"]
+    assert recover.complete_node_recovery(beta)["removed"] is True
+    runtime_state_memory_store.clear(path)
 
 
 def test_startup_finishes_interrupted_checkpoint_cleanup(tmp_path):

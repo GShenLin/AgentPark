@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getActiveApiBase } from './api'
 import type { UserInteractionRequest } from './apiTypes'
 import { getUserInteraction, submitUserInteraction } from './userInteractionApi'
@@ -12,25 +12,37 @@ const bridge = window.agentParkNodeWindow
 if (!bridge?.target.requestId) throw new Error('Interaction window host is required')
 const host = bridge, requestId = bridge.target.requestId
 const request = ref<UserInteractionRequest | null>(null)
-const error = ref(''), submitting = ref(false)
+const error = ref(''), submitting = ref(false), hostReady = ref(false)
 let refreshing: Promise<void> | null = null
 let refreshQueued = false, disposed = false
 const statusLabel = computed(() => {
   if (!request.value) return '正在加载请求'
-  return { pending: '等待你的输入', submitted: '已提交，Agent 将继续执行', cancelled: '请求已取消', expired: '请求已过期' }[request.value.status]
+  return { pending: '等待你的输入', submitted: '', cancelled: '请求已取消', expired: '请求已过期' }[request.value.status]
 })
+// Acknowledge the window launch even if the request completed before the first read.
+const shouldClose = computed(() => hostReady.value && request.value?.status === 'submitted')
+watch(shouldClose, close => { if (close) host.close() })
+
+function markReady() {
+  if (disposed || hostReady.value) return
+  host.ready()
+  hostReady.value = true
+}
+
+function applyRequest(result: UserInteractionRequest) {
+  if (disposed || request.value?.status === 'submitted') return
+  if (request.value && request.value.status !== 'pending' && result.status === 'pending') return
+  request.value = result
+  document.title = `${result.schema.title} · AgentPark`
+  if (result.status !== 'pending') clearInteractionDraft(requestId, getActiveApiBase(), localStorage)
+}
 
 async function refresh() {
   if (refreshing) { refreshQueued = true; return refreshing }
   refreshing = (async () => {
     do {
       refreshQueued = false
-      const result = await getUserInteraction(requestId)
-      if (disposed) return
-      if (request.value && request.value.status !== 'pending' && result.status === 'pending') continue
-      request.value = result
-      document.title = `${result.schema.title} · AgentPark`
-      if (result.status !== 'pending') clearInteractionDraft(requestId, getActiveApiBase(), localStorage)
+      applyRequest(await getUserInteraction(requestId))
     } while (refreshQueued && !disposed)
   })()
   try { await refreshing }
@@ -54,8 +66,7 @@ async function submit(response: Record<string, unknown>, id: string, status: 'su
   error.value = ''
   try {
     const result = await submitUserInteraction(requestId, response, status)
-    request.value = result.request
-    clearInteractionDraft(requestId, getActiveApiBase(), localStorage)
+    applyRequest(result.request)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
     // Re-read the authority after a competing submission or an uncertain network result.
@@ -69,7 +80,7 @@ onMounted(async () => {
   try {
     await host.setMode('card', 500, 650)
     await refresh()
-    host.ready()
+    markReady()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
     host.fail(error.value)
@@ -84,7 +95,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="interaction-widget">
+  <main v-if="request?.status !== 'submitted'" class="interaction-widget">
     <header class="interaction-widget-header">
       <div class="interaction-widget-heading">
         <span class="interaction-widget-status">{{ statusLabel }}</span>
@@ -103,7 +114,7 @@ onBeforeUnmount(() => {
         <p>{{ statusLabel }}</p>
         <p v-if="request?.response?.error">{{ request.response.error }}</p>
         <p v-if="error" class="interaction-widget-error" role="alert">{{ error }}</p>
-        <ActionButton v-if="!request" @click="refreshVisible().then(() => { if (request) host.ready() })">重试加载</ActionButton>
+        <ActionButton v-if="!request" @click="refreshVisible().then(() => { if (request) markReady() })">重试加载</ActionButton>
       </template>
     </section>
   </main>

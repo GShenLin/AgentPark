@@ -1,0 +1,249 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+android {
+    namespace 'app.agentpark.mobile'
+    compileSdk 34
+    buildToolsVersion '34.0.0'
+
+    defaultConfig {
+        applicationId 'app.agentpark.mobile'
+        minSdk 26
+        targetSdk 34
+        versionCode 35
+        versionName '0.4.9'
+        def configuredAbis = (project.findProperty('agentpark.abiFilters') ?: 'arm64-v8a')
+                .toString().split(',').collect { it.trim() }.findAll { it }
+        ndk {
+            abiFilters.addAll(configuredAbis)
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+    androidResources {
+        noCompress += ['zip']
+    }
+    sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/trust-res')
+    sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/brand-res')
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/portal-assets')
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/runtime-assets')
+}
+
+dependencies {
+    implementation 'io.github.webrtc-sdk:android:150.7871.09'
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.12'
+        pip {
+            options '--extra-index-url', 'https://pypi.flet.dev/'
+            install 'packaging>=24.0'
+            install 'pydantic>=2.9.0,<=2.14.3'
+            install 'fastapi>=0.110.0'
+            install 'uvicorn>=0.27.0'
+            install 'python-multipart>=0.0.9'
+            install 'Pillow==11.0.0'
+            install 'cffi==1.17.1'
+            install 'cryptography==42.0.8'
+            install 'PyJWT>=2.10,<3'
+            install 'lxml==5.3.0'
+            install 'jsonschema>=4.20,<5'
+            install 'PyYAML>=6.0'
+            install 'protobuf>=7.35.0'
+            install 'websockets>=16.0,<17'
+            install 'tzdata>=2025.2'
+            install 'croniter>=6.0,<7'
+            install 'jieba>=0.42.1,<0.43'
+            install 'pypdf>=6,<7'
+            install 'python-docx>=1.2,<2'
+            install 'openpyxl>=3.1.5,<4'
+            install 'xlrd>=2.0.1,<3'
+            install 'defusedxml>=0.7.1,<1'
+            install 'beautifulsoup4>=4.12,<5'
+            install 'markdownify>=1.2,<2'
+            install 'mcp>=1.28.0,<2'
+        }
+    }
+    sourceSets {
+        main {
+            srcDir layout.buildDirectory.dir('generated/python-src')
+        }
+    }
+}
+
+def repoRoot = rootProject.file('..')
+def webProject = rootProject.file('../webui')
+def webOutput = layout.buildDirectory.dir('generated/web-dist')
+tasks.register('buildPortal', Exec) {
+    workingDir webProject
+    def npmCommand = System.getProperty('os.name').startsWith('Windows') ? ['cmd', '/c', 'npm.cmd'] : ['npm']
+    commandLine npmCommand + ['run', 'build', '--', '--outDir', webOutput.get().asFile.absolutePath, '--emptyOutDir']
+}
+tasks.register('bundlePortal', Sync) {
+    dependsOn 'buildPortal'
+    from(webOutput) {
+        // Desktop Electron echo cancellation models (~12 MB) are never loaded on Android.
+        exclude 'assets/dtln-aec-*/**'
+    }
+    into layout.buildDirectory.dir('generated/portal-assets/webui')
+    doLast {
+        if (!new File(destinationDir, 'index.html').isFile()
+                || !new File(destinationDir, 'portal-sw.js').isFile()) {
+            throw new GradleException('Incomplete bundled webui assets')
+        }
+    }
+}
+
+// Stage Python source packages for the embedded standalone Android AgentPark node.
+tasks.register('bundlePythonSource', Sync) {
+    into layout.buildDirectory.dir('generated/python-src')
+    ['src', 'nodes', 'functions'].each { pkg ->
+        from(new File(repoRoot, pkg)) {
+            into pkg
+            exclude '**/__pycache__/**', '**/*.pyc', '**/*.pyo', '**/.pytest_cache/**'
+        }
+    }
+    doLast {
+        def functionsInit = new File(destinationDir, 'functions/__init__.py')
+        if (!functionsInit.exists()) {
+            functionsInit.parentFile.mkdirs()
+            functionsInit.setText('', 'UTF-8')
+        }
+    }
+}
+
+// Package read-only runtime resources into a single UTF-8 ZIP asset so dot-prefixed
+// directories (.agents/skills) and Unicode filenames (prompt/*.txt) are never dropped
+// or mangled by AAPT2 asset packaging.
+// Private keys, local .auth, personal config and user memories never enter the APK.
+tasks.register('bundleRuntimeAssets', Zip) {
+    archiveFileName = 'runtime-assets.zip'
+    destinationDirectory = layout.buildDirectory.dir('generated/runtime-assets')
+    metadataCharset = 'UTF-8'
+    ['nodes', 'functions', 'plugins', 'agent', 'prompt', 'instruction', 'theme', '.agents/skills'].each { folder ->
+        def dir = new File(repoRoot, folder)
+        if (dir.isDirectory()) {
+            from(dir) {
+                into folder
+                exclude '**/__pycache__/**', '**/*.pyc', '**/*.pyo', '**/.pytest_cache/**', '**/.git/**'
+            }
+        }
+    }
+    ['SOUL.md', 'IDENTITY.md', 'config/modelProvider.README.md'].each { rel ->
+        def f = new File(repoRoot, rel)
+        if (f.isFile()) {
+            from(f) {
+                into new File(rel).parent ?: '.'
+            }
+        }
+    }
+    from(new File(repoRoot, 'deploy/peer-network/client-trust/AgentPark-Root-CA.crt')) {
+        into 'deploy/peer-network/client-trust'
+    }
+}
+
+// Only the public certificate is copied. Private keys/configuration never enter the APK.
+tasks.register('copyPublicTrust', Copy) {
+    from {
+        def certificate = rootProject.file('../deploy/peer-network/client-trust/AgentPark-Root-CA.crt')
+        if (!certificate.isFile()) throw new GradleException('Missing AgentPark public root certificate')
+        certificate
+    }
+    into layout.buildDirectory.dir('generated/trust-res/raw')
+    rename { 'agentpark_root_ca.crt' }
+}
+tasks.register('copyBrandIcon', Sync) {
+    def icon = rootProject.file('../desktop/node-window/assets/agentpark.png')
+    from icon
+    into layout.buildDirectory.dir('generated/brand-res/drawable-nodpi')
+    rename { 'agentpark_brand.png' }
+    doFirst {
+        if (!icon.isFile()) throw new GradleException('Missing AgentPark brand icon')
+    }
+}
+tasks.named('preBuild').configure {
+    dependsOn 'copyPublicTrust', 'copyBrandIcon', 'bundlePortal', 'bundlePythonSource', 'bundleRuntimeAssets'
+}
+tasks.configureEach { task ->
+    if (task.name.endsWith('PythonSources')) {
+        task.dependsOn 'bundlePythonSource'
+    }
+    if (task.name.endsWith('PythonRequirements') || task.name.endsWith('PythonRequirementsAssets')) {
+        def normalizeRequirements = {
+            def pipRoot = layout.buildDirectory.dir('python/pip').get().asFile
+            if (pipRoot.isDirectory()) {
+                pipRoot.eachDir { variantDir ->
+                    def jiebaDir = new File(variantDir, 'common/jieba')
+                    if (jiebaDir.isDirectory()) {
+                        // src/knowledge/text.py only uses jieba.Tokenizer().cut_for_search(..., HMM=False);
+                        // lac_small/posseg/analyse add ~14 MB compressed dead weight to the APK.
+                        ['lac_small', 'posseg', 'analyse'].each { unused ->
+                            def target = new File(jiebaDir, unused)
+                            if (target.exists() && !target.deleteDir()) {
+                                throw new GradleException("Failed to prune unused jieba directory: ${target}")
+                            }
+                        }
+                    }
+                    // Flet wheels place shared libraries under opt/lib/, whereas Chaquopy's
+                    // AssetFinder.extract_lib() resolves DT_NEEDED shared libraries exclusively
+                    // from chaquopy/lib/. Relocate any opt/lib/*.so into chaquopy/lib/.
+                    variantDir.eachDir { bucketDir ->
+                        def optLib = new File(bucketDir, 'opt/lib')
+                        if (optLib.isDirectory()) {
+                            def chaquoLib = new File(bucketDir, 'chaquopy/lib')
+                            chaquoLib.mkdirs()
+                            optLib.listFiles()?.each { libFile ->
+                                if (libFile.isFile() && libFile.name.endsWith('.so')) {
+                                    def dest = new File(chaquoLib, libFile.name)
+                                    if (dest.exists()) dest.delete()
+                                    if (!libFile.renameTo(dest)) {
+                                        dest.bytes = libFile.bytes
+                                        libFile.delete()
+                                    }
+                                }
+                            }
+                            if ((optLib.listFiles()?.length ?: 0) == 0) {
+                                optLib.delete()
+                                def optDir = optLib.parentFile
+                                if ((optDir.listFiles()?.length ?: 0) == 0) optDir.delete()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (task.name.endsWith('PythonRequirements')) {
+            task.doLast { normalizeRequirements() }
+        } else {
+            task.doFirst { normalizeRequirements() }
+        }
+    }
+}
+
+tasks.register('compilePolicyTests', JavaCompile) {
+    source 'src/main/java/app/agentpark/mobile/EndpointPolicy.java',
+           'src/test/java/app/agentpark/mobile/EndpointPolicyTest.java'
+    classpath = files()
+    destinationDirectory = layout.buildDirectory.dir('policy-tests')
+    sourceCompatibility = '17'
+    targetCompatibility = '17'
+    options.encoding = 'UTF-8'
+}
+tasks.register('policyTest', JavaExec) {
+    dependsOn 'compilePolicyTests'
+    classpath = files(layout.buildDirectory.dir('policy-tests'))
+    mainClass = 'app.agentpark.mobile.EndpointPolicyTest'
+}

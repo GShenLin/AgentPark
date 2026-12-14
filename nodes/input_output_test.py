@@ -5,7 +5,7 @@ from nodes.base_node import BaseNode
 
 class Node(BaseNode):
     name = "InputOutputTest"
-    description = "用于测试多输入多输出路由的节点"
+    description = "用于测试多输入多输出路由的智能体"
     config_defaults = {"prefix": "IOTEST"}
     config_schema = {"prefix": {"type": "text", "label": "prefix"}}
 

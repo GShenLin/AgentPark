@@ -5,8 +5,8 @@ import uuid
 
 
 def _patch_profile_root(monkeypatch, tmp_path):
-    from src.web_backend import profile_storage
-    from src.web_backend import runtime_paths
+    from src.node_storage import profile_storage
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(profile_storage, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "get_workspace_root", lambda: str(tmp_path))
@@ -37,8 +37,8 @@ def test_agent_profile_from_node_upserts_and_strips_runtime_fields(tmp_path, mon
     _patch_profile_root(monkeypatch, tmp_path)
 
     from fastapi.testclient import TestClient
-    from src.web_backend.node_config_service import node_config_service
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.node_config_service import node_config_service
+    from src.node_storage.runtime_paths import _get_graphs_dir
     from src.web_backend.facade import WebBackendFacade
 
     graph_id = f"ut_profile_agent_{uuid.uuid4().hex[:8]}"
@@ -48,7 +48,7 @@ def test_agent_profile_from_node_upserts_and_strips_runtime_fields(tmp_path, mon
 
     try:
         facade = WebBackendFacade()
-        client = TestClient(facade.build())
+        client = TestClient(facade.build(), client=("127.0.0.1", 12345))
         created = client.post(
             "/api/nodes/instances",
             json={"node_id": node_id, "type_id": "append_node", "graph_id": graph_id, "ui": {"grid_x": 1, "grid_y": 2}},
@@ -82,6 +82,7 @@ def test_agent_profile_from_node_upserts_and_strips_runtime_fields(tmp_path, mon
         profile_path = tmp_path / "agent" / f"{profile_id}.json"
         first_saved = json.loads(profile_path.read_text(encoding="utf-8"))
         first_saved["description"] = "Reusable append-node profile."
+        first_saved["folder"] = "Imported"
         profile_path.write_text(json.dumps(first_saved), encoding="utf-8")
         second = client.post(
             "/api/profiles/agents/from-node",
@@ -97,6 +98,7 @@ def test_agent_profile_from_node_upserts_and_strips_runtime_fields(tmp_path, mon
         saved = json.loads(profile_path.read_text(encoding="utf-8"))
         assert saved["name"] == "Agent Default Updated"
         assert saved["description"] == "Reusable append-node profile."
+        assert saved["folder"] == "Imported"
         assert saved["node_type_id"] == "append_node"
         assert saved["fields"]["prefix"] == "hello"
         assert "state" not in saved["fields"]
@@ -177,7 +179,7 @@ def test_agent_profile_editor_updates_three_explicit_sections(tmp_path, monkeypa
         encoding="utf-8",
     )
 
-    client = TestClient(WebBackendFacade().build())
+    client = TestClient(WebBackendFacade().build(), client=("127.0.0.1", 12345))
     response = client.put(
         "/api/profiles/agents/editable-profile",
         json={
@@ -189,7 +191,6 @@ def test_agent_profile_editor_updates_three_explicit_sections(tmp_path, monkeypa
                 "source_node_id": "NewNode",
                 "node_name": "New Node",
                 "fields": {
-                    "provider_id": "new-provider",
                     "tools": ["system_tools"],
                 },
                 "event_rules": {"OnInput": []},
@@ -206,7 +207,6 @@ def test_agent_profile_editor_updates_three_explicit_sections(tmp_path, monkeypa
     assert saved["description"] == "Edited base description."
     assert saved["source_graph_id"] == "new-graph"
     assert saved["fields"] == {
-        "provider_id": "new-provider",
         "tools": ["system_tools"],
         "instruction": "new instruction",
         "system_prompt": "new system prompt",
@@ -236,7 +236,7 @@ def test_agent_profile_editor_rejects_prompt_fields_inside_node_preset(tmp_path,
         ),
         encoding="utf-8",
     )
-    client = TestClient(WebBackendFacade().build())
+    client = TestClient(WebBackendFacade().build(), client=("127.0.0.1", 12345))
     response = client.put(
         "/api/profiles/agents/strict-profile",
         json={
@@ -261,8 +261,8 @@ def test_load_agent_profile_updates_fields_and_events_without_renaming_node(tmp_
     from fastapi.testclient import TestClient
     from src.runtime_events.event_config_store import default_event_config
     from src.web_backend.facade import WebBackendFacade
-    from src.web_backend.node_config_service import node_config_service
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.node_config_service import node_config_service
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_id = f"ut_profile_load_{uuid.uuid4().hex[:8]}"
     source_node_id = "profile_source"
@@ -272,7 +272,7 @@ def test_load_agent_profile_updates_fields_and_events_without_renaming_node(tmp_
 
     try:
         facade = WebBackendFacade()
-        client = TestClient(facade.build())
+        client = TestClient(facade.build(), client=("127.0.0.1", 12345))
         assert client.post(
             "/api/nodes/instances",
             json={
@@ -295,11 +295,11 @@ def test_load_agent_profile_updates_fields_and_events_without_renaming_node(tmp_
         source_config_path = os.path.join(graph_dir, source_node_id, "config.json")
         target_config_path = os.path.join(graph_dir, target_node_id, "config.json")
         source_config = node_config_service.read_strict(source_config_path)
-        source_config["name"] = "Profile Source Name"
+        source_config["DisplayName"] = "Profile Source Name"
         source_config["prefix"] = "loaded profile prefix"
         node_config_service.write(source_config_path, source_config)
         target_config = node_config_service.read_strict(target_config_path)
-        target_config["name"] = "Keep This Node Name"
+        target_config["DisplayName"] = "Keep This Node Name"
         target_config["prefix"] = "old target prefix"
         node_config_service.write(target_config_path, target_config)
 
@@ -340,11 +340,11 @@ def test_load_agent_profile_updates_fields_and_events_without_renaming_node(tmp_
         )
         assert loaded.status_code == 200
         payload = loaded.json()
-        assert payload["config"]["after"]["name"] == "Keep This Node Name"
+        assert payload["config"]["after"]["DisplayName"] == "Keep This Node Name"
         assert payload["config"]["after"]["prefix"] == "loaded profile prefix"
 
         persisted_target = node_config_service.read_strict(target_config_path)
-        assert persisted_target["name"] == "Keep This Node Name"
+        assert persisted_target["DisplayName"] == "Keep This Node Name"
         assert persisted_target["prefix"] == "loaded profile prefix"
         assert facade.core.runtime_events.export_source_event_rules(graph_id, target_node_id) == {
             "OnInput": _event_config(graph_id, source_node_id)["rules"]["OnInput"][graph_id][source_node_id]
@@ -361,7 +361,7 @@ def test_agent_profile_delete_removes_profile_file(tmp_path, monkeypatch):
 
     import src.web_backend as backend
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     graph_id = f"ut_profile_agent_delete_{uuid.uuid4().hex[:8]}"
     node_id = "agent_profile_delete_node"
@@ -369,7 +369,7 @@ def test_agent_profile_delete_removes_profile_file(tmp_path, monkeypatch):
     graph_dir = os.path.join(_get_graphs_dir(), graph_id)
 
     try:
-        client = TestClient(backend.create_app())
+        client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
         assert client.post(
             "/api/nodes/instances",
             json={"node_id": node_id, "type_id": "append_node", "graph_id": graph_id},
@@ -406,8 +406,8 @@ def test_graph_profile_create_retargets_graph_and_node_config_ids(tmp_path, monk
     _patch_profile_root(monkeypatch, tmp_path)
 
     from fastapi.testclient import TestClient
-    from src.web_backend.node_config_service import node_config_service
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.node_config_service import node_config_service
+    from src.node_storage.runtime_paths import _get_graphs_dir
     from src.web_backend.facade import WebBackendFacade
 
     source_graph_id = f"ut_profile_src_{uuid.uuid4().hex[:8]}"
@@ -420,7 +420,7 @@ def test_graph_profile_create_retargets_graph_and_node_config_ids(tmp_path, monk
 
     try:
         facade = WebBackendFacade()
-        client = TestClient(facade.build())
+        client = TestClient(facade.build(), client=("127.0.0.1", 12345))
         created = client.post(
             "/api/nodes/instances",
             json={"node_id": node_id, "type_id": "append_node", "graph_id": source_graph_id, "ui": {"grid_x": 11, "grid_y": 22}},
@@ -519,7 +519,7 @@ def test_graph_profile_create_rejects_existing_graph_id(tmp_path, monkeypatch):
 
     import src.web_backend as backend
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     source_graph_id = f"ut_profile_exists_src_{uuid.uuid4().hex[:8]}"
     target_graph_id = f"ut_profile_exists_dst_{uuid.uuid4().hex[:8]}"
@@ -529,7 +529,7 @@ def test_graph_profile_create_rejects_existing_graph_id(tmp_path, monkeypatch):
     target_dir = os.path.join(graphs_dir, target_graph_id)
 
     try:
-        client = TestClient(backend.create_app())
+        client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
         assert client.post("/api/nodes/instances", json={"node_id": "n1", "type_id": "append_node", "graph_id": source_graph_id}).status_code == 200
         assert client.post("/api/nodes/instances", json={"node_id": "n2", "type_id": "append_node", "graph_id": target_graph_id}).status_code == 200
         assert client.post(
@@ -551,14 +551,14 @@ def test_graph_profile_delete_removes_profile_file(tmp_path, monkeypatch):
 
     import src.web_backend as backend
     from fastapi.testclient import TestClient
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     source_graph_id = f"ut_profile_delete_src_{uuid.uuid4().hex[:8]}"
     profile_id = "delete-target"
     source_dir = os.path.join(_get_graphs_dir(), source_graph_id)
 
     try:
-        client = TestClient(backend.create_app())
+        client = TestClient(backend.create_app(), client=("127.0.0.1", 12345))
         assert client.post(
             "/api/nodes/instances",
             json={"node_id": "n1", "type_id": "append_node", "graph_id": source_graph_id},

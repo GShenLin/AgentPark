@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
-from src.web_backend.node_config_service import read_node_config_optional
+from src.node_storage.node_config_service import read_node_config_optional
 
 # Antigravity 1.4 uses its model catalog entry to enable tool schemas. Custom
 # placeholder entries omit all tools. This is a CLI capability profile only:

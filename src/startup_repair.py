@@ -11,6 +11,10 @@ from pathlib import Path
 import traceback
 import uuid
 
+from src.companion.companion_config import CompanionPresetError
+
+
+REPAIR_UNAVAILABLE_EXIT_CODE = 78
 
 REPAIR_INSTRUCTION = """You are AgentPark Companion handling a failed project startup.
 The user authorizes diagnosis and localized fixes needed to restore this workspace.
@@ -31,7 +35,7 @@ REPAIR_TOOLS = ["file_read_tools", "file_write_tools", "rg_tools", "apply_patch_
 
 
 def build_repair_config(source: dict, root: Path, providers: dict) -> dict:
-    from src.companion_model import validate_companion_model
+    from src.companion.companion_model import validate_companion_model
 
     validate_companion_model(source, providers, required=True)
     # A dedicated local execution context prevents a Companion's selected project,
@@ -99,6 +103,9 @@ def main() -> int:
     try:
         run_repair(args.workspace_root, args.failure_log)
         return 0
+    except CompanionPresetError as exc:
+        print(f"[WARN] Standalone Companion repair skipped. {exc}", flush=True)
+        return REPAIR_UNAVAILABLE_EXIT_CODE
     except Exception:
         traceback.print_exc()
         print("[ERROR] Standalone Companion could not complete startup repair. See traceback above.", flush=True)

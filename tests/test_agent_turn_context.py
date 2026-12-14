@@ -49,7 +49,7 @@ def test_agent_turn_context_item_excludes_secrets_and_splits_volatile_fields(tmp
 
 
 def test_agent_turn_context_project_instructions_uses_text_hash(tmp_path):
-    from src.providers.agent_project_instructions import project_instructions_text_hash
+    from src.runtime_context.agent_project_instructions import project_instructions_text_hash
     from src.providers.agent_turn_context import build_agent_turn_context_item
     from src.providers.agent_turn_context import build_agent_turn_context_update
 

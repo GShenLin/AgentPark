@@ -5,6 +5,7 @@ import json
 import time
 from collections.abc import Callable
 from typing import Any
+from src.assistant_message_stream import AssistantMessageStream
 
 from src.node_stream_protocol import build_node_message_delta
 from src.node_stream_protocol import build_node_message_done
@@ -36,6 +37,8 @@ class CodexLiveBridge:
         self.tool_event_callback = tool_event_callback if callable(tool_event_callback) else None
         self.provider_id = str(provider_id or "").strip() or "codex"
         self.text = ""
+        self._message_text = ""
+        self.messages = AssistantMessageStream(self._emit)
         self.thinking_text = ""
         self._reasoning_items: dict[str, str] = {}
         self._tool_outputs: dict[str, str] = {}
@@ -71,6 +74,12 @@ class CodexLiveBridge:
         if method in {"item/started", "item/completed"}:
             item = params.get("item")
             if isinstance(item, dict):
+                if item.get("type") == "subAgentActivity":
+                    if method == "item/completed":
+                        self._emit({"type": "runtime_notice", "source": "codex_app_server",
+                            "stage": "codex_subagent_" + str(item.get("kind")), "provider": self.provider_id,
+                            "message": json.dumps(item, ensure_ascii=False)})
+                    return
                 self._item_event(item, completed=method == "item/completed")
             return
         if method == "rawResponseItem/completed":
@@ -139,6 +148,8 @@ class CodexLiveBridge:
             self.text = text
             self._emit(build_node_message_delta(delta, text, force=not starts_with_stream))
         structured = self.structured_result(text)
+        if message_id := self.messages.final_id(text):
+            structured["assistant_message_id"] = message_id
         self._emit(
             build_node_message_done(
                 text,
@@ -170,6 +181,9 @@ class CodexLiveBridge:
                 delta = authoritative[len(self.text) :] if starts_with_stream else authoritative
                 self.text = authoritative
                 self._emit(build_node_message_delta(delta, authoritative, force=not starts_with_stream))
+            self.messages.commit(authoritative, stream_reset=True)
+            self._message_text = ""
+            self.thinking_text = ""
             return
         if item_type == "reasoning" and completed:
             self._complete_reasoning(item)
@@ -184,7 +198,8 @@ class CodexLiveBridge:
     def _message_delta(self, delta: str) -> None:
         if not delta:
             return
-        self.text += delta
+        self._message_text += delta
+        self.text = self._message_text
         self._emit(build_node_message_delta(delta, self.text))
 
     def _thinking_delta(self, item_id: str, delta: str) -> None:

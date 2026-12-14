@@ -6,13 +6,15 @@ import uuid
 
 from src.runtime_supervision import runtime_supervisor
 
-from . import runtime_paths, state_store
+from src.node_storage import runtime_paths, state_store
 from .graph_runtime_registry import GraphConfigReadError
 from .graph_runner_state import GraphExecutionTask, GraphExecutor, GraphRunnerState
 from .node_metadata_reader import NodeMetadataError
 from .node_metadata_reader import load_node_instance
 from .node_metadata_reader import read_node_ports
-from .node_state_machine import parse_node_state
+from src.node_storage.node_session_store import SESSION_NODE_TYPES, session_id_for_item
+from src.node_storage.node_session_turns import inflight_sessions
+from src.node_storage.node_state_machine import parse_node_state
 from .service_host import HostBoundService
 from .shared import (
     _dequeue_node_pending_to_working,
@@ -71,20 +73,20 @@ class GraphRunnerRuntime(HostBoundService):
         for entry, config_path, cfg in self._iter_node_config_entries(safe_graph_id):
             if state.stop.is_set():
                 break
-            # Runtime config can clear inflight before persistence, goal evaluation,
-            # and routing finish. The executor owns the node until its future ends;
-            # never recover or dequeue that node during this completion window.
+            # For a serial node the executor owns the whole node through persistence
+            # and routing. Session nodes hold a separate claim for each such turn.
             with state.active_lock:
                 node_is_running = any(
                     task.node_id == entry and not task.future.done()
                     for task in state.active_tasks.values()
                 )
-            if node_is_running:
+            parallel_sessions = cfg.get("type_id") in SESSION_NODE_TYPES
+            if node_is_running and not parallel_sessions:
                 continue
             cfg = self._ensure_node_runtime_ports(safe_graph_id, entry, config_path, cfg)
             if not isinstance(cfg, dict) or not cfg:
                 continue
-            recovered = _recover_node_config_stale_working(config_path, stale_seconds=120)
+            recovered = {} if node_is_running else _recover_node_config_stale_working(config_path, stale_seconds=120)
             if isinstance(recovered, dict) and recovered.get("recovered"):
                 self._log_graph_event(
                     safe_graph_id,
@@ -96,27 +98,30 @@ class GraphRunnerRuntime(HostBoundService):
                 cfg = state_store._read_json_dict(config_path)
                 if not isinstance(cfg, dict) or not cfg:
                     continue
-            ready_for_node = self._ready_pending_count_for_config(cfg)
-            if ready_for_node <= 0:
-                continue
-            item = _dequeue_node_pending_to_working(
-                config_path,
-                runtime_owner_id=getattr(self.core, "runtime_owner_id", ""),
-            )
-            if not isinstance(item, dict):
-                ready_pending_count += ready_for_node
-                continue
-            ready_pending_count += max(0, ready_for_node - 1)
-            self._submit_executor_task(
-                safe_graph_id=safe_graph_id,
-                state=state,
-                entry=entry,
-                cfg=cfg,
-                config_path=config_path,
-                pending_item=item,
-                outgoing=outgoing,
-                nodes_dir=nodes_dir,
-            )
+            ready_for_node = self._ready_pending_count_for_config(cfg, parallel_sessions=parallel_sessions)
+            ready_pending_count += ready_for_node
+            for _ in range(ready_for_node if parallel_sessions else min(1, ready_for_node)):
+                if state.stop.is_set():
+                    break
+                item = _dequeue_node_pending_to_working(
+                    config_path,
+                    runtime_owner_id=getattr(self.core, "runtime_owner_id", ""),
+                    parallel_sessions=parallel_sessions,
+                )
+                if item is None:
+                    break
+                ready_pending_count -= 1
+                self._submit_executor_task(
+                    safe_graph_id=safe_graph_id,
+                    state=state,
+                    entry=entry,
+                    cfg=cfg,
+                    config_path=config_path,
+                    pending_item=item,
+                    outgoing=outgoing,
+                    nodes_dir=nodes_dir,
+                    parallel_sessions=parallel_sessions,
+                )
         self._set_ready_pending_count(state, ready_pending_count)
 
     def _iter_node_config_entries(self, safe_graph_id: str):
@@ -161,10 +166,16 @@ class GraphRunnerRuntime(HostBoundService):
             )
             return {}
 
-    def _ready_pending_count_for_config(self, cfg: dict) -> int:
-        if bool(cfg.get("_delete_requested")):
+    def _ready_pending_count_for_config(self, cfg: dict, *, parallel_sessions: bool = False) -> int:
+        if cfg.get("_delete_requested") or cfg.get("_stop_requested"):
             return 0
         state = parse_node_state(cfg.get("state"))
+        pending = cfg.get("pending") or []
+        if parallel_sessions:
+            turns = inflight_sessions(cfg)
+            if state == "idle" or (state == "working" and turns):
+                return len({session_id_for_item(item) for item in pending} - turns.keys())
+            return 0
         clock_waiting = (
             state == "working"
             and str(cfg.get("type_id") or "").strip() == "clock_node"
@@ -173,7 +184,6 @@ class GraphRunnerRuntime(HostBoundService):
         )
         if state != "idle" and not clock_waiting:
             return 0
-        pending = cfg.get("pending")
         return len(pending) if isinstance(pending, list) else 0
 
     def _submit_executor_task(
@@ -187,10 +197,13 @@ class GraphRunnerRuntime(HostBoundService):
         pending_item: dict,
         outgoing: dict[str, list[dict]],
         nodes_dir: str,
+        parallel_sessions: bool = False,
     ) -> None:
         trace_id = str(pending_item.get("trace_id") or "").strip() or uuid.uuid4().hex
         pending_item["trace_id"] = trace_id
         task_id = f"{trace_id}:{entry}"
+        if parallel_sessions:
+            task_id = f"{task_id}:{session_id_for_item(pending_item)}:{uuid.uuid4().hex}"
         with state.active_lock:
             if task_id in state.active_tasks:
                 self._log_graph_event(
@@ -202,18 +215,29 @@ class GraphRunnerRuntime(HostBoundService):
                 return
 
             def run_node() -> None:
-                self._run_single_node_iteration(
-                    safe_graph_id=safe_graph_id,
-                    entry=entry,
-                    cfg=cfg,
-                    config_path=config_path,
-                    pending_item=pending_item,
-                    outgoing=outgoing,
-                    nodes_dir=nodes_dir,
-                    wake_event=state.wake,
-                )
+                try:
+                    self._run_single_node_iteration(
+                        safe_graph_id=safe_graph_id,
+                        entry=entry,
+                        cfg=cfg,
+                        config_path=config_path,
+                        pending_item=pending_item,
+                        outgoing=outgoing,
+                        nodes_dir=nodes_dir,
+                        wake_event=state.wake,
+                        session_claimed=parallel_sessions,
+                    )
+                finally:
+                    if parallel_sessions:
+                        state_store._finish_node_session_turn(config_path, pending_item)
 
-            task = state.executor.submit(task_id, entry, trace_id, run_node)
+            try:
+                submitted_at = time.time_ns() / 1_000_000
+                task = state.executor.submit(task_id, entry, trace_id, run_node)
+            except BaseException:
+                if parallel_sessions:
+                    state_store._finish_node_session_turn(config_path, pending_item, requeue=True)
+                raise
             task.future.add_done_callback(lambda _future: state.wake.set())
             state.active_tasks[task_id] = task
         self._log_graph_event(
@@ -221,6 +245,7 @@ class GraphRunnerRuntime(HostBoundService):
             "executor_task_submitted",
             trace_id=trace_id,
             node_instance_id=entry,
+            at_epoch_ms=submitted_at,
             active_tasks=self._active_task_count(state),
         )
 
@@ -369,7 +394,7 @@ class GraphRunnerRuntime(HostBoundService):
                 "running": scheduler_running,
                 "active_tasks": active_tasks,
                 "ready_pending_count": ready_pending_count,
-                "running_node_count": len(active_tasks),
+                "running_node_count": len({task["node_id"] for task in active_tasks}),
             }
         threads = self._runner_threads(state)
         alive_threads = [thread for thread in threads if thread.is_alive()]

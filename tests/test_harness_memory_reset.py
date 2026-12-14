@@ -33,7 +33,7 @@ def seed(root: Path) -> Path:
 @pytest.mark.parametrize("harness", CLI_HARNESSES)
 def test_clear_memory_endpoint_clears_native_state_and_keeps_work(harness):
     import src.web_backend as backend
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(backend.create_app())
     node_id = "harness-clear-test"

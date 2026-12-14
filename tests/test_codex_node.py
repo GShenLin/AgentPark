@@ -11,8 +11,11 @@ from nodes.codex_node.runtime.thread_state import session_runtime_key
 
 def test_codex_node_exposes_provider_dropdown_and_runtime_configuration(monkeypatch):
     captured = {}
+    catalog = {"provider-a": {"supportmode": ["chat"]}, "provider-b": {"supportmode": ["chat"]}}
+    monkeypatch.setattr("src.harness.node.ConfigLoader.get_provider_catalog", lambda self: catalog)
 
-    def fake_provider_options(supported_modes, *, include_private=True):
+    def fake_provider_options(supported_modes, providers, *, include_private=True):
+        assert providers is catalog
         captured["supported_modes"] = set(supported_modes)
         captured["include_private"] = include_private
         return [

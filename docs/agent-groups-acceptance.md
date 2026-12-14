@@ -1,5 +1,7 @@
 # Agent group delivery audit
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[协作组指南](agent-groups-guide.md)。其他记录见[历史索引](history/README.md)。
+
 Audit date: 2026-09-27, final readback after group event249. Requested group
 capabilities and the substantial playable game are delivered and verified within
 the evidence scopes below. All32 production/review/follow-up tasks are done.
@@ -104,7 +106,7 @@ estimate. Evidence: `.runtime/group-trial/game-content-summary.json`.
    retained saved arrangement/stats, identical persisted state on repeated empty
    clear, and distinct full reset. Both final campaigns were rerun after both fixes;
    all 37 runtime hashes match each other and current files. Independent QA task
-   e4534e72ebd3484ab3bfe6a932e69924 completed at event247: focused3/full26 Node tests
+   example-id completed at event247: focused3/full26 Node tests
    passed (zero failures/skips), Chrome followup4/interlock4/smoke4/regressions3/
    polish5 grouped checks all passed without page errors. Root inspected new
    follow-up tests, legal-checkpoint helper, raw26-test log, five browser JSONs and

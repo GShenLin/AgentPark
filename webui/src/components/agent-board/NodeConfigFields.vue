@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { voiceFieldChanges, voiceFieldOptions, voiceProviderHint } from '../../voice/voiceSettingsFields'
-import { getPrompt, listPrompts, savePrompt, type PromptLibraryKind, type ProviderInfo } from '../../api'
+import type { ProviderInfo } from '../../api'
+import { useNodePromptLibrary } from './useNodePromptLibrary'
 import { ASSET_FIELD_KEYS } from '../../composables/droppedPaths'
 import {
+  AGENT_SUPPORT_MODE_ORDER,
   agentProviderModes,
   cliProviderModes,
   PROVIDER_HARNESS_NODE_TYPES,
@@ -30,6 +32,7 @@ import {
 } from '../../composables/nodeSchemaFields'
 import FieldMultiSelect from './FieldMultiSelect.vue'
 import FieldCombobox from './FieldCombobox.vue'
+import AcpConfigFields from './AcpConfigFields.vue'
 import FieldColorPicker from './FieldColorPicker.vue'
 import FieldFileListPicker from './FieldFileListPicker.vue'
 import FieldImageDimensions from './FieldImageDimensions.vue'
@@ -45,6 +48,7 @@ import FormTextInput from '../FormTextInput.vue'
 import ProviderSelect from '../ProviderSelect.vue'
 import WorkingPathField from './WorkingPathField.vue'
 import { t } from '../../i18n'
+import { schemaText, providerFeatureHint } from '../../i18n/nodeSchema'
 
 type NodeFields = Record<string, any>
 type NodeConfigFieldApplyMode = 'immediate' | 'explicit'
@@ -56,6 +60,7 @@ const props = withDefaults(defineProps<{
   providers: ProviderInfo[]
   availableTools: string[]
   enablePromptLibrary?: boolean
+  forPreset?: boolean
   dropTargetKey?: string
   uploadingKey?: string
   enableAssetDrop?: boolean
@@ -75,6 +80,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  ready: [value: boolean]
   'update-field': [key: string, value: any, applyMode?: NodeConfigFieldApplyMode]
   'field-dragover': [key: string, event: DragEvent]
   'field-dragleave': [key: string, event: DragEvent]
@@ -84,12 +90,7 @@ const emit = defineEmits<{
 }>()
 
 const multiSelectSearchQueries = ref<Record<string, string>>({})
-const promptActionBusy = ref('')
-const promptActionMessage = ref('')
-const promptLibraryMode = ref<'' | 'save' | 'load'>('')
-const promptLibraryField = ref('')
-const promptLibraryFiles = ref<string[]>([])
-const promptSaveFilename = ref('system_prompt.txt')
+const { promptEditorRef, promptActionBusy, promptActionMessage, promptLibraryMode, promptLibraryField, promptLibraryFiles, promptSaveFilename, isPromptLibraryField, isPromptLibraryOpen, defaultPromptFilename, promptLibrarySelectValue, selectPromptLibraryFile, saveSystemPrompt, loadSystemPrompt, openPromptLibraryForField, clearPromptMessage } = useNodePromptLibrary(props, getFieldLabel, message => emit('field-error', message))
 const schemaKeys = computed(() => Object.keys(props.schema || {}).filter((key) => (
   shouldShowField(key)
 )))
@@ -102,9 +103,15 @@ const providerOptions = computed(() => dedupeStrings(
     })
     .map((provider) => String(provider.id || '').trim())
     .filter(Boolean),
-).sort((left, right) => left.localeCompare(right)))
+))
 const toolOptions = computed(() => dedupeStrings(props.availableTools).sort((a, b) => a.localeCompare(b)))
+const unavailableProviderId = computed(() => {
+  if (!schemaKeys.value.includes('provider_id') || !isProviderField('provider_id')) return ''
+  const id = String(props.fields.provider_id ?? '').trim()
+  return providerOptions.value.includes(id) ? '' : id
+})
 const activeSupportModes = computed(() => {
+  if (props.forPreset && props.typeId === 'agent_node') return [...AGENT_SUPPORT_MODE_ORDER]
   const provider = getSelectedProvider()
   if (!provider) return []
   return props.typeId === 'agent_node' ? agentProviderModes(provider) : providerModes(provider)
@@ -119,7 +126,7 @@ const fieldGroupOpen = ref<Record<string, boolean>>({})
 const explicitDirtyKeySet = computed(() => new Set(props.explicitDirtyKeys))
 
 function setField(key: string, value: any, applyMode: NodeConfigFieldApplyMode = 'immediate') {
-  if (isPromptLibraryField(key)) promptActionMessage.value = ''
+  if (isPromptLibraryField(key)) clearPromptMessage()
   const changes = props.typeId === 'agent_node' ? voiceFieldChanges(props.schema, props.fields, key, value) : { [key]: value }
   // Synchronous changes are persisted together by the form's auto-apply queue.
   for (const [field, next] of Object.entries(changes)) emit('update-field', field, next, applyMode)
@@ -132,135 +139,6 @@ function setExplicitField(key: string, value: any) {
 
 function isExplicitDirty(key: string) {
   return explicitDirtyKeySet.value.has(key)
-}
-
-function isPromptLibraryField(key: string) {
-  const field = String(key || '').trim()
-  return props.enablePromptLibrary && (field === 'system_prompt' || field === 'instruction')
-}
-
-function isPromptLibraryOpen(key: string) {
-  return Boolean(isPromptLibraryField(key) && promptLibraryMode.value && promptLibraryField.value === String(key || '').trim())
-}
-
-function defaultPromptFilename(key: string) {
-  return String(key || '').trim() === 'instruction' ? 'instruction.txt' : 'system_prompt.txt'
-}
-
-function promptLibraryKindForField(key: string): PromptLibraryKind {
-  return String(key || '').trim() === 'instruction' ? 'instruction' : 'system_prompt'
-}
-
-function ensurePromptLibraryField(key: string) {
-  const field = String(key || '').trim()
-  if (promptLibraryField.value !== field) {
-    promptLibraryField.value = field
-    promptSaveFilename.value = defaultPromptFilename(field)
-  }
-}
-
-function normalizePromptFilename(value: string) {
-  const filename = String(value || '').trim()
-  if (!filename) return ''
-  return filename.toLowerCase().endsWith('.txt') ? filename : `${filename}.txt`
-}
-
-async function refreshPromptLibraryFiles(key: string) {
-  promptLibraryFiles.value = (await listPrompts(promptLibraryKindForField(key)))
-    .map((item) => String(item || '').trim())
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b))
-}
-
-function promptLibrarySelectValue() {
-  const filename = normalizePromptFilename(promptSaveFilename.value)
-  return promptLibraryFiles.value.includes(filename) ? filename : ''
-}
-
-function selectPromptLibraryFile(value: string) {
-  const filename = normalizePromptFilename(value)
-  if (filename) promptSaveFilename.value = filename
-}
-
-function promptActionError(error: unknown) {
-  promptActionMessage.value = ''
-  emit('field-error', String((error as { message?: unknown })?.message || error || '').trim())
-}
-
-async function saveSystemPrompt(key: string) {
-  if (!isPromptLibraryField(key) || promptActionBusy.value) return
-  const content = String(props.fields[key] ?? '')
-  if (!content.trim()) {
-    promptActionError(`${key} is empty; nothing to save.`)
-    return
-  }
-  const filename = normalizePromptFilename(promptSaveFilename.value)
-  if (!filename) {
-    promptActionError('Prompt filename is required.')
-    return
-  }
-  promptActionBusy.value = 'save'
-  emit('field-error', '')
-  try {
-    await savePrompt(promptLibraryKindForField(key), filename, content)
-    promptSaveFilename.value = filename
-    await refreshPromptLibraryFiles(key)
-    promptLibraryMode.value = ''
-    promptActionMessage.value = `Saved ${filename}`
-  } catch (error) {
-    promptActionError(error)
-  } finally {
-    promptActionBusy.value = ''
-  }
-}
-
-async function loadSystemPrompt(key: string) {
-  await loadPromptFile(key, promptSaveFilename.value)
-}
-
-async function openPromptLibraryForField(mode: 'save' | 'load', key: string) {
-  if (promptActionBusy.value) return
-  const sameOpen = promptLibraryMode.value === mode && promptLibraryField.value === String(key || '').trim()
-  if (sameOpen) {
-    promptLibraryMode.value = ''
-    return
-  }
-  ensurePromptLibraryField(key)
-  promptLibraryMode.value = mode
-  promptActionBusy.value = 'load'
-  emit('field-error', '')
-  try {
-    await refreshPromptLibraryFiles(key)
-    if (mode === 'load' && promptLibraryFiles.value.length) {
-      promptSaveFilename.value = promptLibraryFiles.value[0] || ''
-    }
-  } catch (error) {
-    promptActionError(error)
-  } finally {
-    promptActionBusy.value = ''
-  }
-}
-
-async function loadPromptFile(key: string, requested: string) {
-  if (!isPromptLibraryField(key) || promptActionBusy.value) return
-  const filename = normalizePromptFilename(requested)
-  if (!filename) {
-    promptActionError('Prompt filename is required.')
-    return
-  }
-  promptActionBusy.value = 'load'
-  emit('field-error', '')
-  try {
-    const content = await getPrompt(promptLibraryKindForField(key), filename)
-    promptSaveFilename.value = filename
-    setExplicitField(key, content)
-    promptLibraryMode.value = ''
-    promptActionMessage.value = `Loaded ${filename}`
-  } catch (error) {
-    promptActionError(error)
-  } finally {
-    promptActionBusy.value = ''
-  }
 }
 
 function isProviderField(key: string) {
@@ -311,7 +189,8 @@ function shouldShowField(key: string) {
   if (visibleWhen && typeof visibleWhen === 'object' && !Array.isArray(visibleWhen)) {
     const dependency = String(visibleWhen.field || '').trim()
     if (!dependency || !Object.prototype.hasOwnProperty.call(visibleWhen, 'equals')) return false
-    return props.fields[dependency] === visibleWhen.equals
+    const current = props.fields[dependency] !== undefined ? props.fields[dependency] : props.schema?.[dependency]?.default
+    return current === visibleWhen.equals
   }
   return true
 }
@@ -334,12 +213,7 @@ function getProviderFeatureHint(key: string) {
   if (!feature || typeof feature !== 'object') return ''
   const providerId = String(provider?.id || '').trim()
   const label = providerId ? `${providerId}: ` : ''
-  const values = Array.isArray(feature.values) ? feature.values.map((item) => String(item || '').trim()).filter(Boolean) : []
-  const requires = String(feature.requires || '').trim()
-  if (feature.supported) {
-    return `${label}${key} supported${values.length ? ` (${values.join(', ')})` : ''}.`
-  }
-  return `${label}${key} unsupported${requires ? `; requires ${requires}` : ''}.`
+  return label + providerFeatureHint(getFieldLabel(key), feature)
 }
 
 function isToolsField(key: string) {
@@ -355,6 +229,7 @@ function getFieldType(key: string) {
 }
 
 function getFieldContainerTag(key: string) {
+  if (props.typeId === 'acp_agent_node' && key === 'acp_config') return 'div'
   return ['color', 'image_dimensions'].includes(getFieldType(key)) ? 'div' : 'label'
 }
 
@@ -377,7 +252,7 @@ function getFieldText(key: string) {
 function getFieldHint(key: string) {
   const schemaHint = getSchemaFieldHint(props.schema, key)
   const providerHint = getProviderFeatureHint(key)
-  return [schemaHint, providerHint].filter(Boolean).join(' ')
+  return props.schema[key]?.provider_feature ? schemaHint : [schemaHint, providerHint].filter(Boolean).join(' ')
 }
 
 function isSelectField(key: string) {
@@ -385,6 +260,10 @@ function isSelectField(key: string) {
 }
 
 function getFieldOptions(key: string) {
+  if (key === 'model' && unavailableProviderId.value) {
+    const savedModel = String(props.fields.model ?? '').trim()
+    return savedModel ? [{ value: savedModel, label: savedModel }] : []
+  }
   if (props.typeId === 'agent_node') {
     const options = voiceFieldOptions(props.schema, props.fields, key)
     if (options) return options
@@ -422,12 +301,12 @@ function getMultiSelectValue(key: string) {
 }
 
 function getMultiSelectPlaceholder(key: string) {
-  if (key === 'knowledge_ids') return 'Select knowledge libraries'
-  if (String(key || '').trim() === 'plugins') return 'Select plugins'
-  if (isToolsField(key)) return 'Select tools'
-  if (String(key || '').trim() === 'mcp_servers') return 'Select MCP servers'
-  if (String(key || '').trim() === 'skills') return 'Select skills'
-  return `Select ${getFieldLabel(key)}`
+  if (key === 'knowledge_ids') return t('nodeUi.selectKnowledge')
+  if (String(key || '').trim() === 'plugins') return t('nodeUi.selectPlugins')
+  if (isToolsField(key)) return t('nodeUi.selectTools')
+  if (String(key || '').trim() === 'mcp_servers') return t('nodeUi.selectMcp')
+  if (String(key || '').trim() === 'skills') return t('nodeUi.selectSkills')
+  return t('nodeUi.selectField', { label: getFieldLabel(key) })
 }
 
 function getMultiSelectLabel(key: string) {
@@ -437,16 +316,16 @@ function getMultiSelectLabel(key: string) {
     .map((option) => option.label)
   if (!labels.length) return getMultiSelectPlaceholder(key)
   if (labels.length <= 2) return labels.join(', ')
-  return `${labels.length} selected`
+  return t('nodeUi.selectedCount', { count: labels.length })
 }
 
 function getMultiSelectEmptyText(key: string) {
-  if (key === 'knowledge_ids') return 'No knowledge libraries available. 请在设置 → Knowledge 中创建知识库并允许 Agent 访问。'
-  if (String(key || '').trim() === 'plugins') return 'No plugins found.'
-  if (isToolSelectionField(key)) return 'No tools found.'
-  if (String(key || '').trim() === 'mcp_servers') return 'No MCP servers found.'
-  if (String(key || '').trim() === 'skills') return 'No skills found.'
-  return 'No options found.'
+  if (key === 'knowledge_ids') return t('nodeUi.emptyKnowledge')
+  if (String(key || '').trim() === 'plugins') return t('nodeUi.emptyPlugins')
+  if (isToolSelectionField(key)) return t('nodeUi.emptyTools')
+  if (String(key || '').trim() === 'mcp_servers') return t('nodeUi.emptyMcp')
+  if (String(key || '').trim() === 'skills') return t('nodeUi.emptySkills')
+  return t('nodeUi.emptyOptions')
 }
 
 function getMultiSelectSearchQuery(key: string) {
@@ -461,7 +340,7 @@ function setMultiSelectSearchQuery(key: string, value: string) {
 }
 
 function getMultiSelectSearchPlaceholder(key: string) {
-  return `Search ${getFieldLabel(key)}`
+  return t('nodeUi.searchField', { label: getFieldLabel(key) })
 }
 
 function toggleMultiSelectOption(key: string, value: string) {
@@ -507,17 +386,26 @@ function onFieldGroupToggle(section: NodeConfigFieldSection, event: Event) {
 }
 
 watch(
-  () => [props.resetKey, props.typeId, activeSupportModes.value.join('|')],
+  // Disclosure belongs to the selected node, not its editable field values.
+  [() => props.resetKey, () => props.typeId],
   () => {
     multiSelectSearchQueries.value = {}
     resetFieldGroups()
   },
 )
 
+watch(
+  () => activeSupportModes.value.join('|'),
+  () => { multiSelectSearchQueries.value = {} },
+)
+
 </script>
 
 <template>
   <div class="node-config-fields">
+    <p v-if="unavailableProviderId" class="provider-unavailable" role="status">
+      {{ t('nodeUi.providerUnavailable', { provider: unavailableProviderId }) }}
+    </p>
     <component
       :is="section.collapsible ? 'details' : 'div'"
       v-for="section in fieldSections"
@@ -527,8 +415,7 @@ watch(
       @toggle="onFieldGroupToggle(section, $event)"
     >
       <summary v-if="section.collapsible" class="config-field-group-summary">
-        <span>{{ section.label }}</span>
-        <span class="config-field-group-chevron" aria-hidden="true">›</span>
+        {{ section.label }}
       </summary>
 
       <div class="config-field-group-fields">
@@ -553,7 +440,7 @@ watch(
                 :disabled="applyDisabled || !!applyingKey || !!promptActionBusy"
                 @click.prevent.stop="emit('apply-field', key)"
               >
-                {{ applyingKey === key ? 'Applying...' : 'Apply' }}
+                {{ applyingKey === key ? t('nodeUi.applying') : t('nodeUi.apply') }}
               </ActionButton>
               <ActionButton
                 v-if="isPromptLibraryField(key)"
@@ -561,7 +448,7 @@ watch(
                 :disabled="!!promptActionBusy"
                 @click.prevent.stop="openPromptLibraryForField('save', key)"
               >
-                Save
+                {{ t('nodeUi.save') }}
               </ActionButton>
               <ActionButton
                 v-if="isPromptLibraryField(key)"
@@ -569,7 +456,7 @@ watch(
                 :disabled="!!promptActionBusy"
                 @click.prevent.stop="openPromptLibraryForField('load', key)"
               >
-                {{ promptActionBusy === 'load' ? 'Loading...' : 'Load' }}
+                {{ promptActionBusy === 'load' ? t('nodeUi.loading') : t('nodeUi.load') }}
               </ActionButton>
             </span>
             <FormTextInput
@@ -585,8 +472,10 @@ watch(
             />
           </span>
 
+      <AcpConfigFields v-if="typeId === 'acp_agent_node' && key === 'acp_config'"
+        :key="resetKey" :value="fields[key]" @ready="emit('ready', $event)" @change="setField(key, $event)" />
       <FieldCombobox
-        v-if="isComboboxField(key)"
+        v-else-if="isComboboxField(key)"
         :id="`node-config-${typeId}-${key}`"
         :value="String(fields[key] ?? '')"
         :options="getFieldOptions(key)"
@@ -611,7 +500,7 @@ watch(
         @change="setField('web_search', normalizeSwitch($event, 'disabled'))"
       >
         <option v-for="option in switchOptions" :key="`web-${option.value}`" :value="option.value">
-          {{ option.label }}
+          {{ schemaText(option.label, 'option') }}
         </option>
       </FormSelect>
 
@@ -622,7 +511,7 @@ watch(
         @change="setField('thinking', normalizeSwitch($event, providerThinkingDefault(getSelectedProvider())))"
       >
         <option v-for="option in switchOptions" :key="`thinking-${option.value}`" :value="option.value">
-          {{ option.label }}
+          {{ schemaText(option.label, 'option') }}
         </option>
       </FormSelect>
 
@@ -633,13 +522,14 @@ watch(
         @change="setField('reasoning_effort', $event)"
       >
         <option v-for="option in getReasoningEffortOptions()" :key="`reasoning-${option.value}`" :value="option.value">
-          {{ option.label }}
+          {{ schemaText(option.label, 'option') }}
         </option>
       </FormSelect>
 
       <FieldMultiSelect
         v-else-if="isDropdownMultiSelectField(key)"
         :label="getMultiSelectLabel(key)"
+        :item-name="getFieldLabel(key)"
         :options="getFieldOptions(key)"
         :selected-values="getMultiSelectValue(key)"
         :empty-text="getMultiSelectEmptyText(key)"
@@ -685,7 +575,7 @@ watch(
         v-else-if="getFieldType(key) === 'color'"
         :value="String(fields[key] ?? '')"
         :default-color="String(schema[key]?.default_color || '#FFFFFF')"
-        :auto-label="String(schema[key]?.auto_label || 'Auto')"
+        :auto-label="String(schema[key]?.auto_label || t('nodeUi.auto'))"
         @update-value="setField(key, $event)"
       />
 
@@ -700,10 +590,12 @@ watch(
 
       <ExpandableTextarea
         v-else-if="getFieldType(key) === 'text' || getFieldType(key) === 'json'"
+        :ref="promptEditorRef(key)"
         :model-value="getFieldText(key)"
         :title="getFieldLabel(key)"
         :aria-label="getFieldLabel(key)"
         :rows="3"
+        v-bind="getInputAttrs(key)"
         @update:model-value="setExplicitField(key, $event)"
         @dragover="enableAssetDrop ? emit('field-dragover', key, $event) : undefined"
         @dragleave="enableAssetDrop ? emit('field-dragleave', key, $event) : undefined"
@@ -752,7 +644,7 @@ watch(
             :disabled="!!promptActionBusy"
             @click.prevent.stop="saveSystemPrompt(key)"
           >
-            {{ promptActionBusy === 'save' ? 'Saving...' : 'Save' }}
+            {{ promptActionBusy === 'save' ? t('nodeUi.saving') : t('nodeUi.save') }}
           </ActionButton>
         </template>
         <template v-else>
@@ -772,7 +664,7 @@ watch(
             :disabled="!!promptActionBusy || !promptLibraryFiles.length"
             @click.prevent.stop="loadSystemPrompt(key)"
           >
-            {{ promptActionBusy === 'load' ? 'Loading...' : 'Load' }}
+            {{ promptActionBusy === 'load' ? t('nodeUi.loading') : t('nodeUi.load') }}
           </ActionButton>
         </template>
       </div>
@@ -803,6 +695,13 @@ watch(
   --form-control-focus: var(--theme-panel-node-side-editor-input-focus-border, rgba(56, 189, 248, 0.7));
 }
 
+.provider-unavailable {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .config-field-ungrouped,
 .config-field-group-fields {
   display: flex;
@@ -810,53 +709,16 @@ watch(
   gap: 12px;
 }
 
-.config-field-group {
-  border: 1px solid var(--theme-panel-node-side-editor-input-border, rgba(148, 163, 184, 0.22));
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.28);
-  overflow: hidden;
-}
-
-.config-field-group-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  color: var(--theme-panel-node-side-editor-text-secondary, #cbd5e1);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  list-style: none;
-  user-select: none;
-}
-
-.config-field-group-summary::-webkit-details-marker {
-  display: none;
-}
-
-.config-field-group-summary:hover {
-  background: rgba(148, 163, 184, 0.08);
-}
-
-.config-field-group-chevron {
-  color: rgba(148, 163, 184, 0.82);
-  font-size: 18px;
-  line-height: 1;
-  transform: rotate(0deg);
-  transition: transform 0.16s ease;
-}
-
-.config-field-group[open] .config-field-group-chevron {
-  transform: rotate(90deg);
-}
-
-.config-field-group-fields {
-  padding: 2px 12px 12px;
+.config-field-group > .config-field-group-fields {
+  padding: 12px;
 }
 
 .field {
   gap: 6px;
+}
+
+.field :deep(.expandable-textarea__input) {
+  font-size: var(--form-control-font-size, inherit);
 }
 
 .field-check {
@@ -868,7 +730,7 @@ watch(
 .field-label {
   font-size: 12px;
   font-weight: 600;
-  color: var(--theme-panel-node-side-editor-text-secondary, #cbd5e1);
+  color: var(--theme-panel-node-side-editor-text-primary, var(--text-primary));
 }
 
 .field-head {
@@ -927,9 +789,9 @@ watch(
 .field-prompt-empty {
   flex: 1 1 auto;
   min-width: 0;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--border-light);
   border-radius: 10px;
-  color: rgba(148, 163, 184, 0.78);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.2;
   padding: 9px 10px;
@@ -944,7 +806,7 @@ watch(
 }
 
 .field-prompt-message {
-  color: #99f6e4;
+  color: var(--accent-green);
 }
 
 .field-drop-target .field-input {

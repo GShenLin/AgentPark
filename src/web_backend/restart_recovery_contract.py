@@ -5,6 +5,8 @@ import os
 from datetime import datetime
 from typing import Any
 
+from src.node_storage.node_session_turns import inflight_sessions
+
 
 RESTART_RECOVERY_SCHEMA_VERSION = 1
 RESTART_RECOVERY_KIND = "agentpark_restart_checkpoint"
@@ -57,6 +59,9 @@ def build_restart_checkpoint(
     if isinstance(inflight, dict):
         inflight.pop("_runtime_owner_id", None)
         previous_recovery = inflight.pop("_restart_recovery", None)
+    for turn in (snapshot.get("inflight_sessions") or {}).values():
+        turn.pop("_runtime_owner_id", None)
+        turn.pop("_restart_recovery", None)
     for item in snapshot.get("pending") or []:
         if isinstance(item, dict):
             item.pop("_runtime_owner_id", None)
@@ -74,9 +79,9 @@ def build_restart_checkpoint(
     }
 
 
-def build_restart_model_state(checkpoint: dict[str, Any]) -> dict[str, Any]:
+def build_restart_model_state(checkpoint: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
     snapshot = checkpoint["runtime_state"]
-    inflight = snapshot.get("inflight") if isinstance(snapshot.get("inflight"), dict) else {}
+    inflight = inflight_sessions(snapshot).get(session_id, {}) if session_id is not None else snapshot.get("inflight", {})
     runtime = {field: copy.deepcopy(snapshot[field]) for field in _MODEL_STATE_FIELDS if field in snapshot}
     return {
         "restart_id": str(checkpoint["restart_id"]),
@@ -102,7 +107,7 @@ def validate_restart_checkpoint(checkpoint: dict[str, Any], tag: dict[str, Any])
         if str(checkpoint.get(field) or "") != str(tag.get(field) or ""):
             raise RestartRecoveryError(f"restart checkpoint {field} does not match tag")
     snapshot = checkpoint.get("runtime_state")
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("inflight"), dict):
+    if not isinstance(snapshot, dict) or not inflight_sessions(snapshot):
         raise RestartRecoveryError("restart checkpoint has no recoverable inflight item")
 
 

@@ -13,7 +13,7 @@ from src.runtime_cancellation import CancellationRequested
 def client_for(source, tmp_path, **options):
     return AcpClient([sys.executable, "-u", "-c", source], cwd=str(tmp_path),
                      env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-                     timeout=options.get("timeout", 5), cancel_source=options.get("cancel"), on_update=lambda _: None)
+                     cancel_source=options.get("cancel"), on_update=lambda _: None)
 
 
 @pytest.mark.parametrize("payload,exception,match", [
@@ -48,17 +48,51 @@ assert reply["result"]["outcome"]["outcome"] == "cancelled"
     assert client.process.returncode == 0
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_pending_request_timeout_or_cancellation_stops_child(tmp_path, cancelled):
+def test_scoped_permission_selects_only_once_option(tmp_path):
+    source = '''import sys,json
+req=json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{
+    "sessionId":"probe","options":[{"kind":"allow_always","optionId":"all"},{"kind":"allow_once","optionId":"one"}]}}))
+assert json.loads(sys.stdin.readline())["result"]["outcome"] == {"outcome":"selected","optionId":"one"}
+print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"stopReason":"end_turn"}}))
+'''
+    client = client_for(source, tmp_path)
+    client.allow_tool_once = lambda params: params['sessionId'] == 'probe'
+    try:
+        assert client.request('session/prompt', {}) == {'stopReason': 'end_turn'}
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('decision,expected', [('allow_once','once'), ('reject_once','no')])
+def test_interactive_permission_roundtrip_continues_prompt(tmp_path, decision, expected):
+    source = '''import sys,json
+req=json.loads(input())
+print(json.dumps({'jsonrpc':'2.0','id':'q','method':'session/request_permission','params':{
+    'sessionId':'s','toolCall':{'toolCallId':'read'},'options':[
+    {'kind':'allow_always','optionId':'all'}, {'kind':'allow_once','optionId':'once'},
+    {'kind':'reject_once','optionId':'no'}]}}))
+reply=json.loads(input())
+assert reply['id']=='q'
+print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':reply['result']}))
+'''
+    client = client_for(source, tmp_path)
+    try:
+        result = client.request('session/prompt', {'sessionId':'s'}, on_permission=lambda _: decision)
+        assert result == {'outcome': {'outcome':'selected','optionId':expected}}
+    finally:
+        client.close()
+
+
+def test_pending_request_cancellation_stops_child(tmp_path):
     cancel = threading.Event()
     timer = threading.Timer(0.2, cancel.set)
     client = client_for("import sys,time; sys.stdin.readline(); time.sleep(60)", tmp_path,
-                        timeout=10 if cancelled else 0.2, cancel=cancel)
-    if cancelled:
-        timer.start()
+                        cancel=cancel)
+    timer.start()
     started = time.monotonic()
     try:
-        with pytest.raises(CancellationRequested if cancelled else TimeoutError):
+        with pytest.raises(CancellationRequested):
             client.request("session/prompt", {})
     finally:
         timer.cancel()

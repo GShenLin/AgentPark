@@ -9,11 +9,13 @@ from scripts.benchmark_harness_evidence import (
     runner_execution_contract,
     validate_profile_ab_runner_contracts,
 )
-from src.web_backend.profile_metadata import (
+from src.node_storage.profile_metadata import (
     profile_ab_comparison_contract,
     validate_profile_metadata,
 )
-from src.web_backend.profile_storage import read_profile_file
+from src.local_model_bindings import effective_model
+from src.config_loader import ConfigLoader
+from src.node_storage.profile_storage import read_profile_file
 
 
 PROJECT_ROOT = Path(__file__).parents[1]
@@ -31,11 +33,26 @@ EXPECTED_FAMILIES = {
 }
 
 
+@pytest.fixture(autouse=True)
+def local_profile_models(tmp_path, monkeypatch):
+    directory = tmp_path / "bindings"
+    directory.mkdir()
+    bindings = {}
+    for path in (PROJECT_ROOT / "agent").glob("*.json"):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if "profile_metadata" in raw:
+            bindings[raw["id"]] = {"provider_id": raw["fields"]["provider_id"]}
+    (directory / "expert-models.local.json").write_text(json.dumps(bindings), encoding="utf-8")
+    monkeypatch.setenv(ConfigLoader.CONFIG_PATH_ENV, str(directory / "modelProvider.json"))
+
+
 def _curated_profiles() -> list[dict]:
     profiles = []
     for path in sorted((PROJECT_ROOT / "agent").glob("*.json")):
         profile = read_profile_file(str(path))
         if "profile_metadata" in profile:
+            assert "provider_id" not in profile["fields"]
+            profile["fields"].update(effective_model(profile["id"]))
             profiles.append(profile)
     return profiles
 
@@ -143,13 +160,13 @@ def test_benchmark_runner_enforces_curated_ab_pair_contract(benchmark_workspace)
 
 def test_curated_profiles_create_agent_nodes_through_public_api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from src.web_backend import profile_storage, runtime_paths
+    from src.node_storage import profile_storage, runtime_paths
     from src.web_backend.facade import WebBackendFacade
 
     monkeypatch.setattr(profile_storage, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "get_workspace_root", lambda: str(tmp_path))
     shutil.copytree(PROJECT_ROOT / "agent", tmp_path / "agent")
-    client = TestClient(WebBackendFacade().build())
+    client = TestClient(WebBackendFacade().build(), client=("127.0.0.1", 12345))
     graph_id = "curated_profile_contract"
     graphs_dir = Path(runtime_paths._get_graphs_dir())
     listed_response = client.get("/api/profiles/agents")
@@ -208,7 +225,6 @@ def test_profile_metadata_contract_rejects_unknown_or_incomplete_shapes():
 def test_profile_creation_surfaces_render_curated_choice_summary():
     component = "AgentProfileChoiceSummary"
     sources = [
-        PROJECT_ROOT / "webui" / "src" / "components" / "agent-board" / "AgentProfileDropdown.vue",
         PROJECT_ROOT / "webui" / "src" / "components" / "agent-board" / "NodeProfileLoadControl.vue",
         PROJECT_ROOT / "webui" / "src" / "mobile" / "MobileNodeProfilePickerSheet.vue",
     ]
@@ -216,6 +232,8 @@ def test_profile_creation_surfaces_render_curated_choice_summary():
     for path in sources:
         assert component in path.read_text(encoding="utf-8"), path
 
+    canvas = (PROJECT_ROOT / "webui/src/components/agent-board/CanvasNodeCreateChoices.vue").read_text(encoding="utf-8")
+    assert "groupNodesBySupportMode" in canvas and "select-node" in canvas
     preset_list = (PROJECT_ROOT / "webui/src/components/settings/NodePresetList.vue").read_text(encoding="utf-8")
     assert '{{ profile.name || profile.id }}' in preset_list
     assert ':title="profile.name || profile.id"' in preset_list

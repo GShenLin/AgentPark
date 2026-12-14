@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "suite_id": "provider-comparison-coding-v1",
+  "repetitions": 1,
+  "tasks": [
+    {
+      "id": "unified-error-toast",
+      "category": "desktop-mobile-ui",
+      "source_session_id": "sample-f53ada45966f",
+      "source_turn_id": "sample-ee8ea10d1207",
+      "prompt_file": "../prompts/unified-error-toast.md",
+      "oracle": {
+        "source": "source-session",
+        "reference": "sample-ee8ea10d1207",
+        "acceptance_file": "../acceptance/unified-error-toast.md"
+      },
+      "fixture": {
+        "repository": "../..",
+        "revision": "8c8cd2b5c85fd5af1b4d981c97de5aaaef9a793d"
+      },
+      "setup": [
+        {
+          "id": "webui-dependencies",
+          "argv": ["npm", "--prefix", "webui", "ci", "--no-audit", "--no-fund"],
+          "timeout_seconds": 300
+        }
+      ],
+      "verification": [
+        {
+          "id": "toast-contract",
+          "argv": [
+            "python",
+            "benchmarks/verifiers/verify_unified_error_toast.py"
+          ],
+          "timeout_seconds": 60,
+          "weight": 4
+        },
+        {
+          "id": "webui-build",
+          "argv": ["npm", "--prefix", "webui", "run", "build"],
+          "timeout_seconds": 300,
+          "weight": 2
+        }
+      ],
+      "required_changed_paths": [
+        "webui/src/DesktopWorkspace.vue",
+        "webui/src/mobile/MobileWorkspace.vue",
+        "webui/src/components/*.vue"
+      ],
+      "forbidden_changed_paths": [".auth/**"],
+      "benchmark_timeout_seconds": 360
+    }
+  ],
+  "runners": [
+    {"id": "GPT_53Fast_Official", "node_type": "agent", "provider_id": "GPT_53Fast_Official", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "GPT_Official", "node_type": "agent", "provider_id": "GPT_Official", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "krill_gpt_Newest", "node_type": "agent", "provider_id": "krill_gpt_Newest", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-pro", "node_type": "agent", "provider_id": "doubao-pro", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-code-CodingPlan", "node_type": "agent", "provider_id": "doubao-code-CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "deepseek_v4_pro", "node_type": "agent", "provider_id": "deepseek_v4_pro", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "GLM_CodingPlan", "node_type": "agent", "provider_id": "GLM_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "MiniMax_CodingPlan", "node_type": "agent", "provider_id": "MiniMax_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Kimi_CodingPlan", "node_type": "agent", "provider_id": "Kimi_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Kimi_Newest", "node_type": "agent", "provider_id": "Kimi_Newest", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Grok_krill", "node_type": "agent", "provider_id": "Grok_krill", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "sonnet-5-krill", "node_type": "agent", "provider_id": "sonnet-5-krill", "profile": "benchmarks/profiles/provider-comparison.json"}
+  ]
+}

@@ -97,6 +97,7 @@ class DoubaoMachineTranslation(HostBoundService):
             payload_json=json.dumps(payload, ensure_ascii=False),
             max_retries=int(self.config.get("maxRetries", 2)),
             retry_delay=float(self.config.get("retryDelaySec", 1)),
+            dump_bad_request=False,
         )
         if not isinstance(result, dict) or result.get("code") != 20000000:
             code = result.get("code") if isinstance(result, dict) else None
@@ -106,9 +107,12 @@ class DoubaoMachineTranslation(HostBoundService):
         translations = data.get("translation_list") if isinstance(data, dict) else None
         if not isinstance(translations, list) or len(translations) != len(texts):
             raise ValueError("Doubao translate returned an invalid translation_list.")
-        output_texts = [str(item.get("translation") or "").strip() for item in translations if isinstance(item, dict)]
-        if len(output_texts) != len(texts) or any(not text for text in output_texts):
-            raise ValueError("Doubao translate returned an empty or malformed translation.")
+        output_texts: list[str] = []
+        for item in translations:
+            text = item.get("translation") if isinstance(item, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Doubao translate returned an empty or malformed translation.")
+            output_texts.append(text.strip())
         return {
             "response": "\n".join(output_texts),
             "translations": translations,

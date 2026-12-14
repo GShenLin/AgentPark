@@ -8,13 +8,13 @@ import time
 class NodeCancellationRegistry:
     def __init__(self) -> None:
         self._condition = threading.Condition(threading.Lock())
-        self._events_by_path: dict[str, set[threading.Event]] = {}
+        self._events_by_path: dict[str, dict[threading.Event, tuple[str, str] | None]] = {}
 
     @staticmethod
     def _key(config_path: str) -> str:
         return os.path.normcase(os.path.abspath(str(config_path or "")))
 
-    def begin(self, config_path: str) -> threading.Event:
+    def begin(self, config_path: str, *, turn: tuple[str, str] | None = None) -> threading.Event:
         event = threading.Event()
         key = self._key(config_path)
         if not key:
@@ -22,9 +22,9 @@ class NodeCancellationRegistry:
         with self._condition:
             events = self._events_by_path.get(key)
             if events is None:
-                events = set()
+                events = {}
                 self._events_by_path[key] = events
-            events.add(event)
+            events[event] = turn
         return event
 
     def end(self, config_path: str, event: threading.Event) -> None:
@@ -35,19 +35,20 @@ class NodeCancellationRegistry:
             events = self._events_by_path.get(key)
             if events is None:
                 return
-            events.discard(event)
+            events.pop(event, None)
             if not events:
                 self._events_by_path.pop(key, None)
             self._condition.notify_all()
 
-    def request(self, config_path: str) -> int:
+    def request(self, config_path: str, *, turn: tuple[str, str] | None = None) -> int:
         key = self._key(config_path)
         if not key:
             return 0
         with self._condition:
-            events = list(self._events_by_path.get(key) or ())
-        for event in events:
-            event.set()
+            events = [event for event, target in self._events_by_path.get(key, {}).items()
+                      if turn is None or target == turn]
+            for event in events:
+                event.set()
         return len(events)
 
     def active_count(self, config_path: str) -> int:

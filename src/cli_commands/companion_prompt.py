@@ -6,9 +6,10 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from src.companion_inbox import drain_companion_notices
-from src.companion_inbox import format_companion_notice
-from src.companion_cli_window import hide_companion_cli_window
+from src.companion.companion_inbox import drain_companion_notices
+from src.companion.companion_inbox import format_companion_notice
+from src.companion.companion_cli_window import hide_companion_cli_window
+from src.companion.companion_config import companion_config_signature, read_companion_config
 from src.cli_commands.companion_debug import build_terminal_debug_text
 from src.cli_commands.companion_choice_menu import run_choice_menu
 from src.cli_commands.companion_config_menus import select_provider, select_reasoning, toggle_capability
@@ -18,6 +19,8 @@ from src.cli_commands.companion_prompt_live import PromptLiveTranscript
 from src.cli_commands.companion_prompt_turns import PromptTurnCoordinator
 from src.cli_commands.companion_restart import launch_restart_bat
 from src.cli_commands.companion_style import accent, error, field_line, muted, role_label
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.profile_storage import ProfileStorageError
 
 
 EXIT_COMMANDS = {"/exit", "/quit", "exit", "quit"}
@@ -117,7 +120,7 @@ class PromptCompanionTerminal:
         self.debug_terminal = debug_terminal
         self.run_turn = run_turn
         self.turn_lock = threading.Lock()
-        self.config_signature = self._target_config_signature()
+        self.config_signature: tuple[tuple[int, int, int], ...] | None = None
         self.live_transcript: PromptLiveTranscript | None = None
         input_bridge = CompanionPromptInputBridge(target)
         self.turns = PromptTurnCoordinator(
@@ -255,12 +258,19 @@ class PromptCompanionTerminal:
             self.turns.submit(line)
 
     def _run_config_command(self, command: str) -> None:
-        if command == "/provider":
-            self._select_provider()
-        elif command in {"/resoning", "/reasoning"}:
-            self._select_reasoning()
-        else:
-            self._toggle_capability(command[1:])
+        problem = self._refresh_target_config()
+        if problem:
+            self._print_error(problem)
+            return
+        try:
+            if command == "/provider":
+                self._select_provider()
+            elif command in {"/resoning", "/reasoning"}:
+                self._select_reasoning()
+            else:
+                self._toggle_capability(command[1:])
+        except (ValueError, ProfileStorageError) as exc:
+            self._print_error(str(exc))
 
     def _after_turn(self) -> None:
         if self.live_transcript is not None:
@@ -279,15 +289,15 @@ class PromptCompanionTerminal:
 
     def _select_provider(self) -> None:
         if select_provider(self.target, self._run_choice_menu, self._print_error):
-            self.config_signature = self._target_config_signature()
+            self.config_signature = None
 
     def _select_reasoning(self) -> None:
         if select_reasoning(self.target, self._run_choice_menu, self._print_error):
-            self.config_signature = self._target_config_signature()
+            self.config_signature = None
 
     def _toggle_capability(self, kind: str) -> None:
         if toggle_capability(self.target, kind, self._run_choice_menu, self._print_error):
-            self.config_signature = self._target_config_signature()
+            self.config_signature = None
 
     def _run_choice_menu(
         self,
@@ -307,25 +317,27 @@ class PromptCompanionTerminal:
         )
 
     def _toolbar(self) -> str:
-        self._refresh_target_config()
+        problem = self._refresh_target_config()
+        if problem:
+            return f" {problem} "
         provider = str(self.target.config.get("provider_id") or "provider-unset")
         reasoning = str(self.target.config.get("reasoning_effort") or "").strip() or "-"
         working_path = str(self.target.config.get("working_path") or "").strip() or "-"
         return f" provider: {provider} | reasoning: {reasoning} | WorkingPath: {working_path} "
 
-    def _refresh_target_config(self) -> None:
-        signature = self._target_config_signature()
-        if signature == self.config_signature:
-            return
-        from src.companion_config import read_companion_config
-        latest_config = read_companion_config(self.target.config_path)
+    def _refresh_target_config(self) -> str:
+        try:
+            signature = companion_config_signature(self.target.config_path)
+            if signature == self.config_signature:
+                return ""
+            latest_config = read_companion_config(self.target.config_path)
+        except (ValueError, NodeConfigReadError, ProfileStorageError, OSError) as exc:
+            self.config_signature = None
+            return f"Companion configuration needs attention in Settings > Companion. {exc}"
         self.target.config.clear()
         self.target.config.update(latest_config)
         self.config_signature = signature
-
-    def _target_config_signature(self) -> tuple[tuple[int, int, int], ...]:
-        from src.companion_config import companion_config_signature
-        return companion_config_signature(self.target.config_path)
+        return ""
 
     def _print_banner(self) -> None:
         provider = str(self.target.config.get("provider_id") or "provider-unset")

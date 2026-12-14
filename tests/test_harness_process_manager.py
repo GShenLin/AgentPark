@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ import pytest
 
 from src.harness import install_manager
 from src.harness.contracts import HarnessContext, HarnessResult
-from src.harness.file_lock import file_lease
+from src.harness.file_lock import HarnessBusyError, file_lease
 from src.harness.process_manager import HarnessProcesses
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 
@@ -129,6 +130,52 @@ def test_update_stops_only_its_type_then_restores_without_messages(processes, tm
     assert {p['node_id'] for p in processes.list('pi')} == {'one'}
 
 
+@pytest.mark.parametrize('entrypoint', ['execute', 'run_live_control'])
+def test_codex_upgrade_restores_shared_acp_without_replaying(processes, tmp_path, monkeypatch, entrypoint):
+    monkeypatch.delenv('CODEX_PATH', raising=False)
+    cli = tmp_path / ('codex.exe' if os.name == 'nt' else 'codex')
+    cli.touch()
+    cli.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path))
+    shared, other = context(tmp_path, 'shared'), context(tmp_path, 'other')
+    shared.values['acp_config'] = {'target': 'codex_acp', 'selections': {}}
+    other.values['acp_config'] = {'target': 'opencode', 'selections': {}}
+    processes.execute('acp_agent', other)
+    other_runtime = processes.peek_adapter(other.node_directory)
+    controls = []
+    if entrypoint == 'execute':
+        processes.execute('acp_agent', shared, 'once')
+    else:
+        processes.run_live_control('acp_agent', shared, lambda adapter: controls.append(adapter))
+    runtime = processes.peek_adapter(shared.node_directory)
+    assert processes.status(shared.node_directory)['state'] == 'ready'
+    lock = install_manager.install_root('codex').parent / 'codex.lock'
+    with pytest.raises(HarnessBusyError):
+        with file_lease(lock, exclusive=True):
+            pytest.fail('idle Codex ACP must retain its shared CLI lease')
+
+    def upgrade(kind, action):
+        assert (kind, action) == ('codex', 'upgrade')
+        assert not runtime.alive and other_runtime.alive
+        return 'updated'
+
+    monkeypatch.setattr(install_manager, '_mutate_installation', upgrade)
+    monkeypatch.setattr(install_manager, '_inspect_installation', lambda kind: {'status': 'ready'})
+    result = install_manager.mutate_installation('codex', 'upgrade')
+    assert not result['restore_errors'] and result['restored_count'] == 1
+    assert runtime.alive and runtime.starts == 2
+    assert runtime.turns == (['once'] if entrypoint == 'execute' else [])
+    assert controls == ([runtime] if entrypoint == 'run_live_control' else [])
+    assert other_runtime.alive and other_runtime.starts == 1
+    assert [(p['node_id'], p['harness_id']) for p in processes.list('codex_acp')] == [('shared', 'codex_acp')]
+    with pytest.raises(HarnessBusyError):
+        with file_lease(lock, exclusive=True):
+            pytest.fail('restored Codex ACP must reacquire its shared CLI lease')
+    processes.stop(shared.node_directory)
+    with file_lease(lock, exclusive=True):
+        pass
+
+
 def test_failed_update_stays_closed_and_preserves_other_type(processes, tmp_path, monkeypatch):
     a, b = context(tmp_path, 'a'), context(tmp_path, 'b')
     processes.execute('pi', a)
@@ -162,3 +209,39 @@ def test_unexpected_child_exit_is_visible(processes, tmp_path):
     processes._entry('pi', ctx.node_directory).adapter.alive = False
     assert processes.status(ctx.node_directory)['state'] == 'error'
     assert processes.status(ctx.node_directory)['error']
+
+
+def test_close_releases_installation_lease_even_when_adapter_close_raises(processes, tmp_path):
+    ctx = context(tmp_path, 'leaky')
+    processes.execute('pi', ctx)
+    entry = processes._entry('pi', ctx.node_directory)
+    orig_close = entry.adapter.close
+
+    def broken_close():
+        raise RuntimeError('pipe reader stuck')
+
+    entry.adapter.close = broken_close
+    try:
+        with pytest.raises(RuntimeError, match='pipe reader stuck'):
+            processes.stop(ctx.node_directory)
+        assert entry.installation_lease is None
+        with file_lease(install_manager.install_root('pi').parent / 'pi.lock', exclusive=True):
+            pass
+    finally:
+        entry.adapter.close = orig_close
+
+
+def test_acp_execute_does_not_resolve_session_state_before_prepare(processes, tmp_path, monkeypatch):
+    import json
+    from src.harness import session_state
+
+    ctx = context(tmp_path, 'acp-fast')
+    (tmp_path / 'acp-fast' / 'config.json').write_text(
+        json.dumps({'acp_config': {'target': 'opencode', 'selections': {}}}),
+        encoding='utf-8',
+    )
+    calls = []
+    monkeypatch.setattr(session_state, 'resolve_state_directory', lambda *a, **kw: calls.append(a))
+    processes.execute('acp_agent', ctx)
+    assert calls == []
+    assert processes._entry('acp_agent', ctx.node_directory).installation == 'opencode'

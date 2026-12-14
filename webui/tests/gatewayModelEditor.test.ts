@@ -3,12 +3,12 @@ import type { GatewayModel, GatewayProvider, GatewaySettings } from '../src/gate
 import { useGatewayModelEditor } from '../src/components/settings/gatewayModelEditor'
 
 const providers: GatewayProvider[] = [
-  { id: 'text', model: 'upstream-text', protocol: 'openai_chat', protocols: ['responses', 'chat_completions', 'messages'], authProvider: 'openai', accounts: [], kind: 'provider' },
-  { id: 'image', model: 'upstream-image', protocol: 'images', protocols: ['images_generations', 'images_edits'], authProvider: 'openai', accounts: [], kind: 'provider' },
+  { id: 'text', model: 'upstream-text', protocol: 'openai_chat', protocols: ['responses', 'chat_completions', 'messages'], authProvider: 'openai', kind: 'provider' },
+  { id: 'image', model: 'upstream-image', protocol: 'images', protocols: ['images_generations', 'images_edits'], authProvider: 'openai', kind: 'provider' },
 ]
 
 function model(id: string): GatewayModel {
-  return { id, providerId: 'text', accountId: '', protocols: ['responses', 'messages'], enabled: true }
+  return { id, providerId: 'text', protocols: ['responses', 'messages'], enabled: true }
 }
 
 function settings(models: GatewayModel[]): GatewaySettings {
@@ -30,13 +30,12 @@ describe('Provider model ID list editor', () => {
     const group = editor.groups.value[0]!
     editor.addModelId(group)
     group.modelIds[2]!.value = ' gamma '
-    group.settings.accountId = 'abcdef123456'
     editor.toggleProtocol(group.settings, 'responses', false)
     expect(initial).toEqual([model('alpha'), model('beta')])
     expect(editor.dirty.value).toBe(true)
     const result = settings(editor.prepareModels())
     editor.reset(result.models)
-    const expected = ['alpha', 'beta', 'gamma'].map((id) => ({ ...model(id), accountId: 'abcdef123456', protocols: ['messages'] }))
+    const expected = ['alpha', 'beta', 'gamma'].map((id) => ({ ...model(id), protocols: ['messages'] }))
     expect(editor.prepareModels()).toEqual(expected)
     expect(result?.models).toEqual(expected)
     expect(editor.dirty.value).toBe(false)
@@ -50,9 +49,7 @@ describe('Provider model ID list editor', () => {
     editor.addGroup()
     const image = editor.groups.value[1]!
     image.settings.providerId = 'image'
-    image.settings.accountId = 'abcdef123456'
     editor.selectProvider(image.settings)
-    expect(image.settings.accountId).toBe('')
     expect(image.settings.protocols).toEqual(['images_generations', 'images_edits'])
     image.modelIds[0]!.value = 'image-a'
     editor.addModelId(image)
@@ -60,17 +57,17 @@ describe('Provider model ID list editor', () => {
     image.settings.enabled = false
     expect(editor.prepareModels()).toEqual([
       model('alpha'), model('beta'),
-      ...['image-a', 'image-b'].map((id) => ({ id, providerId: 'image', accountId: '', protocols: ['images_generations', 'images_edits'], enabled: false })),
+      ...['image-a', 'image-b'].map((id) => ({ id, providerId: 'image', protocols: ['images_generations', 'images_edits'], enabled: false })),
     ])
     expect(editor.groups.value).toHaveLength(2)
   })
 
-  it('does not merge different account, protocol, or enabled settings for the same Provider', () => {
+  it('keeps different protocol or enabled settings in distinct groups for the same Provider', () => {
     const editor = useGatewayModelEditor([
-      model('alpha'), { ...model('beta'), accountId: 'abcdef123456' },
+      model('alpha'), model('beta'),
       { ...model('gamma'), protocols: ['responses'] }, { ...model('delta'), enabled: false },
     ], () => providers)
-    expect(editor.groups.value).toHaveLength(4)
+    expect(editor.groups.value).toHaveLength(3)
     expect(editor.dirty.value).toBe(false)
   })
 
@@ -86,10 +83,18 @@ describe('Provider model ID list editor', () => {
     expect(editor.prepareModels()).toEqual([])
   })
 
-  it.each([false, true])('rejects duplicate IDs within or across Provider groups (across=%s)', async (across) => {
-    const second = { ...model(' alpha '), providerId: across ? 'image' : 'text' }
+  it.each([true, false])('rejects duplicate IDs for the same Provider (same enabled state=%s)', (enabled) => {
+    const second = { ...model(' alpha '), enabled }
     const editor = useGatewayModelEditor([model('alpha'), second], () => providers)
     expect(() => editor.prepareModels()).toThrow('duplicated')
+  })
+
+  it('allows the same model ID for different Providers', () => {
+    const imageModel: GatewayModel = {
+      ...model(' alpha '), providerId: 'image', protocols: ['images_generations'],
+    }
+    const editor = useGatewayModelEditor([model('alpha'), imageModel], () => providers)
+    expect(editor.prepareModels()).toEqual([model('alpha'), { ...imageModel, id: 'alpha' }])
   })
 
   it.each(['', 'bad id'])('rejects invalid ID %j without dropping that entry', async (id) => {

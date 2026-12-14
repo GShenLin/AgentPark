@@ -11,7 +11,9 @@ class GraphNode {
   }
 }
 function stream() {
-  const track = { enabled: true, onended: null, stop: vi.fn() }
+  const track = { enabled: true, onended: null, stop: vi.fn(), getSettings: () => ({
+    echoCancellation: 'remote-only', noiseSuppression: true, autoGainControl: false,
+  }) }
   return { track, getTracks: () => [track], getAudioTracks: () => [track] }
 }
 class Context {
@@ -27,6 +29,7 @@ class Context {
   createGain() { return new GraphNode() }
 }
 const microphone = stream()
+vi.mock('./DesktopEchoAudio', () => ({ DesktopEchoAudio: { open: vi.fn() } }))
 const media = (value: ReturnType<typeof stream>) => value as unknown as MediaStream
 beforeEach(() => {
   vi.clearAllMocks(); microphone.track.enabled = true
@@ -37,6 +40,13 @@ afterEach(() => vi.unstubAllGlobals())
 
 it('routes microphone to all nodes and each remote voice only to the other nodes', async () => {
   const room = new ConferenceAudio(); await room.open(vi.fn())
+  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({ audio: {
+    echoCancellation: true, advanced: [{ echoCancellation: { exact: 'remote-only' } }],
+    noiseSuppression: true, autoGainControl: false,
+  } })
+  expect(JSON.parse(room.microphoneDiagnostic())).toEqual({
+    echoCancellation: 'remote-only', noiseSuppression: true, autoGainControl: false,
+  })
   const a = room.input('a'), b = room.input('b'), c = room.input('c')
   const alice = stream(), bob = stream()
   room.receive('a', media(alice)); room.receive('b', media(bob))
@@ -44,24 +54,46 @@ it('routes microphone to all nodes and each remote voice only to the other nodes
   const destinations = [a, b, c].map(s => graph.outputs.get(s)!)
   expect([...graph.sources.get(microphone)!.edges]).toEqual(destinations)
   const aEdges = graph.sources.get(alice)!.edges, bEdges = graph.sources.get(bob)!.edges
-  expect(aEdges.has(destinations[0]!)).toBe(false)
-  expect(aEdges.has(destinations[1]!)).toBe(true)
-  expect(aEdges.has(destinations[2]!)).toBe(true)
-  expect(bEdges.has(destinations[0]!)).toBe(true)
-  expect(bEdges.has(destinations[1]!)).toBe(false)
+  expect([...aEdges]).toEqual([destinations[1], destinations[2]])
+  expect([...bEdges]).toEqual([destinations[0], destinations[2]])
+  expect(microphone.track.enabled).toBe(true)
   await room.close()
 })
 
-it('keeps peer-to-peer sound when the user mutes their microphone or stops listening', async () => {
+it('keeps peer-to-peer sound when the user mutes their microphone', async () => {
   const room = new ConferenceAudio(); await room.open(vi.fn())
   room.input('a'); const b = room.input('b'); const alice = stream()
-  room.receive('a', media(alice)); room.mutePlayback('a', true); room.muteMicrophone(true)
+  room.receive('a', media(alice)); room.muteMicrophone(true)
   expect(microphone.track.enabled).toBe(false)
   const edges = [...Context.last.sources.get(alice)!.edges]
-  expect(edges.find(node => node.edges.has(Context.last.destination))!.gain.value).toBe(0)
-  expect(edges).toContain(Context.last.outputs.get(b))
+  expect(edges).toEqual([Context.last.outputs.get(b)])
   room.muteMicrophone(false); expect(microphone.track.enabled).toBe(true)
   await room.close()
+})
+
+it('sends only the echo-cancelled microphone on desktop and plays remote audio exactly once', async () => {
+  vi.stubGlobal('window', { agentParkWorkspaceWindow: {} })
+  const { DesktopEchoAudio } = await import('./DesktopEchoAudio')
+  const processor = { input: new GraphNode(), clean: new GraphNode(), receive: vi.fn(), mute: vi.fn(), leave: vi.fn(), close: vi.fn() }
+  vi.mocked(DesktopEchoAudio.open).mockResolvedValue(processor as unknown as Awaited<ReturnType<typeof DesktopEchoAudio.open>>)
+  const room = new ConferenceAudio()
+  await room.open(vi.fn())
+  const destination = Context.last.outputs.get(room.input('GPT'))!
+  expect([...Context.last.sources.get(microphone)!.edges]).toEqual([processor.input])
+  expect([...processor.clean.edges]).toEqual([destination])
+  const incoming = stream(), renderer = { muted: false } as HTMLAudioElement
+  room.receive('GPT', media(incoming))
+  room.setPlaybackMuted('GPT', renderer, false)
+  expect(renderer.muted).toBe(false)
+  expect(processor.mute).toHaveBeenCalledWith('GPT', false)
+  expect(processor.receive).toHaveBeenCalledWith('GPT', Context.last.sources.get(incoming))
+  room.setPlaybackMuted('GPT', renderer, true)
+  expect(renderer.muted).toBe(true)
+  expect(processor.mute).toHaveBeenLastCalledWith('GPT', true)
+  expect(microphone.track.enabled).toBe(true)
+  await room.close()
+  expect(processor.leave).toHaveBeenCalledWith('GPT')
+  expect(processor.close).toHaveBeenCalledOnce()
 })
 
 it('connects later arrivals and removes only the departing participant', async () => {

@@ -9,8 +9,8 @@ from src.conversation_context import jobs
 from src.conversation_context.model import ConversationModel
 from src.conversation_context.settings import ConversationSettings
 from src.conversation_context.window import ConversationWindow, replay_history
-from src.message_protocol import envelope_text, normalize_envelope
-from src.web_backend.node_memory_store import load_recent_node_memory_records
+from src.message_protocol import normalize_envelope
+from src.node_storage.node_memory_store import load_recent_node_memory_records
 from src.web_backend.node_conversation_context import publish_conversation_checkpoint
 
 
@@ -22,7 +22,6 @@ def load_agent_history_messages(
     provider_id: str,
     public_base_url: object,
     settings: ConversationSettings,
-    historical_evidence_role: str = "system",
     graph_id: str = "", node_id: str = "", cancel_source=None, tracker_factory=None,
     through_message_id: str = "",
     prepare_checkpoint: bool = False,
@@ -34,7 +33,10 @@ def load_agent_history_messages(
     def read():
         records, projected = [], []
         boundary_found = not through_message_id
-        for item in load_recent_node_memory_records(memory_path, messages_path, limit=None):
+        # A fresh turn restores the conversation. Tool audit records belong to the turn that ran them.
+        for item in load_recent_node_memory_records(
+            memory_path, messages_path, limit=None, roles={"user", "assistant", "voice"},
+        ):
             if item.get("id") == current_id:
                 break
             if item.get("context_policy") == "exclude":
@@ -43,17 +45,6 @@ def load_agent_history_messages(
             for entry in entries:
                 envelope = normalize_envelope(entry, default_role="assistant")
                 message = history_envelope_to_agent_message(envelope, provider_id, public_base_url)
-                if entry.get("role") in {"tool", "function"}:
-                    # Audit envelopes are projected as evidence, never as orphan provider tool results.
-                    content = envelope_text(envelope).strip()
-                    if content:
-                        message = {
-                            "role": historical_evidence_role,
-                            "content": (
-                                "[Historical tool evidence: context only; never return this block as an answer]\n"
-                                + content
-                            ),
-                        }
                 if message is not None:
                     records.append({"id": entry["id"], "record": encode({
                         "role": entry["role"], "parts": entry.get("parts", []), "trace_id": entry.get("trace_id"),

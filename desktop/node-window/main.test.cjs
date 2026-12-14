@@ -5,8 +5,11 @@ const vm = require('node:vm')
 
 function fixture(trayLaunch = true) {
   const handlers = new Map(), hosts = [], windows = []
+  const identity = {}
   let quits = 0
   const app = {
+    setName: name => { identity.name = name },
+    setAppUserModelId: id => { identity.id = id },
     requestSingleInstanceLock: () => true,
     on: (name, handler) => handlers.set(name, handler),
     whenReady: () => Promise.resolve(),
@@ -14,11 +17,12 @@ function fixture(trayLaunch = true) {
   }
   const target = trayLaunch ? { mode: 'tray', origin: 'http://127.0.0.1:8788', token: 'one' } : { nodeId: 'n' }
   vm.runInNewContext(fs.readFileSync(require.resolve('./main.cjs'), 'utf8'), {
-    process: { argv: [] },
+    process: { argv: [], platform: 'win32' },
     require: id => {
       if (id === 'electron') return { app }
       if (id === './contract.cjs') return { parseHostLaunch: () => target, forwardedLaunch: value => value }
       if (id === './window-host.cjs') return { openNodeWindow: value => windows.push(value) }
+      if (id === './brand.cjs') return require(id)
       if (id === './tray-host.cjs') return { startTray: (value, disconnect) => {
         const host = { token: value.token, disconnect, disposed: false, dispose() { this.disposed = true } }
         hosts.push(host)
@@ -27,7 +31,7 @@ function fixture(trayLaunch = true) {
       throw new Error(id)
     },
   })
-  return { handlers, hosts, windows, target, quits: () => quits }
+  return { handlers, hosts, windows, target, identity, quits: () => quits }
 }
 
 test('closing every node window keeps the tray alive; backend disconnect exits the host', async () => {
@@ -61,6 +65,7 @@ test('duplicate tray launches reuse the host and a new server capability replace
 
 test('a standalone node host still quits when its last window is closed', async () => {
   const f = fixture(false)
+  assert.deepEqual(f.identity, { name: 'AgentPark', id: require('./brand.cjs').appUserModelId })
   await Promise.resolve()
   assert.equal(f.windows.length, 1)
   f.handlers.get('window-all-closed')()

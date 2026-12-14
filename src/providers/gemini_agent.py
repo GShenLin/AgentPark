@@ -1,9 +1,8 @@
 from src.providers.curl_transport import CurlHttpTransport, CurlHttpError, CurlTransportError
 import json
-import random
-import time
 
 from src.base_agent import BaseAgent
+from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.gemini_function_runtime import GeminiFunctionRuntime
 from src.providers.gemini_image_generation import GeminiImageGeneration
 from src.providers.gemini_message_mapping import attach_gemini_call_ids
@@ -11,7 +10,9 @@ from src.providers.gemini_message_mapping import map_messages_to_gemini
 from src.providers.gemini_stream_runtime import GeminiStreamRuntime
 from src.providers.image_generation_input import latest_image_generation_input
 from src.providers.mid_turn_user_inputs import append_mid_turn_user_messages
+from src.providers.model_recovery import ModelRecovery, raise_for_model_error
 from src.providers.provider_pressure import acquire_provider_pressure
+from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent
 from src.service_host import ServiceHost
 
 
@@ -94,6 +95,8 @@ class GeminiAgent(ServiceHost, BaseAgent):
                     "response": f"Image generated successfully: {', '.join(normalized)}",
                     "image_path": normalized[0] if len(normalized) == 1 else normalized,
                 }
+            except CancellationRequested:
+                raise
             except Exception as e:
                 return f"Image generation failed: {str(e)}"
 
@@ -115,7 +118,10 @@ class GeminiAgent(ServiceHost, BaseAgent):
                     gemini_tools.append(self._convert_tool_to_gemini(tool))
             payload["tools"] = [{"function_declarations": gemini_tools}]
 
-        base_url = self.config["baseUrl"].rstrip("/")
+        auth_config = {**self.config, "type": str(self.config.get("type") or "gemini")}
+        auth_mode = str(auth_config.get("authMode") or "api_key").strip().lower()
+        creds = resolve_provider_request_credentials(auth_config)
+        base_url = creds.base_url.rstrip("/")
         model = self.config["model"]
         if stream:
             url = f"{base_url}/models/{model}:streamGenerateContent?alt=sse"
@@ -124,32 +130,37 @@ class GeminiAgent(ServiceHost, BaseAgent):
 
         headers = {
             "Content-Type": "application/json",
-            "x-goog-api-key": self.config["apiKey"],
+            **creds.headers,
         }
         payload_json = json.dumps(payload)
 
         max_retries = int(self.config.get("maxRetries", 2))
         retry_delay = float(self.config.get("retryDelaySec", 1))
         timeout = self.config.get("timeoutMs", 60000) / 1000
+        refreshed_auth = False
+        recovery = ModelRecovery()
+
+        def generate_once():
+            if stream:
+                return self._stream_generate_content_once(
+                    url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout,
+                    stream_handler=stream_handler if callable(stream_handler) else None,
+                )
+            with acquire_provider_pressure(self):
+                response = CurlHttpTransport().request(
+                    url=url, body=payload_json.encode("utf-8"), headers=headers, method="POST",
+                    timeout_sec=timeout, cancel_event=cancel_source_from_agent(self),
+                ).raise_for_status()
+            if response.status_code != 200:
+                raise CurlHttpError(response)
+            data = response.json()
+            if isinstance(data, dict):
+                raise_for_model_error(data)
+            return data
 
         for attempt in range(max_retries + 1):
             try:
-                if stream:
-                    result = self._stream_generate_content_once(
-                        url=url,
-                        headers=headers,
-                        payload_json=payload_json,
-                        timeout_sec=timeout,
-                        stream_handler=stream_handler if callable(stream_handler) else None,
-                    )
-                else:
-                    req = dict(url=url, body=payload_json.encode("utf-8"), headers=headers, method="POST")
-                    with acquire_provider_pressure(self):
-                        response = CurlHttpTransport().request(**req, timeout_sec=timeout).raise_for_status()
-                        if response.status_code != 200:
-                            return f"Error: {response.status_code} - {response.content.decode('utf-8')}"
-                        response_data = response.content.decode("utf-8")
-                        result = json.loads(response_data)
+                result = recovery.run(self, generate_once, headers=headers)
 
                 if "candidates" in result and len(result["candidates"]) > 0:
                     candidate, candidate_idx = self._pick_candidate_content(result.get("candidates"), run_tools)
@@ -247,19 +258,32 @@ class GeminiAgent(ServiceHost, BaseAgent):
                 else:
                     return f"Error: Unexpected response format: {json.dumps(result, ensure_ascii=False)}"
             except CurlHttpError as e:
-                error_content = e.content.decode("utf-8")
-                error_msg = f"HTTP Error: {e.status_code} - {error_content}"
-                if attempt < max_retries:
-                    time.sleep(retry_delay + random.uniform(0, 0.5))
-                    retry_delay *= 2
+                if e.status_code == 401 and auth_mode == "vertex_adc" and not refreshed_auth:
+                    refreshed_auth = True
+                    creds = resolve_provider_request_credentials(auth_config, force_refresh=True)
+                    headers = {"Content-Type": "application/json", **creds.headers}
                     continue
-                self.RuntimeInstruction(f"Gemini API Error: {error_msg}")
-                return error_msg
+                error_content = e.content.decode("utf-8", errors="replace")
+                error_str = f"HTTP Error: {e.status_code} - {error_content}"
+                if attempt >= max_retries:
+                    self.RuntimeInstruction(f"Gemini API Error: {error_str}")
+                    return error_str
+            except CancellationRequested:
+                raise
             except Exception as e:
                 error_str = str(e)
-                if attempt < max_retries:
-                    time.sleep(retry_delay + random.uniform(0, 0.5))
-                    retry_delay *= 2
-                    continue
-                self.RuntimeInstruction(f"Gemini Internal Error: {error_str}")
-                return f"Error: {error_str}"
+                if attempt >= max_retries:
+                    self.RuntimeInstruction(f"Gemini Internal Error: {error_str}")
+                    return f"Error: {error_str}"
+            else:
+                continue
+
+            self._wait_for_retry_with_jitter(
+                error=error_str,
+                base_delay=retry_delay,
+                stage="gemini_chat_retry",
+                attempt=attempt + 1,
+                max_retries=max_retries,
+                headers=headers,
+            )
+            retry_delay *= 2

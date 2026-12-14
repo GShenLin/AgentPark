@@ -15,7 +15,7 @@ from src.web_backend.node_sync.service import SyncService
 from src.web_backend.node_sync.blobs import read_json, CHUNK_SIZE
 from src.web_backend.node_sync.jobs import SyncJobs
 from src.web_backend.node_sync.contracts import SyncConflict
-from src.web_backend.node_memory_records import write_jsonl_records, read_jsonl_records
+from src.node_storage.node_memory_records import write_jsonl_records, read_jsonl_records
 from tests.test_node_sync import core_for, make_node, record
 
 
@@ -98,8 +98,8 @@ def test_two_http_endpoints_resume_response_loss(tmp_path, monkeypatch):
 @pytest.mark.parametrize('status,content_type,body,error', [
     (200, 'application/json', '{"ok":true}', None),
     (403, 'application/json', '{}', '开发者权限'),
-    (404, 'application/json', '{}', '尚不支持节点同步'),
-    (405, 'application/json', '{}', '尚不支持节点同步'),
+    (404, 'application/json', '{}', '尚不支持智能体同步'),
+    (405, 'application/json', '{}', '尚不支持智能体同步'),
     (500, 'text/plain', 'server failed', 'HTTP 500 server failed'),
     (302, 'text/html', 'redirect', '非同步协议内容'),
     (200, 'text/html', 'login page', '非同步协议内容'),

@@ -11,7 +11,7 @@ import pytest
 
 from functions.console_tools import execute_console_command
 from functions.console_process_runtime import terminate_process
-from src.providers.agent_environment_context import build_agent_environment_context
+from src.runtime_context.agent_environment_context import build_agent_environment_context
 from src.runtime_environment import get_runtime_environment
 
 

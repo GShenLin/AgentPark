@@ -472,7 +472,7 @@ def test_send_stream_returns_tool_submission_size_error_to_model():
 def test_chat_completions_tool_continuation_appends_mid_turn_user_input():
     import json
 
-    from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+    from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 
     agent = _build_agent()
     agent.config["responsesApi"] = False

@@ -36,6 +36,7 @@ def build_server_pid_payload(host: str, port: int, workspace_root: str | None = 
         "app": PID_FILE_APP,
         "kind": PID_FILE_KIND,
         "pid": os.getpid(),
+        "parent_pid": os.getppid(),
         "host": str(host),
         "port": resolved_port,
         "workspace_root": root,

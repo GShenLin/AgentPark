@@ -7,8 +7,13 @@ from fastapi import HTTPException, Request
 from src.remote_workspace.broker import RemoteWorkspaceBroker
 from src.remote_workspace.peer_bridge import RemotePeerBridge
 from src.remote_workspace.directories import DirectoryListing, DirectoryQuery
+from src.workspace_directories import CreateDirectoryRequest, CreatedDirectory
 
 from .request_access import is_local_request
+
+
+class WorkerDirectoryCreateRequest(CreateDirectoryRequest):
+    worker_id: str
 
 
 class RemoteWorkspaceApiDomain:
@@ -131,6 +136,30 @@ class RemoteWorkspaceApiDomain:
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (RuntimeError, TimeoutError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def create_worker_directory(self, payload: WorkerDirectoryCreateRequest, request: Request = None):
+        worker_id = payload.worker_id.strip()
+        if not worker_id:
+            raise HTTPException(status_code=400, detail="worker_id is required")
+        try:
+            worker = self._wait_online(worker_id, 5)
+            if "create_directory" not in worker["capabilities"]:
+                raise ValueError("目标设备尚不支持新建文件夹，请更新该设备的 AgentPark 或 Remote。")
+            result = self._execute({
+                "task_id": uuid.uuid4().hex,
+                "worker_id": worker_id,
+                "tool_name": "create_directory",
+                "working_path": worker["workspace_path"],
+                "arguments": payload.model_dump(exclude={"worker_id"}),
+                "timeout_seconds": 15,
+            })
+            return CreatedDirectory.model_validate_json(result).model_dump()
+        except (LookupError, ConnectionError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     def execute_internal(self, payload: dict, request: Request = None):

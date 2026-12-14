@@ -36,7 +36,7 @@ class Node(BaseNode):
         "Command": {
             "type": "text",
             "label": "命令(可空，留空则使用输入内容)",
-            "description": "要执行的命令。为空时会把节点输入文本作为命令执行。",
+            "description": "要执行的命令。为空时会把智能体输入文本作为命令执行。",
         },
         "TimeoutSeconds": {
             "type": "number",

@@ -1,10 +1,11 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from nodes.agent_skill_activation import bind_deferred_skills, refresh_skill_messages
-from nodes.agent_skill_loader import SkillDefinition
+from nodes.agent_skill_loader import SkillDefinition, load_node_skills
 from src.skills.activation_state import load_active_skills
 from src.tool.base_tool import BaseTool
 
@@ -31,6 +32,56 @@ def skill(name, **kwargs):
 
 def change(agent, name, active=True):
     return json.loads(agent.tools.execute_tool("activate_skill" if active else "deactivate_skill", {"skill": name}))
+
+
+def test_grill_me_agentpark_uses_the_turn_scoped_interaction_skill(tmp_path):
+    interview = "grill-me-agentpark"
+    interaction = "user-interaction"
+    root = Path(__file__).resolve().parents[1] / ".agents" / "skills"
+    definitions = load_node_skills([interview, interaction], skill_root=str(root))
+    agent = make_agent(tmp_path, definitions)
+
+    assert change(agent, interview)["status"] == "success"
+    assert "ask_user" not in agent.tools.function_map
+    assert change(agent, interaction)["tools_added"] == ["ask_user", "tips"]
+
+    restored = make_agent(tmp_path, definitions)
+    assert load_active_skills(str(tmp_path)) == {interview}
+    assert "ask_user" not in restored.tools.function_map
+    assert change(restored, interaction)["tools_added"] == ["ask_user", "tips"]
+    assert change(restored, interaction, False)["tools_removed"] == ["ask_user", "tips"]
+    assert change(restored, interview, False)["status"] == "success"
+    assert load_active_skills(str(tmp_path)) == set()
+
+
+@pytest.mark.parametrize("activation_scope", ["conversation", "turn"])
+def test_skill_changes_preserve_unique_base_and_memory_tools(tmp_path, activation_scope):
+    definitions = [skill("node-memory", tools=("node_memory_tools",),
+                         activation_scope=activation_scope)]
+    agent = make_agent(tmp_path, definitions, base_tools=("skill_resource_tools",))
+    base_declarations = list(agent.tools.tool_declarations)
+    base_functions = dict(agent.tools.function_map)
+    assert len(base_declarations) == 7
+
+    def assert_registry(target, expected_count):
+        names = [d["function"]["name"] for d in target.tools.tool_declarations]
+        assert len(names) == len(set(names)) == expected_count
+        assert set(names) == set(target.tools.function_map)
+        assert target.tools.tool_declarations[:7] == base_declarations
+        for name, function in base_functions.items():
+            assert target.tools.function_map[name] is function
+
+    for _ in range(2):
+        assert change(agent, "node-memory")["status"] == "success"
+        assert_registry(agent, 11)
+        assert change(agent, "node-memory")["already_active"] is True
+        assert_registry(agent, 11)
+        restored = make_agent(tmp_path, definitions, base_tools=("skill_resource_tools",))
+        assert_registry(restored, 11 if activation_scope == "conversation" else 7)
+        assert change(agent, "node-memory", False)["status"] == "success"
+        assert_registry(agent, 7)
+        assert agent.tools.tool_declarations == base_declarations
+        assert agent.tools.function_map == base_functions
 
 
 def test_shared_tools_survive_until_last_owner_closes(tmp_path):
@@ -105,12 +156,15 @@ def test_current_context_replaces_stale_provider_copy_after_closing(tmp_path):
     change(agent, "a", False)
     fresh = refresh_skill_messages(agent, stale, responses=True)
     assert len(fresh) == 1
-    assert "<state>inactive</state>" in fresh[0]["content"][0]["text"]
-    assert "Private instructions for a" not in fresh[0]["content"][0]["text"]
+    catalog = fresh[0]["content"][0]["text"]
+    assert fresh[0]["role"] == "developer"
+    assert catalog.count("use it proactively without waiting for the user to name it") == 1
+    assert "<state>inactive</state>" in catalog
+    assert "Private instructions for a" not in catalog
 
 
 def test_clearing_conversation_resets_activation(tmp_path):
-    from src.web_backend.node_memory_store import clear_node_memory
+    from src.node_storage.node_memory_store import clear_node_memory
     definitions = [skill("a", tools=("computer_use_tools",), activation_scope="conversation")]
     agent = make_agent(tmp_path, definitions)
     change(agent, "a")
@@ -136,18 +190,21 @@ def test_corrupt_activation_state_is_reported(tmp_path):
 
 
 @pytest.mark.parametrize("activation_scope", ["conversation", "turn"])
-def test_responses_requests_gain_and_lose_skill_tools_and_instructions(tmp_path, activation_scope):
+@pytest.mark.parametrize("provider", ["openai", "deepseek"])
+def test_responses_requests_gain_and_lose_skill_tools_and_instructions(tmp_path, activation_scope, provider):
+    from src.providers.deepseek_agent import DeepSeekAgent
     from src.providers.openai_agent import OpenAIAgent
     from src.tool.tool_call_protocol import ToolCallExecution
 
-    agent = OpenAIAgent.__new__(OpenAIAgent)
+    agent_class = DeepSeekAgent if provider == "deepseek" else OpenAIAgent
+    agent = agent_class.__new__(agent_class)
     agent.config = {
         "apiKey": "test", "baseUrl": "https://api.test/v1", "model": "test",
         "responsesApi": True, "maxRetries": 0, "retryDelaySec": 0,
         "responsesReplayReasoningItems": False, "toolResultSubmissionMaxChars": 50000,
         "toolContextCompactionEnabled": False,
     }
-    agent.provider_name = "openai"
+    agent.provider_name = provider
     agent._agentpark_node_directory = str(tmp_path)
     agent.messages = []
     agent.tools = BaseTool(agent)
@@ -159,6 +216,8 @@ def test_responses_requests_gain_and_lose_skill_tools_and_instructions(tmp_path,
 
     def send(**kwargs):
         payloads.append(json.loads(kwargs["payload_json"]))
+        names = [tool["name"] for tool in payloads[-1]["tools"]]
+        assert len(names) == len(set(names)), "Provider request contains duplicate tool names"
         index = len(payloads)
         if index <= 2:
             name = "activate_skill" if index == 1 else "deactivate_skill"

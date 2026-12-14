@@ -1,0 +1,273 @@
+"""Session-level ACP v1 protocol helpers: workspace lookup, fork, list, and load replay."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
+from src.message_protocol import normalize_envelope
+from .acp_client import AcpClient
+from .acp_content import acp_content_to_output
+from .acp_controls import initialize
+from .acp_session_state import SESSION_META_FILENAME, load_session_meta
+from .acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
+from .adapters.cli_session import string_field, write_json
+from .config import load_cli_request
+from .contracts import HarnessContext
+from .install_manager import command_argv, runtime_lease
+
+
+class AcpSessionUnsupportedError(ValueError):
+    """Raised when the configured ACP target does not advertise a session capability."""
+
+
+def resolve_acp_working_directory(config_path: str, config: dict) -> str:
+    """Resolve the active workspace directory for an ACP node (custom or shared default)."""
+    raw_cwd = config.get("working_path", "")
+    if not isinstance(raw_cwd, str):
+        raise ValueError("Harness working_path must be a string.")
+    if raw_cwd.strip():
+        cwd = os.path.abspath(os.path.expanduser(raw_cwd))
+        if not os.path.isdir(cwd):
+            raise ValueError(f"Harness working_path does not exist: {cwd}")
+        return cwd
+    raw_acp_config = config.get("acp_config")
+    target_id, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+    node_root = Path(config_path).resolve().parent
+    workspace = node_root / ".harness" / "acp_agent" / target_id / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    return str(workspace.resolve())
+
+
+def _build_acp_request(config_path: str, config: dict, directory: Path) -> Any:
+    return load_cli_request(
+        "acp_agent",
+        HarnessContext(str(config_path), str(directory), {"access_role": "developer"}),
+        config_override=config,
+    )
+
+
+def _open_short_lived_client(req: Any, *, on_update) -> AcpClient:
+    target_id, _ = req.acp_config
+    target = TARGETS[target_id]
+    env = os.environ.copy()
+    target.configure_env(env)
+    return AcpClient(
+        [*command_argv(target.installation), *target.launch_args(req.approval_mode)],
+        cwd=req.cwd,
+        env=env,
+        on_update=on_update,
+    )
+
+
+def _mcp_servers_for(req: Any) -> list[dict]:
+    if getattr(req, "connect_agentpark_mcp", False):
+        return [build_acp_agentpark_mcp_server(req.graph_id, req.node_instance_id)]
+    return []
+
+
+def fork_acp_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:
+    """Fork an active ACP native session into a copied AgentPark session directory."""
+    raw_acp_config = config.get("acp_config")
+    if raw_acp_config is None or raw_acp_config == DEFAULT_CONFIG:
+        return  # An unconfigured node has no native session to fork.
+    source_req = _build_acp_request(config_path, config, source_dir)
+    source_state = source_req.state_dir / "session.json"
+    if not source_state.exists():
+        return
+    dest_req = _build_acp_request(config_path, config, destination)
+    record = json.loads(source_state.read_text(encoding="utf-8"))
+    source_sid = string_field({"type": "session", **record}, "session_id")
+    target_id, _ = source_req.acp_config
+    target = TARGETS[target_id]
+
+    with runtime_lease(target.installation):
+        client = _open_short_lived_client(source_req, on_update=lambda _: None)
+        try:
+            info = initialize(client)
+            caps = info.get("agentCapabilities") or {}
+            session_caps = caps.get("sessionCapabilities") if isinstance(caps, dict) else None
+            if not isinstance(session_caps, dict) or "fork" not in session_caps:
+                raise AcpSessionUnsupportedError(f"当前 ACP 目标（{target.label}）不支持原生 session/fork 复制会话")
+            response = client.request(
+                "session/fork",
+                {
+                    "sessionId": source_sid,
+                    "cwd": source_req.cwd,
+                    "mcpServers": _mcp_servers_for(source_req),
+                },
+            )
+            new_sid = string_field(response, "sessionId")
+        finally:
+            client.close()
+
+    dest_req.state_dir.mkdir(parents=True, exist_ok=True)
+    write_json(dest_req.state_dir / "session.json", {"session_id": new_sid, "cwd": source_req.cwd})
+    meta = load_session_meta(source_req.state_dir)
+    if meta:
+        write_json(dest_req.state_dir / SESSION_META_FILENAME, {**meta, "session_id": new_sid})
+
+
+def list_acp_sessions(config_path: str, config: dict, session_dir: Path) -> tuple[bool, str, list[dict[str, Any]]]:
+    """List native sessions from an ACP target via session/list when supported."""
+    req = _build_acp_request(config_path, config, session_dir)
+    target_id, _ = req.acp_config
+    target = TARGETS[target_id]
+    active_sid = ""
+    state_path = req.state_dir / "session.json"
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("cwd") == req.cwd:
+            active_sid = str(state.get("session_id") or "").strip()
+
+    summaries: list[dict[str, Any]] = []
+    with runtime_lease(target.installation):
+        client = _open_short_lived_client(req, on_update=lambda _: None)
+        try:
+            info = initialize(client)
+            caps = info.get("agentCapabilities") or {}
+            session_caps = caps.get("sessionCapabilities") if isinstance(caps, dict) else None
+            if not isinstance(session_caps, dict) or "list" not in session_caps:
+                return False, active_sid, []
+            cursor: str | None = None
+            for _ in range(5):
+                params: dict[str, Any] = {"cwd": req.cwd}
+                if cursor:
+                    params["cursor"] = cursor
+                response = client.request("session/list", params)
+                raw_sessions = response.get("sessions")
+                if not isinstance(raw_sessions, list):
+                    break
+                for item in raw_sessions:
+                    if not isinstance(item, dict):
+                        continue
+                    sid = str(item.get("sessionId") or item.get("id") or "").strip()
+                    if not sid:
+                        continue
+                    title = " ".join(str(item.get("title") or "").split())
+                    summaries.append({
+                        "id": sid,
+                        "title": title or sid,
+                        "preview": title,
+                        "created_at": str(item.get("createdAt") or item.get("updatedAt") or ""),
+                        "updated_at": str(item.get("updatedAt") or ""),
+                        "cwd": str(item.get("cwd") or req.cwd),
+                        "source": target_id,
+                        "model_provider": "",
+                    })
+                    if len(summaries) >= 50:
+                        break
+                cursor = response.get("nextCursor") if isinstance(response.get("nextCursor"), str) else None
+                if not cursor or len(summaries) >= 50:
+                    break
+        finally:
+            client.close()
+    return True, active_sid, summaries
+
+
+class _ReplayRecorder:
+    def __init__(self, artifacts_dir: Path | None):
+        self.artifacts_dir = artifacts_dir
+        self.records: list[dict[str, Any]] = []
+        self._role = ""
+        self._text = ""
+        self._parts: list[dict[str, Any]] = []
+
+    def _flush_role(self) -> None:
+        if not self._role:
+            return
+        parts: list[dict[str, Any]] = []
+        if self._text:
+            parts.append({"type": "text", "text": self._text})
+        parts.extend(self._parts)
+        if parts:
+            self.records.append(normalize_envelope({"role": self._role, "parts": parts}, default_role=self._role))
+        self._role = ""
+        self._text = ""
+        self._parts = []
+
+    def _append_chunk(self, role: str, content: dict) -> None:
+        if self._role and self._role != role:
+            self._flush_role()
+        self._role = role
+        delta_text, resource_part = acp_content_to_output(content, artifacts_dir=self.artifacts_dir)
+        if delta_text:
+            self._text += delta_text
+        if resource_part is not None:
+            self._parts.append(resource_part)
+
+    def handle(self, params: dict) -> None:
+        if not isinstance(params, dict):
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return
+        kind = update.get("sessionUpdate")
+        if kind == "user_message_chunk":
+            content = update.get("content")
+            if isinstance(content, dict):
+                self._append_chunk("user", content)
+        elif kind == "agent_message_chunk":
+            content = update.get("content")
+            if isinstance(content, dict):
+                self._append_chunk("assistant", content)
+
+    def finalize(self) -> list[dict[str, Any]]:
+        self._flush_role()
+        return self.records
+
+
+def load_acp_session_history(
+    config_path: str,
+    config: dict,
+    session_dir: Path,
+    native_session_id: str,
+) -> tuple[list[dict[str, Any]], str]:
+    """Attach to a native ACP session via session/load (replaying history) or session/resume."""
+    req = _build_acp_request(config_path, config, session_dir)
+    target_id, _ = req.acp_config
+    target = TARGETS[target_id]
+    recorder = _ReplayRecorder(req.state_dir / "artifacts")
+
+    with runtime_lease(target.installation):
+        client = _open_short_lived_client(req, on_update=recorder.handle)
+        try:
+            info = initialize(client)
+            caps = info.get("agentCapabilities") or {}
+            session_caps = caps.get("sessionCapabilities") if isinstance(caps, dict) else None
+            params = {
+                "sessionId": native_session_id,
+                "cwd": req.cwd,
+                "mcpServers": _mcp_servers_for(req),
+            }
+            if caps.get("loadSession") is True:
+                client.request("session/load", params)
+                return recorder.finalize(), req.cwd
+            if isinstance(session_caps, dict) and "resume" in session_caps:
+                client.request("session/resume", params)
+                return [], req.cwd
+            raise AcpSessionUnsupportedError(f"当前 ACP 目标（{target.label}）不支持恢复历史会话")
+        finally:
+            client.close()
+
+
+def write_acp_selected_session(
+    config_path: str,
+    config: dict,
+    session_dir: Path,
+    native_session_id: str,
+    cwd: str,
+) -> None:
+    """Persist or clear the bound native ACP session ID for this AgentPark session."""
+    req = _build_acp_request(config_path, config, session_dir)
+    state_path = req.state_dir / "session.json"
+    meta_path = req.state_dir / SESSION_META_FILENAME
+    if native_session_id:
+        req.state_dir.mkdir(parents=True, exist_ok=True)
+        write_json(state_path, {"session_id": native_session_id, "cwd": cwd})
+        meta_path.unlink(missing_ok=True)
+    else:
+        state_path.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)

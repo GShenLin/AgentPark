@@ -13,9 +13,10 @@ from .table_query import query_table
 def read_library(workspace: Path, config: LibraryConfig, directory: Path,
                  request: KnowledgeRequest) -> dict:
     store = Database(directory)
-    if not store.path.is_file():
+    if not store.path.is_file() and not isinstance(request, (ListLibraries, SearchLibrary)):
         raise ValueError("知识库尚未建立索引，请在 Knowledge 设置中启动扫描")
-    store.initialize()
+    if store.path.is_file():
+        store.initialize()
     if isinstance(request, ListLibraries):
         return store.documents(after=request.after, limit=request.limit)
     if isinstance(request, SearchLibrary):

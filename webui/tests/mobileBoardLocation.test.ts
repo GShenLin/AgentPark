@@ -15,15 +15,17 @@ vi.mock('../src/composables/useGlobalState', () => ({ useGlobalState: () => ({ n
 
 import { useMobileWorkspace } from '../src/mobile/useMobileWorkspace'
 import { useMobileBoardLocation } from '../src/mobile/useMobileBoardLocation'
+import type { DesktopConversationLocation } from '../src/apiTypes'
 
 const scopes: ReturnType<typeof effectScope>[] = []
 const deviceUrl = `https://cloud.example/board/${'a'.repeat(64)}`
-function mount(enabled = true) {
+function mount(enabled = true, desktopConversation?: DesktopConversationLocation) {
   const scope = effectScope()
   scopes.push(scope)
   return scope.run(() => {
     const workspace = useMobileWorkspace({ initialPcId: 'local' })
-    return { workspace, location: useMobileBoardLocation(workspace, enabled) }
+    const desktopEntry = desktopConversation ? { conversation: desktopConversation, startupGraphId: 'graph / 中文' } : undefined
+    return { workspace, location: useMobileBoardLocation(workspace, enabled, desktopEntry) }
   })!
 }
 function unmount() {
@@ -60,6 +62,48 @@ async function openNode() {
 }
 
 describe('cloud mobile Board location', () => {
+  it('resumes the exact session from the connected desktop on a fresh Board entry', async () => {
+    api.listMobileNodes.mockResolvedValue([{ id: 'agent', name: 'Agent', type_id: 'agent_node', node_event_seq: 0 }])
+    const { location, workspace } = mount(true, {
+      graph_id: 'graph / 中文', node_id: 'agent', session_id: 'desktop-session',
+    })
+    await location.initialize()
+    expect(location.initialized.value).toBe(true)
+    expect(workspace.view.value).toBe('sessions')
+    expect(workspace.selectedNode.value?.id).toBe('agent')
+    expect(workspace.sessionRequest.value).toEqual({ id: 'desktop-session' })
+    expect(api.getMobileNodeConversation).not.toHaveBeenCalled()
+  })
+
+  it.each(['agent_node', 'codex_node'])('opens %s at the session list without loading the default conversation', async typeId => {
+    api.listMobileNodes.mockResolvedValue([{ id: 'agent', name: 'Agent', type_id: typeId, node_event_seq: 0 }])
+    const current = mount()
+    await current.location.initialize()
+    await current.workspace.selectGraph(current.workspace.flatGraphs.value[0]!)
+    await current.workspace.selectNode(current.workspace.nodes.value[0]!)
+    await nextTick()
+    expect(current.workspace.view.value).toBe('sessions')
+    expect(current.workspace.conversation.value).toBeNull()
+    expect(api.getMobileNodeConversation).not.toHaveBeenCalled()
+    expect(api.listCliSessions).not.toHaveBeenCalled()
+
+    current.workspace.suspendConnection()
+    await current.workspace.resumeConnection()
+    current.workspace.activateConnection()
+    expect(current.workspace.view.value).toBe('sessions')
+    expect(api.getMobileNodeConversation).not.toHaveBeenCalled()
+    expect(api.listCliSessions).not.toHaveBeenCalled()
+
+    unmount()
+    const restored = mount()
+    await restored.location.initialize()
+    expect(restored.workspace.view.value).toBe('sessions')
+    expect(restored.workspace.selectedNode.value?.id).toBe('agent')
+    expect(api.getMobileNodeConversation).not.toHaveBeenCalled()
+    restored.workspace.backToNodes()
+    expect(restored.workspace.view.value).toBe('nodes')
+  })
+
   it('opens a node-window browser link in a narrow local browser', async () => {
     const url = new URL('http://127.0.0.1:8788/')
     url.searchParams.set('graph', 'graph / 中文')
@@ -117,6 +161,7 @@ describe('cloud mobile Board location', () => {
     api.getMobileNodeConversation.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     current.workspace.suspendConnection()
     const restore = current.workspace.resumeConnection()
+    expect(current.workspace.loading.value).toBe(false)
     for (let i = 0; i < 8; i++) await nextTick()
     expect(current.workspace.view.value).toBe('chat')
     expect(current.workspace.conversation.value).toBe(previous)
@@ -127,12 +172,27 @@ describe('cloud mobile Board location', () => {
     stop()
   })
 
+  it('honors navigation during background restoration instead of reopening the old chat', async () => {
+    const current = await openNode()
+    let finish!: (value: unknown) => void
+    api.getMobileNodeConversation.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    current.workspace.suspendConnection()
+    const restore = current.workspace.resumeConnection()
+    for (let i = 0; i < 8; i++) await nextTick()
+    current.workspace.backToNodes()
+    finish({ messages: [{ id: 'old-page-result' }], live_version: 3 })
+    await restore
+    expect(current.workspace.view.value).toBe('nodes')
+    expect(current.workspace.selectedNode.value).toBeNull()
+    expect(current.workspace.conversation.value).toBeNull()
+  })
+
   it('rejects a missing reconnect destination without clearing the existing page', async () => {
     const current = await openNode()
     const previous = current.workspace.conversation.value
     current.workspace.suspendConnection()
     api.listMobileNodes.mockResolvedValue([])
-    await expect(current.workspace.resumeConnection()).rejects.toThrow('节点已不存在或不可访问')
+    await expect(current.workspace.resumeConnection()).rejects.toThrow('agent is missing or inaccessible')
     expect(current.workspace.view.value).toBe('chat')
     expect(current.workspace.conversation.value).toBe(previous)
   })
@@ -188,7 +248,7 @@ describe('cloud mobile Board location', () => {
     else api.listMobileNodes.mockResolvedValue([])
     const next = mount()
     await next.location.initialize()
-    expect(next.workspace.error.value).toContain('不存在或不可访问')
+    expect(next.workspace.error.value).toContain('missing or inaccessible')
     expect(next.workspace.selectedNode.value).toBeNull()
   })
 

@@ -2,6 +2,7 @@ const { app } = require('electron')
 const { parseHostLaunch, forwardedLaunch } = require('./contract.cjs')
 const { openNodeWindow } = require('./window-host.cjs')
 const { startTray } = require('./tray-host.cjs')
+const { appUserModelId } = require('./brand.cjs')
 const trays = new Map()
 
 function launch(target) {
@@ -20,6 +21,8 @@ function launch(target) {
 
 function start() {
   const target = parseHostLaunch(process.argv)
+  app.setName('AgentPark')
+  if (process.platform === 'win32') app.setAppUserModelId(appUserModelId)
   if (!app.requestSingleInstanceLock(target)) { app.quit(); return }
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     // Validate the same contract for forwarded requests.

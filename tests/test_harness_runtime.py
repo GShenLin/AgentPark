@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from src.harness.adapters.deepseek_harness import DeepSeekEvents
+from src.harness.acp_events import AcpEvents
 from src.harness.adapters.pi import PiEvents
 from src.harness.adapters.openclaw import parse_result
 from src.harness.events import HarnessEvents
@@ -28,7 +28,7 @@ def test_pi_native_events_project_tools_and_reject_failed_assistant():
         parser.handle(json.dumps(event))
     assert parser.final_text == "Done"
     result = events.done(parser.final_text)
-    assert [item["type"] for item in emitted] == ["node_message_delta", "tool_call_start", "tool_call_end", "node_message_done"]
+    assert [item["type"] for item in emitted] == ["node_message_delta", "tool_call_start", "tool_call_end", "node_assistant_message_committed", "node_message_done"]
     assert result.metadata["response_metadata"]["runtime_tool_calls"][0]["name"] == "read"
     with pytest.raises(RuntimeError, match="Pi failed"):
         parser.handle(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "upstream failed"}}))
@@ -36,15 +36,43 @@ def test_pi_native_events_project_tools_and_reject_failed_assistant():
 
 def test_deepseek_acp_validates_session_and_text_contract():
     events = HarnessEvents("deepseek_harness", "p", None)
-    parser = DeepSeekEvents(events)
+    parser = AcpEvents(events)
     parser.handle({"sessionId": "session-123", "update": {"sessionUpdate": "config_option_update"}})
     parser.bind("session-123")
     parser.handle({"sessionId": "session-123", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello"}}})
     assert events.text == "hello"
     with pytest.raises(ValueError, match="different session"):
         parser.handle({"sessionId": "other", "update": {}})
-    with pytest.raises(ValueError, match="text response"):
+    with pytest.raises(ValueError, match="ACP image block requires mimeType"):
         parser.handle({"sessionId": "session-123", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}}})
+
+
+def test_deepseek_cannot_end_with_an_unfinished_tool():
+    from src.harness.adapters.deepseek_harness import Adapter
+    from types import SimpleNamespace
+    events = HarnessEvents("deepseek_harness", "p", None)
+    adapter = Adapter()
+    adapter.session_id = "session"
+    class Client:
+        def request(self, method, params):
+            self.on_update({"sessionId": "session", "update": {"sessionUpdate": "tool_call",
+                "toolCallId": "pending", "title": "research", "rawInput": {}}})
+            return {"stopReason": "end_turn"}
+    adapter.client = Client()
+    with pytest.raises(ValueError, match="unfinished tool"):
+        adapter.turn("explore", SimpleNamespace(instruction="", consume_user_inputs=None), events)
+
+
+def test_acp_message_ids_keep_progress_separate_from_final_summary():
+    captured = []
+    parser = AcpEvents(HarnessEvents("deepseek_harness", "p", captured.append))
+    parser.bind("parent")
+    for ident, text in [("first", "waiting"), ("second", "final "), ("second", "summary")]:
+        parser.handle({"sessionId": "parent", "update": {"sessionUpdate": "agent_message_chunk",
+            "messageId": ident, "content": {"type": "text", "text": text}}})
+    assert parser.finish({"stopReason": "end_turn"}).text == "final summary"
+    assert captured[0]["text"] == "waiting"
+    assert captured[-1]["text"] == "final summary"
 
 
 

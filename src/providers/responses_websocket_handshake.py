@@ -44,6 +44,7 @@ def open_responses_websocket(
         raise OpenAIHttpError(
             int(response.status_code),
             detail or str(exc),
+            headers=dict(response.headers.raw_items()),
             retry_scope="request",
         ) from exc
     except TimeoutError as exc:

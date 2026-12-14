@@ -2,7 +2,7 @@ import json
 import os
 
 from functions.tool_output_limits import resolve_tool_result_char_limit
-from src.providers.agent_environment_context import resolve_agent_relative_path
+from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent, raise_if_cancel_requested
 
 
@@ -132,5 +132,3 @@ read_file_declaration = {
         },
     },
 }
-
-

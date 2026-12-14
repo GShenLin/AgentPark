@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -15,7 +17,7 @@ from src.cli_provider_runtime.gateway_dispatch import dispatch_responses
 from src.cli_provider_runtime.gateway_dispatch import GatewayDispatchResult
 from src.cli_provider_runtime.responses_stream import collect_responses_stream
 from src.public_gateway.routes import register_public_gateway_routes
-from src.public_gateway.service import PublicGatewayService
+from src.public_gateway.service import GatewayAuthorization, PublicGatewayService
 from src.public_gateway.store import PublicGatewayStore
 from src.public_gateway.usage_stats import PublicGatewayUsageStore
 
@@ -34,6 +36,7 @@ def test_gateway_key_lifecycle_uses_one_time_plaintext(tmp_path):
             "name": "test client",
             "prefix": created["prefix"],
             "createdAt": created["createdAt"],
+            "providerId": None,
         }
     ]
     assert "key" not in listed[0]
@@ -66,7 +69,6 @@ def test_public_routes_require_endpoint_key_and_list_configured_models(tmp_path,
         {"models": [{
             "id": "public/test-model",
             "providerId": provider["id"],
-            "accountId": "",
             "protocols": ["responses", "chat_completions", "messages"],
             "enabled": True,
         }]}
@@ -236,13 +238,14 @@ def test_responses_stream_collector_builds_non_stream_response():
     assert response["output_text"] == "READY"
 
 
-def test_public_stream_reports_midstream_failure_as_protocol_event(tmp_path):
+@pytest.mark.parametrize("truncated", [False, True])
+def test_public_stream_reports_midstream_failure(tmp_path, truncated):
     class Service:
         workspace_root = str(tmp_path)
 
         @staticmethod
         def authorize(_authorization, _x_api_key):
-            return True
+            return GatewayAuthorization(True)
 
         @staticmethod
         def route_metadata(_protocol, _model_id):
@@ -255,10 +258,13 @@ def test_public_stream_reports_midstream_failure_as_protocol_event(tmp_path):
             }
 
         @staticmethod
-        def dispatch(_protocol, _payload):
+        def dispatch(_protocol, _payload, *, provider_id=None, on_route=None):
+            if on_route:
+                on_route(Service.route_metadata(_protocol, _payload['model']))
             def chunks():
                 yield b'event: response.created\ndata: {"type":"response.created"}\n\n'
-                raise RuntimeError("upstream disconnected")
+                if not truncated:
+                    raise RuntimeError("upstream disconnected")
 
             return GatewayDispatchResult(
                 status=200,
@@ -267,7 +273,7 @@ def test_public_stream_reports_midstream_failure_as_protocol_event(tmp_path):
             )
 
         @staticmethod
-        def models():
+        def models(_provider_id=None):
             return {"object": "list", "data": []}
 
     app = FastAPI()
@@ -277,7 +283,49 @@ def test_public_stream_reports_midstream_failure_as_protocol_event(tmp_path):
 
     assert response.status_code == 200
     assert "response.created" in response.text
-    assert "response.failed" in response.text
-    assert "upstream disconnected" in response.text
+    if not truncated:
+        assert "response.failed" in response.text
+        assert "upstream disconnected" in response.text
+    from src.public_gateway.access_log import PublicGatewayAccessLog
+    entry = PublicGatewayAccessLog(str(tmp_path)).recent_requests()[0]
+    assert entry["requestId"] == response.headers["x-request-id"]
+    assert entry["event"] == "stream_failed"
+    assert entry["reason"] == ("stream_ended_without_completion" if truncated else "stream_exception")
     today = datetime.now().astimezone().date().isoformat()
     assert PublicGatewayUsageStore(str(tmp_path)).aggregate(today)["totals"]["requestCount"] == 0
+
+
+
+def test_gateway_logs_client_disconnect_when_response_cannot_be_sent(tmp_path):
+    import asyncio
+
+    from src.public_gateway.access_log import PublicGatewayAccessLog
+    from src.public_gateway.request_diagnostics import GatewayRequestDiagnostics
+
+    log = PublicGatewayAccessLog(str(tmp_path))
+
+    async def app(_scope, _receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"response"})
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise BrokenPipeError()
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    def authorize(_authorization, _x_api_key):
+        return GatewayAuthorization(True, "Work", "test-key", "test-provider")
+
+    wrapped = GatewayRequestDiagnostics(app, log=log, authorize=authorize)
+    scope = {
+        "type": "http", "path": "/v1/responses", "method": "POST", "headers": [],
+        "client": ("127.0.0.1", 12345),
+    }
+    with pytest.raises(BrokenPipeError):
+        asyncio.run(wrapped(scope, receive, send))
+    entry = log.recent_requests()[0]
+    assert entry["event"] == "client_disconnected"
+    assert entry["keyName"] == "Work"
+    assert entry["status"] == 200

@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { createSSRApp, effectScope, h, nextTick, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MessageEnvelope } from '../src/api'
+import { setLocale } from '../src/i18n'
 import { useMemoryTurnEntries, type FeedTurnEntry } from '../src/components/memoryFeedTools'
 import { useMemoryTurnDetails } from '../src/components/useMemoryTurnDetails'
 
@@ -17,13 +19,100 @@ function message(id: string, role: string, text: string): MessageEnvelope {
 function user(id: string, revision = 'v1', running = false): MessageEnvelope {
   return { ...message(id, 'user', `question-${id}`), turn_summary: {
     turn_id: id, revision, running, item_count: 1, tool_count: 1, has_metadata: true,
+    progress_segments: [{ after_message_id: null, item_count: 1, tool_count: 1 }],
   } }
 }
 function turn(userMessage = user('u1')): FeedTurnEntry {
   return useMemoryTurnEntries(ref([userMessage, message('a1', 'assistant', 'final-answer')])).value[0] as FeedTurnEntry
 }
 
+afterEach(() => setLocale('en-US'))
+
 describe('lazy process per turn', () => {
+  it.each([false, true])('shows persisted whole-turn tokens without expanding details, compact=%s', async compact => {
+    setLocale('zh-CN')
+    const entry = turn()
+    entry.bodyMessages[0]!.token_usage = {
+      input_tokens: { total: 12345, reported_rounds: 3 },
+      output_tokens: { total: 678, reported_rounds: 3 }, model_round_count: 3,
+    }
+    const loader = vi.fn()
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
+      entry, markdownPreview: true, compact, loadTurnDetails: loader,
+    }) }))
+    expect(html).toContain('本轮输入 Token')
+    expect(html).toContain('12,345')
+    expect(html).toContain('本轮输出 Token')
+    expect(html).toContain('678')
+    expect(html.indexOf('final-answer')).toBeLessThan(html.indexOf('本轮输入 Token'))
+    expect(html).not.toContain('progress-group-list')
+    expect(loader).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes zero output, partial reports and missing input usage', async () => {
+    setLocale('zh-CN')
+    const entry = turn()
+    entry.bodyMessages[0]!.token_usage = {
+      input_tokens: { total: null, reported_rounds: 0 },
+      output_tokens: { total: 0, reported_rounds: 1 }, model_round_count: 2,
+    }
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
+      entry, markdownPreview: true, loadTurnDetails: vi.fn(),
+    }) }))
+    expect(html).toContain('无用量数据')
+    expect(html).toMatch(/<strong[^>]*>0<\/strong>/)
+    expect(html).toContain('仅统计已上报的 1/2 轮')
+  })
+
+  it('places desktop dialogue times next to copy without visible role headers or legacy turn dropdowns', async () => {
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
+      entry: turn(), markdownPreview: true, loadTurnDetails: vi.fn(),
+    }) }))
+    expect(html).toContain('data-turn-key="turn-u1"')
+    expect(html).not.toContain('class="turn-head"')
+    expect(html).not.toContain('class="turn-message-head"')
+    const copyAndTime = /class="[^"]*\bmessage-copy\b[^"]*"[^>]*>[\s\S]*?<\/button>\s*<time class="message-action-time"/g
+    expect(html.match(copyAndTime)).toHaveLength(2)
+    expect(html.match(/\bmessage-action-button\b/g)).toHaveLength(6)
+    expect(html).not.toContain('has-message-time')
+    const desktopChatCss = readFileSync(new URL('../src/styles/desktopChat.css', import.meta.url), 'utf8')
+    expect(desktopChatCss).toContain('> .feed-parts > .feed-actions .message-action-button {')
+    expect(desktopChatCss).not.toContain('message-copy')
+  })
+
+  it('keeps persisted answers visible and folds intermediate announcements into Process', async () => {
+    const loader = vi.fn()
+    const messages = [user('u1', 'v2', true), message('p1', 'assistant_progress', 'first-announcement'),
+      message('a1', 'assistant', 'second-announcement'), message('p2', 'assistant_progress', 'third-announcement'),
+      message('t1', 'tool', 'hidden-tool-payload'), message('a2', 'assistant', 'last-answer')]
+    const entry = useMemoryTurnEntries(ref(messages)).value[0] as FeedTurnEntry
+    expect(entry.dialogueMessages.map(message => message.id)).toEqual(['p1', 'a1', 'p2', 'a2'])
+    expect(entry.progressMessages.map(message => message.id)).toEqual(['t1'])
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryMessageFeed, {
+      messages, markdownPreview: true, loadTurnDetails: loader,
+    }) }))
+    expect(html).not.toContain('first-announcement')
+    expect(html).not.toContain('third-announcement')
+    const text = ['second-announcement', 'last-answer']
+    for (const value of text) expect(html).toContain(value)
+    expect(text.map(value => html.indexOf(value))).toEqual(text.map(value => html.indexOf(value)).sort((a, b) => a - b))
+    expect(html.match(/class="[^"]*\brole-assistant\b[^"]*"/g)).toHaveLength(2)
+    expect(html).not.toContain('hidden-tool-payload')
+    expect(loader).not.toHaveBeenCalled()
+  })
+  it('does not label a completed turn without its own final answer as still waiting after steering', async () => {
+    const loadTurnDetails = vi.fn()
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryMessageFeed, {
+      messages: [user('original'), user('steering'), message('answer', 'assistant', 'steered-answer')],
+      markdownPreview: true, loadTurnDetails,
+    }) }))
+    expect(html).toContain('question-original')
+    expect(html).toContain('question-steering')
+    expect(html).toContain('steered-answer')
+    expect(html).not.toContain('Waiting for final response')
+    expect(loadTurnDetails).not.toHaveBeenCalled()
+  })
+
   it('does not fetch details when a running turn receives new progress', async () => {
     const entry = ref(turn(user('u1', 'v1', true)))
     const loader = vi.fn()
@@ -47,14 +136,23 @@ describe('lazy process per turn', () => {
     expect(loadTurnDetails).not.toHaveBeenCalled()
   })
 
-  it('shows Processing on mobile without automatically requesting running details', async () => {
+  it.each([
+    { locale: 'en-US', processing: 'Processing', progress: 'Progress', counts: '1 item · 1 tool', metadata: 'Metadata', assistant: 'Assistant' },
+    { locale: 'zh-CN', processing: '处理中', progress: '处理过程', counts: '1 条记录 · 1 次工具调用', metadata: '元数据', assistant: '助手' },
+  ] as const)('localizes conversation details in $locale without requesting them automatically', async ({ locale, processing, progress, counts, metadata, assistant }) => {
+    setLocale(locale)
     const loadTurnDetails = vi.fn()
-    const html = await renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
-      entry: turn(user('u1', 'v1', true)), markdownPreview: true, compact: true, loadTurnDetails,
+    const renderTurn = (running: boolean, compact: boolean) => renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
+      entry: turn(user('u1', 'v1', running)), markdownPreview: true, compact, loadTurnDetails,
     }) }))
-    expect(html).toContain('Processing')
-    expect(html).toContain('final-answer')
-    expect(html).not.toContain('progress-group-list')
+    const mobile = await renderTurn(true, true)
+    const desktop = await renderTurn(false, false)
+    expect(mobile).toMatch(new RegExp(`class="progress-group-role"[^>]*>${processing}<`))
+    expect(desktop).toMatch(new RegExp(`class="progress-group-role"[^>]*>${progress}<`))
+    for (const html of [mobile, desktop]) {
+      for (const label of [counts, metadata, assistant, 'final-answer']) expect(html).toContain(label)
+      expect(html).not.toContain('progress-group-list')
+    }
     expect(loadTurnDetails).not.toHaveBeenCalled()
   })
 
@@ -66,7 +164,7 @@ describe('lazy process per turn', () => {
     expect(loader).not.toHaveBeenCalled()
     await state.load()
     expect(loader).toHaveBeenCalledExactlyOnceWith('u1')
-    expect(state.displayEntry.value.progressMessages[0]?.id).toBe('p1')
+    expect(state.displayEntry.value.dialogueMessages[0]?.id).toBe('p1')
     entry.value = { ...turn(), startIndex: 10 }
     await nextTick()
     await state.load()
@@ -100,7 +198,7 @@ describe('lazy process per turn', () => {
     await state.load()
     finishOld([user('u1'), message('p1', 'assistant_progress', 'old-process')])
     await oldRequest
-    expect(state.displayEntry.value.progressMessages[0]?.id).toBe('p2')
+    expect(state.displayEntry.value.dialogueMessages[0]?.id).toBe('p2')
     scope.stop()
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildBoardPastePlan, type BoardClipboardSnapshot } from '../src/components/agent-board/boardClipboard'
+import { buildBoardPastePlan, createClonedNodeCard, type BoardClipboardSnapshot } from '../src/components/agent-board/boardClipboard'
 import type { NodeCard } from '../src/components/agent-board/context'
 
 function node(id: string, grid_x: number, grid_y: number, width?: number, height?: number): NodeCard {
@@ -30,6 +30,19 @@ function build(snapshot: BoardClipboardSnapshot, anchor?: { grid_x: number; grid
 }
 
 describe('buildBoardPastePlan', () => {
+  it('uses the reserved server position for a duplicate while clearing runtime state', () => {
+    const source = node('a', 4, 3, 650, 600)
+    source.last_message = 'old reply'
+    source.plugins = ['unreal-engine']
+    const reserved = { grid_x: 8, grid_y: 3, width: 650, height: 600 }
+    const copy = createClonedNodeCard(source, 'a1', reserved)
+    expect(copy.ui).toEqual(reserved)
+    expect(copy.last_message).toBeNull()
+    expect(copy.runtimeEvents).toEqual([])
+    expect(copy.plugins).toEqual(source.plugins)
+    expect(copy.plugins).not.toBe(source.plugins)
+    expect(source.ui).toEqual({ grid_x: 4, grid_y: 3, width: 650, height: 600 })
+  })
   it('places a copied node at the mouse anchor', () => {
     const plan = build({ graphId: 'default', nodes: [node('a', 1, 1)], links: [] }, { grid_x: 4, grid_y: 3 })
 

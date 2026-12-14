@@ -10,7 +10,7 @@ from src.providers.provider_request_usage import sanitize_provider_usage
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
 
-from .runtime_paths import _get_graphs_dir
+from src.node_storage.runtime_paths import _get_graphs_dir
 
 
 NODE_RUN_START_STAGE = "node_run_start"

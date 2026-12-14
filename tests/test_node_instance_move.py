@@ -27,7 +27,7 @@ def _create_node(client: TestClient, graph_id: str, node_id: str, grid_x: int = 
 
 def test_move_node_transfers_directory_identity_note_and_prunes_source_routes():
     import src.web_backend as backend
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(backend.create_app())
     source_graph = "move_source"
@@ -95,7 +95,7 @@ def test_move_node_transfers_directory_identity_note_and_prunes_source_routes():
 
 def test_move_node_rejects_target_id_collision_without_changing_source():
     import src.web_backend as backend
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(backend.create_app())
     source_graph = "move_collision_source"
@@ -141,7 +141,7 @@ def test_move_node_rejects_working_node():
 
 def test_move_node_rebinds_runtime_event_rules(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path / "runtime"))
     facade = backend.WebBackendFacade()
@@ -178,7 +178,7 @@ def test_move_node_rebinds_runtime_event_rules(monkeypatch, tmp_path):
 def test_move_node_rolls_back_directory_and_configs_when_graph_update_fails(monkeypatch):
     import src.web_backend as backend
     import src.web_backend.node_instance_move as move_module
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
 
     client = TestClient(backend.create_app())
     source_graph = "move_rollback_source"

@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import ImageLightbox from './ImageLightbox.vue'
+import { inject } from 'vue'
+import type { FileReadContext } from '../api'
+import { fileHref } from '../fileHref'
+import { t } from '../i18n'
+import { memoryFileContextKey } from '../composables/useMemoryFilePreview'
+import { useMarkdownInteractions } from '../composables/useMarkdownInteractions'
+import MarkdownInteractionDialogs from './MarkdownInteractionDialogs.vue'
+import FileOpenLink from './FileOpenLink.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   part: Record<string, unknown>
   compact?: boolean
+  fileContext?: FileReadContext | null
 }>(), {
   compact: false,
 })
 
-const previewImage = ref({ src: '', alt: '' })
+const inherited = inject(memoryFileContextKey, () => null)
+const context = () => props.fileContext === undefined ? inherited() : props.fileContext
+const interaction = useMarkdownInteractions({ context })
 
 type ResourcePayload = {
   uri: string
@@ -40,8 +49,10 @@ function resourceExtension(value: string) {
 }
 
 function resourceLabel(part: Record<string, unknown>) {
-  const payload = resourcePayload(part)
-  return payload.kind || 'file'
+  const { kind } = resourcePayload(part)
+  return kind === 'file' || kind === 'image' || kind === 'audio' || kind === 'video'
+    ? t(`memory.file.kind.${kind}`)
+    : kind
 }
 
 function resourceDisplayName(part: Record<string, unknown>) {
@@ -53,48 +64,9 @@ function resourceDisplayName(part: Record<string, unknown>) {
   return chunks[chunks.length - 1] || payload.uri
 }
 
-function normalizeResourceUrlPath(value: string) {
-  const normalized = String(value || '').replace(/\\/g, '/')
-  const lower = normalized.toLowerCase()
-  if (lower.startsWith('/memories/')) return normalized
-  if (lower.startsWith('memories/')) return `/${normalized}`
-  if (lower.startsWith('./memories/')) return `/${normalized.slice(2)}`
-  const marker = '/memories/'
-  const markerIdx = lower.indexOf(marker)
-  if (markerIdx >= 0) {
-    return normalized.slice(markerIdx)
-  }
-  return ''
-}
-
-function isWebUrl(value: string) {
-  return /^(https?|ftp):\/\//i.test(String(value || '').trim())
-}
-
-function isSpecialInlineUrl(value: string) {
-  const text = String(value || '').trim().toLowerCase()
-  return text.startsWith('data:') || text.startsWith('blob:')
-}
-
-function resolveResourceHref(uri: string, download = false) {
-  const raw = String(uri || '').trim()
-  if (!raw) return ''
-  if (isSpecialInlineUrl(raw) || isWebUrl(raw)) return raw
-  if (raw.startsWith('/api/files/raw')) return raw
-  const staticPath = normalizeResourceUrlPath(raw)
-  if (staticPath) return staticPath
-  const base = `/api/files/raw?path=${encodeURIComponent(raw)}`
-  return download ? `${base}&download=1` : base
-}
-
 function resourcePreviewHref(part: Record<string, unknown>) {
   const payload = resourcePayload(part)
-  return resolveResourceHref(payload.uri, false)
-}
-
-function resourceDownloadHref(part: Record<string, unknown>) {
-  const payload = resourcePayload(part)
-  return resolveResourceHref(payload.uri, true)
+  return fileHref(payload.uri, context())
 }
 
 function resourceCanPreviewImage(part: Record<string, unknown>) {
@@ -134,7 +106,7 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
       :src="resourcePreviewHref(part)"
       :alt="resourceDisplayName(part) || resourceLabel(part)"
       loading="lazy"
-      @click.stop="previewImage = { src: resourcePreviewHref(part), alt: resourceDisplayName(part) || resourceLabel(part) }"
+      @click.stop="interaction.handleClick"
     />
     <video
       v-else-if="resourceCanPreviewVideo(part) && resourcePreviewHref(part)"
@@ -151,28 +123,26 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
       :src="resourcePreviewHref(part)"
     ></audio>
     <div v-if="!compact" class="feed-resource-actions">
-      <a
+      <FileOpenLink
         v-if="resourcePreviewHref(part)"
         class="feed-resource-link"
-        :href="resourcePreviewHref(part)"
+        :href="resourcePayload(part).uri"
+        :context="context()"
         target="_blank"
         rel="noreferrer"
-      >Open</a>
-      <a
-        v-if="resourceDownloadHref(part)"
+      >{{ t('memory.file.open') }}</FileOpenLink>
+      <FileOpenLink
+        v-if="resourcePayload(part).uri"
         class="feed-resource-link"
-        :href="resourceDownloadHref(part)"
+        :href="resourcePayload(part).uri"
+        :context="context()"
+        download
         target="_blank"
         rel="noreferrer"
-      >Download</a>
+      >{{ t('memory.file.download') }}</FileOpenLink>
     </div>
     <div v-if="!compact" class="feed-resource-uri">{{ resourcePayload(part).uri }}</div>
-    <ImageLightbox
-      :open="!!previewImage.src"
-      :src="previewImage.src"
-      :alt="previewImage.alt"
-      @close="previewImage = { src: '', alt: '' }"
-    />
+    <MarkdownInteractionDialogs :interaction="interaction" />
   </div>
 </template>
 
@@ -183,8 +153,8 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
   gap: 8px;
   border-radius: 8px;
   padding: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(2, 6, 23, 0.35);
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
 }
 
 .feed-resource-head {
@@ -199,12 +169,12 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
 }
 
 .feed-resource-name {
   font-size: 12px;
-  color: rgba(226, 232, 240, 0.95);
+  color: var(--text-primary);
   word-break: break-word;
 }
 
@@ -214,7 +184,7 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
   max-height: 180px;
   object-fit: contain;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  border: 1px solid var(--border-light);
   background: rgba(0, 0, 0, 0.2);
   cursor: zoom-in;
 }
@@ -223,7 +193,7 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
   min-height: 0;
   height: 100%;
   padding: 4px;
-  background-color: rgba(15, 23, 42, 0.72);
+  background-color: var(--bg-secondary);
   background-image:
     linear-gradient(45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
     linear-gradient(-45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
@@ -246,7 +216,7 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
   max-width: 420px;
   max-height: 300px;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  border: 1px solid var(--border-light);
   background: #000;
 }
 
@@ -276,7 +246,7 @@ function resourceCanPreviewAudio(part: Record<string, unknown>) {
 
 .feed-resource-uri {
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.92);
+  color: var(--text-secondary);
   word-break: break-all;
 }
 </style>

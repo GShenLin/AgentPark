@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import HTTPException, Request
 
 from .domain_base import DomainBase
+from .request_access import is_local_request
 from src.user_interaction_schema import InteractionValidationError
 from src.user_interaction_store import (
     list_interaction_requests,
@@ -23,6 +24,8 @@ class UserInteractionApiDomain(DomainBase):
     def _require_interaction_visible(self, interaction: dict, request: Request | None) -> None:
         if request is None:
             return
+        if interaction['schema'].get('kind') == 'acp_permission':
+            self.core.access_api.require_developer(request)
         agent = interaction.get("agent") if isinstance(interaction.get("agent"), dict) else {}
         graph_id = str(agent.get("graph_id") or self.default_graph_id).strip() or self.default_graph_id
         node_id = str(agent.get("node_id") or "").strip()
@@ -31,14 +34,23 @@ class UserInteractionApiDomain(DomainBase):
             return
         self.core.graph_api.require_graph_visible(graph_id, request)
 
-    def list_user_interactions(self, status: str = "pending", request: Request = None):
+    def list_user_interactions(self, status: str = "pending", request: Request = None, *, web_only: bool = False):
+        """List requests, optionally limiting pending forms to those presented by the WebUI."""
         try:
+            prefer_desktop = (
+                web_only and status == "pending" and is_local_request(request)
+                and getattr(getattr(request, "state", None), "peer_principal", None) is None
+                and self.core.node_windows.interactions.is_running()
+            )
             visible_requests = []
             for interaction in list_interaction_requests(status=status):
+                # The desktop owns the request even before its launch status is first written.
+                if prefer_desktop and interaction.get("desktop", {}).get("status") != "failed":
+                    continue
                 try:
                     self._require_interaction_visible(interaction, request)
                 except HTTPException as exc:
-                    if exc.status_code == 404:
+                    if exc.status_code in {403, 404}:
                         continue
                     raise
                 visible_requests.append(interaction)

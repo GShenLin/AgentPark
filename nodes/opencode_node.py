@@ -3,6 +3,7 @@ from src.harness.config import CLI_DEFAULTS, CLI_SCHEMA, REASONING_SCHEMA
 
 
 class Node(HarnessNode):
+    live_user_input = True
     harness_id = "opencode"
     name = "OpenCode CLI"
     description = "Run OpenCode tools with the selected AgentPark Provider and model."

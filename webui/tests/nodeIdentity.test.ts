@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { ref } from 'vue'
+import { renameBoardNodeDisplayName } from '../src/components/agent-board/boardNodeIdentity'
+import { createNodeCardFromConfig } from '../src/components/agent-board/boardModel'
 import type { GraphConfig, MobileNode, NodeInstanceConfig } from '../src/api'
-import { renameMobileNodeIdentity } from '../src/mobile/mobileNodeIdentity'
+import { renameMobileNodeDisplayName } from '../src/mobile/mobileNodeIdentity'
 import { createUniqueNodeId, normalizeNodeId } from '../src/nodeId'
 
 describe('node id', () => {
@@ -15,7 +18,7 @@ describe('node id', () => {
   })
 })
 
-describe('mobile node identity rename', () => {
+describe('mobile node display rename', () => {
   const oldNode: MobileNode = {
     id: 'Agent',
     name: '旧显示名',
@@ -24,7 +27,7 @@ describe('mobile node identity rename', () => {
   }
   const config: NodeInstanceConfig = {
     node_id: 'Agent',
-    name: '旧显示名',
+    DisplayName: '旧显示名',
     type_id: 'agent_node',
     graph_id: 'default',
   }
@@ -52,35 +55,30 @@ describe('mobile node identity rename', () => {
     },
   }
 
-  it('moves the selected node, config, notes, and route references to the new Chinese id', () => {
-    const result = renameMobileNodeIdentity({
-      nodes: [oldNode],
-      selectedNode: oldNode,
-      nodeConfigs: { Agent: config },
-      graphConfig: graph,
-    }, 'Agent', '擒龙战法')
-
-    expect(result.nodes[0]).toMatchObject({ id: '擒龙战法', name: '擒龙战法' })
-    expect(result.selectedNode).toMatchObject({ id: '擒龙战法', name: '擒龙战法' })
-    expect(result.nodeConfigs.Agent).toBeUndefined()
-    expect(result.nodeConfigs['擒龙战法']).toMatchObject({ node_id: '擒龙战法', name: '擒龙战法' })
-    expect(result.graphConfig?.nodes[0]).toMatchObject({ id: '擒龙战法', name: '擒龙战法' })
-    expect(result.graphConfig?.node_notes).toEqual({ 擒龙战法: 'note' })
-    expect(result.graphConfig?.output_routes['擒龙战法']?.[0]?.targets[0]?.node_id).toBe('Target')
-    expect(result.graphConfig?.output_routes.Target?.[0]?.targets[0]?.node_id).toBe('擒龙战法')
+  it('changes only the displayed name and keeps notes and route references', () => {
+    const result = renameMobileNodeDisplayName({
+      nodes: [oldNode], selectedNode: oldNode, nodeConfigs: { Agent: config }, graphConfig: graph,
+    }, 'Agent', 'Target / Display?')
+    expect(result.nodes[0]).toMatchObject({ id: 'Agent', name: 'Target / Display?' })
+    expect(result.selectedNode).toMatchObject({ id: 'Agent', name: 'Target / Display?' })
+    expect(result.nodeConfigs.Agent).toMatchObject({ node_id: 'Agent', DisplayName: 'Target / Display?' })
+    expect(result.graphConfig?.nodes[0]).toMatchObject({ id: 'Agent', name: 'Target / Display?' })
+    expect(result.graphConfig?.node_notes).toBe(graph.node_notes)
+    expect(result.graphConfig?.output_routes).toBe(graph.output_routes)
+    expect(oldNode.name).toBe(config.DisplayName)
   })
+})
 
-  it('aligns an inconsistent display name even when the node id does not change', () => {
-    const result = renameMobileNodeIdentity({
-      nodes: [oldNode],
-      selectedNode: oldNode,
-      nodeConfigs: { Agent: config },
-      graphConfig: graph,
-    }, 'Agent', 'Agent')
-
-    expect(result.nodes[0]).toMatchObject({ id: 'Agent', name: 'Agent' })
-    expect(result.selectedNode).toMatchObject({ id: 'Agent', name: 'Agent' })
-    expect(result.nodeConfigs.Agent).toMatchObject({ node_id: 'Agent', name: 'Agent' })
-    expect(result.graphConfig?.nodes[0]).toMatchObject({ id: 'Agent', name: 'Agent' })
-  })
+it('desktop display rename keeps card and config identity, including duplicate display names', () => {
+  const config: NodeInstanceConfig = { node_id: 'Copy1', type_id: 'agent_node', DisplayName: 'Source' }
+  const nodes = ref([createNodeCardFromConfig(config, { grid_x: 0, grid_y: 0 })])
+  const card = nodes.value[0]
+  const configs = ref({ Copy1: config })
+  renameBoardNodeDisplayName({ nodeId: 'Copy1', displayName: 'Source / Name?', nodes, nodeConfigs: configs })
+  expect(nodes.value[0]).toBe(card)
+  expect(card?.id).toBe('Copy1')
+  expect(card?.name).toBe('Source / Name?')
+  expect(Object.keys(configs.value)).toEqual(['Copy1'])
+  expect(configs.value.Copy1).toMatchObject({ node_id: 'Copy1', DisplayName: 'Source / Name?' })
+  expect(createNodeCardFromConfig(configs.value.Copy1, { grid_x: 0, grid_y: 0 }).name).toBe('Source / Name?')
 })

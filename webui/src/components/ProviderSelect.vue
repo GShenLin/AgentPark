@@ -22,10 +22,7 @@ const root = ref<HTMLElement | null>(null)
 const open = ref(false)
 const options = computed(() => {
   const allowed = Array.isArray(props.optionIds) ? new Set(props.optionIds) : null
-  return props.providers
-    .filter((provider) => !allowed || allowed.has(String(provider.id || '').trim()))
-    .slice()
-    .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+  return props.providers.filter(provider => !allowed || allowed.has(String(provider.id || '').trim()))
 })
 const selectedProvider = computed(() => (
   props.providers.find((provider) => String(provider.id || '').trim() === props.modelValue) || null
@@ -51,6 +48,7 @@ function closeOnFocusOut(event: FocusEvent) {
 
 function handleTriggerKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (open.value) event.preventDefault()
     open.value = false
     return
   }

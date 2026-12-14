@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { copyText } from '../clipboard'
+import { writeClipboardMessage, type ClipboardMessage } from '../messageClipboard'
 import { listFiles, saveFile } from '../api'
 import { useGlobalState } from './useGlobalState'
 
@@ -32,7 +32,7 @@ function joinPath(baseDir: string, filename: string) {
   return `${base.replace(/[\\/]+$/, '')}${separator}${filename}`
 }
 
-export function useMemoryMessageExport() {
+export function useMemoryMessageExport(getNodeId?: () => string) {
   const { graphSnapshot, selectedNodeId, lastError } = useGlobalState()
 
   const saveDialogOpen = ref(false)
@@ -43,7 +43,7 @@ export function useMemoryMessageExport() {
   const pendingSaveText = ref('')
 
   function selectedNodeWorkingPath() {
-    const nodeId = String(selectedNodeId.value || '').trim()
+    const nodeId = String((getNodeId ? getNodeId() : selectedNodeId.value) || '').trim()
     const nodes = Array.isArray(graphSnapshot.value?.nodes) ? graphSnapshot.value.nodes : []
     const node = nodes.find((item) => item.id === nodeId)
     return String(node?.workingPath || '').trim()
@@ -77,14 +77,9 @@ export function useMemoryMessageExport() {
     }
   }
 
-  async function copyMessageText(text: string) {
-    const payload = String(text || '')
-    if (!payload.trim()) {
-      lastError.value = 'No text content to copy.'
-      return
-    }
+  async function copyMessage(message: ClipboardMessage) {
     try {
-      await copyText(payload)
+      await writeClipboardMessage(message)
     } catch (e: any) {
       lastError.value = `Failed to copy message: ${String(e?.message || e)}`
     }
@@ -131,6 +126,6 @@ export function useMemoryMessageExport() {
     openSaveMessageDialog,
     confirmSaveMessageDialog,
     cancelSaveMessageDialog,
-    copyMessageText,
+    copyMessage,
   }
 }

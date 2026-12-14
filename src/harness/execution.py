@@ -11,6 +11,7 @@ from src.runtime_cancellation import raise_if_cancel_requested
 from src.tool.tool_stats_store import ToolCallStatsRecorder
 from .events import HarnessEvents
 from .contracts import HarnessContext
+from .assistant_messages import persisting_event_handler
 
 _LOCK = threading.Lock()
 _SESSIONS: dict[str, threading.Lock] = {}
@@ -34,7 +35,7 @@ def execution_session(harness_id: str, provider_id: str, request: ExecutionReque
     try:
         raise_if_cancel_requested(request.cancel_source)
         request.state_dir.mkdir(parents=True, exist_ok=True)
-        callback = stream_callback(context.values)
+        callback = persisting_event_handler(context, stream_callback(context.values))
         stats = ToolCallStatsRecorder(provider_id=provider_id,
             graph_id=str(context.values.get("graph_id") or "default"),
             node_id=str(context.values.get("node_instance_id") or harness_id))

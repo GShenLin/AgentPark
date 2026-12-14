@@ -1,3 +1,4 @@
+import { t } from '../../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   applyRuntimeEventConfig,
@@ -20,6 +21,7 @@ import {
   deleteRuntimeEventNode,
   ensureCompanionReceiverGroup,
   eventNodesForNode,
+  eventLabel,
   formatRuntimeApplyErrors,
   makeRuntimeEventRule,
   replaceRuntimeEventHandler,
@@ -32,7 +34,7 @@ const COMPANION_GROUP_ID = 'companion'
 
 // Node editor choices are intentionally narrower than the runtime event protocol.
 const NODE_EVENT_NAMES = ['OnInput', 'WorkPersisted']
-const NODE_EVENT_ACTIONS = ['context.append_file', 'node.dispatch']
+const NODE_EVENT_ACTIONS = ['context.append_file', 'node.dispatch', 'node.send']
 
 export function useNodeRuntimeEvents(
   props: { node: Pick<NodeCard, 'id'>; graphId: string },
@@ -44,7 +46,8 @@ export function useNodeRuntimeEvents(
   const config = ref<RuntimeEventConfig | null>(null)
   const schema = ref<RuntimeEventSchema | null>(null)
   const agentProfiles = ref<AgentProfile[]>([])
-  const status = ref('')
+  const statusMessage = ref<(() => string) | null>(null)
+  const status = computed(() => statusMessage.value?.() || '')
   const selectingFile = ref('')
   const appendFilePickerOpen = ref(false)
   const appendFilePickerKey = ref('')
@@ -70,8 +73,8 @@ export function useNodeRuntimeEvents(
 
   function appendFileLabel(paths: unknown) {
     const selected = appendFilePaths(paths)
-    if (!selected.length) return '选择文件'
-    if (selected.length > 1) return `${selected.length} 个文件`
+    if (!selected.length) return t('nodeUi.selectFiles')
+    if (selected.length > 1) return t('nodeUi.fileCount', { count: selected.length })
     const normalized = String(selected[0] || '').replace(/[\\/]+$/, '')
     return normalized.split(/[\\/]/).pop() || normalized
   }
@@ -84,7 +87,7 @@ export function useNodeRuntimeEvents(
   async function refreshEvents() {
     loading.value = true
     showError('')
-    status.value = ''
+    statusMessage.value = null
     try {
       const [document, nextSchema, profiles] = await Promise.all([
         loadRuntimeEventConfig(),
@@ -101,10 +104,10 @@ export function useNodeRuntimeEvents(
     }
   }
 
-  async function applyConfig(next: RuntimeEventConfig, message: string): Promise<boolean> {
+  async function applyConfig(next: RuntimeEventConfig, message: () => string): Promise<boolean> {
     applying.value = true
     showError('')
-    status.value = ''
+    statusMessage.value = null
     try {
       const result = await applyRuntimeEventConfig(next)
       if (!result.ok) throw new Error(formatRuntimeApplyErrors(result.errors))
@@ -112,7 +115,7 @@ export function useNodeRuntimeEvents(
       const warnings = Array.isArray(result.warnings)
         ? result.warnings.map((item) => String(item || '').trim()).filter(Boolean)
         : []
-      status.value = warnings.length ? `${message}；${warnings.slice(0, 2).join('；')}` : message
+      statusMessage.value = () => [message(), ...warnings.slice(0, 2)].join(' · ')
       return true
     } catch (error: any) {
       showError(String(error?.message || error))
@@ -126,22 +129,30 @@ export function useNodeRuntimeEvents(
     if (!config.value) return
     const event = eventOptions.value.find((item) => !eventNodes.value.some((node) => node.event === item))
     if (!event) {
-      showError('当前节点已经配置了所有可用事件。')
+      showError(t('nodeUi.allEvents'))
       return
     }
     const next = cloneRuntimeEventConfig(config.value)
     addRuntimeEventNode(next, { graphId: props.graphId, nodeId: props.node.id, event, handlers: [] })
-    await applyConfig(next, `${event} 已添加，请添加处理方式`)
+    await applyConfig(next, () => t('nodeUi.eventAdded', { event: eventLabel(event) }))
   }
 
   async function updateEvent(index: number, event: string) {
     if (!config.value) return
     const current = eventNodes.value[index]
     if (!current || current.event === event) return
+    if (event !== 'WorkPersisted' && current.handlers.some(handler => handler.action === 'node.send' && handler.params?.include_persisted)) {
+      showError(t('nodeUi.nodeSendRemovePersisted'))
+      return
+    }
+    if (event !== 'WorkPersisted' && current.handlers.some(handler => handler.only_when_files_changed === true)) {
+      showError(t('nodeUi.removeFilesChangedFilter'))
+      return
+    }
     const next = cloneRuntimeEventConfig(config.value)
     addRuntimeEventNode(next, { graphId: current.graphId, nodeId: current.nodeId, event, handlers: current.handlers })
     deleteRuntimeEventNode(next, current)
-    await applyConfig(next, `事件已改为 ${event}`)
+    await applyConfig(next, () => t('nodeUi.eventChanged', { event: eventLabel(event) }))
   }
 
   function defaultHandler(next: RuntimeEventConfig): RuntimeEventRule | null {
@@ -169,11 +180,11 @@ export function useNodeRuntimeEvents(
     const next = cloneRuntimeEventConfig(config.value)
     const handler = defaultHandler(next)
     if (!handler) {
-      showError('没有可用的事件处理方式或处理目标。')
+      showError(t('nodeUi.noHandlerTargets'))
       return
     }
     addRuntimeEventHandler(next, { ...eventNode, handler })
-    await applyConfig(next, `${eventNode.event} 已添加处理方式`)
+    await applyConfig(next, () => t('nodeUi.handlerAdded', { event: eventLabel(eventNode.event) }))
   }
 
   async function updateHandler(eventIndex: number, handlerIndex: number, patch: Partial<RuntimeEventRule>): Promise<boolean> {
@@ -187,7 +198,7 @@ export function useNodeRuntimeEvents(
       handlerIndex,
       handler: { ...current, ...patch },
     })
-    return applyConfig(next, `${eventNode.event} 的处理方式已更新`)
+    return applyConfig(next, () => t('nodeUi.handlerUpdated', { event: eventLabel(eventNode.event) }))
   }
 
   async function updateAction(eventIndex: number, handlerIndex: number, action: string) {
@@ -198,7 +209,7 @@ export function useNodeRuntimeEvents(
     if (action === 'node.dispatch') {
       const profileId = profileOptions.value[0]
       if (!profileId) {
-        showError('没有可用的 Agent Profile，无法选择“交给 Agent 处理”。')
+        showError(t('nodeUi.noAgentProfiles'))
         return
       }
       target = target || COMPANION_GROUP_ID
@@ -207,15 +218,17 @@ export function useNodeRuntimeEvents(
     } else if (action === 'context.append_file') {
       target = ''
       params = { paths: [], role: 'developer' }
+    } else if (action === 'node.send') {
+      params = { graph_id: props.graphId, mode: 'message' }
     }
-    if (!target && action !== 'context.append_file') {
-      showError(`事件处理方式 ${actionLabel(action)} 没有可用目标。`)
+    if (!target && action !== 'context.append_file' && action !== 'node.send') {
+      showError(t('nodeUi.noActionTarget', { action: actionLabel(action) }))
       return
     }
     const eventNode = eventNodes.value[eventIndex]
     const current = eventNode?.handlers[handlerIndex]
     if (!eventNode || !current) return
-    const enabled = action === 'context.append_file'
+    const enabled = action === 'context.append_file' || action === 'node.send'
       ? false
       : current.action === 'context.append_file'
         ? true
@@ -225,7 +238,7 @@ export function useNodeRuntimeEvents(
       handlerIndex,
       handler: { ...current, action, target, params, enabled },
     })
-    await applyConfig(next, `${eventNode.event} 的处理方式已更新`)
+    await applyConfig(next, () => t('nodeUi.handlerUpdated', { event: eventLabel(eventNode.event) }))
   }
 
   async function chooseAppendFile(eventIndex: number, handlerIndex: number) {
@@ -275,13 +288,13 @@ export function useNodeRuntimeEvents(
     const draftPath = appendFilePickerDraft.value.trim().replace(/\\/g, '/')
     if (draftPath) {
       if (draftPath.startsWith('/') || /^[A-Za-z]:\//.test(draftPath) || draftPath.split('/').includes('..')) {
-        showError('只能填写当前节点目录下的相对文件路径。')
+        showError(t('nodeUi.relativePathOnly'))
         return
       }
       if (!selected.includes(draftPath)) selected.push(draftPath)
     }
     if (!selected.length) {
-      showError('请至少选择或填写一个节点文件。')
+      showError(t('nodeUi.chooseAtLeastOne'))
       return
     }
     const saved = await updateHandler(eventIndex, handlerIndex, {
@@ -297,7 +310,7 @@ export function useNodeRuntimeEvents(
     const selected = Array.isArray(current.params?.profile_ids) ? current.params.profile_ids : []
     const profileId = profileOptions.value.find((item) => !selected.includes(item))
     if (!profileId) {
-      showError('已经添加了所有可用的 Agent Profile。')
+      showError(t('nodeUi.allProfiles'))
       return
     }
     await updateHandler(eventIndex, handlerIndex, {
@@ -320,7 +333,7 @@ export function useNodeRuntimeEvents(
     if (!current) return
     const profileIds = Array.isArray(current.params?.profile_ids) ? current.params.profile_ids : []
     if (profileIds.length <= 1) {
-      showError('交给 Agent 处理至少需要一个 Agent Profile。')
+      showError(t('nodeUi.needProfile'))
       return
     }
     await updateHandler(eventIndex, handlerIndex, {
@@ -334,7 +347,7 @@ export function useNodeRuntimeEvents(
     if (!eventNode) return
     applying.value = true
     showError('')
-    status.value = ''
+    statusMessage.value = null
     try {
       const result = await deleteRuntimeEventConfigEntry({
         event: eventNode.event,
@@ -342,9 +355,9 @@ export function useNodeRuntimeEvents(
         node_id: eventNode.nodeId,
         handler_index: handlerIndex,
       })
-      if (!result.ok || !result.config) throw new Error(result.error || '删除事件处理方式失败')
+      if (!result.ok || !result.config) throw new Error(result.error || t('nodeUi.deleteHandlerFailed'))
       config.value = cloneRuntimeEventConfig(result.config)
-      status.value = `${eventNode.event} 的处理方式已删除`
+      statusMessage.value = () => t('nodeUi.handlerDeleted', { event: eventLabel(eventNode.event) })
     } catch (error: any) {
       showError(String(error?.message || error))
     } finally {
@@ -358,16 +371,16 @@ export function useNodeRuntimeEvents(
     if (!eventNode) return
     applying.value = true
     showError('')
-    status.value = ''
+    statusMessage.value = null
     try {
       const result = await deleteRuntimeEventConfigEntry({
         event: eventNode.event,
         graph_id: eventNode.graphId,
         node_id: eventNode.nodeId,
       })
-      if (!result.ok || !result.config) throw new Error(result.error || '删除事件失败')
+      if (!result.ok || !result.config) throw new Error(result.error || t('nodeUi.deleteEventFailed'))
       config.value = cloneRuntimeEventConfig(result.config)
-      status.value = `${eventNode.event} 已删除`
+      statusMessage.value = () => t('nodeUi.eventDeleted', { event: eventLabel(eventNode.event) })
     } catch (error: any) {
       showError(String(error?.message || error))
     } finally {

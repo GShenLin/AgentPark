@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from src.web_backend.node_memory_records import write_jsonl_records, read_jsonl_records
+from src.node_storage.node_memory_records import write_jsonl_records, read_jsonl_records
 from src.web_backend.node_sync.blobs import write_json
 
 
@@ -21,7 +21,7 @@ def wait_job(client, id):
 
 def test_real_routes_graph_sync_and_no_execution(monkeypatch, tmp_path):
     from src.web_backend import create_app
-    from src.web_backend.runtime_paths import _get_graphs_dir
+    from src.node_storage.runtime_paths import _get_graphs_dir
     monkeypatch.setattr('src.web_backend.node_sync.service._get_runtime_root', lambda: str(tmp_path))
     client = TestClient(create_app(), client=('127.0.0.1', 50000))
     for graph in ('sync_source', 'sync_target'):

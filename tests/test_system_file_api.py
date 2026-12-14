@@ -4,7 +4,7 @@ import types
 import pytest
 from fastapi import HTTPException
 
-from src.web_backend import runtime_paths
+from src.node_storage import runtime_paths
 from src.web_backend.core_system_api import SystemApiDomain
 
 

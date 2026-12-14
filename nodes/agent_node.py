@@ -1,6 +1,8 @@
 import os
 import time
 import uuid
+from functools import partial
+from pathlib import Path
 
 from nodes.agent_assistant_memory import persist_assistant_progress
 from nodes.agent_node_contract import (
@@ -11,7 +13,8 @@ from nodes.agent_node_contract import (
 )
 from nodes.agent_assistant_memory import persist_provider_turn_metadata
 from nodes.agent_history import load_agent_history_messages
-from nodes.agent_skill_activation import bind_deferred_skills
+from nodes.agent_mid_turn_inputs import build_mid_turn_consumer
+from nodes.agent_skill_activation import activate_requested_skills, bind_deferred_skills
 from src.knowledge.node_access import render_node_knowledge
 from nodes.agent_gateway_usage import build_agent_gateway_usage_recorder
 from nodes.agent_message_adapter import (
@@ -28,7 +31,7 @@ from nodes.agent_node_schema import build_agent_config_schema
 from nodes.agent_provider_runtime import effective_instruction
 from nodes.agent_provider_runtime import merge_structured_response
 from nodes.agent_provider_runtime import resolve_instruction_role
-from nodes.agent_provider_runtime import stream_callback
+from nodes.agent_provider_runtime import start_input_response, stream_callback
 from nodes.agent_provider_runtime import uses_responses_api_context
 from nodes.agent_stream_runtime import AgentStreamRuntime
 from nodes.agent_support.capability_setup import AgentCapabilityPlan, resolve_agent_capabilities
@@ -58,18 +61,20 @@ from src.long_term_memory.service import prepare_node_memory
 from src.providers import create_agent
 from src.providers.agent_config import AgentSendContext
 from src.provider_models import resolve_provider_model
-from src.providers.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
 from src.providers.provider_request_usage import ProviderRequestTracker
 from src.runtime_events.context_injection import runtime_event_context_from_context
 from src.runtime_cancellation import raise_if_cancel_requested
+from src.skills.message_selection import SkillSelectionError, requested_skills
+from src.skills.node_workspace import node_workspace_skill_root
+from src.skills.turn_context import render_selected_skill
 from src.tool.tool_stats_store import ToolCallStatsRecorder
 from src.tool.access_filter import filter_configured_tool_modules
 from src.tool.access_filter import filter_registered_agent_tools
 from src.tool.access_filter import is_nondeveloper_context
-from src.task_direction_store import archive_legacy_task_artifacts
+from src.task_direction.task_direction_store import archive_legacy_task_artifacts
 from src.workspace_settings import get_workspace_root
 from src.web_backend.node_goal_runtime import node_goal_context
-from src.web_backend.state_store import _consume_node_mid_turn_user_inputs
 
 
 def _workspace_config():
@@ -85,7 +90,7 @@ def _resolved_agent_node_settings():
 
 class Node(BaseNode):
     name = "Agent"
-    description = "Agent 节点"
+    description = "AI 智能体"
     support_modes = MODE_ORDER
     input_capabilities = AGENT_INPUT_CAPABILITIES
     output_capabilities = AGENT_OUTPUT_CAPABILITIES
@@ -97,6 +102,15 @@ class Node(BaseNode):
 
     def on_input(self, message: object, context: dict | None = None) -> dict:
         ctx = context or {}
+        preparation_started = phase_started = time.perf_counter()
+        preparation_ms: dict[str, float] = {}
+
+        def finish_phase(name: str) -> None:
+            nonlocal phase_started
+            now = time.perf_counter()
+            preparation_ms[name] = round((now - phase_started) * 1000, 3)
+            phase_started = now
+
         task_id = str(ctx.get("task_id") or "").strip() or f"direct-{uuid.uuid4().hex}"
         memory_path_for_config = self._resolve_memory_path(ctx)
         agent_dir = os.path.dirname(memory_path_for_config) if memory_path_for_config else ""
@@ -107,32 +121,55 @@ class Node(BaseNode):
             config_path = os.path.join(agent_dir, "config.json")
         run_request = load_agent_node_run_request(ctx, config_path=config_path)
         input_message = normalize_envelope(message, default_role="user")
+        start_input_response(ctx, [input_message])
         provider_config = ConfigLoader().get_provider_config(run_request.provider_id)
         selected_model_id = resolve_provider_model(
             {**provider_config, "id": run_request.provider_id},
             run_request.model_id,
         )
         run_mode = resolve_input_support_mode(provider_config.get("supportmode"), input_message)
-        capability_plan = (
-            resolve_agent_capabilities(
-                run_request.setting,
-                node_id=run_request.agent_id,
-                load_skills=load_node_skills,
-                resolve_plugins=resolve_plugin_capabilities,
-            )
-            if capability_mode(run_mode)
-            else AgentCapabilityPlan()
-        )
+        selected_skills = requested_skills(input_message)
+        if selected_skills and (not capability_mode(run_mode) or ctx.get("access_role") != "developer"):
+            raise SkillSelectionError("Explicit skill selection requires developer access and an Agent chat turn.")
+        attach_skills = ctx.get("attach_requested_skills")
+        load_skills = load_node_skills
+        # Do not resolve an untrusted standalone run's client-supplied workspace.
+        trusted_workspace = not is_nondeveloper_context(ctx) or callable(ctx.get("consume_pending_user_inputs"))
+        if capability_mode(run_mode) and trusted_workspace:
+            workspace_skill_root = node_workspace_skill_root({
+                "working_path": run_request.working_path,
+                "graph_id": run_request.graph_id,
+                "remote_enabled": run_request.remote_enabled,
+            })
+            if workspace_skill_root is not None:
+                load_skills = partial(load_node_skills, workspace_skill_root=workspace_skill_root)
         filtered_tool_names = (
             nondeveloper_filtered_tools()
             if is_nondeveloper_context(ctx)
             else ()
+        )
+        interaction_tools = ("user_interaction_tools", "ask_user", "tips")
+        capability_plan = (
+            resolve_agent_capabilities(
+                run_request.setting,
+                node_id=run_request.agent_id,
+                node_directory=Path(run_request.config_path).parent,
+                requested_references=selected_skills if callable(attach_skills) else (),
+                include_default_interaction=filter_configured_tool_modules(
+                    interaction_tools, filtered_tool_names,
+                ) == interaction_tools,
+                load_skills=load_skills,
+                resolve_plugins=resolve_plugin_capabilities,
+            )
+            if capability_mode(run_mode)
+            else AgentCapabilityPlan()
         )
         mcp_settings = with_mcp_caller_context(
             capability_plan.mcp_settings,
             graph_id=run_request.graph_id,
             node_id=run_request.agent_id,
         )
+        finish_phase("configuration_and_capabilities")
 
         channel_meta_parts = extract_channel_meta(input_message)
 
@@ -150,10 +187,20 @@ class Node(BaseNode):
         if cancel_source is not None:
             agent.cancel_event = cancel_source
             agent.cancel_check = ctx.get("cancel_check") or cancel_source
+        tool_stats_recorder = ToolCallStatsRecorder(
+            provider_id=run_request.provider_id,
+            graph_id=run_request.graph_id,
+            node_id=run_request.agent_id,
+        )
+        stream_runtime = AgentStreamRuntime(
+            stream_callback(ctx),
+            tool_event_callback=tool_stats_recorder.handle,
+        )
         persist_progress = lambda message: persist_assistant_progress(
             message=message,
             memory_path=memory_path,
             messages_path=self._resolve_messages_path(ctx),
+            on_committed=stream_runtime.on_assistant_message_committed,
         )
         persist_turn_metadata = lambda message: persist_provider_turn_metadata(
             message=message,
@@ -171,34 +218,14 @@ class Node(BaseNode):
             client_ip=str(ctx.get("access_ip") or ""),
             task_id=task_id,
             model_id=provider_model_id,
+            provider_config=provider_config if isinstance(provider_config, dict) else None,
         )
         provider_request_tracker = ProviderRequestTracker(on_completion=record_provider_usage)
-        def consume_mid_turn_user_inputs() -> list[dict]:
-            messages: list[dict] = []
-            pending_inputs = _consume_node_mid_turn_user_inputs(config_path)
-            consume_group = ctx.get("consume_group_followups")
-            if callable(consume_group):
-                pending_inputs.extend({"payload": envelope} for envelope in consume_group())
-            for pending_item in pending_inputs:
-                if not isinstance(pending_item, dict):
-                    continue
-                envelope = normalize_envelope(pending_item.get("payload"), default_role="user")
-                content = build_agent_user_content(
-                    run_request.provider_id,
-                    run_mode,
-                    envelope,
-                    resolved_public_base_url,
-                )
-                if content is None:
-                    continue
-                if isinstance(content, str) and not content.strip():
-                    continue
-                if isinstance(content, list) and not content:
-                    continue
-                message = {"role": "user", "content": content}
-                agent.Message("user", content, persist=False)
-                messages.append(message)
-            return messages
+        consume_mid_turn_user_inputs = build_mid_turn_consumer(
+            agent, context=ctx, run_request=run_request, run_mode=run_mode,
+            public_base_url=resolved_public_base_url, load_skills=load_skills,
+            cancel_source=cancel_source,
+        )
 
         bind_agent_runtime_context(
             agent,
@@ -234,6 +261,7 @@ class Node(BaseNode):
         )
         instruction_role = resolve_instruction_role(agent)
         effective_system_prompt = str(run_request.system_prompt or "").strip()
+        finish_phase("agent_initialization")
 
         load_configured_tools(
             agent,
@@ -241,10 +269,6 @@ class Node(BaseNode):
         )
         if capability_plan.plugin_capabilities.tool_definitions:
             register_plugin_tool_definitions(agent, capability_plan.plugin_capabilities.tool_definitions)
-        skill_definitions = [
-            *capability_plan.selected_skill_definitions,
-            *capability_plan.plugin_capabilities.skill_definitions,
-        ]
         for server_name in capability_plan.mcp_server_names:
             try:
                 register_mcp_server_tools(agent, [server_name], settings=mcp_settings)
@@ -252,6 +276,7 @@ class Node(BaseNode):
                 report_mcp_load_failure(agent, exc, phase="list_tools", server=server_name)
         if filtered_tool_names:
             filter_registered_agent_tools(agent, filtered_tool_names)
+        finish_phase("tools_and_mcp")
 
         if effective_system_prompt:
             has_system = any((msg or {}).get("role") == "system" for msg in getattr(agent, "messages", []) or [])
@@ -262,16 +287,14 @@ class Node(BaseNode):
             if resolved_instruction:
                 agent.Message(instruction_role, resolved_instruction, persist=False)
         if capability_mode(run_mode):
-            bind_group_tools(agent, node_directory=agent_dir,
-                             node_id=run_request.agent_id, role=instruction_role,
-                             access_role="nondeveloper" if is_nondeveloper_context(ctx) else "developer")
+            if not ctx.get("group_chat_id"):
+                bind_group_tools(agent, node_directory=os.path.dirname(config_path),
+                                 node_id=run_request.agent_id, role=instruction_role,
+                                 access_role="nondeveloper" if is_nondeveloper_context(ctx) else "developer")
             prepare_node_memory(
                 agent, node_dir=agent_dir, graph_id=run_request.graph_id,
-                node_id=run_request.agent_id, provider_id=run_request.provider_id,
-                role=instruction_role, active_trace=task_id,
+                node_id=run_request.agent_id, role=instruction_role,
             )
-            if getattr(agent, "_agentpark_memory_reader", None) is None:
-                skill_definitions = [skill for skill in skill_definitions if skill.name != "node-memory"]
         if capability_plan.mcp_server_names:
             inject_mcp_server_context(
                 agent,
@@ -280,15 +303,23 @@ class Node(BaseNode):
                 role=instruction_role,
             )
         agent._agentpark_knowledge_context = render_node_knowledge(list(capability_plan.knowledge_libraries))
+        deferred_skills = capability_plan.deferred_skills(
+            memory_available=getattr(agent, "_agentpark_memory_reader", None) is not None,
+        )
+        activation_names = capability_plan.activation_names(selected_skills, deferred_skills)
         bind_deferred_skills(
             agent,
-            skill_definitions,
+            deferred_skills,
             role=instruction_role,
             mcp_settings=mcp_settings,
         )
         if capability_plan.knowledge_libraries:
             agent._agentpark_skill_runtime.change("knowledge", active=True)
-        goal_context = node_goal_context(run_request.config_data or ctx)
+        invoked_skills = activate_requested_skills(agent, activation_names, cancel_source)
+        if selected_skills and callable(attach_skills):
+            raise_if_cancel_requested(cancel_source)
+            attach_skills(selected_skills)
+        goal_context = node_goal_context(run_request.config_data or ctx) if ctx.get("uses_node_goal", True) else ""
         if goal_context:
             agent.Message("user", goal_context, persist=False)
         runtime_event_context = runtime_event_context_from_context(ctx)
@@ -297,12 +328,14 @@ class Node(BaseNode):
 
         restart_recovery_context = render_restart_recovery_context(ctx.get("restart_recovery"))
         user_content = build_agent_user_content(run_request.provider_id, run_mode, input_message, resolved_public_base_url)
+        finish_phase("runtime_context_and_skills")
         if capability_mode(run_mode):
-            context_settings = ConversationSettings.from_config(_workspace_config())
-            def compaction_tracker_factory(model_id):
+            context_settings = ConversationSettings.from_config(_workspace_config(), selected_model_id)
+            def compaction_tracker_factory(model_id, model_config):
                 return ProviderRequestTracker(on_completion=build_agent_gateway_usage_recorder(
                     workspace_root=get_workspace_root(), client_ip=str(ctx.get("access_ip") or ""),
-                    task_id=f"{task_id}:context", model_id=model_id,
+                    task_id=f"{task_id}:context", model_id=model_id, provider_config=model_config,
+                    parent_task_id=task_id,
                 ))
             # Persistent conversation history owns cross-input restoration. In-run provider compaction
             # may still operate, but must not reinject an unrelated previous task ledger checkpoint.
@@ -313,25 +346,22 @@ class Node(BaseNode):
                 current_message=input_message,
                 provider_id=run_request.provider_id,
                 public_base_url=resolved_public_base_url,
-                settings=context_settings, historical_evidence_role=instruction_role,
+                settings=context_settings,
                 graph_id=run_request.graph_id, node_id=run_request.agent_id,
                 cancel_source=cancel_source, tracker_factory=compaction_tracker_factory,
             ):
                 agent.Message(history_message["role"], history_message["content"], persist=False)
+        finish_phase("history_load_and_projection")
 
         if restart_recovery_context:
             agent.Message(instruction_role, restart_recovery_context, persist=False)
+        for skill in invoked_skills:
+            agent.Message("user", render_selected_skill(skill), persist=False)
         agent.Message("user", user_content, persist=False)
-        tool_stats_recorder = ToolCallStatsRecorder(
-            provider_id=run_request.provider_id,
-            graph_id=run_request.graph_id,
-            node_id=run_request.agent_id,
-        )
-        stream_runtime = AgentStreamRuntime(
-            stream_callback(ctx),
-            tool_event_callback=tool_stats_recorder.handle,
-        )
-
+        finish_phase("append_current_input")
+        record_preparation = ctx.get("record_agent_preparation")
+        if callable(record_preparation):
+            record_preparation({**preparation_ms, "total": round((phase_started - preparation_started) * 1000, 3)})
         start_time = time.monotonic()
         raise_if_cancel_requested(cancel_source)
         provider_request_tracker.reset()

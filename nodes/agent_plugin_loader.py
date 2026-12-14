@@ -24,6 +24,7 @@ from nodes.agent_skill_loader import SkillDefinition, load_skill_directory
 from nodes.agent_skill_loader import SKILL_NAME_LIST
 from nodes.agent_tool_loader import TOOL_NAME_LIST
 from src.capabilities.discovery_cache import cached_discovery_value
+from src.workspace_settings import get_workspace_root
 from src.name_lists import NameListContract, path_reference_key
 
 
@@ -79,7 +80,7 @@ PLUGIN_NAME_LIST = NameListContract(
 
 
 def default_plugin_root() -> str:
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), PLUGIN_ROOT_DIRNAME)
+    return os.path.join(get_workspace_root(), PLUGIN_ROOT_DIRNAME)
 
 
 def list_available_plugin_options(plugin_root: str | None = None) -> list[PluginOption]:

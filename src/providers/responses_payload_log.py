@@ -130,6 +130,7 @@ def _summary_for_payload_log(summary: dict[str, Any]) -> dict[str, Any]:
         "collaboration_context_chars",
         "internal_context_chars",
         "skills_context_chars",
+        "selected_skill_context_chars",
         "mcp_servers_context_chars",
         "long_term_memory_context_chars",
         "project_instructions_context_chars",

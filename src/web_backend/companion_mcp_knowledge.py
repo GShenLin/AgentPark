@@ -29,10 +29,14 @@ class CompanionKnowledgeTools:
                     "access": "Only libraries currently allowing MCP access are available. No node or Skill activation is needed.",
                 },
             }
-        try:
-            config, directory = catalog.resolve(request.library_id)
-        except KeyError as exc:
-            raise CompanionError("knowledge_not_available", "此知识库不存在或未允许通过 MCP 访问") from exc
-        if not config.allow_mcp:
-            raise CompanionError("knowledge_not_available", "此知识库不存在或未允许通过 MCP 访问")
-        return read_library(catalog.workspace, config, directory, request)
+        # Do not translate missing chunks as an unavailable library.
+        def read_selected():
+            try:
+                config, directory = catalog.resolve(request.library_id)
+            except KeyError as exc:
+                raise CompanionError("knowledge_not_available", "此知识库不存在或未允许通过 MCP 访问") from exc
+            if not config.allow_mcp:
+                raise CompanionError("knowledge_not_available", "此知识库不存在或未允许通过 MCP 访问")
+            return read_library(catalog.workspace, config, directory, request)
+
+        return catalog.with_index_lock(request.library_id, read_selected)

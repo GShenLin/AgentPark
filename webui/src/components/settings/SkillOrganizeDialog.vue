@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+import { appErrorMessage } from '../../appErrorMessage'
 import { computed, ref } from 'vue'
 import { moveTargets, operateSkill, type SkillEntry, type SkillOperation } from '../../skillsApi'
 import { useDialogLifecycle } from '../../composables/useDialogLifecycle'
@@ -35,20 +37,20 @@ async function save() {
 <template>
   <div class="skill-overlay" @click.self="close">
     <form ref="dialog" class="skill-dialog skill-organize-dialog" role="dialog" aria-modal="true" aria-labelledby="skill-organize-title" tabindex="-1" @submit.prevent="save">
-      <header class="skill-dialog-head"><h2 id="skill-organize-title">{{ title }}</h2><ActionButton compact :disabled="busy" @click="close">取消</ActionButton></header>
+      <header class="skill-dialog-head"><h2 id="skill-organize-title">{{ title }}</h2><ActionButton compact :disabled="busy" @click="close">{{ t('common.cancel') }}</ActionButton></header>
       <div class="skill-detail-body">
-        <p class="skill-path">加载来源：{{ sourcePath }}</p>
+        <p class="skill-path">{{ t('settingsContent.skills.loadingFrom') }}{{ sourcePath }}</p>
         <p v-if="entry" class="skill-path">{{ entry.path }}</p>
-        <template v-if="action === 'delete'"><p>整个文件夹及其中的说明、脚本、素材都会移出已安装列表。</p><p v-if="entry?.kind === 'folder'">包含 {{ entry.skill_count }} 个 Skill、{{ entry.folder_count }} 个子文件夹。</p><p>删除后可在本页的「回收区」恢复。</p></template>
+        <template v-if="action === 'delete'"><p>{{ t('settingsContent.skills.removeFolderHelp') }}</p><p v-if="entry?.kind === 'folder'">{{ t('settingsContent.skills.folderContents', { skills: entry.skill_count, folders: entry.folder_count }) }}</p><p>{{ t('settingsContent.skills.restoreHelp') }}</p></template>
         <template v-else>
-          <label class="skill-form-field">{{ action === 'move' ? '目标文件夹' : '上级文件夹' }}<FormSelect v-model="parent" :disabled="busy || blocked"><option value="">全部 Skills（根目录）</option><option v-for="target in targets" :key="target.path" :value="target.path">{{ target.path.split('/').join(' / ') }}</option></FormSelect></label>
-          <label class="skill-form-field">文件夹名称<FormTextInput v-model="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" :disabled="busy || blocked" placeholder="例如 Game、Design、game-design" /></label>
-          <p class="skill-muted">名称使用英文字母、数字、下划线、短横线或点，以字母或数字开头。Skill 内容与用途说明可以使用中文。</p>
-          <p v-if="action === 'move'">移动会保留整个文件夹的内容，重命名不会改写 Skill 的说明和内部名称。</p>
+          <label class="skill-form-field">{{ action === 'move' ? t('settingsContent.skills.destinationFolder') : t('settingsContent.skills.parentFolder') }}<FormSelect v-model="parent" :disabled="busy || blocked"><option value="">{{ t('settingsContent.skills.root') }}</option><option v-for="target in targets" :key="target.path" :value="target.path">{{ target.path.split('/').join(' / ') }}</option></FormSelect></label>
+          <label class="skill-form-field">{{ t('settingsContent.skills.folderName') }}<FormTextInput v-model="name" required pattern="[A-Za-z0-9.][A-Za-z0-9_.\-]*" :disabled="busy || blocked" :placeholder="t('settingsContent.skills.folderExamples')" /></label>
+          <p class="skill-muted">{{ t('settingsContent.skills.nameRules') }}</p>
+          <p v-if="action === 'move'">{{ t('settingsContent.skills.moveHelp') }}</p>
         </template>
-        <div v-if="blocked" class="skill-notice"><strong>请先解除以下引用</strong><p>这些节点或模板按原路径使用此 Skill。取消引用后即可整理，再在新位置重新选择。</p><ul><li v-for="location in entry?.used_by" :key="location" class="skill-path">{{ location }}</li></ul></div>
-        <p v-if="error" class="skill-error" role="alert">{{ error }}</p>
-        <footer class="skill-dialog-actions"><ActionButton type="submit" variant="primary" :disabled="busy || blocked">{{ busy ? '处理中…' : action === 'delete' ? '确认移入回收区' : '保存' }}</ActionButton></footer>
+        <div v-if="blocked" class="skill-notice"><strong>{{ t('settingsContent.skills.removeReferences') }}</strong><p>{{ t('settingsContent.skills.referenceHelp') }}</p><ul><li v-for="location in entry?.used_by" :key="location" class="skill-path">{{ location }}</li></ul></div>
+        <p v-if="error" class="skill-error" role="alert">{{ appErrorMessage(error) }}</p>
+        <footer class="skill-dialog-actions"><ActionButton type="submit" variant="primary" :disabled="busy || blocked">{{ busy ? t('settingsContent.skills.processing') : action === 'delete' ? t('settingsContent.skills.confirmTrash') : t('common.save') }}</ActionButton></footer>
       </div>
     </form>
   </div>

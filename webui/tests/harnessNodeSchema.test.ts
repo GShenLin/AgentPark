@@ -4,6 +4,23 @@ import type { ProviderInfo } from '../src/api'
 import { PROVIDER_HARNESS_NODE_TYPES, useAgentNodeCreateSchema } from '../src/composables/useAgentNodeCreateSchema'
 
 describe('Harness node provider and model selection', () => {
+  it('preserves configured Agent defaults when reopening creation and applies provider defaults on a later switch', () => {
+    const fields = ref<Record<string, any>>({ provider_id: 'configured', model: 'b', thinking: 'enabled',
+      tools: ['read'], instruction: 'new node instruction' })
+    const schema = useAgentNodeCreateSchema({ selectedTypeId: ref('agent_node'), selectedNodeFields: fields,
+      providers: ref([
+        { id: 'first', type: 'openai', supportmode: ['chat'], models: ['a'], model: 'a' },
+        { id: 'configured', type: 'openai', supportmode: ['chat'], models: ['b'], model: 'b' },
+      ] as ProviderInfo[]), availableTools: ref(['read']) })
+    schema.ensureCreateAgentSelections({ preserveThinking: true })
+    expect(fields.value).toMatchObject({ provider_id: 'configured', model: 'b', thinking: 'enabled', tools: ['read'] })
+    fields.value.provider_id = 'first'
+    schema.ensureCreateAgentSelections()
+    expect(fields.value).toMatchObject({ provider_id: 'first', model: 'a', thinking: 'disabled' })
+    fields.value = { provider_id: 'configured', model: 'b', thinking: 'enabled', tools: [] }
+    schema.ensureCreateAgentSelections({ preserveThinking: true })
+    expect(fields.value.thinking).toBe('enabled')
+  })
   it.each(['hermes_agent_node', 'openclaw_node', 'opencode_node', 'antigravity_node'])('%s creates with provider reasoning choices', typeId => {
     const fields = ref<Record<string, unknown>>({ provider_id: 'p', reasoning_effort: 'medium' })
     const schema = useAgentNodeCreateSchema({ selectedTypeId: ref(typeId), selectedNodeFields: fields,

@@ -1,3 +1,5 @@
+import { t } from '../../i18n'
+import { AGENT_SUPPORT_MODE_ORDER } from '../../composables/useAgentNodeCreateSchema'
 export type NodeConfigFieldSection = {
   id: string
   label: string
@@ -13,24 +15,25 @@ const COMMON_AGENT_FIELDS = new Set([
   'instruction',
   'system_prompt',
   'working_path',
+  'completion_popup',
 ])
 
 const VOICE_FIELDS = new Set(['voice_provider_id', 'voice_model', 'voice'])
 
 const CAPABILITY_SECTIONS = [
-  { key: 'tools', label: 'Tool' },
-  { key: 'mcp_servers', label: 'MCP' },
-  { key: 'skills', label: 'Skill' },
-  { key: 'knowledge_ids', label: 'Knowledge' },
-  { key: 'plugins', label: 'Plugin' },
+  { key: 'tools', label: 'nodeUi.tools' },
+  { key: 'mcp_servers', label: 'nodeUi.mcp' },
+  { key: 'skills', label: 'nodeUi.skills' },
+  { key: 'knowledge_ids', label: 'nodeUi.knowledge' },
+  { key: 'plugins', label: 'nodeUi.plugins' },
 ] as const
 
 const SUPPORT_MODE_LABELS: Record<string, string> = {
-  chat: 'Chat',
-  image_generation: 'Image Generation',
-  video_generation: 'Video Generation',
-  audio_generation: 'Audio Generation',
-  vision_understand: 'Vision Understand',
+  chat: 'nodeUi.chat',
+  image_generation: 'nodeUi.imageGeneration',
+  video_generation: 'nodeUi.videoGeneration',
+  audio_generation: 'nodeUi.audioGeneration',
+  vision_understand: 'nodeUi.vision',
 }
 
 function fieldModes(schema: NodeConfigSchema, key: string): string[] {
@@ -64,6 +67,7 @@ export function createNodeConfigFieldSections(
   const voiceKeys: string[] = []
   const capabilityKeys = new Set<string>()
   const modeGroups = new Map<string, { modes: string[]; keys: string[] }>()
+  const modeOrder: readonly string[] = supportModes.length ? supportModes : AGENT_SUPPORT_MODE_ORDER
   for (const key of visibleKeys) {
     if (VOICE_FIELDS.has(key)) {
       voiceKeys.push(key)
@@ -71,7 +75,7 @@ export function createNodeConfigFieldSections(
     }
     const modes = fieldModes(schema, key)
     if (CAPABILITY_SECTIONS.some(section => section.key === key)) {
-      if (modes.length === 0 || modes.includes('*') || modes.some(mode => supportModes.includes(mode))) {
+      if (modes.length === 0 || modes.includes('*') || modeOrder.some(mode => modes.includes(mode))) {
         capabilityKeys.add(key)
       }
       continue
@@ -79,7 +83,7 @@ export function createNodeConfigFieldSections(
     if (COMMON_AGENT_FIELDS.has(key) || modes.length === 0 || modes.includes('*')) {
       commonKeys.push(key)
     } else {
-      const owners = supportModes.filter((mode) => modes.includes(mode))
+      const owners = modeOrder.filter((mode) => modes.includes(mode))
       if (!owners.length) continue
       const signature = owners.join('|')
       const group = modeGroups.get(signature) || { modes: owners, keys: [] }
@@ -92,19 +96,19 @@ export function createNodeConfigFieldSections(
   if (commonKeys.length) {
     sections.push({
       id: 'common',
-      label: 'Common',
+      label: t('nodeUi.common'),
       collapsible: true,
       defaultOpen: false,
       keys: commonKeys,
     })
   }
   const orderedModeGroups = [...modeGroups.values()].sort((left, right) => (
-    supportModes.indexOf(left.modes[0] || '') - supportModes.indexOf(right.modes[0] || '')
+    modeOrder.indexOf(left.modes[0] || '') - modeOrder.indexOf(right.modes[0] || '')
   ))
   for (const group of orderedModeGroups) {
     sections.push({
       id: `support-mode:${group.modes.join('+')}`,
-      label: group.modes.map((mode) => SUPPORT_MODE_LABELS[mode] || mode).join(' / '),
+      label: group.modes.map((mode) => (SUPPORT_MODE_LABELS[mode] ? t(SUPPORT_MODE_LABELS[mode]) : mode)).join(' / '),
       collapsible: true,
       defaultOpen: false,
       keys: group.keys,
@@ -113,13 +117,13 @@ export function createNodeConfigFieldSections(
   for (const section of CAPABILITY_SECTIONS) {
     if (!capabilityKeys.has(section.key)) continue
     sections.push({
-      id: `capability:${section.key}`, label: section.label,
+      id: `capability:${section.key}`, label: t(section.label),
       collapsible: true, defaultOpen: false, keys: [section.key],
     })
   }
   if (voiceKeys.length) {
     sections.push({
-      id: 'voice', label: '语音设置', collapsible: true, defaultOpen: false, keys: voiceKeys,
+      id: 'voice', label: t('nodeUi.voiceSettings'), collapsible: true, defaultOpen: false, keys: voiceKeys,
     })
   }
   return sections

@@ -62,7 +62,7 @@ it('selects one Preset and preserves local node settings', async () => {
   expect(state.value).toEqual({ ...data, profile_id: 'GPT' })
   expect(select.props.value).toBe('GPT')
   expect(content(root)).not.toContain('Provider ID')
-  expect(content(root)).toContain('Node Preset Editor')
+  expect(content(root)).toContain('Expert Presets')
   close()
 })
 

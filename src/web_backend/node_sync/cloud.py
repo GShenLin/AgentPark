@@ -38,7 +38,7 @@ class CloudDevices:
     def origin(self):
         url = urlsplit(self.core.peer_api.service.store.settings.signaling_url)
         if not url.netloc:
-            raise SyncConflict("请先在设备互联中填写云端鉴权服务器。")
+            raise SyncConflict("请先在设备互联中填写云端授权服务器。")
         return ("https" if url.scheme == "wss" else "http") + "://" + url.netloc
 
     @staticmethod

@@ -10,12 +10,11 @@ from pydantic import BaseModel, ConfigDict, StrictStr
 from nodes.agent_skill_loader import default_skill_root, user_skill_root
 from src.skills.catalog import SkillCatalogError
 from src.skills.management import SkillManager
+from src.skills.node_workspace import workspace_skill_entries
 from src.skills.references import references_under, skill_references
 from src.skills.roots import SkillRootStore
 from src.workspace_settings import get_workspace_root
-from . import runtime_paths
-
-
+from src.node_storage import runtime_paths
 class SkillOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["create_folder", "move", "delete", "restore"]
@@ -46,13 +45,37 @@ class SkillsApi:
     def _manager(self, identifier: str) -> SkillManager:
         source = next((item for item in self.roots.sources() if item["id"] == identifier), None)
         if source is None:
-            raise HTTPException(404, "加载来源不存在，请刷新 Skill 列表。")
+            raise HTTPException(404, "加载来源不存在，请刷新技能列表。")
         if identifier not in self.managers:
             self.managers[identifier] = SkillManager(Path(source["path"]))
         return self.managers[identifier]
 
     def _references(self) -> dict[str, list[str]]:
         return skill_references(self.workspace, self.memories or Path(runtime_paths._get_graphs_dir()))
+
+    @staticmethod
+    def _shadowing_source(reference: str, higher_sources: list[dict]) -> str:
+        return next((source["label"] for source in higher_sources
+                     if (Path(source["path"]) / reference).exists()), "")
+
+    def managed_skill_options(self, *, workspace_skill_root: Path | None = None) -> list[dict[str, str]]:
+        """Selectable references from managed roots, plus an optional node-local source."""
+        with self.lock:
+            sources = self.roots.sources()
+            options = []
+            for index, source in enumerate(sources):
+                for entry in self._manager(source["id"]).catalog.entries():
+                    reference = entry["path"]
+                    if (entry["kind"] != "skill" or entry["error"]
+                            or self._shadowing_source(reference, sources[:index])):
+                        continue
+                    options.append({"reference": reference, "name": entry["name"].strip(),
+                                    "description": entry["description"].strip(), "source": source["kind"]})
+            if workspace_skill_root is not None:
+                for entry in workspace_skill_entries(workspace_skill_root, (source["path"] for source in sources)):
+                    options.append({"reference": entry["path"], "name": entry["name"].strip(),
+                                    "description": entry["description"].strip(), "source": "node_workspace"})
+            return sorted(options, key=lambda option: (option["name"].casefold(), option["reference"]))
 
     def list_skills(self):
         try:
@@ -73,8 +96,7 @@ class SkillsApi:
                         for entry in source["entries"]:
                             entry["root_id"] = source["id"]
                             entry["used_by"] = references_under(references, entry["path"])
-                            entry["shadowed_by"] = next((higher["label"] for higher in sources[:index]
-                                if (Path(higher["path"]) / entry["path"]).exists()), "") if entry["kind"] == "skill" else ""
+                            entry["shadowed_by"] = self._shadowing_source(entry["path"], sources[:index]) if entry["kind"] == "skill" else ""
                     except (ValueError, OSError) as exc:
                         source["error"] = str(exc)
                 return {"sources": sources, "usage_error": usage_error}
@@ -98,7 +120,7 @@ class SkillsApi:
                     manager.catalog.bundle(payload.path)
                     used_by = references_under(self._references(), payload.path)
                     if used_by:
-                        raise HTTPException(409, "请先在以下节点或模板中取消 Skill 引用，再整理或删除：\n" + "\n".join(used_by))
+                        raise HTTPException(409, "请先在以下智能体或模板中取消技能引用，再整理或删除：\n" + "\n".join(used_by))
                 if payload.action == "create_folder":
                     manager.create_folder(payload.parent, payload.name)
                 elif payload.action == "move":
@@ -126,7 +148,7 @@ class SkillsApi:
                     locations = sorted({location for entry in manager.catalog.entries()
                                         for location in references_under(references, entry["path"])})
                     if locations:
-                        raise HTTPException(409, "请先取消以下节点或模板的 Skill 引用再移除加载路径：\n" + "\n".join(locations))
+                        raise HTTPException(409, "请先取消以下智能体或模板的技能引用，再移除加载路径：\n" + "\n".join(locations))
                     self.roots.remove(payload.root_id)
                 return {"ok": True}
         except (ValueError, OSError) as exc:

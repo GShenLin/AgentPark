@@ -1,5 +1,9 @@
 # Skill and Plugin Authoring
 
+[Development](development.md) · [Capability contract](capability-system.md) · [Skill management](settings/skills.md)
+
+Use a Skill for reusable task instructions and explicitly declared resources; use a Plugin to package capability contributions. Use [Toolsets](settings/toolsets.md) when only regrouping existing tools. These instructions describe AgentPark's own runtime, not automatic distribution into native Harness workspaces.
+
 ## Skill Layout
 
 A workspace skill is a directory under `.agents/skills/` with a required `SKILL.md`:

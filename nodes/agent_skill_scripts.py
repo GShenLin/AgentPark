@@ -7,7 +7,7 @@ from typing import Iterable
 
 from nodes.agent_skill_loader import SkillDefinition
 from src.skills.script_manifest import SkillScriptDefinition, run_skill_script
-from src.providers.agent_runtime_context import get_agent_runtime_context
+from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.tool.tool_load_errors import ToolLoadError
 
 

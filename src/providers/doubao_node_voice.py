@@ -122,7 +122,7 @@ class DoubaoNodeVoice:
         async with self.lock:
             call = self.calls.get(delegation_id)
             if call is None:
-                raise ValueError("节点状态不属于已发出的豆包工具调用。")
+                raise ValueError("智能体状态不属于已发出的豆包工具调用。")
             previous = call.update
             if previous == update and (call.acknowledged or any(self.calls[key].update is None for key in call.batch)):
                 return "duplicate"

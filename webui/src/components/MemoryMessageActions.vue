@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+import { memoryDeleteDisabled } from './memoryActionPolicy'
 import ActionButton from './ActionButton.vue'
 import DangerButton from './DangerButton.vue'
 import { t } from '../i18n'
+import { memoryMessageTime } from './memoryMessageTime'
+const deleteDisabled = inject(memoryDeleteDisabled, null)
 
 withDefaults(defineProps<{
   disabled?: boolean
@@ -9,12 +13,12 @@ withDefaults(defineProps<{
   showCopy?: boolean
   showDelete?: boolean
   deleteTitle?: string
+  createdAt?: string
 }>(), {
   disabled: false,
   showSave: true,
   showCopy: true,
   showDelete: true,
-  deleteTitle: '删除这条对话',
 })
 
 const emit = defineEmits<{
@@ -28,6 +32,7 @@ const emit = defineEmits<{
   <div class="message-actions">
     <ActionButton
       v-if="showSave"
+      class="message-action-button"
       icon
       compact
       :title="t('memory.saveMarkdown')"
@@ -44,6 +49,7 @@ const emit = defineEmits<{
     </ActionButton>
     <ActionButton
       v-if="showCopy"
+      class="message-action-button message-copy"
       icon
       compact
       :title="t('memory.copyText')"
@@ -58,12 +64,16 @@ const emit = defineEmits<{
         />
       </svg>
     </ActionButton>
+    <time v-if="createdAt" class="message-action-time" :datetime="createdAt" :title="createdAt">
+      {{ memoryMessageTime(createdAt) }}
+    </time>
     <DangerButton
-      v-if="showDelete"
+      v-if="showDelete && !deleteDisabled"
+      class="message-action-button"
       icon
       compact
-      :title="deleteTitle"
-      :aria-label="deleteTitle"
+      :title="deleteTitle ?? t('memory.deleteMessage')"
+      :aria-label="deleteTitle ?? t('memory.deleteMessage')"
       :disabled="disabled"
       @click.stop="emit('delete')"
     >
@@ -88,5 +98,13 @@ const emit = defineEmits<{
 .message-actions svg {
   display: block;
   flex: 0 0 auto;
+}
+
+.message-action-time {
+  margin-inline: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 </style>

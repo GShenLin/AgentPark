@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../appErrorMessage'
 import { onBeforeUnmount, ref } from 'vue'
 import { groupApi, type AgentGroup, type GroupTask, type TaskStatus } from './groupApi'
 
@@ -46,7 +47,7 @@ async function save() {
         <label>前置任务（全部完成后就绪，可多选）<select v-model="draft.dependencies" multiple><option v-for="dependency in group.tasks.filter(item => item.id !== task.id)" :key="dependency.id" :value="dependency.id">{{ dependency.title }} · {{ labels[dependency.status] }}</option></select></label>
         <label>完成证据 / 验证记录<textarea v-model="draft.evidence" rows="4" /></label>
         <p v-if="task.revision !== draft.revision" role="status">任务已有更新，当前草稿已保留。请取消并重新展开以查看最新内容。</p>
-        <p v-if="error" class="group-error" role="alert">{{ error }}</p>
+        <p v-if="error" class="group-error" role="alert">{{ appErrorMessage(error) }}</p>
         <div class="group-task-actions"><button type="submit">{{ saving ? '保存中…' : '保存任务' }}</button><button type="button" @click="draft = null">取消</button></div>
       </fieldset>
     </form>

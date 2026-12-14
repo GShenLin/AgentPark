@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { nextTick, onMounted, onUpdated, ref, watch } from 'vue'
+
 defineOptions({ inheritAttrs: false })
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: string | number
   disabled?: boolean
   compact?: boolean
@@ -15,15 +17,34 @@ const emit = defineEmits<{
   change: [value: string]
 }>()
 
+const selectRef = ref<HTMLSelectElement | null>(null)
+
+function syncValue() {
+  const el = selectRef.value
+  if (!el) return
+  const expected = String(props.modelValue ?? '')
+  const selected = el.selectedIndex >= 0 ? el.options[el.selectedIndex]?.value : undefined
+  if (el.value !== expected || selected !== expected) {
+    el.value = expected
+  }
+}
+
+onMounted(syncValue)
+onUpdated(syncValue)
+watch(() => props.modelValue, syncValue, { flush: 'post' })
+
 function change(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   emit('update:modelValue', value)
   emit('change', value)
+  // The parent can decline the change, e.g. when keeping an unsaved expert draft.
+  void nextTick(syncValue)
 }
 </script>
 
 <template>
   <select
+    ref="selectRef"
     v-bind="$attrs"
     class="form-select"
     :class="{ compact }"
@@ -46,6 +67,7 @@ function change(event: Event) {
   color: var(--form-control-text, var(--ui-control-text, inherit));
   background: var(--form-control-background, var(--ui-control-background, rgba(15, 23, 42, 0.66)));
   font: inherit;
+  font-size: var(--form-control-font-size, inherit);
 }
 
 .form-select:focus {
@@ -56,7 +78,7 @@ function change(event: Event) {
 .form-select.compact {
   min-height: 32px;
   padding: 6px 9px;
-  font-size: 12px;
+  font-size: var(--form-control-font-size, 12px);
 }
 
 .form-select:disabled {

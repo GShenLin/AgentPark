@@ -2,7 +2,7 @@ import { getActiveApiBase, requestApiJson } from './api'
 import type { UserInteractionRequest } from './apiTypes'
 
 export async function listUserInteractions(): Promise<UserInteractionRequest[]> {
-  const result = await requestApiJson(getActiveApiBase(), '/api/user-interactions?status=pending')
+  const result = await requestApiJson(getActiveApiBase(), '/api/user-interactions?status=pending&web_only=true')
   return result.requests as UserInteractionRequest[]
 }
 

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$WorkspaceRoot
+    [string]$WorkspaceRoot,
+    [string]$StopEventName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,8 +17,15 @@ $env:PYTHONIOENCODING = 'utf-8'
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 . (Join-Path $PSScriptRoot 'restart_guard.ps1')
+$stopEvent = if ($StopEventName) {
+    try { [Threading.EventWaitHandle]::OpenExisting($StopEventName) }
+    catch [Threading.WaitHandleCannotBeOpenedException] {
+        # The invoking process has already exited. The worker still owns restart.
+    }
+}
 $restartGuard = Open-RestartGuard $runtimeDir
 if ($null -eq $restartGuard) {
+    if ($stopEvent) { $stopEvent.Set() | Out-Null; $stopEvent.Dispose() }
     Write-Host '[INFO] Restart already in progress for this workspace; duplicate request ignored.'
     exit 0
 }
@@ -45,6 +53,8 @@ try {
     Write-RestartLog '[INFO] Stopping previous workspace processes.'
     $stopExit = Invoke-LoggedCommand 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-WorkspaceRoot', $root)
     if ($stopExit -ne 0) { throw "Stop phase failed with exit code $stopExit." }
+    if ($stopEvent) { $stopEvent.Set() | Out-Null }
+    $env:AGENTPARK_RESTART_PREPARED = '1'
     Write-RestartLog '[INFO] Starting build_and_run.bat, which owns startup repair and retries.'
     $env:AGENTPARK_STARTUP_LOG = Join-Path $runtimeDir ("restart-build-{0}.log" -f $PID)
     Write-RestartLog "Build transcript: $env:AGENTPARK_STARTUP_LOG"
@@ -71,5 +81,6 @@ try {
     Write-RestartLog "[ERROR] $($_.Exception.Message) Inspect $logPath"
     exit 1
 } finally {
+    if ($stopEvent) { $stopEvent.Dispose() }
     $restartGuard.Dispose()
 }

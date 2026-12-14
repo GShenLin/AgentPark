@@ -19,6 +19,7 @@ from .http_transport import read_json_response
 from .http_transport import resolve_upstream_request_policy
 from .provider_adapter import flatten_tool_choice
 from .responses_emitter import ResponsesEmitter
+from .stream_errors import stream_error_payload
 
 
 class OpenAIChatAdapter:
@@ -55,6 +56,12 @@ class OpenAIChatAdapter:
             if not data or data == "[DONE]":
                 continue
             event = _json_object(data, "Chat Completions SSE event")
+            error = stream_error_payload(event)
+            if error is not None:
+                yield emitter.event("response.failed", response={
+                    "id": response_id, "status": "failed", "error": error,
+                })
+                return
             if isinstance(event.get("usage"), dict):
                 self._apply_usage(result, event["usage"])
             choices = event.get("choices")

@@ -149,10 +149,10 @@ def test_native_capture_reports_without_stopping_capture(monkeypatch):
 
 
 def test_uia_worker_preserves_task_context_for_progress_and_cancellation():
-    from src.computer_use.windows_uia import _AutomationRuntime
+    from src.computer_use.windows_uia_runtime import AutomationRuntime
     from src.tool.tool_tasks import current_tool_task, report_tool_progress
     from src.runtime_cancellation import current_tool_call_cancel_source
-    runtime = _AutomationRuntime(lambda: SimpleNamespace(desktop=object()), lambda state: None)
+    runtime = AutomationRuntime(lambda: SimpleNamespace(desktop=object()), lambda state: None)
     release = threading.Event()
     agent = SimpleNamespace(config={"toolExecutionTimeoutSec": 0})
     with tool_task_scope(agent):

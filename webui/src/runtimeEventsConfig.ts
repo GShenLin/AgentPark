@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import type {
   RuntimeEventAction,
   RuntimeEventConfig,
@@ -21,13 +22,15 @@ export const RUNTIME_EVENT_ACTIONS: RuntimeEventAction[] = [
   'context.append_file',
   'notice.write',
   'node.dispatch',
+  'node.send',
 ]
 
 export const RUNTIME_EVENT_ACTION_LABELS: Record<string, string> = {
-  'context.produce': '生成上下文',
-  'context.append_file': 'AppendFile',
-  'notice.write': '弹窗通知',
-  'node.dispatch': '交给 Agent 处理',
+  'context.produce': 'nodeUi.contextProduce',
+  'context.append_file': 'nodeUi.appendFile',
+  'notice.write': 'nodeUi.noticeWrite',
+  'node.dispatch': 'nodeUi.nodeDispatch',
+  'node.send': 'nodeUi.nodeSend',
 }
 
 export const RUNTIME_EVENT_TTLS = ['current_run', 'next_turn', 'persistent']
@@ -71,7 +74,14 @@ export function defaultTargetForAction(config: RuntimeEventConfig, action: strin
 }
 
 export function actionLabel(action: string) {
-  return RUNTIME_EVENT_ACTION_LABELS[action] || action
+  const key = RUNTIME_EVENT_ACTION_LABELS[action]
+  return key ? t(key) : action
+}
+
+export function eventLabel(event: string) {
+  if (event === 'OnInput') return t('nodeUi.onInput')
+  if (event === 'WorkPersisted') return t('nodeUi.workPersisted')
+  return event
 }
 
 export function ensureCompanionReceiverGroup(config: RuntimeEventConfig, groupId: string) {

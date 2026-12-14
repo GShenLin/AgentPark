@@ -1,6 +1,12 @@
 # Long-Term Architecture
 
-This document records the P3 boundary decisions. These are not compatibility shims; they define where future optimization work should attach without weakening the current Python contracts.
+This document records design directions for the Programmable Agent Platform. It is not a list of shipped capabilities. Current module ownership is documented in [Architecture](architecture/agentpark-architecture-overview.md), extension points in [Development](development.md), and operating semantics in [Platform concepts](platform-concepts.md).
+
+## Status And Design Criteria
+
+The Rust sidecar below is a candidate design, not a prerequisite for running AgentPark. Existing cache/version fields are noted separately from proposed improvements. Future work should make behavior expressible through explicit contracts, preserve ownership of configuration and state, and make failure and recovery observable.
+
+A uniform UI does not imply interchangeable native runtimes. Any future shared API must specify capability differences, permissions, cancellation and persistence rather than infer a common protocol from similar labels. Reusable configuration also does not imply a shipped package marketplace or universal deployment format.
 
 ## Rust Sidecar Evaluation
 

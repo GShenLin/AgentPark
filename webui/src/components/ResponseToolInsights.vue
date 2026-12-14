@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../i18n'
 import { extractResponseMetadataInsights } from '../utils/responseMetadataInsights'
 import type { ParsedFilePatch } from '../utils/responseMetadataDiff'
 import ResponseCommandExecution from './ResponseCommandExecution.vue'
 import ResponseFileDiff from './ResponseFileDiff.vue'
+import { memoryFileOperationLabel, memoryStatusLabel } from './memoryDetailLabels'
 
 const props = defineProps<{ metadata: unknown }>()
 
@@ -39,24 +41,24 @@ function label(value: unknown): string {
 }
 
 function fileTitle(item: DataRecord): string {
-  return text(item.filename) || text(item.path) || text(item.file_id) || 'File'
+  return text(item.filename) || text(item.path) || text(item.file_id) || t('memory.file.kind.file')
 }
 
 function score(value: unknown): string {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return ''
-  return `${Math.round(numeric * 100)}% match`
+  return t('memory.detail.matchScore', { percent: Math.round(numeric * 100) })
 }
 
 function activityTitle(item: DataRecord): string {
   if (text(item.tool_type) === 'mcp') {
-    return [text(item.server_label), text(item.name)].filter(Boolean).join(' / ') || 'MCP call'
+    return [text(item.server_label), text(item.name)].filter(Boolean).join(' / ') || t('memory.detail.mcpCall')
   }
-  return label(item.tool_type) || 'Tool activity'
+  return label(item.tool_type) || t('memory.detail.toolActivity')
 }
 
 function toolTitle(item: DataRecord): string {
-  return text(item.name) || label(item.type) || 'Tool'
+  return text(item.name) || label(item.type) || t('memory.role.tool')
 }
 
 function filePatches(item: DataRecord): ParsedFilePatch[] {
@@ -90,7 +92,7 @@ function inputText(item: DataRecord): string {
 <template>
   <div v-if="hasInsights" class="tool-insights">
     <details v-if="availableTools.length" class="insight-section">
-      <summary>Available tools ({{ availableTools.length }})</summary>
+      <summary>{{ t('memory.detail.availableTools', { count: availableTools.length }) }}</summary>
       <div class="insight-content">
         <article v-for="(item, index) in availableTools" :key="`${item.type}-${item.name}-${index}`" class="insight-card">
           <div class="card-head">
@@ -98,9 +100,9 @@ function inputText(item: DataRecord): string {
             <span>{{ label(item.type) }}</span>
           </div>
           <p v-if="item.description" class="tool-description">{{ item.description }}</p>
-          <div v-if="typeof item.strict === 'boolean'" class="card-meta">Strict schema: {{ item.strict ? 'yes' : 'no' }}</div>
+          <div v-if="typeof item.strict === 'boolean'" class="card-meta">{{ t(item.strict ? 'memory.detail.strictSchemaEnabled' : 'memory.detail.strictSchemaDisabled') }}</div>
           <details v-if="item.configuration && typeof item.configuration === 'object'" class="inline-details">
-            <summary>Schema and configuration</summary>
+            <summary>{{ t('memory.detail.schemaConfiguration') }}</summary>
             <pre>{{ JSON.stringify(item.configuration, null, 2) }}</pre>
           </details>
         </article>
@@ -108,7 +110,7 @@ function inputText(item: DataRecord): string {
     </details>
 
     <details v-if="fileReferences.length" class="insight-section">
-      <summary>Referenced files ({{ fileReferences.length }})</summary>
+      <summary>{{ t('memory.detail.referencedFiles', { count: fileReferences.length }) }}</summary>
       <div class="insight-content">
         <article v-for="(item, index) in fileReferences" :key="`${item.file_id || item.filename}-${index}`" class="insight-card">
           <div class="card-head">
@@ -120,7 +122,7 @@ function inputText(item: DataRecord): string {
             <span v-if="item.file_id">{{ item.file_id }}</span>
           </div>
           <div v-if="Array.isArray(item.queries) && item.queries.length" class="card-meta">
-            Query: {{ item.queries.join(' · ') }}
+            {{ t('memory.detail.query', { query: item.queries.join(' · ') }) }}
           </div>
           <blockquote v-if="item.text" class="file-snippet">{{ item.text }}</blockquote>
         </article>
@@ -128,21 +130,21 @@ function inputText(item: DataRecord): string {
     </details>
 
     <details v-if="fileChanges.length" class="insight-section">
-      <summary>File changes ({{ fileChanges.length }})</summary>
+      <summary>{{ t('memory.detail.fileChanges', { count: fileChanges.length }) }}</summary>
       <div class="insight-content">
         <article v-for="(item, index) in fileChanges" :key="`${item.call_id}-${item.path}-${index}`" class="insight-card file-change">
           <div class="card-head">
             <strong>{{ item.path }}</strong>
-            <span :class="['operation', `operation-${item.operation}`]">{{ label(item.operation) }}</span>
+            <span :class="['operation', `operation-${item.operation}`]">{{ memoryFileOperationLabel(item.operation) }}</span>
           </div>
-          <div class="card-meta">{{ label(item.status) }}</div>
+          <div class="card-meta">{{ memoryStatusLabel(item.status) }}</div>
           <ResponseFileDiff v-if="filePatches(item).length" :patches="filePatches(item)" />
           <details v-else-if="item.diff" class="inline-details">
-            <summary>Raw patch</summary>
+            <summary>{{ t('memory.detail.rawPatch') }}</summary>
             <pre>{{ item.diff }}</pre>
           </details>
           <details v-if="Array.isArray(item.outputs) && item.outputs.length" class="inline-details">
-            <summary>Execution result</summary>
+            <summary>{{ t('memory.detail.executionResult') }}</summary>
             <pre>{{ JSON.stringify(item.outputs, null, 2) }}</pre>
           </details>
         </article>
@@ -150,42 +152,41 @@ function inputText(item: DataRecord): string {
     </details>
 
     <details v-if="commands.length" class="insight-section">
-      <summary>Commands ({{ commands.length }})</summary>
+      <summary>{{ t('memory.detail.commands', { count: commands.length }) }}</summary>
       <div class="insight-content">
         <article v-for="(item, index) in commands" :key="`${item.call_id}-${index}`" class="insight-card">
           <div class="card-head">
             <strong>{{ label(item.tool_type) }}</strong>
-            <span>{{ label(item.status) }}</span>
+            <span>{{ memoryStatusLabel(item.status) }}</span>
           </div>
-          <div v-if="item.working_directory" class="card-meta">Working directory: {{ item.working_directory }}</div>
           <ResponseCommandExecution :command="item" />
         </article>
       </div>
     </details>
 
     <details v-if="toolActivities.length" class="insight-section">
-      <summary>Tool results ({{ toolActivities.length }})</summary>
+      <summary>{{ t('memory.detail.toolResults', { count: toolActivities.length }) }}</summary>
       <div class="insight-content">
         <article v-for="(item, index) in toolActivities" :key="`${item.call_id}-${index}`" class="insight-card">
           <div class="card-head">
             <strong>{{ activityTitle(item) }}</strong>
-            <span>{{ label(item.status) }}</span>
+            <span>{{ memoryStatusLabel(item.status) }}</span>
           </div>
           <div v-if="activitySummary(item)" class="card-meta">{{ activitySummary(item) }}</div>
           <details v-if="inputText(item)" class="inline-details">
-            <summary>Input</summary>
+            <summary>{{ t('memory.detail.input') }}</summary>
             <pre>{{ inputText(item) }}</pre>
           </details>
           <details v-if="item.code" class="inline-details">
-            <summary>Code</summary>
+            <summary>{{ t('memory.detail.code') }}</summary>
             <pre>{{ item.code }}</pre>
           </details>
           <details v-if="resultText(item)" class="inline-details">
-            <summary>Result</summary>
+            <summary>{{ t('memory.detail.result') }}</summary>
             <pre>{{ resultText(item) }}</pre>
           </details>
           <details v-if="Array.isArray(item.pending_safety_checks) && item.pending_safety_checks.length" class="inline-details warning">
-            <summary>Pending safety checks</summary>
+            <summary>{{ t('memory.detail.pendingSafetyChecks') }}</summary>
             <pre>{{ JSON.stringify(item.pending_safety_checks, null, 2) }}</pre>
           </details>
         </article>
@@ -220,7 +221,7 @@ function inputText(item: DataRecord): string {
   margin: 0 -4px;
   padding: 5px 4px;
   border-radius: 5px;
-  background: rgba(9, 38, 57, 0.98);
+  background: var(--bg-primary);
   box-shadow: 0 4px 8px rgba(2, 6, 23, 0.22);
 }
 
@@ -237,7 +238,7 @@ function inputText(item: DataRecord): string {
   padding: 7px 8px;
   border: 1px solid rgba(125, 211, 252, 0.12);
   border-radius: 7px;
-  background: rgba(15, 23, 42, 0.28);
+  background: var(--bg-secondary);
 }
 
 .file-change {
@@ -249,14 +250,14 @@ function inputText(item: DataRecord): string {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  color: rgba(226, 232, 240, 0.94);
+  color: var(--text-primary);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 
 .card-head span,
 .card-meta {
-  color: rgba(148, 163, 184, 0.88);
+  color: var(--text-secondary);
   font-size: 10px;
 }
 
@@ -271,18 +272,18 @@ function inputText(item: DataRecord): string {
   flex: 0 0 auto;
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(139, 92, 246, 0.16);
-  color: rgba(216, 180, 254, 0.94) !important;
+  background: var(--chat-soft, var(--bg-secondary));
+  color: var(--chat-ink, var(--text-primary));
 }
 
 .operation-create_file {
-  background: rgba(34, 197, 94, 0.14);
-  color: rgba(134, 239, 172, 0.94) !important;
+  background: color-mix(in srgb, var(--accent-green) 12%, var(--bg-primary));
+  color: var(--accent-green);
 }
 
 .operation-delete_file {
-  background: rgba(239, 68, 68, 0.14);
-  color: rgba(252, 165, 165, 0.94) !important;
+  background: var(--ui-danger-background);
+  color: var(--ui-danger-text);
 }
 
 .file-snippet {
@@ -291,14 +292,14 @@ function inputText(item: DataRecord): string {
   padding-left: 7px;
   overflow: auto;
   border-left: 2px solid rgba(56, 189, 248, 0.3);
-  color: rgba(203, 213, 225, 0.82);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   font-size: 10px;
 }
 
 .tool-description {
   margin: 5px 0 0;
-  color: rgba(203, 213, 225, 0.82);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 10px;
@@ -312,8 +313,8 @@ function inputText(item: DataRecord): string {
   padding: 7px;
   overflow: auto;
   border-radius: 6px;
-  background: rgba(2, 6, 23, 0.46);
-  color: rgba(203, 213, 225, 0.9);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 10px;

@@ -11,9 +11,9 @@ from src.web_backend.node_sync.blobs import BlobStore, digest, read_json, write_
 from src.web_backend.node_sync.contracts import Chunk, Prepare, Selection, SyncRequest, SyncConflict
 from src.web_backend.node_sync.service import SyncService
 from src.web_backend.node_sync import memory, journal
-from src.web_backend.node_memory_store import load_recent_node_memory_records
-from src.web_backend.node_memory_records import write_jsonl_records, read_jsonl_records
-from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_memory_store import load_recent_node_memory_records
+from src.node_storage.node_memory_records import write_jsonl_records, read_jsonl_records
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from src.agent_groups.contracts import AgentGroup, GroupMember, GroupBounds
 from src.agent_groups.repository import GroupRepository
 
@@ -148,7 +148,7 @@ def test_complete_graph_structure_and_groups_without_dispatch(pair):
     second = make_node(roots[0], 'source', 'Animation')
     write_jsonl_records(str(second / 'messages.jsonl'), [record('anim-u', 'user'), record('anim-f', 'assistant')])
     config = read_json(a / 'config.json')
-    config['WorkingDirectory'] = 'C:\\Project\\BBQ'
+    config['WorkingDirectory'] = 'C:\\Project\\SampleGame'
     config['state'] = 'working'
     config['pending'] = [{'payload': 'must not replay'}]
     write_json(a / 'config.json', config)
@@ -244,7 +244,7 @@ def test_structure_preserves_private_target_and_rejects_stale_preview(pair):
 def test_execution_claim_cannot_cross_import_transaction(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import threading
-    from src.web_backend.runtime_state_memory_store import RuntimeStateMemoryStore
+    from src.node_storage.runtime_state_memory_store import RuntimeStateMemoryStore
     store = RuntimeStateMemoryStore()
     path = str(tmp_path / 'config.json')
     entered, release, claim_started, claim_done = [threading.Event() for _ in range(4)]
@@ -268,7 +268,7 @@ def test_execution_claim_cannot_cross_import_transaction(tmp_path):
 
 
 def test_explicit_clear_resets_sync_relationship_for_fresh_import(pair):
-    from src.web_backend.node_memory_store import clear_node_memory
+    from src.node_storage.node_memory_store import clear_node_memory
     _, (a, b), (source, target) = pair
     write_jsonl_records(str(a / 'messages.jsonl'), [record('u', 'user'), record('a', 'assistant')])
     src, dst = Selection(graph_id='source', node_id='Agent'), Selection(graph_id='target', node_id='Worker')

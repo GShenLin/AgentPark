@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 
 def test_agent_environment_context_includes_only_stable_model_visible_fields(monkeypatch, tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     workspace = tmp_path / "workspace"
     working = workspace / "project"
@@ -35,7 +35,7 @@ def test_agent_environment_context_includes_only_stable_model_visible_fields(mon
 
 
 def test_agent_environment_context_handles_missing_optional_runtime_fields(monkeypatch, tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     monkeypatch.setattr(module, "get_workspace_root", lambda: str(tmp_path))
 
@@ -47,7 +47,7 @@ def test_agent_environment_context_handles_missing_optional_runtime_fields(monke
 
 
 def test_agent_environment_context_uses_node_directory_before_project_fallback(tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     node_directory = tmp_path / "memories" / "g1" / "n1"
     project = tmp_path / "project"
@@ -66,7 +66,7 @@ def test_agent_environment_context_uses_node_directory_before_project_fallback(t
 
 
 def test_format_agent_environment_context_filters_runtime_only_fields(tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     text = module.format_agent_environment_context(
         {
@@ -90,7 +90,7 @@ def test_format_agent_environment_context_filters_runtime_only_fields(tmp_path):
 
 
 def test_agent_environment_context_maps_windows_timezone_to_iana(monkeypatch):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     monkeypatch.delenv("TZ", raising=False)
     monkeypatch.setattr(module, "_windows_timezone_name", lambda: "China Standard Time")
@@ -99,7 +99,7 @@ def test_agent_environment_context_maps_windows_timezone_to_iana(monkeypatch):
 
 
 def test_agent_environment_context_prefers_tz_environment(monkeypatch):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     monkeypatch.setenv("TZ", "Asia/Shanghai")
     monkeypatch.setattr(module, "_windows_timezone_name", lambda: "Pacific Standard Time")
@@ -108,7 +108,7 @@ def test_agent_environment_context_prefers_tz_environment(monkeypatch):
 
 
 def test_agent_environment_context_request_time_is_regenerated(monkeypatch, tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     class Clock:
         value = datetime(2026, 6, 30, 9, 0, tzinfo=timezone.utc)
@@ -133,7 +133,7 @@ def test_agent_environment_context_request_time_is_regenerated(monkeypatch, tmp_
 
 
 def test_resolve_agent_relative_path_uses_working_path_for_relative_paths(tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     working = tmp_path / "work"
     working.mkdir()
@@ -143,7 +143,7 @@ def test_resolve_agent_relative_path_uses_working_path_for_relative_paths(tmp_pa
 
 
 def test_resolve_agent_relative_path_preserves_absolute_paths(tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     working = tmp_path / "work"
     absolute = tmp_path / "outside.txt"
@@ -155,7 +155,7 @@ def test_resolve_agent_relative_path_preserves_absolute_paths(tmp_path):
 
 def test_resolve_agent_relative_path_rejects_missing_working_path(tmp_path):
     import pytest
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     missing = tmp_path / "missing"
     agent = SimpleNamespace(_agentpark_working_path=str(missing))
@@ -167,8 +167,8 @@ def test_resolve_agent_relative_path_rejects_missing_working_path(tmp_path):
 def test_resolve_agent_relative_path_uses_graph_working_path_when_node_unset(monkeypatch, tmp_path):
     import json
     from types import SimpleNamespace
-    import src.providers.agent_environment_context as module
-    import src.web_backend.runtime_paths as runtime_paths
+    import src.runtime_context.agent_environment_context as module
+    import src.node_storage.runtime_paths as runtime_paths
 
     graph_work = tmp_path / "graph-work"
     graph_work.mkdir()
@@ -189,8 +189,8 @@ def test_resolve_agent_relative_path_uses_graph_working_path_when_node_unset(mon
 def test_resolve_agent_relative_path_prefers_node_working_path_over_graph(monkeypatch, tmp_path):
     import json
     from types import SimpleNamespace
-    import src.providers.agent_environment_context as module
-    import src.web_backend.runtime_paths as runtime_paths
+    import src.runtime_context.agent_environment_context as module
+    import src.node_storage.runtime_paths as runtime_paths
 
     node_work = tmp_path / "node-work"
     graph_work = tmp_path / "graph-work"
@@ -211,7 +211,7 @@ def test_resolve_agent_relative_path_prefers_node_working_path_over_graph(monkey
 
 
 def test_resolve_agent_relative_path_uses_node_directory_when_settings_unset(tmp_path):
-    import src.providers.agent_environment_context as module
+    import src.runtime_context.agent_environment_context as module
 
     node_directory = tmp_path / "memories" / "g1" / "n1"
     project = tmp_path / "project"

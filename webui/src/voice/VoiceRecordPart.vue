@@ -19,7 +19,7 @@ const expanded = ref(false)
       <ol v-else>
         <li v-for="(line, index) in record.lines" :key="index" :class="`voice-line-${line.role}`">
           <div class="voice-line-head">
-            <strong>{{ line.role === 'user' ? '输入语音' : '节点' }}</strong>
+            <strong>{{ line.role === 'user' ? '输入语音' : '智能体' }}</strong>
             <span>{{ voiceDuration(line.offset_ms) }}</span>
             <span v-if="line.incomplete">未完成</span>
           </div>

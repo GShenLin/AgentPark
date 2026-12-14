@@ -1,11 +1,31 @@
 html.node-window-document, .node-window-document body, .node-window-document #app {
   background: transparent !important; min-width: 0; overflow: hidden;
 }
-.node-window-workspace { height: 100dvh; display: flex; flex-direction: column; padding: 6px 12px 12px; position: relative; }
-.node-window-card { position: relative; flex: 1; min-height: 0; margin-top: 20px; user-select: none; touch-action: none; }
-.node-window-card > .node-card { transition-property: background-color, border-color, box-shadow; }
-.node-window-card .node-header { flex-shrink: 0; }
+.node-window-workspace { height: 100dvh; display: flex; flex-direction: column; padding: 12px 12px 12px; position: relative; }
+.node-window-card { position: relative; flex: 1; min-height: 0; margin-top: 24px; user-select: none; touch-action: none; }
+html.node-window-document #app .node-window-workspace .node-window-card > .node-card {
+  border-color: var(--border-light);
+  border-radius: var(--desktop-panel-radius);
+  overflow: hidden;
+  box-shadow: var(--desktop-panel-shadow);
+  transition-property: background-color, border-color, box-shadow;
+}
+.node-window-card [data-node-window-titlebar] {
+  flex-shrink: 0;
+  min-height: 46px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--desktop-chrome);
+}
+.node-window-card .node-title { font-family: var(--desktop-ui-font); font-weight: 600; }
 .node-window-note { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.node-window-workspace.has-note .node-window-card { min-height: 120px; margin-top: 28px; }
+.node-window-workspace.has-note .node-window-card { min-height: 120px; margin-top: 32px; }
+.node-window-workspace.is-full-screen { background: var(--bg-primary); padding: 0; }
+.node-window-workspace.is-full-screen .node-window-card { margin-top: 0; }
+html.node-window-document #app .node-window-workspace.is-full-screen .node-window-card > .node-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
 .node-window-status { background: var(--bg-primary); border-radius: 12px; padding: 20px; }
 .node-window-document .node-menu { max-height: calc(100dvh - 24px); overflow-y: auto; }

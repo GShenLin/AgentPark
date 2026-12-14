@@ -7,6 +7,7 @@ from src.providers.claude_stream_runtime import ClaudeStreamRuntime
 from src.providers.claude_chat_runtime import ClaudeChatRuntime
 from src.providers.tool_feedback import ToolFeedbackMixin
 from src.providers.tool_image_input import append_chat_tool_images
+from src.runtime_cancellation import CancellationRequested
 from src.service_host import ServiceHost
 from src.switch_utils import parse_switch_mode
 
@@ -84,6 +85,8 @@ class ClaudeAgent(ToolFeedbackMixin, ServiceHost, BaseAgent):
                 stream_handler=stream_handler,
                 thinking_stream_handler=thinking_stream_handler,
             )
+        except CancellationRequested:
+            raise
         except Exception as exc:
             error_text = str(exc)
             if (

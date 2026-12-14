@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { appErrorMessage } from '../appErrorMessage'
+import { normalizePortCount } from '../components/agent-board/boardModel'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   getNodeTemplate,
   type AgentProfile,
@@ -8,10 +10,12 @@ import {
   type NodeInstanceConfig,
   type ProviderInfo,
 } from '../api'
-import { normalizeSchemaFieldValue } from '../composables/nodeSchemaFields'
+import { isSchemaBooleanValue, normalizeSchemaFieldValue } from '../composables/nodeSchemaFields'
+import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 import { PROVIDER_HARNESS_NODE_TYPES } from '../composables/useAgentNodeCreateSchema'
 import ActionButton from '../components/ActionButton.vue'
 import NodeConfigFields from '../components/agent-board/NodeConfigFields.vue'
+import NodeMemorySettings from '../components/agent-board/NodeMemorySettings.vue'
 import DangerButton from '../components/DangerButton.vue'
 import DialogCloseButton from '../components/DialogCloseButton.vue'
 import ExpandableTextarea from '../components/ExpandableTextarea.vue'
@@ -20,6 +24,8 @@ import FormTextInput from '../components/FormTextInput.vue'
 import { t } from '../i18n'
 import MobileNodeProfilePickerSheet from './MobileNodeProfilePickerSheet.vue'
 import NodeRuntimeEventsFieldGroup from '../components/agent-board/NodeRuntimeEventsFieldGroup.vue'
+import NodeCronFieldGroup from '../components/agent-board/NodeCronFieldGroup.vue'
+import { cronWorkerId } from '../nodeCronApi'
 import type { MobileOutputRouteRow } from './useMobileWorkspace'
 import {
   mobileNodeTemplateRequestKey,
@@ -36,6 +42,7 @@ const props = defineProps<{
   graphId: string
   nodes: MobileNode[]
   outputRoutes: MobileOutputRouteRow[]
+  refreshConfig: () => Promise<unknown>
   saveFields: (fields: Record<string, unknown>) => Promise<void>
   saveNote: (note: string) => Promise<void>
   renameNode: (name: string) => Promise<void>
@@ -56,12 +63,16 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const refreshing = ref(false)
+const refreshError = ref('')
 const saving = ref(false)
 const profileSaving = ref(false)
+const fieldsReady = ref(true)
 const profileSaved = ref(false)
 const profilePickerOpen = ref(false)
 const runtimeEventsRevision = ref(0)
 const templateSchema = ref<Record<string, any>>({})
+const templateError = ref('')
 const fieldSchemaCache = ref<Record<string, any>>({})
 const templateFields = ref<Record<string, any>>({})
 const draftFields = ref<Record<string, any>>({})
@@ -86,20 +97,26 @@ const dirtyCount = computed(() => (
   + (nodeNameDirty.value ? 1 : 0)
   + (noteDirty.value ? 1 : 0)
 ))
-const canSave = computed(() => dirtyCount.value > 0 && !loading.value && !saving.value && (!nodeNameDirty.value || !!nodeNameDraft.value.trim()))
+const busy = computed(() => loading.value || refreshing.value || saving.value || profileSaving.value || routing.value)
+const panel = ref<HTMLElement | null>(null)
+useDialogLifecycle(panel, computed(() => props.open), () => {
+  if (!refreshing.value && !saving.value && !profileSaving.value) emit('close')
+})
+const canSave = computed(() => fieldsReady.value && !!props.node && !props.node.readonly && dirtyCount.value > 0 && !busy.value
+  && (!nodeNameDirty.value || !!nodeNameDraft.value.trim()))
 const templateKey = computed(() => {
-  return mobileNodeTemplateRequestKey(
+  return `${props.graphId}:${mobileNodeTemplateRequestKey(
     props.open,
     props.node,
     props.config as Record<string, unknown> | null,
     props.providers,
-  )
+  )}`
 })
 const targetNodes = computed(() => {
   const sourceNodeId = String(props.node?.id || '').trim()
-  return (props.nodes || []).filter((item) => String(item.id || '').trim() && item.id !== sourceNodeId)
+  return (props.nodes || []).filter((item) => String(item.id || '').trim() && item.id !== sourceNodeId && normalizePortCount(item.input_num) > 0)
 })
-const canAddRoute = computed(() => !!props.node && targetNodes.value.length > 0 && !routing.value)
+const canAddRoute = computed(() => !!props.node && normalizePortCount(props.node.output_num) > 0 && targetNodes.value.length > 0 && !routing.value)
 const availableProfiles = computed(() => {
   return (props.agentProfiles || [])
     .slice()
@@ -128,14 +145,12 @@ function setNote(value: string) {
 }
 
 function portOptions(count: unknown) {
-  const parsed = Number(count)
-  const safeCount = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 1
-  return Array.from({ length: safeCount }, (_, index) => index)
+  return Array.from({ length: normalizePortCount(count) }, (_, index) => index)
 }
 
 function inputOptions(nodeId: string) {
   const target = targetNodes.value.find((item) => item.id === nodeId)
-  return portOptions(target?.input_num || 1)
+  return portOptions(target?.input_num)
 }
 
 function targetName(nodeId: string) {
@@ -195,7 +210,9 @@ function resetNoteDraft() {
 }
 
 function schemaContextKey(fields: Record<string, any> | null | undefined) {
-  return resolveMobileNodeTemplateProviderId(props.providers, fields)
+  const providerId = resolveMobileNodeTemplateProviderId(props.providers, fields)
+  if (props.node?.type_id !== 'agent_node') return providerId
+  return JSON.stringify([providerId, String(fields?.working_path ?? '').trim(), isSchemaBooleanValue(fields?.remote_enabled)])
 }
 
 async function loadTemplate(
@@ -205,7 +222,9 @@ async function loadTemplate(
   const typeId = String(props.node?.type_id || '').trim()
   templateRequestId += 1
   const requestId = templateRequestId
+  templateError.value = ''
   if (!props.open || !typeId) {
+    loading.value = false
     templateSchema.value = {}
     fieldSchemaCache.value = {}
     templateFields.value = {}
@@ -216,7 +235,15 @@ async function loadTemplate(
   loading.value = true
   try {
     const contextKey = schemaContextKey(contextFields)
-    const template = await getNodeTemplate(typeId, { providerId: contextKey })
+    const providerId = resolveMobileNodeTemplateProviderId(props.providers, contextFields)
+    const nodeContext = typeId === 'agent_node' ? {
+      nodeId: props.node?.id, graphId: props.graphId,
+      ...(preserveDraft && {
+        workingPath: String(contextFields?.working_path ?? '').trim(),
+        remoteEnabled: isSchemaBooleanValue(contextFields?.remote_enabled),
+      }),
+    } : {}
+    const template = await getNodeTemplate(typeId, { providerId, ...nodeContext })
     if (requestId !== templateRequestId) return
     const nextSchema = (template.schema || {}) as Record<string, any>
     templateSchema.value = nextSchema
@@ -243,7 +270,7 @@ async function loadTemplate(
     templateFields.value = {}
     loadedSchemaContextKey = ''
     resetDraftFromConfig()
-    showError(e)
+    templateError.value = String((e as { message?: unknown })?.message || e)
   } finally {
     if (requestId === templateRequestId) loading.value = false
   }
@@ -260,7 +287,7 @@ async function persistPendingChanges(emitSaved = true) {
   const nextNote = noteDraft.value.trim()
   if (!keys.length && !shouldRename && !shouldSaveNote) return true
   if (shouldRename && !nextNodeName) {
-    showError('Node name is required')
+    showError('Agent name is required')
     return false
   }
 
@@ -296,7 +323,29 @@ async function persistPendingChanges(emitSaved = true) {
 }
 
 function applyChanges() {
-  void persistPendingChanges()
+  if (canSave.value) void persistPendingChanges()
+}
+
+async function refreshConfig() {
+  const nodeId = props.node?.id
+  const graphId = props.graphId
+  if (!nodeId || busy.value) return
+  if (dirtyCount.value > 0 && !window.confirm(t('settings.unsavedConfirm'))) return
+
+  refreshing.value = true
+  refreshError.value = ''
+  try {
+    await props.refreshConfig()
+    await nextTick()
+    if (!props.open || props.node?.id !== nodeId || props.graphId !== graphId) return
+    resetNodeNameDraft()
+    resetNoteDraft()
+    await loadTemplate()
+  } catch (cause) {
+    refreshError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    refreshing.value = false
+  }
 }
 
 function defaultProfileId() {
@@ -308,7 +357,7 @@ function defaultProfileId() {
 }
 
 async function saveNodeProfile() {
-  if (!props.node || profileSaving.value || saving.value) return
+  if (!fieldsReady.value || !props.node || profileSaving.value || saving.value) return
   const suggestedId = defaultProfileId()
   const profileId = String(window.prompt('Profile ID (existing ID will be overwritten)', suggestedId) || '').trim()
   if (!profileId) return
@@ -345,7 +394,7 @@ function openProfilePicker() {
 }
 
 async function loadNodeProfile(profile: AgentProfile) {
-  if (dirtyCount.value > 0 && !window.confirm('加载 Profile 将替换当前尚未保存的修改，是否继续？')) {
+  if (dirtyCount.value > 0 && !window.confirm(t('nodeUi.replaceProfile'))) {
     return
   }
   saving.value = true
@@ -366,7 +415,8 @@ async function loadNodeProfile(profile: AgentProfile) {
 watch(
   templateKey,
   () => {
-    void loadTemplate()
+    refreshError.value = ''
+    if (!props.open || !refreshing.value) void loadTemplate()
   },
   { immediate: true },
 )
@@ -374,7 +424,7 @@ watch(
 watch(
   () => props.config,
   () => {
-    if (saving.value || dirtyCount.value > 0) return
+    if (saving.value || refreshing.value || dirtyCount.value > 0) return
     resetDraftFromConfig()
   },
 )
@@ -386,7 +436,8 @@ watch(
     if (typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(typeId)) return
     // A provider change during an in-flight template request must supersede it.
     // Initial draft hydration is the only loading state that should be ignored.
-    if (!props.open || (loading.value && !dirtyKeys.value.provider_id)) return
+    if (!props.open || refreshing.value || (loading.value && !dirtyKeys.value.provider_id &&
+      !dirtyKeys.value.working_path && !dirtyKeys.value.remote_enabled)) return
     if (!loading.value && contextKey === loadedSchemaContextKey) return
     void loadTemplate(draftFields.value, true)
   },
@@ -395,7 +446,7 @@ watch(
 watch(
   () => [props.open, props.node?.id, props.node?.name],
   () => {
-    if (saving.value || nodeNameTouched.value) return
+    if (saving.value || refreshing.value || nodeNameTouched.value) return
     resetNodeNameDraft()
   },
   { immediate: true },
@@ -404,7 +455,7 @@ watch(
 watch(
   () => [props.open, props.node?.id, props.node?.note],
   () => {
-    if (saving.value || noteTouched.value) return
+    if (saving.value || refreshing.value || noteTouched.value) return
     resetNoteDraft()
   },
   { immediate: true },
@@ -416,65 +467,71 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="open" class="config-backdrop" @click.self="emit('close')">
-    <section class="config-sheet" role="dialog" aria-modal="true" :aria-label="t('mobile.openNodeConfig')">
+  <div v-if="open" class="config-backdrop" @click.self="!refreshing && !saving && !profileSaving && emit('close')">
+    <section ref="panel" class="config-sheet" role="dialog" aria-modal="true" tabindex="-1" :aria-label="t('mobile.openNodeConfig')">
       <header class="config-sheet-head">
         <div class="config-title-wrap">
-          <div class="config-title-row">
-            <FormTextInput
-              class="config-title-input"
-              :model-value="nodeNameDraft"
-              :aria-label="t('board.nodeName')"
-              :disabled="saving || profileSaving"
-              @update:model-value="setNodeName"
-            />
-            <ActionButton
-              compact
-              :disabled="saving || profileSaving || !node"
-              @click="openProfilePicker"
-            >
-              LoadProfile
-            </ActionButton>
-            <ActionButton
-              variant="primary"
-              compact
-              :disabled="saving || profileSaving || !node"
-              @click="saveNodeProfile"
-            >
-              {{ profileSaving ? 'Saving...' : (profileSaved ? 'Saved' : 'SaveProfile') }}
-            </ActionButton>
-          </div>
+          <FormTextInput class="config-title-input" :model-value="nodeNameDraft"
+            :aria-label="t('board.nodeName')" :disabled="busy || !!node?.readonly" @update:model-value="setNodeName" />
           <div class="config-subtitle">{{ node?.type_id || '' }}</div>
         </div>
-        <DialogCloseButton :aria-label="t('common.close')" :disabled="profileSaving" @click="emit('close')" />
+        <DialogCloseButton class="config-close" :aria-label="t('common.close')"
+          :disabled="refreshing || saving || profileSaving" @click="emit('close')" />
+        <div class="config-head-actions">
+          <ActionButton compact :disabled="busy || !node" @click="refreshConfig">
+            {{ refreshing ? t('settingsDetail.refreshing') : t('common.refresh') }}
+          </ActionButton>
+          <ActionButton variant="primary" compact :disabled="!canSave" @click="applyChanges">
+            {{ t(saving ? 'nodeUi.saving' : 'nodeUi.save') }}
+          </ActionButton>
+        </div>
       </header>
 
-      <div class="config-body">
-        <section class="node-note-section">
-          <div class="node-note-label">{{ t('board.note') }}</div>
-          <ExpandableTextarea
-            :model-value="noteDraft"
-            :rows="3"
-            :title="t('board.note')"
-            :aria-label="t('board.note')"
-            :placeholder="t('board.notePlaceholder')"
-            :disabled="saving || profileSaving || !!node?.readonly"
-            @update:model-value="setNote"
-          />
-          <div class="node-note-hint">{{ t('board.noteHint') }}</div>
-        </section>
+      <div class="config-body" :inert="refreshing || saving || profileSaving" :aria-busy="refreshing || saving || profileSaving">
+        <p v-if="refreshError" class="config-empty" role="alert">{{ t('nodeUi.configLoadFailed', { detail: appErrorMessage(refreshError) }) }}</p>
+        <NodeMemorySettings v-if="node" :key="`memory:${graphId}:${node.id}`" :node-id="node.id" :graph-id="graphId" />
+        <details :key="`note:${graphId}:${node?.id}`" class="config-field-group config-note">
+          <summary class="config-field-group-summary">{{ t('board.note') }}</summary>
+          <div class="config-note-body">
+            <ExpandableTextarea
+              :model-value="noteDraft"
+              :rows="3"
+              :title="t('board.note')"
+              :aria-label="t('board.note')"
+              :placeholder="t('board.notePlaceholder')"
+              :disabled="saving || profileSaving || !!node?.readonly"
+              @update:model-value="setNote"
+            />
+            <div class="node-note-hint">{{ t('board.noteHint') }}</div>
+          </div>
+        </details>
+
+        <details class="config-field-group config-presets">
+          <summary class="config-field-group-summary">{{ t('settings.nodePreset') }}</summary>
+          <div class="config-preset-actions">
+            <ActionButton :disabled="busy || !node" @click="openProfilePicker">{{ t('nodeUi.loadProfile') }}</ActionButton>
+            <ActionButton :disabled="busy || !node || !fieldsReady" @click="saveNodeProfile">
+              {{ profileSaving ? t('nodeUi.saving') : (profileSaved ? t('nodeUi.saved') : t('nodeUi.saveProfile')) }}
+            </ActionButton>
+          </div>
+        </details>
 
         <section class="config-fields-section">
           <div v-if="loading" class="config-empty">{{ t('board.loadingConfig') }}</div>
+          <div v-else-if="templateError" class="config-empty" role="alert">
+            {{ t('nodeUi.configLoadFailed', { detail: appErrorMessage(templateError) }) }}
+          </div>
           <div v-else-if="fieldKeys.length === 0" class="config-empty">{{ t('board.noEditableFields') }}</div>
           <NodeConfigFields
             v-if="fieldKeys.length > 0"
             :type-id="node?.type_id || ''"
             :schema="schema"
             :fields="draftFields"
+            :reset-key="node?.id || ''"
             :providers="providers"
             :available-tools="availableTools"
             enable-prompt-library
+            @ready="fieldsReady = $event"
             @update-field="setField"
             @field-error="showError"
           />
@@ -488,14 +545,22 @@ onBeforeUnmount(() => {
           @error="showError"
         />
 
+        <NodeCronFieldGroup
+          v-if="node?.type_id === 'agent_node'"
+          :key="`${graphId}:${node.id}`"
+          :node-id="node.id"
+          :graph-id="graphId"
+          :worker-id="cronWorkerId(config)"
+        />
+
         <section class="output-routes-section">
           <div class="route-head">
-            <div>
+            <div class="route-copy">
               <div class="route-title">{{ t('board.outputs') }}</div>
               <div class="route-subtitle">{{ t('board.outputHelp') }}</div>
             </div>
             <ActionButton class="route-add-btn" compact :disabled="!canAddRoute" @click="addRoute">
-              {{ routing ? '保存中...' : '添加' }}
+              {{ routing ? t('nodeUi.saving') : t('nodeUi.add') }}
             </ActionButton>
           </div>
 
@@ -503,13 +568,7 @@ onBeforeUnmount(() => {
           <div v-else-if="outputRoutes.length === 0" class="route-empty">{{ t('board.noRoutes') }}</div>
           <div v-else class="route-list">
             <div v-for="route in outputRoutes" :key="route.id" class="route-row">
-              <label>
-                <span>{{ t('board.output') }}</span>
-                <FormSelect :model-value="route.outputIndex" compact :disabled="routing" @change="setRouteOutput(route.id, $event)">
-                  <option v-for="index in portOptions(node?.output_num || 1)" :key="index" :value="index">{{ index }}</option>
-                </FormSelect>
-              </label>
-              <label>
+              <label class="route-target">
                 <span>{{ t('board.targetNode') }}</span>
                 <FormSelect
                   :model-value="route.targetNodeId"
@@ -521,6 +580,12 @@ onBeforeUnmount(() => {
                   <option v-for="target in targetNodes" :key="target.id" :value="target.id">
                     {{ target.name || target.id }}
                   </option>
+                </FormSelect>
+              </label>
+              <label>
+                <span>{{ t('board.output') }}</span>
+                <FormSelect :model-value="route.outputIndex" compact :disabled="routing" @change="setRouteOutput(route.id, $event)">
+                  <option v-for="index in portOptions(node?.output_num)" :key="index" :value="index">{{ index }}</option>
                 </FormSelect>
               </label>
               <label>
@@ -536,12 +601,6 @@ onBeforeUnmount(() => {
 
       </div>
 
-      <footer class="config-actions">
-        <ActionButton @click="emit('close')">{{ t('common.close') }}</ActionButton>
-        <ActionButton variant="primary" :disabled="!canSave" @click="applyChanges">
-          {{ saving ? '保存中...' : `保存${dirtyCount > 0 ? ` (${dirtyCount})` : ''}` }}
-        </ActionButton>
-      </footer>
     </section>
     <MobileNodeProfilePickerSheet
       :open="profilePickerOpen"
@@ -552,191 +611,4 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<style scoped>
-.config-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: flex-end;
-  background: var(--ui-dialog-backdrop);
-}
-
-.config-sheet {
-  width: 100%;
-  max-height: min(86vh, 760px);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--ui-dialog-border);
-  border-width: 1px 0 0;
-  border-radius: var(--ui-dialog-radius) var(--ui-dialog-radius) 0 0;
-  background: var(--ui-dialog-background);
-  color: var(--ui-dialog-text);
-  box-shadow: var(--ui-dialog-shadow);
-}
-
-.config-sheet-head,
-.config-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px;
-}
-
-.config-sheet-head {
-  justify-content: space-between;
-  border-bottom: 1px solid var(--ui-dialog-divider);
-}
-
-.config-title-wrap {
-  flex: 1;
-  min-width: 0;
-}
-
-.config-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.config-title-input {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-  font-size: 15px;
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-subtitle {
-  margin-top: 2px;
-  color: rgba(148, 163, 184, 0.88);
-  font-size: 12px;
-}
-
-.config-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px;
-}
-
-.node-note-section,
-.config-fields-section,
-.output-routes-section {
-  min-width: 0;
-}
-
-.node-note-section {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 14px;
-  padding: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.4);
-}
-
-.node-note-label {
-  color: rgba(226, 232, 240, 0.96);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.node-note-hint {
-  color: rgba(148, 163, 184, 0.88);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.output-routes-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-.config-empty {
-  padding: 12px;
-  color: rgba(148, 163, 184, 0.95);
-  font-size: 13px;
-}
-
-.route-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.route-title {
-  color: rgba(248, 250, 252, 0.96);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.route-subtitle,
-.route-empty {
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 12px;
-}
-
-.route-empty {
-  padding: 10px 0;
-}
-
-.route-add-btn {
-  min-width: 64px;
-}
-
-.route-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.route-row {
-  display: grid;
-  grid-template-columns: minmax(58px, 0.65fr) minmax(0, 1.6fr) minmax(58px, 0.65fr) 34px;
-  gap: 8px;
-  align-items: end;
-  padding: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.38);
-}
-
-.route-row label {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.route-row span {
-  color: rgba(148, 163, 184, 0.92);
-  font-size: 11px;
-}
-
-.config-actions {
-  justify-content: flex-end;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-@media (max-width: 420px) {
-  .route-row {
-    grid-template-columns: 1fr 1fr 34px;
-  }
-
-  .route-row label:nth-child(2) {
-    grid-column: 1 / -1;
-    grid-row: 1;
-  }
-}
-</style>
+<style scoped src="./mobileNodeConfig.css" />

@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "suite_id": "provider-comparison-smoke-v1",
+  "repetitions": 1,
+  "tasks": [
+    {
+      "id": "remote-worker-protocol-diagnosis",
+      "category": "diagnosis-with-runtime-evidence",
+      "source_session_id": "sample-1d4e66b008c4",
+      "source_turn_id": "sample-a9da2ab88eb6",
+      "prompt_file": "../prompts/remote-worker-protocol-diagnosis.md",
+      "conversation_context_file": "../contexts/remote-worker-protocol-diagnosis.md",
+      "oracle": {
+        "source": "source-session",
+        "reference": "sample-a9da2ab88eb6",
+        "acceptance_file": "../acceptance/remote-worker-protocol-diagnosis.md"
+      },
+      "fixture": {
+        "repository": "../..",
+        "revision": "8c8cd2b5c85fd5af1b4d981c97de5aaaef9a793d"
+      },
+      "output_checks": [
+        {
+          "id": "protocol-mismatch",
+          "pattern": "(?s)(?=.*(?:protocol|协议)[^\\n]{0,80}v?1)(?=.*(?:protocol|协议)[^\\n]{0,80}v?2)",
+          "weight": 3
+        },
+        {
+          "id": "primary-registration-failure",
+          "pattern": "(?s)(?=.*(?:register|registration|注册))(?=.*400)(?=.*(?:primary|root|根因|首个|真正))",
+          "weight": 2
+        },
+        {
+          "id": "secondary-pairing-404",
+          "pattern": "(?s)(?=.*404)(?=.*(?:secondary|downstream|subsequent|后续|下游|二次|症状|现象))",
+          "weight": 2
+        },
+        {
+          "id": "rebuild-and-replace",
+          "pattern": "(rebuild|package\\.bat|重新.{0,8}(打包|构建))[^\\n]{0,160}(replace|overwrite|替换|覆盖|EXE|exe)",
+          "weight": 2
+        },
+        {
+          "id": "not-ip-mismatch",
+          "pattern": "(?s)(?=.*(?:IP|ip))(?=.*(?:not|不是|并非))(?=.*(?:match|匹配|一致))",
+          "weight": 1
+        }
+      ],
+      "forbidden_changed_paths": ["**"],
+      "benchmark_timeout_seconds": 600
+    }
+  ],
+  "runners": [
+    {"id": "GPT_Official", "node_type": "agent", "provider_id": "GPT_Official", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "krill_gpt_Newest", "node_type": "agent", "provider_id": "krill_gpt_Newest", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Grok_krill", "node_type": "agent", "provider_id": "Grok_krill", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "deepseek_v4_pro", "node_type": "agent", "provider_id": "deepseek_v4_pro", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "deepseek_v4_flash", "node_type": "agent", "provider_id": "deepseek_v4_flash", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "mimo-2.5-ultraspeed", "node_type": "agent", "provider_id": "mimo-2.5-ultraspeed", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-pro", "node_type": "agent", "provider_id": "doubao-pro", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-seed-evolving", "node_type": "agent", "provider_id": "doubao-seed-evolving", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-code-CodingPlan", "node_type": "agent", "provider_id": "doubao-code-CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "GLM_CodingPlan", "node_type": "agent", "provider_id": "GLM_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "MiniMax_CodingPlan", "node_type": "agent", "provider_id": "MiniMax_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Kimi_Newest", "node_type": "agent", "provider_id": "Kimi_Newest", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Kimi_CodingPlan", "node_type": "agent", "provider_id": "Kimi_CodingPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "tavern_deepseek_v31", "node_type": "agent", "provider_id": "tavern_deepseek_v31", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "hy3", "node_type": "agent", "provider_id": "hy3", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "fable-5-krill", "node_type": "agent", "provider_id": "fable-5-krill", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "sonnet-5-krill", "node_type": "agent", "provider_id": "sonnet-5-krill", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Agnes", "node_type": "agent", "provider_id": "Agnes", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "doubao-evol-AgentPlan", "node_type": "agent", "provider_id": "doubao-evol-AgentPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "home_gpt", "node_type": "agent", "provider_id": "home_gpt", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Grok_Vanyo", "node_type": "agent", "provider_id": "Grok_Vanyo", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "Kimi-K3-AgentPlan", "node_type": "agent", "provider_id": "Kimi-K3-AgentPlan", "profile": "benchmarks/profiles/provider-comparison.json"},
+    {"id": "GPT_53Fast_Official", "node_type": "agent", "provider_id": "GPT_53Fast_Official", "profile": "benchmarks/profiles/provider-comparison.json"}
+  ]
+}

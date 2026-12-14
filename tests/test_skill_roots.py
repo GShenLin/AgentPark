@@ -26,6 +26,8 @@ def env(tmp_path, monkeypatch):
     custom = tmp_path / "custom"
     for path in (project, user, custom):
         path.mkdir(parents=True)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user.parent.parent))
     monkeypatch.setattr(roots, "get_workspace_root", lambda: str(workspace))
     monkeypatch.setattr(loader, "default_skill_root", lambda: str(project))
     monkeypatch.setattr(loader, "user_skill_root", lambda: str(user))
@@ -55,6 +57,47 @@ def test_default_catalog_includes_both_roots_with_separate_identifiers(env):
     assert loader.load_node_skills(["same"])[0].description == "Project version"
 
 
+def test_default_codex_root_feeds_catalog_mention_options_and_runtime(env):
+    api, _, _, custom, client = env
+    codex = Path.home() / ".codex" / "skills"
+    reference = ".system/skill-creator"
+    skill_path = write_skill(codex, reference, "Create skills")
+    write_skill(custom, "same", "Custom wins")
+    write_skill(codex, "same", "Codex copy")
+    api.configure_roots(SkillRootOperation(action="add", path=str(custom)))
+
+    catalog = client.get("/api/skills").json()["sources"]
+    assert [source["kind"] for source in catalog] == ["project", "user", "custom", "codex"]
+    source = catalog[-1]
+    assert source["path"] == str(codex)
+    entries = {entry["path"]: entry for entry in source["entries"]}
+    assert entries[reference]["error"] == ""
+    assert entries["same"]["shadowed_by"] == catalog[-2]["label"]
+    assert reference in {option["reference"] for option in api.managed_skill_options()}
+    assert reference in {option["value"] for option in loader.list_available_skill_options()}
+    assert loader.load_node_skills([reference])[0].path == str(skill_path)
+    assert loader.load_node_skills(["same"])[0].description == "Custom wins"
+    assert client.post("/api/skills/roots", json={"action": "remove", "root_id": source["id"]}).status_code == 400
+
+
+def test_codex_home_override_preserves_an_existing_root_order(env, tmp_path, monkeypatch):
+    api, _, _, custom, _ = env
+    default = Path.home() / ".codex" / "skills"
+    default.mkdir(parents=True)
+    home = tmp_path / "configured-codex"
+    codex = home / "skills"
+    codex.mkdir(parents=True)
+    api.configure_roots(SkillRootOperation(action="add", path=str(codex)))
+    api.configure_roots(SkillRootOperation(action="add", path=str(custom)))
+
+    monkeypatch.setenv("CODEX_HOME", str(home))
+
+    assert [(item["path"], item["kind"]) for item in api.roots.sources()[2:]] == [
+        (str(codex), "codex"), (str(custom), "custom"),
+    ]
+    assert loader.default_skill_roots()[2:] == (str(codex), str(custom))
+
+
 def test_added_roots_persist_and_are_used_by_real_runtime(env):
     api, _, _, custom, client = env
     write_skill(custom, "Game/Design/demo", "Custom skill")
@@ -71,6 +114,33 @@ def test_added_roots_persist_and_are_used_by_real_runtime(env):
     assert response.status_code == 200
     assert (custom / "Game/Design/demo/SKILL.md").exists()
     assert "Game/Design/demo" not in {item["value"] for item in loader.list_available_skill_options()}
+
+
+@pytest.mark.parametrize('source_index', [0, 1, 2])
+def test_dot_directories_are_discovered_listed_and_loaded_in_every_root(env, source_index):
+    api, project, user, custom, client = env
+    api.configure_roots(SkillRootOperation(action="add", path=str(custom)))
+    root = (project, user, custom)[source_index]
+    references = ('.system/skill-creator', 'category/.nested/.hidden-skill')
+    for reference in references:
+        write_skill(root, reference, 'Dot directory skill')
+    options = {item['value'] for item in loader.list_available_skill_options()}
+    assert set(references) <= options
+    source = api.list_skills()['sources'][source_index]
+    entries = {item['path']: item for item in source['entries']}
+    assert entries['.system']['skill_count'] == 1
+    for reference in references:
+        assert not entries[reference]['error']
+        detail = client.get('/api/skills/detail', params={'root_id': source['id'], 'path': reference})
+        assert detail.status_code == 200 and not detail.json()['error']
+        assert loader.load_node_skills([reference])[0].description == 'Dot directory skill'
+
+
+@pytest.mark.parametrize('reference', ['.', '..', '.system/../outside', '.system/./skill'])
+def test_dot_directory_support_still_rejects_relative_navigation(env, reference):
+    _, project, _, _, _ = env
+    with pytest.raises(loader.SkillLoadError, match='invalid skill path'):
+        loader.load_node_skills([reference], skill_root=str(project))
 
 
 def test_custom_root_order_and_project_precedence_match_catalog(env):

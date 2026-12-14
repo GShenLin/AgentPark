@@ -1,23 +1,27 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { type MessageEnvelope } from '../../api'
 import { composeMessage } from '../../composables/messageAttachments'
 import { useMessageAttachments } from '../../composables/useMessageAttachments'
 import { useComposerWindowPaste } from '../../composables/useComposerWindowPaste'
-import VoiceCallButton from '../../voice/VoiceCallButton.vue'
 import { useGlobalState } from '../../composables/useGlobalState'
 import DangerButton from '../DangerButton.vue'
 import { AgentBoardKey } from './context'
-import MessageComposer from '../MessageComposer.vue'
-import ConversationComposerDock from '../ConversationComposerDock.vue'
+import { useNodeGoal } from './useNodeGoal'
+import NodeMessageComposer from '../NodeMessageComposer.vue'
 import { useVoiceComposer } from '../../voice/voiceComposer'
+import { workspacePreferences } from '../../workspacePreferences'
+import { withSkillSelection } from '../../skillMentions'
+import { fileMentionNodeTypes } from '../../fileMentions'
+import { beginMessageSend } from '../../messageSendTiming'
 
 const injected = inject(AgentBoardKey, null)
 if (!injected) {
   throw new Error('AgentBoard context not found')
 }
 const ctx = injected
-const props = defineProps<{ windowPaste?: boolean }>()
+const props = defineProps<{ windowPaste?: boolean; skillSelectionEnabled?: boolean }>()
+const composer = ref<InstanceType<typeof NodeMessageComposer> | null>(null)
+defineExpose({ focusInput: () => composer.value?.focusInput() })
 
 const {
   lastError,
@@ -25,6 +29,8 @@ const {
   nodeEditorAttachments,
   nodeEditorAttachmentDrafts,
   nodeTriggerInputs,
+  nodeEditorSelectedSkills,
+  nodeEditorSkillDrafts,
 } = useGlobalState()
 
 const attachments = useMessageAttachments({
@@ -43,7 +49,6 @@ useVoiceComposer(() => ctx.selectedNodeId.value && ctx.currentGraphId.value ? {
   text: nodeEditorInputText.value, attachments: nodeEditorAttachments.value, uploading: isUploadingFiles.value, locked: sending.value,
 } : null, text => { nodeEditorInputText.value = text })
 const sending = ref(false)
-const goalArmedByNode = ref<Record<string, boolean>>({})
 
 const selectedNode = computed(() => {
   const id = String(ctx.selectedNodeId.value || '').trim()
@@ -51,48 +56,26 @@ const selectedNode = computed(() => {
   return ctx.nodes.value.find((item) => item.id === id) || null
 })
 
-const selectedConfig = computed(() => {
-  const id = selectedNode.value?.id
-  if (!id) return null
-  return ctx.nodeConfigs.value[id] || null
-})
-
-const hasSelectedNode = computed(() => !!selectedNode.value)
-const canSend = computed(() => hasSelectedNode.value)
+const hasDraftContent = computed(() => !!nodeEditorInputText.value.trim() || nodeEditorAttachments.value.length > 0)
 const isNodeRunning = computed(() => (selectedNode.value ? ctx.isNodeRunning(selectedNode.value.id) : false))
+const canSend = computed(() => !!selectedNode.value && (!nodeEditorSelectedSkills.value.length || hasDraftContent.value)
+  && !(isNodeRunning.value && workspacePreferences.queueSend === 'wait'))
 const isStopRequested = computed(() => {
   const id = String(selectedNode.value?.id || '').trim()
   return !!(id && ctx.nodeConfigs.value[id]?._stop_requested)
 })
-const selectedGoalState = computed(() => {
-  const state = selectedConfig.value?.goal_state
-  return state && typeof state === 'object' ? state as Record<string, unknown> : null
-})
-const selectedGoalText = computed(() => String(selectedConfig.value?.goal || '').trim())
-const hasPersistedGoal = computed(() => !!(selectedGoalText.value || selectedGoalState.value))
-const isAgentNode = computed(() => selectedNode.value?.typeId === 'agent_node')
-const audioInputEnabled = computed(() => isAgentNode.value)
-const goalEnabled = computed(() => isAgentNode.value || hasPersistedGoal.value)
-const goalActive = computed(() => {
-  const id = String(selectedNode.value?.id || '').trim()
-  return goalEnabled.value && (!!(id && goalArmedByNode.value[id]) || hasPersistedGoal.value)
-})
-const goalTitle = computed(() => {
-  const status = String(selectedGoalState.value?.status || '').trim()
-  const reason = String(selectedGoalState.value?.reason || '').trim()
-  if (selectedGoalText.value) {
-    return reason ? `Goal ${status || 'set'}: ${reason}` : `Goal ${status || 'set'}`
-  }
-  if (!isAgentNode.value) return 'Goal mode is available on Agent nodes'
-  return goalActive.value ? 'Disable goal mode' : 'Enable goal mode'
-})
+const audioInputEnabled = computed(() => selectedNode.value?.typeId === 'agent_node')
+const skillTarget = computed(() => props.skillSelectionEnabled && selectedNode.value && fileMentionNodeTypes.has(selectedNode.value.typeId)
+  ? { graphId: ctx.currentGraphId.value || 'default', nodeId: selectedNode.value.id } : null)
+const { goalActive, goalEnabled, goalTitle, toggleGoal, persistGoalForSend } = useNodeGoal(ctx, () => selectedNode.value?.id || '')
 
 function resetEditorInput() {
   nodeEditorInputText.value = ''
   nodeEditorAttachments.value = []
+  nodeEditorSelectedSkills.value = []
 }
 
-function rememberEditorInput(nodeId: string | null | undefined) {
+function rememberEditorInput(nodeId: string | null | undefined, graphId: string) {
   const id = String(nodeId || '').trim()
   if (!id) return
   nodeTriggerInputs.value = {
@@ -103,140 +86,103 @@ function rememberEditorInput(nodeId: string | null | undefined) {
     ...nodeEditorAttachmentDrafts.value,
     [id]: nodeEditorAttachments.value.map((attachment) => ({ ...attachment })),
   }
+  nodeEditorSkillDrafts.value = { ...nodeEditorSkillDrafts.value, [skillDraftKey(graphId, id)]: [...nodeEditorSelectedSkills.value] }
 }
 
-function loadEditorInput(nodeId: string | null | undefined) {
+const skillDraftKey = (graphId: string, nodeId: string) => JSON.stringify([graphId, nodeId])
+
+function loadEditorInput(nodeId: string | null | undefined, graphId: string) {
   const id = String(nodeId || '').trim()
   nodeEditorInputText.value = id ? String(nodeTriggerInputs.value[id] || '') : ''
+  nodeEditorSelectedSkills.value = id ? [...(nodeEditorSkillDrafts.value[skillDraftKey(graphId, id)] ?? [])] : []
   nodeEditorAttachments.value = id
     ? (nodeEditorAttachmentDrafts.value[id] || []).map((attachment) => ({ ...attachment }))
     : []
 }
 
 function composePayload() {
-  return composeMessage(nodeEditorInputText.value, nodeEditorAttachments.value, 'node_editor')
-}
-
-function payloadGoalText(payload: string | MessageEnvelope) {
-  if (typeof payload === 'string') return payload.trim()
-  const parts = Array.isArray(payload?.parts) ? payload.parts : []
-  const texts: string[] = []
-  for (const part of parts) {
-    if (!part || typeof part !== 'object') continue
-    if (part.type === 'text') {
-      const text = String((part as any).text || '').trim()
-      if (text) texts.push(text)
-    } else if (part.type === 'resource') {
-      const resource = (part as any).resource
-      const uri = String(resource?.uri || '').trim()
-      if (uri) texts.push(`[${String(resource?.kind || 'file')}] ${uri}`)
-    } else if (part.type === 'structured') {
-      texts.push(JSON.stringify((part as any).data))
-    }
-  }
-  return texts.join('\n').trim()
-}
-
-async function persistGoalForSend(nodeId: string, payload: string | MessageEnvelope) {
-  if (!goalActive.value || !isAgentNode.value) return
-  const objective = payloadGoalText(payload)
-  if (!objective) {
-    throw new Error('Goal mode requires non-empty input.')
-  }
-  await ctx.setNodeFields(nodeId, {
-    goal: objective,
-    goal_state: {
-      status: 'active',
-      reason: 'Goal started from node input.',
-      turn_count: 0,
-      updated_at: new Date().toISOString(),
-    },
-  })
-}
-
-async function toggleGoal() {
-  const nodeId = selectedNode.value?.id
-  if (!nodeId) return
-  if (!goalEnabled.value) return
-  lastError.value = null
-  try {
-    if (goalActive.value) {
-      goalArmedByNode.value = { ...goalArmedByNode.value, [nodeId]: false }
-      await ctx.clearNodeFields(nodeId, ['goal', 'goal_state'])
-    } else {
-      goalArmedByNode.value = { ...goalArmedByNode.value, [nodeId]: true }
-    }
-  } catch (e: any) {
-    lastError.value = String(e?.message || e)
-  }
+  const message = composeMessage(nodeEditorInputText.value, nodeEditorAttachments.value, 'node_editor')
+  return withSkillSelection(message, skillTarget.value ? nodeEditorSelectedSkills.value : [])
 }
 
 async function sendMessage() {
   const nodeId = selectedNode.value?.id
   if (!nodeId || !canSend.value || sending.value || isUploadingFiles.value) return
+  const timing = beginMessageSend()
   sending.value = true
-  const submittedDraft = JSON.stringify([nodeEditorInputText.value, nodeEditorAttachments.value])
+  const graphId = ctx.currentGraphId.value || 'default'
+  const draftKey = skillDraftKey(graphId, nodeId)
+  const signature = () => JSON.stringify([nodeEditorInputText.value, nodeEditorAttachments.value, nodeEditorSelectedSkills.value])
+  const submittedDraft = signature()
   const payload = composePayload()
   lastError.value = null
   try {
-    await persistGoalForSend(nodeId, payload)
-    await ctx.sendNodeMessage(nodeId, payload)
-    if (String(ctx.selectedNodeId.value || '') === nodeId) {
+    if (!isNodeRunning.value) await persistGoalForSend(nodeId, payload)
+    await ctx.sendNodeMessage(nodeId, payload, timing)
+    if (String(ctx.selectedNodeId.value || '') === nodeId && (ctx.currentGraphId.value || 'default') === graphId) {
       // Only clear the submitted draft; edits made while awaiting acceptance stay.
-      if (JSON.stringify([nodeEditorInputText.value, nodeEditorAttachments.value]) === submittedDraft) {
+      if (signature() === submittedDraft) {
         resetEditorInput()
       }
-      rememberEditorInput(nodeId)
-    } else if (JSON.stringify([nodeTriggerInputs.value[nodeId] || '', nodeEditorAttachmentDrafts.value[nodeId] || []]) === submittedDraft) {
+      rememberEditorInput(nodeId, graphId)
+    } else if (JSON.stringify([nodeTriggerInputs.value[nodeId] || '', nodeEditorAttachmentDrafts.value[nodeId] || [], nodeEditorSkillDrafts.value[draftKey] || []]) === submittedDraft) {
       nodeTriggerInputs.value = { ...nodeTriggerInputs.value, [nodeId]: '' }
       nodeEditorAttachmentDrafts.value = { ...nodeEditorAttachmentDrafts.value, [nodeId]: [] }
+      nodeEditorSkillDrafts.value = { ...nodeEditorSkillDrafts.value, [draftKey]: [] }
     }
   } catch (e: any) {
+    timing.mark('failed')
     lastError.value = String(e?.message || e)
   } finally { sending.value = false }
 }
 
+function openQueuedSession(sessionId: string) {
+  const id = ctx.selectedNodeId.value
+  if (id) void ctx.selectAndFocusNode(id, { sessionId, focusViewport: false }).catch(error => {
+    lastError.value = error instanceof Error ? error.message : String(error)
+  })
+}
+
 watch(
-  () => ctx.selectedNodeId.value,
-  async (nodeId, prevNodeId) => {
-    if (String(nodeId || '') === String(prevNodeId || '')) return
-    rememberEditorInput(prevNodeId)
-    loadEditorInput(nodeId)
+  [ctx.selectedNodeId, () => ctx.currentGraphId.value || 'default'],
+  ([nodeId, graphId], [prevNodeId, prevGraphId]) => {
+    if (nodeId === prevNodeId && graphId === prevGraphId) return
+    if (prevGraphId) rememberEditorInput(prevNodeId, prevGraphId)
+    loadEditorInput(nodeId, graphId)
   },
   { immediate: true },
 )
 </script>
 
 <template>
-  <ConversationComposerDock
+  <NodeMessageComposer
     v-if="selectedNode"
-    class="node-input-dock"
-    @pointerdown.stop
-    @click.stop
+    ref="composer"
+    v-model:input-text="nodeEditorInputText"
+    v-model:selected-skills="nodeEditorSelectedSkills"
+    :target="{ graphId: ctx.currentGraphId.value || 'default', nodeId: selectedNode.id }"
+    :skill-target="skillTarget"
+    :attachments="nodeEditorAttachments"
+    :can-send="canSend"
+    :sending="sending"
+    :running="isNodeRunning"
+    :uploading="isUploadingFiles"
+    :voice-enabled="audioInputEnabled"
+    :goal-active="goalActive"
+    :goal-enabled="goalEnabled"
+    :goal-title="goalTitle"
+    @drop-input="attachments.drop"
+    @paste-input="attachments.paste"
+    @remove-attachment="attachments.remove"
+    @add-files="attachments.addFiles"
+    @toggle-goal="toggleGoal"
+    @send="sendMessage"
+    @open-session="openQueuedSession"
   >
-    <MessageComposer
-      v-model:input-text="nodeEditorInputText"
-      :attachments="nodeEditorAttachments"
-      :can-send="canSend"
-      :sending="sending"
-      :is-uploading-files="isUploadingFiles"
-      :goal-active="goalActive"
-      :goal-enabled="goalEnabled"
-      :goal-title="goalTitle"
-      @drop-input="attachments.drop"
-      @paste-input="attachments.paste"
-      @remove-attachment="attachments.remove"
-      @add-files="attachments.addFiles"
-      @toggle-goal="toggleGoal"
-      @send="sendMessage"
-    >
-      <template #actions>
-        <VoiceCallButton v-if="audioInputEnabled" :node-id="selectedNode.id" :graph-id="ctx.currentGraphId.value || 'default'"
-          :disabled="sending || isUploadingFiles" />
-      </template>
-    </MessageComposer>
-    <DangerButton v-if="isNodeRunning" compact class="stop-btn" @click="ctx.stopNodeWork(selectedNode.id).catch(() => null)">
-      {{ isStopRequested ? 'Stopping' : 'Stop' }}
-    </DangerButton>
-  </ConversationComposerDock>
+    <template #stop>
+      <DangerButton v-if="isNodeRunning" compact class="stop-btn" @click="ctx.stopNodeWork(selectedNode.id).catch(() => null)">
+        {{ isStopRequested ? 'Stopping' : 'Stop' }}
+      </DangerButton>
+    </template>
+  </NodeMessageComposer>
 </template>

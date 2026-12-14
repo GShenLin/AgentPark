@@ -1,16 +1,26 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+
+LibraryName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class LibraryRename(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: LibraryName
 
 
 class LibraryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1, max_length=120)
-    folder: str = Field(min_length=1)
-    embedding_url: str = Field(min_length=1)
-    embedding_model: str = Field(min_length=1, max_length=200)
+    name: LibraryName
+    folder: str = ""
+    source_mode: Literal["directory", "application"] = "directory"
+    # Application spaces exist before their first source or index configuration.
+    embedding_url: str = ""
+    embedding_model: str = Field(default="", max_length=200)
     dimensions: int = Field(default=1024, ge=8, le=8192)
     api_key_alias: str = ""
     batch_size: int = Field(default=32, ge=1, le=128)
@@ -23,17 +33,12 @@ class LibraryConfig(BaseModel):
     spreadsheet_header_row: int = Field(default=0, ge=0, le=1048576)
     allow_mcp: bool = True
 
-    @field_validator("name", "embedding_model", "folder")
-    @classmethod
-    def nonblank(cls, value):
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value.strip()
-
     @field_validator("embedding_url")
     @classmethod
     def endpoint(cls, value):
         value = value.strip().rstrip("/")
+        if not value:
+            return ""
         url = urlsplit(value)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password or url.query or url.fragment:
             raise ValueError("use an HTTP(S) embeddings endpoint without credentials, query or fragment")
@@ -63,9 +68,22 @@ class LibraryConfig(BaseModel):
 
     @model_validator(mode="after")
     def overlap(self):
+        self.embedding_model = self.embedding_model.strip()
+        if bool(self.embedding_url) != bool(self.embedding_model):
+            raise ValueError("请同时配置向量模型地址和模型名称")
+        if self.source_mode == "directory" and not self.index_configured:
+            raise ValueError("目录知识库必须配置向量模型")
+        if self.source_mode == "directory" and not self.folder.strip():
+            raise ValueError("目录知识库必须提供资料文件夹")
+        if self.source_mode == "application" and self.folder:
+            raise ValueError("应用资料知识库不接受目录来源")
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("chunk_overlap must be smaller than chunk_size")
         return self
+
+    @property
+    def index_configured(self) -> bool:
+        return bool(self.embedding_url and self.embedding_model)
 
 
 class LibraryUpdate(LibraryConfig):
@@ -77,7 +95,7 @@ class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=10, ge=1, le=30)
-    mode: Literal["hybrid", "semantic", "keyword"] = "hybrid"
+    mode: Literal["hybrid", "semantic", "keyword"] | None = None
 
 
 class Operation(BaseModel):

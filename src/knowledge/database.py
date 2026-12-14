@@ -2,6 +2,8 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from src.file_transaction import run_with_interprocess_lock
+from src.sqlite_runtime import connect_sqlite
 
 
 SCHEMA = """
@@ -81,6 +83,9 @@ class Database:
 
     def initialize(self):
         self.directory.mkdir(parents=True, exist_ok=True)
+        return run_with_interprocess_lock(str(self.directory / 'index.schema.lock'), self._initialize)
+
+    def _initialize(self):
         with self.connect() as db:
             db.executescript(SCHEMA)
             # Additive migration preserves existing vectors and published chunks.
@@ -88,21 +93,33 @@ class Database:
             columns = {row[1] for row in db.execute("PRAGMA table_info(chunks)")}
             if "location" not in columns:
                 db.execute("ALTER TABLE chunks ADD COLUMN location TEXT NOT NULL DEFAULT '{}'")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+            if 'provenance' not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN provenance TEXT NOT NULL DEFAULT '[]'")
+            if "source_kind" not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'directory'")
+                db.execute("ALTER TABLE documents ADD COLUMN source_id TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE documents ADD COLUMN title TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
+        db = connect_sqlite(self.path, timeout=30.0, foreign_keys=True, row_factory=sqlite3.Row)
         try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA cache_size=-16384")
             with db:
                 yield db
         finally:
             db.close()
 
+    @staticmethod
+    def empty_status(status: str = 'empty') -> dict:
+        return {'id': 1, 'phase': 'idle', 'status': status, 'generation': 0,
+                'discovered': 0, 'excluded': 0, 'current_path': '', 'error': '', 'updated_at': 0,
+                'documents': {}, 'chunks': {}, 'index_bytes': 0}
+
     def status(self) -> dict:
+        if not self.path.exists():
+            return self.empty_status()
         with self.connect() as db:
             job = dict(db.execute("SELECT * FROM job WHERE id=1").fetchone())
             job["documents"] = dict(db.execute("SELECT state,count FROM counters WHERE kind='documents'"))
@@ -111,11 +128,13 @@ class Database:
         return job
 
     def documents(self, after: int = 0, state: str = "", limit: int = 50) -> dict:
+        if not self.path.exists():
+            return {'items': [], 'next_cursor': None}
         with self.connect() as db:
-            rows = db.execute("SELECT id,path,state,error,warning,chunk_count FROM documents "
+            rows = db.execute("SELECT id,path,state,error,warning,chunk_count,source_kind,source_id,title,provenance FROM documents "
                               "WHERE id>? " + ("AND state=? " if state else "") + "ORDER BY id LIMIT ?",
                               (after, state, limit + 1) if state else (after, limit + 1)).fetchall()
-        return {"items": [dict(row) for row in rows[:limit]],
+        return {"items": [{**dict(row), 'provenance': json.loads(row['provenance'])} for row in rows[:limit]],
                 "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
     def publish(self, db, document_id: int, revision: str):

@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { listAgentProfiles, type AgentProfile } from '../../api'
 import { t } from '../../i18n'
 import FormSelect from '../FormSelect.vue'
 
-defineProps<{ modelValue: string }>()
+defineProps<{ modelValue: string; allowUnset?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const profiles = ref<AgentProfile[]>([])
 const loading = ref(false)
@@ -33,12 +34,13 @@ onBeforeUnmount(() => window.removeEventListener('agent-profiles-changed', refre
 <template>
   <FormSelect :model-value="modelValue" :disabled="loading || !!error"
     @update:model-value="emit('update:modelValue', $event)">
-    <option v-if="!choices.some(profile => profile.id === modelValue)" :value="modelValue" disabled>
+    <option v-if="allowUnset" value="">{{ t('longMemory.profileUnset') }}</option>
+    <option v-if="(!allowUnset || modelValue) && !choices.some(profile => profile.id === modelValue)" :value="modelValue" disabled>
       {{ modelValue || t('longMemory.selectProfile') }} — {{ loading ? t('common.loading') : t('longMemory.profileUnavailable') }}
     </option>
     <option v-for="profile in choices" :key="profile.id" :value="profile.id">
       {{ profile.name === profile.id ? profile.id : `${profile.name} (${profile.id})` }}
     </option>
   </FormSelect>
-  <small v-if="error" role="alert">{{ error }} <button type="button" @click="refresh">{{ t('common.refresh') }}</button></small>
+  <small v-if="error" role="alert">{{ appErrorMessage(error) }} <button type="button" @click="refresh">{{ t('common.refresh') }}</button></small>
 </template>

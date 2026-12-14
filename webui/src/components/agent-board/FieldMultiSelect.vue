@@ -1,21 +1,12 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+import { localizedSkill } from '../../i18n/skillCopy'
+
 import { computed, ref, watch } from 'vue'
+import type { NodeSchemaOption } from '../../composables/nodeSchemaFields'
 import FieldMultiSelectOption from './FieldMultiSelectOption.vue'
 
-type OptionItem = {
-  value: string
-  label: string
-  kind?: string
-  description?: string
-  source?: string
-  enabled?: boolean
-  status?: string
-  diagnostics?: string[]
-  dependencies?: Array<{ kind: string; id: string }>
-  effective?: string
-}
-
-type DisplayOption = OptionItem & {
+type DisplayOption = NodeSchemaOption & {
   title: string
   description: string
   meta: string
@@ -29,7 +20,8 @@ type DisplayOption = OptionItem & {
 
 const props = defineProps<{
   label: string
-  options: OptionItem[]
+  itemName?: string
+  options: NodeSchemaOption[]
   selectedValues: string[]
   emptyText: string
   searchQuery?: string
@@ -44,15 +36,7 @@ const selectedSet = computed(() => new Set(props.selectedValues.map((value) => S
 const searchText = computed(() => String(props.searchQuery || '').trim().toLowerCase())
 const hasSearch = computed(() => searchText.value.length > 0)
 const availableOpen = ref(false)
-const itemName = computed(() => {
-  const emptyText = props.emptyText.toLowerCase()
-  if (emptyText.includes('knowledge')) return 'knowledge libraries'
-  if (emptyText.includes('skill')) return 'skills'
-  if (emptyText.includes('tool')) return 'tools'
-  if (emptyText.includes('plugin')) return 'plugins'
-  if (emptyText.includes('mcp')) return 'MCP servers'
-  return 'items'
-})
+const itemName = computed(() => props.itemName || t('nodeUi.items'))
 
 const displayOptions = computed(() => {
   const seen = new Set<string>()
@@ -76,13 +60,13 @@ const displayOptions = computed(() => {
 
 const selectedOptions = computed(() =>
   displayOptions.value
-    .filter((option) => selectedSet.value.has(option.value))
+    .filter((option) => option.default_availability || selectedSet.value.has(option.value))
     .sort(compareOptions),
 )
 
 const availableOptions = computed(() =>
   displayOptions.value
-    .filter((option) => !selectedSet.value.has(option.value))
+    .filter((option) => !option.default_availability && !selectedSet.value.has(option.value))
     .sort(compareOptions),
 )
 
@@ -123,18 +107,24 @@ function matchesSearch(option: DisplayOption) {
   return haystack.includes(searchText.value)
 }
 
-function normalizeOption(option: OptionItem): DisplayOption {
+function normalizeOption(option: NodeSchemaOption): DisplayOption {
   const value = String(option.value || '').trim()
   const label = String(option.label || value).trim()
-  const { title, description: labelDescription } = splitLabel(label, value)
-  const description = String(option.description || '').trim() || labelDescription
+  const original = splitLabel(label, value)
+  const originalDescription = String(option.description || '').trim() || original.description
+  const { title, description } = option.kind === 'skill'
+    ? localizedSkill(option.source, original.title, originalDescription)
+    : { title: original.title, description: originalDescription }
   const meta = option.kind === 'knowledge' || shouldShowMeta(value, title, description) ? value : ''
   const status = String(option.status || '').trim()
+  const diagnosticLines = option.kind === 'skill' && status === 'unavailable'
+    ? [t('nodeUi.selectedSkillUnavailable', { name: value })]
+    : normalizeStringList(option.diagnostics).slice(0, 3)
   const isDraftSelected = selectedSet.value.has(value)
   const hasPersistedEnabled = typeof option.enabled === 'boolean'
   const nextRunLabel =
-    option.effective === 'next_agent_run' && hasPersistedEnabled && option.enabled !== isDraftSelected
-      ? (isDraftSelected ? 'enables next run' : 'disables next run')
+    !option.default_availability && option.effective === 'next_agent_run' && hasPersistedEnabled && option.enabled !== isDraftSelected
+      ? (isDraftSelected ? t('nodeUi.enablesNextRun') : t('nodeUi.disablesNextRun'))
       : ''
   return {
     ...option,
@@ -144,10 +134,12 @@ function normalizeOption(option: OptionItem): DisplayOption {
     description,
     meta,
     sourceLabel: normalizeBadgeText(option.source),
-    statusLabel: normalizeBadgeText(status),
+    statusLabel: option.default_availability && status !== 'error' && status !== 'unavailable'
+      ? t(option.default_availability === 'chat_with_memory' ? 'nodeUi.defaultSkillWithMemory' : 'nodeUi.defaultSkill')
+      : normalizeBadgeText(status),
     statusClass: normalizeStatusClass(status),
     dependencySummary: summarizeDependencies(option.dependencies),
-    diagnosticLines: normalizeStringList(option.diagnostics).slice(0, 3),
+    diagnosticLines,
     nextRunLabel,
   }
 }
@@ -171,7 +163,7 @@ function splitLabel(label: string, value: string) {
 
 function cleanTitle(text: string) {
   const trimmed = String(text || '').trim()
-  if (!trimmed) return 'Untitled'
+  if (!trimmed) return t('nodeUi.untitled')
   const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/g, '')
   if (!normalized.includes('/') && !normalized.startsWith('.')) return normalized
   const lastPart = normalized.split('/').filter(Boolean).pop() || normalized
@@ -184,7 +176,9 @@ function shouldShowMeta(value: string, title: string, description: string) {
 }
 
 function normalizeBadgeText(value: unknown) {
-  return String(value || '').trim().replace(/_/g, ' ')
+  const text = String(value || '').trim()
+  const keys: Record<string, string> = { selected: 'nodeUi.enabled', available: 'nodeUi.available', unavailable: 'nodeUi.badgeUnavailable', error: 'nodeUi.badgeError', workspace: 'nodeUi.badgeWorkspace', node_workspace: 'skillMention.nodeWorkspace', skill: 'nodeUi.skills', plugin: 'nodeUi.plugins', project: 'skillSource.project', user: 'skillSource.user', custom: 'skillSource.custom', codex: 'skillSource.codex' }
+  return keys[text] ? t(keys[text]) : text
 }
 
 function normalizeStatusClass(status: string) {
@@ -212,17 +206,17 @@ function summarizeDependencies(value: unknown) {
   }
   const parts = Array.from(counts.entries())
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([kind, count]) => `${count} ${kind}${count === 1 ? '' : 's'}`)
-  return parts.length ? `Includes ${parts.join(', ')}` : ''
+    .map(([kind, count]) => `${count} ${normalizeBadgeText(kind)}`)
+  return parts.length ? t('nodeUi.includes', { items: parts.join(', ') }) : ''
 }
 </script>
 
 <template>
   <div class="multi-select-panel">
     <div class="multi-select-status" aria-live="polite">
-      <span>{{ selectedOptions.length }} enabled</span>
-      <span>{{ displayOptions.length }} total</span>
-      <span v-if="hasSearch">{{ visibleOptionCount }} matches</span>
+      <span>{{ t('nodeUi.enabledCount', { count: selectedOptions.length }) }}</span>
+      <span>{{ t('nodeUi.totalCount', { count: displayOptions.length }) }}</span>
+      <span v-if="hasSearch">{{ t('nodeUi.matchCount', { count: visibleOptionCount }) }}</span>
     </div>
 
     <div v-if="displayOptions.length === 0" class="multi-select-empty">
@@ -230,7 +224,7 @@ function summarizeDependencies(value: unknown) {
     </div>
 
     <template v-else>
-      <div class="multi-select-group-heading">Enabled</div>
+      <div class="multi-select-group-heading">{{ t('nodeUi.enabled') }}</div>
       <div v-if="visibleSelectedOptions.length" class="multi-select-list">
         <FieldMultiSelectOption
           v-for="option in visibleSelectedOptions"
@@ -242,16 +236,17 @@ function summarizeDependencies(value: unknown) {
         />
       </div>
       <div v-else-if="hasSearch && selectedOptions.length" class="multi-select-empty compact">
-        No matching enabled {{ itemName }}.
+        {{ t('nodeUi.noMatchingEnabled', { label: itemName }) }}
       </div>
       <div v-else class="multi-select-empty compact">
-        No {{ itemName }} enabled.
+        {{ t('nodeUi.noneEnabled', { label: itemName }) }}
       </div>
 
       <details class="multi-select-available" :open="hasSearch || availableOpen" @toggle="onAvailableToggle">
         <summary>
-          <span>Available</span>
+          <span>{{ t('nodeUi.available') }}</span>
           <span>{{ hasSearch ? visibleAvailableOptions.length : availableOptions.length }}</span>
+          <span class="multi-select-disclosure" aria-hidden="true">{{ t(hasSearch || availableOpen ? 'nodeUi.collapse' : 'nodeUi.expand') }}</span>
         </summary>
         <div class="multi-select-list available-list">
           <FieldMultiSelectOption
@@ -266,10 +261,10 @@ function summarizeDependencies(value: unknown) {
             v-if="hasSearch && visibleAvailableOptions.length === 0 && availableOptions.length"
             class="multi-select-empty compact"
           >
-            No matching available {{ itemName }}.
+            {{ t('nodeUi.noMatchingAvailable', { label: itemName }) }}
           </div>
           <div v-else-if="availableOptions.length === 0" class="multi-select-empty compact">
-            All {{ itemName }} are enabled.
+            {{ t('nodeUi.allEnabled', { label: itemName }) }}
           </div>
         </div>
       </details>
@@ -302,8 +297,8 @@ function summarizeDependencies(value: unknown) {
 }
 
 .multi-select-status span:last-child,
-.multi-select-available summary span:last-child {
-  color: rgba(203, 213, 225, 0.78);
+.multi-select-available summary span:nth-child(2) {
+  color: var(--text-secondary);
 }
 
 .multi-select-group-heading {
@@ -329,7 +324,7 @@ function summarizeDependencies(value: unknown) {
 }
 
 .multi-select-available {
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-top: 1px solid var(--border-light);
   padding-top: 8px;
 }
 
@@ -342,14 +337,9 @@ function summarizeDependencies(value: unknown) {
   display: none;
 }
 
-.multi-select-available summary::after {
-  content: 'Show';
+.multi-select-disclosure {
   color: #7dd3fc;
   font-size: 11px;
-}
-
-.multi-select-available[open] summary::after {
-  content: 'Hide';
 }
 
 .multi-select-empty {

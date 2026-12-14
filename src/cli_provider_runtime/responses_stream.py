@@ -4,7 +4,13 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
+from src.providers.openai_responses_stream_normalizer import OpenAIResponsesStreamEventNormalizer
+from src.providers.model_recovery import model_error_status
+from src.providers.responses_stream_events import ResponsesStreamFailure
+
 from .contracts import CodexProtocolError
+from .http_transport import UpstreamHttpError
+from .stream_errors import stream_error_payload
 
 
 def collect_responses_stream(chunks: Iterable[bytes]) -> dict[str, Any]:
@@ -13,9 +19,20 @@ def collect_responses_stream(chunks: Iterable[bytes]) -> dict[str, Any]:
     output_items: list[dict[str, Any]] = []
     text_deltas: list[str] = []
     for chunk in chunks:
-        event = _event(chunk)
+        event = parse_responses_event(chunk)
         if event is None:
             continue
+        # Codex requires a stream even when the gateway caller requested JSON.
+        # No downstream bytes have been committed, so return a real HTTP error.
+        failure = stream_error_payload(event)
+        if failure is not None:
+            status = model_error_status({"error": failure})
+            if status in {429, 503}:
+                raise UpstreamHttpError(
+                    status, json.dumps({"error": failure}, ensure_ascii=False).encode("utf-8"),
+                    {"content-type": "application/json", **failure.get("headers", {})},
+                )
+            raise CodexProtocolError(failure["message"])
         event_type = str(event.get("type") or "")
         if event_type == "response.created":
             response = event.get("response")
@@ -34,15 +51,6 @@ def collect_responses_stream(chunks: Iterable[bytes]) -> dict[str, Any]:
             if not isinstance(response, dict):
                 raise CodexProtocolError("Responses completed event requires a response object.")
             completed_response = dict(response)
-        elif event_type == "response.failed":
-            response = event.get("response")
-            error = response.get("error") if isinstance(response, dict) else None
-            message = (
-                str(error.get("message") or error)
-                if isinstance(error, dict)
-                else str(error or "Provider failed.")
-            )
-            raise CodexProtocolError(message)
 
     if not completed_response:
         raise CodexProtocolError("Responses stream ended without response.completed.")
@@ -56,7 +64,15 @@ def collect_responses_stream(chunks: Iterable[bytes]) -> dict[str, Any]:
     return result
 
 
-def _event(chunk: bytes) -> dict[str, Any] | None:
+def responses_stream_failure(event: dict[str, Any]) -> ResponsesStreamFailure | None:
+    if event.get("type") in ("response.failed", "response.error", "error"):
+        for item in OpenAIResponsesStreamEventNormalizer().ingest_event(event):
+            if isinstance(item, ResponsesStreamFailure):
+                return item
+    return None
+
+
+def parse_responses_event(chunk: bytes) -> dict[str, Any] | None:
     data_lines = [
         line.strip()[5:].lstrip()
         for line in bytes(chunk).splitlines()
@@ -73,6 +89,11 @@ def _event(chunk: bytes) -> dict[str, Any] | None:
         raise CodexProtocolError("Responses stream frame is not valid UTF-8 JSON.") from exc
     if not isinstance(value, dict):
         raise CodexProtocolError("Responses stream event must be an object.")
+    if "type" not in value:
+        for line in chunk.splitlines():
+            if line.startswith(b"event:"):
+                value["type"] = line[6:].strip().decode("utf-8")
+                break
     return value
 
 
@@ -86,4 +107,4 @@ def _output_text(output: list[Any]) -> str:
     )
 
 
-__all__ = ["collect_responses_stream"]
+__all__ = ["collect_responses_stream", "parse_responses_event", "responses_stream_failure"]

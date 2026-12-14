@@ -4,11 +4,12 @@ import json
 import math
 from typing import Any
 
-from src.providers.agent_environment_context import is_agent_environment_context_text
+from src.runtime_context.agent_environment_context import is_agent_environment_context_text
 from src.providers.agent_collaboration_mode import is_collaboration_mode_text
 from src.providers.agent_permissions_context import is_agent_permissions_context_text
-from src.providers.agent_project_instructions import is_agent_project_instructions_text
+from src.runtime_context.agent_project_instructions import is_agent_project_instructions_text
 from src.providers.agent_turn_context import is_agent_turn_context_text
+from src.skills.turn_context import is_selected_skill_context_text
 
 
 MAX_LARGEST_INPUT_ITEMS = 8
@@ -84,6 +85,10 @@ def build_provider_request_summary(
         "collaboration_context_chars": collaboration_context_chars,
         "internal_context_chars": internal_context_chars,
         "skills_context_chars": skills_context_chars,
+        "selected_skill_context_chars": sum(
+            _context_text_chars(raw, is_selected_skill_context_text)
+            for raw in items if isinstance(raw, dict) and raw.get("role") == "user"
+        ),
         "mcp_servers_context_chars": mcp_servers_context_chars,
         "long_term_memory_context_chars": long_term_memory_context_chars,
         "project_instructions_context_chars": project_instructions_context_chars,
@@ -331,6 +336,9 @@ def _attach_context_kinds(item_summaries: list[dict[str, Any]], raw_items: list[
             kinds.append("internal_context")
         if _is_skills_context_item(raw):
             kinds.append("skills")
+        if (isinstance(raw, dict) and raw.get("role") == "user"
+                and _is_message_with_context_text(raw, is_selected_skill_context_text)):
+            kinds.append("selected_skill")
         if _is_mcp_servers_context_item(raw):
             kinds.append("mcp_servers")
         if _is_long_term_memory_context_item(raw):

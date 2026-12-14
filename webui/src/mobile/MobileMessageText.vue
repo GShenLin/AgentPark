@@ -1,21 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { openLocalFile, type MessageEnvelope, type MessagePart } from '../api'
-import type { ParsedFilePatch } from '../utils/responseMetadataDiff'
-import MemoryFileDiffDialog from '../components/MemoryFileDiffDialog.vue'
-import ImageLightbox from '../components/ImageLightbox.vue'
+import { computed } from 'vue'
+import { type MessageEnvelope, type MessagePart } from '../api'
+import { t } from '../i18n'
+import { useMarkdownInteractions } from '../composables/useMarkdownInteractions'
+import MarkdownInteractionDialogs from '../components/MarkdownInteractionDialogs.vue'
 import MemoryMetadataDisclosure from '../components/MemoryMetadataDisclosure.vue'
 import MemoryResourcePart from '../components/MemoryResourcePart.vue'
 import MemoryResponseMetadataPart from '../components/MemoryResponseMetadataPart.vue'
 import MemoryToolCallPart from '../components/MemoryToolCallPart.vue'
 import VoiceRecordPart from '../voice/VoiceRecordPart.vue'
 import { voiceRecordData } from '../voice/voiceRecord'
-import { handleMarkdownCodeCopyClick } from '../components/markdownCodeCopy'
-import {
-  collectMessageFilePatches,
-  localFileLinkFromAnchor,
-  matchingFilePatches,
-} from '../components/memoryFileLinks'
 import {
   isResponseMetadataPart,
   memoryMessageDisplayParts,
@@ -44,42 +38,7 @@ function partText(part: MessagePart) {
 }
 
 const displayParts = computed(() => memoryMessageDisplayParts(props.message))
-const filePatches = computed(() => collectMessageFilePatches(props.message))
-const selectedDiffPath = ref('')
-const selectedDiffPatches = ref<ParsedFilePatch[]>([])
-const previewImage = ref({ src: '', alt: '' })
-
-async function handleMarkdownClick(event: MouseEvent) {
-  await handleMarkdownCodeCopyClick(event)
-  if (event.defaultPrevented) return
-  const image = (event.target as HTMLElement | null)?.closest('img') as HTMLImageElement | null
-  if (image) {
-    previewImage.value = { src: image.currentSrc || image.src, alt: image.alt }
-    return
-  }
-  const anchor = (event.target as HTMLElement | null)?.closest('a') as HTMLAnchorElement | null
-  if (!anchor) return
-  const file = localFileLinkFromAnchor(anchor)
-  if (!file) return
-
-  event.preventDefault()
-  const patches = matchingFilePatches(file.path, filePatches.value)
-  if (patches.length) {
-    selectedDiffPath.value = file.path
-    selectedDiffPatches.value = patches
-    return
-  }
-  try {
-    await openLocalFile(file.path)
-  } catch (error) {
-    window.alert(`Failed to open local file:\n${String((error as Error)?.message || error)}`)
-  }
-}
-
-function closeFileDiff() {
-  selectedDiffPath.value = ''
-  selectedDiffPatches.value = []
-}
+const markdownInteractions = useMarkdownInteractions({ message: () => props.message })
 </script>
 
 <template>
@@ -101,11 +60,11 @@ function closeFileDiff() {
         <div
           v-else-if="isTextPart(entry.part as MessagePart) && partText(entry.part as MessagePart).trim().length > 0 && shouldRenderMarkdown(message)"
           class="bubble-text bubble-markdown"
-          v-html="renderMessageMarkdown({ ...message, parts: [entry.part as MessagePart] })"
-          @click="handleMarkdownClick"
+          v-html="renderMessageMarkdown({ ...message, parts: [entry.part as MessagePart] }, { context: markdownInteractions.fileContext() })"
+          @click="markdownInteractions.handleClick"
         ></div>
         <div v-else-if="isTextPart(entry.part as MessagePart) && partText(entry.part as MessagePart).trim().length > 0" class="bubble-text">{{ partText(entry.part as MessagePart) }}</div>
-        <div v-else-if="isTextPart(entry.part as MessagePart)" class="bubble-empty">[empty message]</div>
+        <div v-else-if="isTextPart(entry.part as MessagePart)" class="bubble-empty">{{ t('memory.emptyMessage') }}</div>
         <MemoryResourcePart v-else-if="isResourcePart(entry.part as MessagePart)" class="mobile-resource-part" :part="entry.part as Record<string, unknown>" />
         <MemoryToolCallPart v-else-if="isToolCallPart(entry.part as MessagePart)" class="mobile-tool-call-part" :part="entry.part as Record<string, unknown>" />
         <MemoryResponseMetadataPart
@@ -116,20 +75,9 @@ function closeFileDiff() {
       </template>
     </template>
     <div v-if="displayParts.length === 0" class="bubble-empty">
-      [empty message]
+      {{ t('memory.emptyMessage') }}
     </div>
-    <MemoryFileDiffDialog
-      :open="selectedDiffPatches.length > 0"
-      :path="selectedDiffPath"
-      :patches="selectedDiffPatches"
-      @close="closeFileDiff"
-    />
-    <ImageLightbox
-      :open="!!previewImage.src"
-      :src="previewImage.src"
-      :alt="previewImage.alt"
-      @close="previewImage = { src: '', alt: '' }"
-    />
+    <MarkdownInteractionDialogs :interaction="markdownInteractions" />
   </div>
 </template>
 

@@ -10,8 +10,8 @@ from src.analysis_report import finalize_analysis_report
 from src.analysis_verification_models import AnalysisVerificationContractError
 from src.analysis_verification_models import parse_verification_gates
 from src.analysis_verification_runner import run_analysis_verification
-from src.task_direction_models import TaskDirectionContractError
-from src.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_models import TaskDirectionContractError
+from src.task_direction.task_direction_store import TaskDirectionStore
 
 
 class _Agent:

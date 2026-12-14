@@ -1,0 +1,241 @@
+"""Discover and negotiate ACP v1 session controls (configOptions and modes) against a live session."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+
+from src.workspace_settings import get_workspace_root
+
+from .acp_client import AcpClient
+from .acp_targets import TARGETS, parse_config
+from .install_manager import command_argv, runtime_lease
+
+
+def _string(obj, key):
+    if not isinstance(obj, dict) or not isinstance(obj.get(key), str) or not obj[key]:
+        raise ValueError(f'ACP control requires nonempty {key}.')
+    return obj[key]
+
+
+def _parse_select_options(item: dict, key: str) -> list[dict[str, str]]:
+    if not isinstance(item.get('options'), list):
+        raise ValueError(f'ACP select control requires options list: {key}')
+    choices: dict[str, str] = {}
+    for group in item['options']:
+        grouped = isinstance(group, dict) and 'group' in group
+        entries = group.get('options') if grouped else [group]
+        if not isinstance(entries, list):
+            raise ValueError(f'Invalid ACP option group: {key}')
+        for option in entries:
+            value, name = _string(option, 'value'), _string(option, 'name')
+            if value in choices:
+                raise ValueError(f'Duplicate ACP option: {key}/{value}')
+            choices[value] = f"{_string(group, 'name')} / {name}" if grouped else name
+    current = _string(item, 'currentValue')
+    if current not in choices:
+        raise ValueError(f'ACP current value not offered: {key}/{current}')
+    return [{'value': v, 'label': n} for v, n in choices.items()]
+
+
+def _parse_modes_fallback(response: dict, existing: dict[str, dict]) -> dict | None:
+    if 'mode' in existing:
+        return None
+    modes = response.get('modes')
+    if not isinstance(modes, dict):
+        return None
+    raw_available = modes.get('availableModes')
+    if not isinstance(raw_available, list) or not raw_available:
+        return None
+    options: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for mode in raw_available:
+        if not isinstance(mode, dict):
+            continue
+        mid, name = _string(mode, 'id'), _string(mode, 'name')
+        if mid in seen:
+            continue
+        seen.add(mid)
+        options.append({'value': mid, 'label': name})
+    current = _string(modes, 'currentModeId')
+    if current not in seen:
+        raise ValueError(f'ACP current mode not offered: {current}')
+    return {
+        'id': 'mode',
+        'type': 'select',
+        'label': 'Mode',
+        'current': current,
+        'options': options,
+        'setter': 'set_mode',
+        'category': 'mode',
+    }
+
+
+def controls(response: dict) -> dict[str, dict]:
+    if not isinstance(response, dict):
+        raise ValueError('ACP response must be an object.')
+    raw = response.get('configOptions')
+    result: dict[str, dict] = {}
+    if raw is not None:
+        if not isinstance(raw, list):
+            raise ValueError('ACP configOptions must be a list.')
+        for item in raw:
+            key = _string(item, 'id')
+            if key in result:
+                raise ValueError(f'Duplicate ACP control: {key}')
+            label = _string(item, 'name')
+            category = str(item.get('category') or '').strip()
+            kind = item.get('type')
+            if kind == 'select':
+                options = _parse_select_options(item, key)
+                entry = {
+                    'id': key,
+                    'type': 'select',
+                    'label': label,
+                    'current': item['currentValue'],
+                    'options': options,
+                    'setter': 'set_config_option',
+                }
+            elif kind == 'boolean':
+                current = item.get('currentValue')
+                if not isinstance(current, bool):
+                    raise ValueError(f'ACP boolean control requires boolean currentValue: {key}')
+                entry = {
+                    'id': key,
+                    'type': 'boolean',
+                    'label': label,
+                    'current': current,
+                    'setter': 'set_config_option',
+                }
+            elif kind == 'text':
+                current = item.get('currentValue')
+                if not isinstance(current, str):
+                    raise ValueError(f'ACP text control requires string currentValue: {key}')
+                entry = {
+                    'id': key,
+                    'type': 'text',
+                    'label': label,
+                    'current': current,
+                    'setter': 'set_config_option',
+                }
+            else:
+                raise ValueError(f'Unsupported ACP control type for {key}: {kind!r}')
+            if category:
+                entry['category'] = category
+            result[key] = entry
+    mode_field = _parse_modes_fallback(response, result)
+    if mode_field is not None:
+        result[mode_field['id']] = mode_field
+    return result
+
+
+def apply_control_value(
+    client,
+    session_id: str,
+    fields: dict[str, dict],
+    config_id: str,
+    value: object,
+) -> dict[str, dict]:
+    if config_id not in fields:
+        raise ValueError(f'ACP option not offered: {config_id}')
+    field = fields[config_id]
+    kind = field.get('type', 'select')
+    if kind == 'select':
+        if not isinstance(value, str) or value not in {o['value'] for o in field.get('options', [])}:
+            raise ValueError(f'ACP option no longer offered: {config_id}/{value}')
+    elif kind == 'boolean':
+        if not isinstance(value, bool):
+            raise ValueError(f'ACP control {config_id} requires a boolean value.')
+    elif kind == 'text':
+        if not isinstance(value, str):
+            raise ValueError(f'ACP control {config_id} requires a string value.')
+
+    if field.get('setter') == 'set_mode':
+        client.request('session/set_mode', {'sessionId': session_id, 'modeId': value})
+        updated = {k: dict(v) for k, v in fields.items()}
+        updated[config_id] = {**field, 'current': value}
+        return updated
+
+    response = client.request(
+        'session/set_config_option',
+        {'sessionId': session_id, 'configId': config_id, 'value': value},
+    )
+    next_fields = controls(response)
+    if not next_fields and fields:
+        updated = {k: dict(v) for k, v in fields.items()}
+        updated[config_id] = {**field, 'current': value}
+        return updated
+    if config_id == 'mode' and 'mode' not in next_fields and field.get('setter') == 'set_mode':
+        next_fields['mode'] = dict(field)
+    return next_fields
+
+
+def configure(client, session_id, response, selections):
+    fields = controls(response)
+    pending = dict(selections)
+    while pending:
+        # Follow the runtime's control order. A setter can replace the entire list.
+        key = next((k for k in fields if k in pending), None)
+        if key is None:
+            raise ValueError(f'ACP options no longer offered: {", ".join(pending)}')
+        value = pending.pop(key)
+        if value != fields[key]['current']:
+            fields = apply_control_value(client, session_id, fields, key, value)
+        elif fields[key].get('type', 'select') == 'select' and value not in {o['value'] for o in fields[key]['options']}:
+            raise ValueError(f'ACP option no longer offered: {key}/{value}')
+    for key, value in selections.items():
+        if key not in fields or fields[key]['current'] != value:
+            raise ValueError(f'ACP did not apply {key}/{value}.')
+    return list(fields.values())
+
+
+def supports_steering(initialize_response: dict) -> bool:
+    if not isinstance(initialize_response, dict):
+        return False
+    meta = initialize_response.get("_meta")
+    if not isinstance(meta, dict):
+        return False
+    steering = meta.get("steering")
+    return isinstance(steering, dict) and steering.get("supported") is True
+
+
+def initialize(client, *, client_capabilities: dict | None = None):
+    info = client.request('initialize', {'protocolVersion': 1, 'clientCapabilities': client_capabilities or {},
+                          'clientInfo': {'name': 'AgentPark', 'version': '1'}})
+    if info.get('protocolVersion') != 1:
+        raise ValueError('ACP protocol version 1 required.')
+    return info
+
+
+def discover(config, change=None):
+    target_id, selections = parse_config(config)
+    target = TARGETS[target_id]
+    deadline = time.monotonic() + 30
+    def check_timeout():
+        if time.monotonic() >= deadline:
+            raise TimeoutError('ACP option discovery timed out.')
+        return False
+    # Some runtimes retain a watcher on their session cwd after stdio closes.
+    # Keep a stable, isolated discovery workspace; never prompt in it.
+    workspace = Path(get_workspace_root()) / '.runtime' / 'acp-discovery' / target_id
+    workspace.mkdir(parents=True, exist_ok=True)
+    cwd = str(workspace.resolve())
+    with runtime_lease(target.installation):
+        env = os.environ.copy()
+        target.configure_env(env)
+        client = AcpClient([*command_argv(target.installation), *target.args], cwd=cwd, env=env,
+                           on_update=lambda _: None, cancel_source=check_timeout)
+        try:
+            initialize(client)
+            response = client.request('session/new', {'cwd': cwd, 'mcpServers': []})
+            session_id = _string(response, 'sessionId')
+            fields = configure(client, session_id, response, selections)
+            if change:
+                key, value = change
+                fields_by_id = {f['id']: f for f in fields}
+                fields = list(apply_control_value(client, session_id, fields_by_id, key, value).values())
+                if not any(f['id'] == key and f['current'] == value for f in fields):
+                    raise ValueError(f'ACP did not apply {key}/{value}.')
+            return fields
+        finally:
+            client.close()

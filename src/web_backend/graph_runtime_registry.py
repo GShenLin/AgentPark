@@ -2,18 +2,18 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from json import JSONDecodeError
 
-from . import runtime_paths, state_store
-from .node_runtime_fields import NODE_EVENT_RUNTIME_FIELDS
-from .runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage import runtime_paths, state_store
+from src.node_storage.node_runtime_fields import NODE_EVENT_RUNTIME_FIELDS
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
 from .shared import envelope_preview
 
 
-class GraphConfigReadError(RuntimeError):
-    pass
+from src.node_storage.graph_errors import GraphConfigReadError
 
 
 class GraphRuntimeRegistry(HostBoundService):
@@ -31,6 +31,7 @@ class GraphRuntimeRegistry(HostBoundService):
         safe_id = self._sanitize_graph_id(graph_id)
         payload = {
             "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "at_epoch_ms": time.time_ns() / 1_000_000,
             "event": str(event or ""),
             "graph_id": safe_id,
             "pid": os.getpid(),

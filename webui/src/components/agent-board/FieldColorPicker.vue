@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+
 import { computed } from 'vue'
 
 const props = withDefaults(defineProps<{
@@ -7,7 +9,7 @@ const props = withDefaults(defineProps<{
   autoLabel?: string
 }>(), {
   defaultColor: '#FFFFFF',
-  autoLabel: 'Auto',
+  autoLabel: '',
 })
 
 const emit = defineEmits<{
@@ -47,10 +49,10 @@ function selectAuto() {
       class="color-picker-input"
       type="color"
       :value="pickerColor"
-      aria-label="Pick background color"
+      :aria-label="t('nodeUi.pickColor')"
       @input="selectColor"
     />
-    <span class="color-picker-value">{{ isAuto ? 'Corners' : selectedColor }}</span>
+    <span class="color-picker-value">{{ isAuto ? t('nodeUi.corners') : selectedColor }}</span>
     <button
       class="color-picker-auto"
       :class="{ 'color-picker-auto-active': isAuto }"
@@ -58,7 +60,7 @@ function selectAuto() {
       :aria-pressed="isAuto"
       @click="selectAuto"
     >
-      {{ autoLabel }}
+      {{ autoLabel || t('nodeUi.auto') }}
     </button>
   </div>
 </template>

@@ -25,8 +25,8 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-secondary);
+  border-radius: var(--desktop-control-radius);
+  background: var(--theme-panel-settings-panel-editor-background, var(--bg-primary));
 }
 
 .node-preset-panel {
@@ -47,20 +47,21 @@
 
 .preset-field-count {
   flex: 0 0 auto;
-  color: var(--text-tertiary);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .preset-panel h2 {
   margin: 0;
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .preset-panel p {
   margin: 5px 0 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -71,34 +72,15 @@
   padding: 15px;
 }
 
-.preset-name-field,
-.preset-metadata-grid label {
+.preset-name-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.preset-name-field > span,
-.preset-metadata-grid label > span {
-  color: var(--text-secondary);
-  font-size: 11px;
+.preset-name-field > span {
+  color: var(--text-primary);
+  font-size: 13px;
   font-weight: 600;
-}
-.preset-name-field input,
-.preset-metadata-grid input {
-  width: 100%;
-  min-height: 34px;
-  border: 1px solid var(--theme-panel-settings-panel-input-border, var(--border-light));
-  border-radius: 7px;
-  padding: 7px 9px;
-  outline: none;
-  background: var(--theme-panel-settings-panel-input-background, var(--bg-primary));
-  color: var(--theme-panel-settings-panel-input-text, var(--text-primary));
-  font-size: 12px;
-}
-.preset-name-field input:focus,
-.preset-metadata-grid input:focus {
-  border-color: rgba(59, 130, 246, 0.55);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.12);
 }
 .preset-placeholder.compact {
   padding: 12px 0;
@@ -108,10 +90,11 @@
   flex: 0 0 auto;
   margin: 0 16px 16px;
   padding: 10px 12px;
-  border: 1px solid rgba(239, 68, 68, 0.28);
+  border: 1px solid var(--ui-danger-border);
   border-radius: 8px;
-  background: rgba(127, 29, 29, 0.28);
-  color: #fca5a5;
+  background: var(--ui-danger-background);
+  color: var(--ui-danger-text);
+  overflow-wrap: anywhere;
   font-size: 12px;
 }
 

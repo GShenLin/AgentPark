@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 from src.message_protocol import envelope_text, normalize_envelope
 
-from .node_state_machine import parse_node_state
+from src.node_storage.node_state_machine import parse_node_state
 
 
 EDITABLE_NODE_CONFIG_FIELDS = {

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
+import { computed, ref } from 'vue'
 import { getProviderPressure, type ProviderPressureDocument, type ProviderPressureEntry } from '../../settingsApi'
+import { useVisibleInterval } from '../../utils/visibleInterval'
 import ActionButton from '../ActionButton.vue'
 
 const pressure = ref<ProviderPressureDocument | null>(null)
 const loading = ref(false)
 const error = ref('')
-let refreshTimer: number | undefined
 
 const providers = computed<ProviderPressureEntry[]>(() => {
   return (pressure.value?.providers || []).slice().sort((a, b) => {
@@ -54,65 +56,56 @@ async function refreshPressure() {
   }
 }
 
-onMounted(() => {
-  refreshPressure()
-  refreshTimer = window.setInterval(refreshPressure, 1500)
-})
-
-onUnmounted(() => {
-  if (refreshTimer !== undefined) {
-    window.clearInterval(refreshTimer)
-  }
-})
+useVisibleInterval(refreshPressure, 1500, { immediate: true })
 </script>
 
 <template>
   <section class="pressure-panel">
     <div class="pressure-toolbar">
       <div class="pressure-title">
-        <h2>Provider Pressure</h2>
-        <span>{{ providers.length }} providers</span>
+        <h2>{{ t('settingsDetail.providerPressure') }}</h2>
+        <span>{{ t('settingsDetail.providerCount', { count: providers.length }) }}</span>
       </div>
-      <ActionButton :disabled="loading" @click="refreshPressure">{{ loading ? 'Refreshing...' : 'Refresh' }}</ActionButton>
+      <ActionButton :disabled="loading" @click="refreshPressure">{{ t(loading ? 'settingsDetail.refreshing' : 'common.refresh') }}</ActionButton>
     </div>
 
     <div class="pressure-table-wrap">
       <table class="pressure-table">
         <thead>
           <tr>
-            <th>Provider</th>
-            <th>Type</th>
-            <th>Model</th>
-            <th>Concurrency</th>
-            <th>Queue</th>
-            <th>RPM Limit</th>
-            <th>Interval</th>
-            <th>Next</th>
-            <th>Total TPM</th>
-            <th>Input TPM</th>
-            <th>Output TPM</th>
-            <th>TPM Next</th>
-            <th>Peak</th>
+            <th>{{ t('settingsDetail.provider') }}</th>
+            <th>{{ t('settingsDetail.type') }}</th>
+            <th>{{ t('settingsDetail.model') }}</th>
+            <th>{{ t('settingsDetail.concurrency') }}</th>
+            <th>{{ t('settingsDetail.queue') }}</th>
+            <th>{{ t('settingsDetail.rpmUsage') }}</th>
+            <th>{{ t('settingsDetail.interval') }}</th>
+            <th>{{ t('settingsDetail.next') }}</th>
+            <th>{{ t('settingsDetail.totalTpm') }}</th>
+            <th>{{ t('settingsDetail.inputTpm') }}</th>
+            <th>{{ t('settingsDetail.outputTpm') }}</th>
+            <th>{{ t('settingsDetail.tpmNext') }}</th>
+            <th>{{ t('settingsDetail.peak') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="provider in providers" :key="provider.provider_id" :class="pressureClass(provider)">
-            <td data-label="Provider" class="provider-id">{{ provider.provider_id }}</td>
-            <td data-label="Type">{{ provider.type || '-' }}</td>
-            <td data-label="Model" class="model-cell">{{ provider.model || '-' }}</td>
-            <td data-label="Concurrency">{{ provider.in_flight }} / {{ limitText(provider.concurrency_limit) }}</td>
-            <td data-label="Queue">{{ currentPeakText(provider.queued, provider.peak_queued) }}</td>
-            <td data-label="RPM Limit">{{ limitText(provider.rpm_limit) }}</td>
-            <td data-label="Interval">{{ secondsText(provider.rpm_interval_sec) }}</td>
-            <td data-label="Next">{{ secondsText(provider.rpm_next_available_in_sec) }}</td>
-            <td data-label="Total TPM">
+            <td :data-label="t('settingsDetail.provider')" class="provider-id">{{ provider.provider_id }}</td>
+            <td :data-label="t('settingsDetail.type')">{{ provider.type || '-' }}</td>
+            <td :data-label="t('settingsDetail.model')" class="model-cell">{{ provider.model || '-' }}</td>
+            <td :data-label="t('settingsDetail.concurrency')">{{ provider.in_flight }} / {{ limitText(provider.concurrency_limit) }}</td>
+            <td :data-label="t('settingsDetail.queue')">{{ currentPeakText(provider.queued, provider.peak_queued) }}</td>
+            <td :data-label="t('settingsDetail.rpmUsage')">{{ provider.rpm_used }} / {{ limitText(provider.rpm_limit) }}</td>
+            <td :data-label="t('settingsDetail.interval')">{{ secondsText(provider.rpm_interval_sec) }}</td>
+            <td :data-label="t('settingsDetail.next')">{{ secondsText(provider.rpm_next_available_in_sec) }}</td>
+            <td :data-label="t('settingsDetail.totalTpm')">
               {{ tokenText(provider.tpm_used) }} / {{ tokenText(provider.tpm_limit) }}
-              <small>left {{ tokenText(provider.tpm_remaining) }}</small>
+              <small>{{ t('settingsDetail.remainingTokens', { count: tokenText(provider.tpm_remaining) }) }}</small>
             </td>
-            <td data-label="Input TPM">{{ tokenText(provider.input_tpm_used) }}</td>
-            <td data-label="Output TPM">{{ tokenText(provider.output_tpm_used) }}</td>
-            <td data-label="TPM Next">{{ secondsText(provider.tpm_next_available_in_sec) }}</td>
-            <td data-label="Peak" class="peak-cell">
+            <td :data-label="t('settingsDetail.inputTpm')">{{ tokenText(provider.input_tpm_used) }}</td>
+            <td :data-label="t('settingsDetail.outputTpm')">{{ tokenText(provider.output_tpm_used) }}</td>
+            <td :data-label="t('settingsDetail.tpmNext')">{{ secondsText(provider.tpm_next_available_in_sec) }}</td>
+            <td :data-label="t('settingsDetail.peak')" class="peak-cell">
               <span>C {{ provider.peak_in_flight }}</span>
               <span>Q {{ provider.peak_queued }}</span>
               <span>R {{ provider.peak_rpm_used }}</span>
@@ -122,13 +115,13 @@ onUnmounted(() => {
             </td>
           </tr>
           <tr v-if="!providers.length && !loading">
-            <td colspan="13" class="empty-cell">No providers</td>
+            <td colspan="13" class="empty-cell">{{ t('settingsDetail.noProviders') }}</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <div v-if="error" class="pressure-error">{{ error }}</div>
+    <div v-if="error" class="pressure-error">{{ appErrorMessage(error) }}</div>
   </section>
 </template>
 
@@ -243,7 +236,6 @@ onUnmounted(() => {
 
 <style scoped>
 @media (max-width: 960px) {
-  .pressure-panel { flex: 1; overflow: auto; padding: 12px; }
   .pressure-toolbar, .pressure-title { flex-wrap: wrap; }
   .pressure-table-wrap { overflow: visible; border: 0; }
   .pressure-table { display: block; min-width: 0; }

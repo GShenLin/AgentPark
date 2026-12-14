@@ -8,9 +8,10 @@ from pydantic import BaseModel, ConfigDict
 from typing import Literal
 import os
 
+from src.harness.acp_targets import TARGETS
 from src.harness.install_manager import check_installation
 from src.harness.jobs import HarnessJobs
-from src.harness.registry import DESCRIPTORS, descriptor
+from src.harness.registry import DESCRIPTORS, INSTALLATIONS, descriptor
 from .domain_base import DomainBase
 from .request_access import has_owner_access
 from .shared import _read_json_dict
@@ -21,6 +22,23 @@ from src.harness.process_manager import HarnessProcesses
 class HarnessOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["install", "upgrade", "uninstall"]
+
+
+class AcpDiscovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: dict
+    change: tuple[str, str | bool] | None = None
+
+
+class AcpTargetOption(BaseModel):
+    value: str
+    label: str
+    status: Literal["ready", "busy", "error"]
+    error: str
+
+
+class AcpTargetList(BaseModel):
+    targets: list[AcpTargetOption]
 
 
 class HarnessProcessOperation(BaseModel):
@@ -38,10 +56,30 @@ class HarnessApiDomain(DomainBase):
         if not has_owner_access(request):
             raise HTTPException(403, "Harness management requires workspace owner access.")
 
+    def acp_targets(self, request: Request) -> AcpTargetList:
+        self.core.access_api.require_developer(request)
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            installations = list(pool.map(check_installation, TARGETS))
+        return AcpTargetList(targets=[
+            AcpTargetOption(value=key, label=target.label, status=info["status"], error=info["error"])
+            for (key, target), info in zip(TARGETS.items(), installations, strict=True)
+            if info["status"] != "missing"
+        ])
+
+    def acp_controls(self, payload: AcpDiscovery, request: Request):
+        self.core.access_api.require_developer(request)
+        from src.harness.acp_controls import discover
+        try:
+            return {"fields": discover(payload.config, payload.change)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(503, str(exc)) from exc
+
     def list_harnesses(self, request: Request):
         self._require_owner(request)
         with ThreadPoolExecutor(max_workers=5) as pool:
-            harnesses = list(pool.map(partial(check_installation, include_updates=True), [item.id for item in DESCRIPTORS]))
+            harnesses = list(pool.map(partial(check_installation, include_updates=True), [item.id for item in INSTALLATIONS]))
         return {"harnesses": harnesses, "jobs": self._jobs.list()}
 
     def check_harness(self, harness_id: str, request: Request):
@@ -82,6 +120,8 @@ class HarnessApiDomain(DomainBase):
         path = self.graph_runtime._node_config_path(node, graph)
         config = _read_json_dict(path)
         harness_id = next((item.id for item in DESCRIPTORS if item.node_type == config.get("type_id")), None)
+        if config.get("type_id") == "acp_agent_node":
+            harness_id = "acp_agent"
         if harness_id is None:
             raise HTTPException(400, "This node is not a Harness.")
         if config.get("_delete_requested"):
@@ -94,7 +134,7 @@ class HarnessApiDomain(DomainBase):
         harness_id, context = self._process_target(node_id, graph_id)
         return {"harness_id": harness_id, "graph_id": context.values["graph_id"],
                 "node_id": context.values["node_instance_id"],
-                **HarnessProcesses.instance().status(context.node_directory)}
+                **HarnessProcesses.instance().status_tree(context.node_directory)}
 
     def control_process(self, node_id: str, payload: HarnessProcessOperation,
                         request: Request, graph_id: str = ""):
@@ -105,8 +145,8 @@ class HarnessApiDomain(DomainBase):
             if payload.action == "start":
                 manager.execute(harness_id, context)
             else:
-                manager.stop(context.node_directory)
+                manager.stop_under(context.node_directory)
         except (RuntimeError, ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"harness_id": harness_id, "graph_id": context.values["graph_id"],
-                "node_id": context.values["node_instance_id"], **manager.status(context.node_directory)}
+                "node_id": context.values["node_instance_id"], **manager.status_tree(context.node_directory)}

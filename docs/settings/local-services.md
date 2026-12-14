@@ -1,5 +1,7 @@
 # 本地服务 / LocalModel
 
+本地服务是 Agent 执行环境中的依赖。登记服务解决启动与健康检查，Provider 或工具接入决定如何使用服务；把服务加入平台并不会自动产生一个可调用的 Agent 能力。扩展关系见[开发指南](../development.md)。
+
 [Settings 索引](README.md) · [模型配置](models.md)
 
 入口：**Settings → 本地服务**。登记与管理的是运行 AgentPark 后端的那台设备上的服务，配置保存在 `config/localModel.json`。浏览器在另一台机器上打开，不会把本地路径变成浏览器设备上的路径。

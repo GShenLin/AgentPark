@@ -8,6 +8,8 @@ import heapq
 import json
 import math
 from pathlib import Path
+
+from src.sqlite_runtime import connect_sqlite
 import sqlite3
 
 
@@ -24,7 +26,7 @@ class SQLiteVectorIndex:
         path = SQLiteVectorIndex._path(directory)
         if not path.exists():
             return
-        with closing(sqlite3.connect(path)) as db, db:
+        with closing(connect_sqlite(path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             current = db.execute("SELECT dimensions FROM metadata WHERE id=1").fetchone()[0]
             if current == dimensions:
@@ -48,7 +50,7 @@ class SQLiteVectorIndex:
     @contextmanager
     def _connect(self):
         uri = self.path.resolve().as_uri() + ("?mode=ro" if self.readonly else "?mode=rwc")
-        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
+        with closing(connect_sqlite(uri, uri=True, timeout=30.0, read_only=self.readonly)) as db, db:
             yield db
 
     def _validate_dimensions(self, db):

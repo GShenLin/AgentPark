@@ -1,33 +1,64 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
+  getActiveApiBase,
+  listGraphs,
   listProviders,
   loadGraph,
+  openGraphFolder,
+  renameGraph,
+  setGraphVisibility,
   setStartupGraphConfig,
+  type GraphInfo,
   type WorkspaceBootstrap,
 } from './api'
-import { useGlobalState } from './composables/useGlobalState'
-import { useMemory } from './composables/useMemory'
+import { useGlobalState, type GraphNodeFocusRequest } from './composables/useGlobalState'
 import { useDeletionUndo } from './composables/useDeletionUndo'
-import { useWorkAlerts } from './composables/useWorkAlerts'
-import FileExplorer from './components/FileExplorer.vue'
+import { useWorkAlerts, type WorkAlertNavigationRequest } from './composables/useWorkAlerts'
 import AgentBoard from './components/AgentBoard.vue'
+const ProjectKnowledgeDialog = defineAsyncComponent(() => import('./components/ProjectKnowledgeDialog.vue'))
+import { clearProjectMemory } from './projectMemory'
 import AppErrorToast from './components/AppErrorToast.vue'
-import MemoryPanel from './components/MemoryPanel.vue'
+import DesktopProjectConversation from './components/DesktopProjectConversation.vue'
+const ProjectCreateDialog = defineAsyncComponent(() => import('./components/ProjectCreateDialog.vue'))
+import type ScheduledTasksPanelType from './components/ScheduledTasksPanel.vue'
+const ScheduledTasksPanel = defineAsyncComponent(() => import('./components/ScheduledTasksPanel.vue'))
+import SelectionButton from './components/SelectionButton.vue'
+import ActionButton from './components/ActionButton.vue'
+import { useNewGraph } from './components/graph-browser/useNewGraph'
+import WorkspaceConversationContent from './components/WorkspaceConversationContent.vue'
 import ConversationWindow from './components/ConversationWindow.vue'
 import { conversationWindowSettings } from './components/conversationWindowSettings'
-import SettingsPage from './components/SettingsPage.vue'
 import DesktopTopbar from './components/DesktopTopbar.vue'
+import DesktopWorkspaceDirectory from './components/DesktopWorkspaceDirectory.vue'
+import { presetProjectKey } from './components/settings/presetProject'
+import type SettingsPageType from './components/SettingsPage.vue'
+const SettingsPage = defineAsyncComponent(() => import('./components/SettingsPage.vue'))
+import WorkspacePersonalMenu from './components/WorkspacePersonalMenu.vue'
+import { isDesktopSettingsShortcut, workspaceDirectoryFeatures, type DesktopWorkspacePanelId } from './workspaceDirectoryFeatures'
 import { AgentBoardKey } from './components/agent-board/context'
 import NodeConfigDock from './components/agent-board/NodeConfigDock.vue'
-import NodeInputDock from './components/agent-board/NodeInputDock.vue'
+import { NodeCreationProjectsKey } from './components/agent-board/nodeCreationProjects'
 import { useAgentBoard } from './components/agent-board/useAgentBoard'
 import { t } from './i18n'
 import { normalizeAgentPanelSettings } from './agentPanelSettings'
 import { resolveWorkspaceEscapeAction } from './workspaceKeyboard'
 import { readWorkspaceNodeLink } from './workspaceNodeLink'
+import { isCloudBoard } from './portal/environment'
+import WorkspaceHome from './components/WorkspaceHome.vue'
+import WorkspacePhoneLink from './components/WorkspacePhoneLink.vue'
+import { useDesktopNodeDirectory } from './composables/useDesktopNodeDirectory'
+import { canSignInToWorkspace } from './workspaceAccountsApi'
+import { canDeleteProject, deleteProjectWithUndo } from './projectDeletion'
+import { saveProjectConversationNode } from './projectConversationSelection'
+import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from './components/selectionSend'
+const SelectionSideChatPanel = defineAsyncComponent(() => import('./components/SelectionSideChatPanel.vue'))
+const StartGroupChatDialog = defineAsyncComponent(() => import('./groups/StartGroupChatDialog.vue'))
+const GroupBoardPanel = defineAsyncComponent(() => import('./groups/GroupBoardPanel.vue'))
+import type { AgentGroupChat } from './groups/groupApi'
 
 const props = defineProps<{ bootstrap: WorkspaceBootstrap }>()
+defineEmits<{ switchAccount: [] }>()
 
 const {
   lastError,
@@ -37,102 +68,125 @@ const {
   currentGraphName,
   currentGraphWorkingPath,
   selectedNodeId,
+  nodeSettingsRequest,
+  nodeCreationRequest,
   memoryMode,
   providers,
   availableTools,
 } = useGlobalState()
-const { onFileSelected } = useMemory()
 const { navigationRequest, completeWorkAlertNavigation } = useWorkAlerts()
 
 const workspaceMounted = ref(false)
 const workspaceReady = ref(false)
+const projectView = ref<'board' | 'conversation'>('board')
+const conversationSettingsOpen = ref(false)
+const conversationActionsTarget = ref<HTMLElement | null>(null)
+watch([currentGraphId, selectedNodeId, projectView], () => { conversationSettingsOpen.value = false })
+const homeOpen = ref(new URL(window.location.href).searchParams.get('desktop_action') !== 'new-node')
+const projectPanelOpen = ref(false)
+const knowledgeProject = ref<GraphInfo | null>(null)
+const activeFeature = ref<DesktopWorkspacePanelId>()
+const featureSettings = ref<InstanceType<typeof SettingsPageType> | null>(null)
+const scheduledTasks = ref<InstanceType<typeof ScheduledTasksPanelType> | null>(null)
+const featureSection = computed(() => {
+  const feature = activeFeature.value
+  if (!feature || feature === 'settings') return undefined
+  return isDesktopSettingsShortcut(feature) ? feature : workspaceDirectoryFeatures[feature].section ?? undefined
+})
+const projectFormOpen = ref(false)
+const projectFormExistingId = ref<string>()
+const workspacePanelOpen = computed(() => !activeFeature.value && !homeOpen.value && (projectPanelOpen.value
+  || (projectView.value === 'board' && !projectFormOpen.value && memoryMode.value !== 'graph')))
+const projectCatalog = ref(props.bootstrap.graphs)
+const groupChatSource = ref<{ graphId: string; nodeId: string } | null>(null)
+const activeGroupChat = ref<{ graphId: string; chat: AgentGroupChat } | null>(null)
+watch([currentGraphId, selectedNodeId], ([graphId, nodeId]) => {
+  if (!graphId || !nodeId) return
+  try { saveProjectConversationNode(graphId, nodeId) }
+  catch (error) { lastError.value = error instanceof Error ? error.message : String(error) }
+})
+
+function openGroupChat(graphId: string, chat: AgentGroupChat) {
+  groupChatSource.value = null
+  activeGroupChat.value = { graphId, chat }
+}
+const arrangementScope = computed(() => JSON.stringify([getActiveApiBase(), props.bootstrap.access.client_id, props.bootstrap.access.username]))
+const isDeveloper = computed(() => props.bootstrap.access.is_developer === true)
+const projectCreateStatus = ref<string | null>(null)
+const { creating: creatingProject, createNewGraph, createProjectForNode } = useNewGraph({ graphs: projectCatalog, graphStatus: projectCreateStatus })
+provide(NodeCreationProjectsKey, { projects: projectCatalog, create: createProjectForNode, activate: activateDirectoryNodeBoard })
+watch(() => props.bootstrap.graphs, graphs => { projectCatalog.value = graphs })
 const agentBoard = useAgentBoard({
   ready: workspaceReady,
   initialNodes: props.bootstrap.nodes,
   boardLayoutDefaults: props.bootstrap.board_layout,
+  onNodeConversationOpened: () => {
+    projectPanelOpen.value = false
+    projectView.value = 'conversation'
+  },
+  clipboardShortcuts: () => !homeOpen.value && projectView.value === 'board' && !projectFormOpen.value
+    && !workspacePanelOpen.value && !activeFeature.value,
 })
-provide(AgentBoardKey, agentBoard)
+const selectedConversationNode = computed(() => agentBoard.nodes.value.find(node => node.id === selectedNodeId.value))
+
+function toggleConversationSettings() {
+  const node = selectedConversationNode.value
+  if (!node) return
+  conversationSettingsOpen.value = !conversationSettingsOpen.value
+  if (conversationSettingsOpen.value) {
+    void agentBoard.refreshNodeConfig(node.id).catch((error: unknown) => {
+      lastError.value = error instanceof Error ? error.message : String(error)
+    })
+  }
+}
+
+provide(presetProjectKey, {
+  graphId: computed(() => workspaceReady.value ? currentGraphId.value : null),
+  nodeIds: () => agentBoard.nodes.value.map(node => node.id),
+  refreshNodes: agentBoard.refreshNodeConfigsAndMemory,
+})
+const { directoryNodes, directoryError, renameOtherNode, refresh: refreshDirectoryNodes } = useDesktopNodeDirectory(projectCatalog, currentGraphId, agentBoard.nodes)
+provide(AgentBoardKey, {
+  ...agentBoard,
+  canConfigure: isDeveloper,
+  async deleteNodeCard(nodeId, graphId) {
+    await agentBoard.deleteNodeCard(nodeId, graphId)
+    if (graphId !== currentGraphId.value) await refreshDirectoryNodes()
+  },
+  openGraphPanel() {
+    homeOpen.value = false
+    projectView.value = 'board'
+    agentBoard.openGraphPanel()
+    projectPanelOpen.value = true
+  },
+})
 const { undoLastDeletion } = useDeletionUndo()
 
-const LEFT_WIDTH_KEY = 'agentpark.leftSidebarWidth'
-const RIGHT_MEMORY_WIDTH_KEY = 'agentpark.rightPanelWidth.memory'
-const RIGHT_GRAPH_WIDTH_KEY = 'agentpark.rightPanelWidth.graph'
-const LEGACY_RIGHT_WIDTH_KEY = 'agentpark.rightPanelWidth'
-const LEFT_COLLAPSED_KEY = 'agentpark.leftCollapsed.defaultHidden'
-const GRAPH_COLLAPSED_KEY = 'agentpark.rightCollapsed'
-
-function readStoredNumber(key: string, fallback: number, min: number, max: number) {
-  try {
-    const raw = Number(window.localStorage.getItem(key))
-    if (Number.isFinite(raw)) {
-      return Math.max(min, Math.min(max, raw))
-    }
-  } catch {
-    // ignore local storage errors
-  }
-  return fallback
-}
-
-function readStoredBoolean(key: string, fallback = false) {
-  try {
-    const raw = window.localStorage.getItem(key)
-    if (raw == null) return fallback
-    return raw === '1'
-  } catch {
-    return fallback
-  }
-}
-
-const memoryPanelWidth = ref(560)
-const graphPanelWidth = ref(560)
-const isResizingMemory = ref(false)
-const leftSidebarWidth = ref(280)
-const isResizingLeft = ref(false)
-const leftCollapsed = ref(false)
-const graphCollapsed = ref(false)
-const memoryOverlayOpen = ref(false)
 const isLocalClient = ref(false)
-const canAccessLocalFiles = computed(() => isLocalClient.value)
-const isDeveloper = computed(() => props.bootstrap.access.is_developer === true)
-const fileExplorerRootPath = ref('')
-const activeView = ref<'board' | 'settings'>('board')
-const settingsPageRef = ref<{ requestBack: () => void } | null>(null)
-let graphNavigationVersion = 0
+const deviceName = ref('')
+watch(() => props.bootstrap.mobile_pcs.find(pc => pc.id === 'local')?.name, name => {
+  deviceName.value = name || t('personal.thisDevice')
+}, { immediate: true })
 
-const leftWidth = computed(() => (leftCollapsed.value ? 44 : leftSidebarWidth.value))
-const activeDockedPanelWidth = computed({
-  get() {
-    return memoryMode.value === 'graph' ? graphPanelWidth.value : memoryPanelWidth.value
-  },
-  set(value: number) {
-    if (memoryMode.value === 'graph') {
-      graphPanelWidth.value = value
-    } else {
-      memoryPanelWidth.value = value
-    }
-  },
-})
-const dockedWidth = computed(() => (graphCollapsed.value ? 44 : activeDockedPanelWidth.value))
-const isMemoryFloating = computed(() => memoryOverlayOpen.value)
-const boardGraphWidth = computed(() => (isMemoryFloating.value ? 0 : dockedWidth.value))
+function updateDeviceName(name: string) {
+  deviceName.value = name
+  document.title = name
+}
+const sessionsEnabled = computed(() => isLocalClient.value || (isCloudBoard() && isDeveloper.value))
+let graphNavigationVersion = 0
+let stopWorkspaceNodeRequests: (() => void) | undefined
+
 const agentPanelSettings = ref(props.bootstrap.agent_panel)
 provide(conversationWindowSettings, agentPanelSettings)
-const graphPanelStyle = computed(() => isMemoryFloating.value ? {} : { width: `${dockedWidth.value}px` })
+const selectionSideChat = ref<SelectionSideChatRequest | null>(null)
+let selectionSideChatNonce = 0
+provide(SelectionSideChatOpenKey, request => {
+  selectionSideChat.value = { ...request, nonce: ++selectionSideChatNonce }
+})
 
 function applyDefaultSettings(value: Record<string, unknown>) {
   agentPanelSettings.value = normalizeAgentPanelSettings(value.agentPanel)
   agentBoard.applyBoardLayoutDefaults(value)
-}
-
-function startMemoryResize(event: MouseEvent) {
-  if (graphCollapsed.value) return
-  if (event.button !== 0) return
-  isResizingMemory.value = true
-  event.preventDefault()
-}
-
-function stopMemoryResize() {
-  isResizingMemory.value = false
 }
 
 function isEditableTarget(target: EventTarget | null) {
@@ -153,6 +207,11 @@ function onUndoKeyDown(event: KeyboardEvent) {
         currentGraphId.value = graphId || currentGraphId.value
         currentGraphName.value = graphId || currentGraphName.value
         graphLoadRequest.value = await loadGraph(graphId)
+        try {
+          projectCatalog.value = await listGraphs()
+        } catch (error: unknown) {
+          lastError.value = error instanceof Error ? error.message : String(error)
+        }
       } else if (graphId === (currentGraphId.value || 'default')) {
         await agentBoard.refreshNodeConfigsAndMemory()
         if (restored.result.kind === 'delete_node' && restored.result.node_id) {
@@ -166,69 +225,154 @@ function onUndoKeyDown(event: KeyboardEvent) {
 }
 
 function hasBlockingDialogForWorkspaceEscape() {
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], dialog[open], #workspace-personal-menu:popover-open'))
     .some((dialog) => dialog.getClientRects().length > 0)
 }
 
 function onWorkspaceKeyDown(event: KeyboardEvent) {
   const escapeAction = resolveWorkspaceEscapeAction(event, {
-    activeView: activeView.value,
+    activeView: activeFeature.value ? 'settings' : 'board',
     hasBlockingDialog: event.key === 'Escape' && hasBlockingDialogForWorkspaceEscape(),
+    isDesktopWindow: !!window.agentParkWorkspaceWindow,
   })
   if (escapeAction === 'settings-back') {
     event.preventDefault()
-    settingsPageRef.value?.requestBack()
+    const panel = featureSettings.value ?? scheduledTasks.value
+    panel?.requestBack()
     return
   }
-  onUndoKeyDown(event)
-}
-
-function handleMemoryResize(event: MouseEvent) {
-  if (!isResizingMemory.value) return
-  const content = document.querySelector('.desktop-workspace .center') as HTMLElement | null
-  if (!content) return
-  const rect = content.getBoundingClientRect()
-  const maxWidth = Math.max(360, rect.width - 320)
-  const nextWidth = event.clientX - rect.left
-  activeDockedPanelWidth.value = Math.max(360, Math.min(maxWidth, nextWidth))
-}
-
-function startLeftResize(event: MouseEvent) {
-  if (!canAccessLocalFiles.value) return
-  if (leftCollapsed.value) return
-  if (event.button !== 0) return
-  isResizingLeft.value = true
-  event.preventDefault()
-}
-
-function stopLeftResize() {
-  isResizingLeft.value = false
-}
-
-function handleLeftResize(event: MouseEvent) {
-  if (!isResizingLeft.value) return
-  const nextWidth = event.clientX
-  leftSidebarWidth.value = Math.max(160, Math.min(600, nextWidth))
-}
-
-function toggleLeftSidebar() {
-  if (!canAccessLocalFiles.value) return
-  leftCollapsed.value = !leftCollapsed.value
-}
-
-function toggleGraphPanel() {
-  graphCollapsed.value = !graphCollapsed.value
-}
-
-function toggleSettingsView() {
-  if (activeView.value === 'settings') {
-    settingsPageRef.value?.requestBack()
+  if (escapeAction === 'close-window') {
+    event.preventDefault()
+    window.agentParkWorkspaceWindow!.close()
     return
   }
-  activeView.value = 'settings'
+  if (!activeFeature.value && !projectFormOpen.value) onUndoKeyDown(event)
+}
+
+async function renameDirectoryProject(graphId: string, name: string) {
+  const saved = await renameGraph(graphId, name)
+  projectCatalog.value = projectCatalog.value.map(project => project.id === graphId ? { ...project, name: saved.name } : project)
+  if (currentGraphId.value === graphId) currentGraphName.value = saved.name
+}
+
+function openDirectoryProjectFolder(project: GraphInfo) {
+  return openGraphFolder(project.id)
+}
+
+async function toggleDirectoryProjectPrivacy(project: GraphInfo) {
+  const updated = await setGraphVisibility(project.id, !project.private)
+  projectCatalog.value = projectCatalog.value.map(item => item.id === project.id ? { ...item, private: updated.private } : item)
+}
+
+async function clearDirectoryProjectMemory(project: GraphInfo) {
+  try {
+    await clearProjectMemory(project.id)
+  } finally {
+    if (currentGraphId.value === project.id) {
+      void agentBoard.refreshNodeConfigsAndMemory().catch(error => {
+        lastError.value = error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+}
+
+async function deleteDirectoryProject(project: GraphInfo) {
+  if (!isDeveloper.value || !canDeleteProject(project)) return
+  await deleteProjectWithUndo(project)
+  projectCatalog.value = projectCatalog.value.filter(item => item.id !== project.id)
+  if (currentGraphId.value !== project.id) return
+
+  currentGraphId.value = null
+  currentGraphName.value = null
+  currentGraphWorkingPath.value = ''
+  graphLoadRequest.value = null
+  graphNodeFocusRequest.value = null
+  workspaceReady.value = false
+  openHome()
+  const next = projectCatalog.value.find(item => item.id === 'default') ?? projectCatalog.value[0]
+  if (!next) return
+  try { await openWorkspaceProject(next.id) }
+  catch (error) {
+    homeOpen.value = true
+    lastError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+function openDirectoryFeature(next?: DesktopWorkspacePanelId) {
+  if (next === activeFeature.value) return true
+  if (next && !isDeveloper.value) return false
+  const panel = featureSettings.value ?? scheduledTasks.value
+  if (panel && !panel.confirmLeave()) return false
+  activeFeature.value = next
+  return true
+}
+
+function switchProjectView(view: 'board' | 'conversation') {
+  if (view === projectView.value) return
+  agentBoard.openGraphPanel()
+  projectView.value = view
+  const nodeId = selectedNodeId.value
+  if (view === 'conversation' && nodeId) agentBoard.selectNode(nodeId)
+  if (view === 'board') void nextTick(() => agentBoard.viewport.fit())
+}
+
+function openHome() {
+  if (!openDirectoryFeature()) return
+  agentBoard.openGraphPanel()
+  projectPanelOpen.value = false
+  homeOpen.value = true
+}
+
+async function openNodePalette(projectId: string | null = null) {
+  if (!isDeveloper.value || !workspaceReady.value || !openDirectoryFeature()) return
+  agentBoard.openGraphPanel()
+  projectPanelOpen.value = false
+  homeOpen.value = false
+  projectView.value = 'board'
+  await nextTick()
+  nodeCreationRequest.value = { projectId }
+}
+
+function openDirectoryNode(graphId: string, nodeId: string, settings: boolean) {
+  void openNodeTarget({ graphId, nodeId, settings }).catch((error: unknown) => {
+    lastError.value = error instanceof Error ? error.message : String(error)
+  })
+}
+
+function renameDirectoryNode(graphId: string, nodeId: string, name: string) {
+  return graphId === currentGraphId.value ? agentBoard.renameNodeCard(nodeId, name) : renameOtherNode(graphId, nodeId, name)
+}
+
+function openProjectForm(existingId?: string) {
+  if (!isDeveloper.value || creatingProject.value || !openDirectoryFeature()) return
+  projectPanelOpen.value = false
+  projectCreateStatus.value = null
+  projectFormExistingId.value = existingId
+  projectFormOpen.value = true
+}
+
+async function submitNewProject(name: string, folder: string) {
+  if (creatingProject.value) return
+  ++graphNavigationVersion
+  const result = await createNewGraph(name, folder, projectFormExistingId.value)
+  if (!result) return
+  workspaceReady.value = true
+  projectFormOpen.value = false
+  homeOpen.value = false
+  projectView.value = 'conversation'
+  if (result.warning) lastError.value = result.warning
 }
 
 async function closeMemoryOverlay() {
+  if (projectPanelOpen.value) {
+    projectPanelOpen.value = false
+    if (projectView.value === 'conversation' && selectedNodeId.value) memoryMode.value = 'agent'
+    else agentBoard.openGraphPanel()
+    return
+  }
+  if (memoryMode.value === 'graph') {
+    return
+  }
   const nodeId = String(selectedNodeId.value || '').trim()
   agentBoard.openGraphPanel()
   if (!nodeId) return
@@ -240,27 +384,77 @@ async function refreshProviders() {
   providers.value = await listProviders()
 }
 
-async function openNodeTarget(request: { graphId: string; nodeId: string; nonce?: number }) {
+async function openNodeTarget(request: Omit<GraphNodeFocusRequest, 'nonce'> & { nonce?: number }) {
   const graphId = String(request.graphId || '').trim()
   const nodeId = String(request.nodeId || '').trim()
-  if (!graphId || !nodeId) return
+  if (graphId && nodeId) await openWorkspaceProject(graphId, { ...request, nodeId })
+}
+
+async function openWorkspaceProject(
+  graphId: string,
+  focus?: Omit<GraphNodeFocusRequest, 'nonce'> & { nonce?: number },
+  view: 'board' | 'conversation' = focus?.settings ? 'board' : 'conversation',
+) {
+  if (!openDirectoryFeature()) return
   const navigationVersion = ++graphNavigationVersion
-  activeView.value = 'board'
   lastError.value = null
+  projectFormOpen.value = false
+  projectPanelOpen.value = false
+  homeOpen.value = false
+  if (workspaceReady.value && currentGraphId.value === graphId) {
+    if (focus) {
+      agentBoard.openGraphPanel()
+      projectView.value = view
+      graphNodeFocusRequest.value = { ...focus, graphId, nonce: focus.nonce ?? Date.now() }
+    } else {
+      graphNodeFocusRequest.value = null
+      switchProjectView(view)
+    }
+    return
+  }
   const targetGraph = await loadGraph(graphId)
   if (navigationVersion !== graphNavigationVersion) return
 
   const resolvedId = String(targetGraph.id || graphId).trim() || graphId
+  selectedNodeId.value = null
   currentGraphId.value = resolvedId
   currentGraphName.value = String(targetGraph.name || resolvedId)
   currentGraphWorkingPath.value = String((targetGraph as { working_path?: unknown }).working_path || '').trim()
   graphLoadRequest.value = targetGraph
-  graphNodeFocusRequest.value = { graphId: resolvedId, nodeId, nonce: request.nonce ?? Date.now() }
+  graphNodeFocusRequest.value = focus
+    ? { ...focus, graphId: resolvedId, nonce: focus.nonce ?? Date.now() }
+    : null
+  if (!focus) agentBoard.openGraphPanel()
+  projectView.value = view
   workspaceReady.value = true
   await setStartupGraphConfig(resolvedId, currentGraphName.value || resolvedId).catch(() => null)
 }
 
-function consumeWorkAlertNavigation(request: { graphId: string; nodeId: string; nonce: number }) {
+async function activateDirectoryNodeBoard(graphId: string) {
+  const navigationVersion = graphNavigationVersion + 1
+  await openWorkspaceProject(graphId, undefined, 'board')
+  const isCurrent = () => navigationVersion === graphNavigationVersion && currentGraphId.value === graphId
+    && !homeOpen.value && !activeFeature.value
+  if (!isCurrent()) return false
+  agentBoard.openGraphPanel()
+  await agentBoard.refreshNodeConfigsAndMemory()
+  return isCurrent()
+}
+
+function openProjectFromDirectory(graphId: string) {
+  void openWorkspaceProject(graphId).catch((error: unknown) => {
+    lastError.value = error instanceof Error ? error.message : String(error)
+  })
+}
+
+function openNodeFromSettings(target: Omit<GraphNodeFocusRequest, 'nonce'>) {
+  if (!openDirectoryFeature()) return
+  void openNodeTarget(target).catch((error: unknown) => {
+    lastError.value = error instanceof Error ? error.message : String(error)
+  })
+}
+
+function consumeWorkAlertNavigation(request: WorkAlertNavigationRequest) {
   void openNodeTarget(request)
     .catch((error: unknown) => {
       lastError.value = String((error as { message?: unknown })?.message || error)
@@ -273,23 +467,13 @@ onMounted(async () => {
   selectedNodeId.value = null
   memoryMode.value = 'graph'
 
-  leftSidebarWidth.value = readStoredNumber(LEFT_WIDTH_KEY, 280, 160, 600)
-  memoryPanelWidth.value = readStoredNumber(
-    RIGHT_MEMORY_WIDTH_KEY,
-    readStoredNumber(LEGACY_RIGHT_WIDTH_KEY, 560, 360, 980),
-    360,
-    980,
-  )
-  graphPanelWidth.value = readStoredNumber(RIGHT_GRAPH_WIDTH_KEY, 560, 360, 980)
-  leftCollapsed.value = readStoredBoolean(LEFT_COLLAPSED_KEY, true)
-  graphCollapsed.value = readStoredBoolean(GRAPH_COLLAPSED_KEY, false)
-
-  window.addEventListener('mousemove', handleMemoryResize)
-  window.addEventListener('mousemove', handleLeftResize)
-  window.addEventListener('mouseup', stopMemoryResize)
-  window.addEventListener('mouseup', stopLeftResize)
   window.addEventListener('keydown', onWorkspaceKeyDown)
 
+  stopWorkspaceNodeRequests = window.agentParkWorkspaceWindow?.onNodeRequested?.(request => {
+    void openNodeTarget(request).catch((error: unknown) => {
+      lastError.value = error instanceof Error ? error.message : String(error)
+    })
+  })
   if (navigationRequest.value) consumeWorkAlertNavigation(navigationRequest.value)
 
   isLocalClient.value = props.bootstrap.remote_status.is_local_client === true
@@ -309,6 +493,8 @@ onMounted(async () => {
     graphLoadRequest.value = targetGraph
     workspaceReady.value = true
     if (linkedNode) {
+      homeOpen.value = false
+      projectView.value = 'conversation'
       await nextTick()
       if (startupNavigationVersion !== graphNavigationVersion) return
       graphNodeFocusRequest.value = { ...linkedNode, graphId: resolvedId, nonce: Date.now() }
@@ -329,145 +515,121 @@ watch(
 
 onBeforeUnmount(() => {
   workspaceMounted.value = false
-  window.removeEventListener('mousemove', handleMemoryResize)
-  window.removeEventListener('mousemove', handleLeftResize)
-  window.removeEventListener('mouseup', stopMemoryResize)
-  window.removeEventListener('mouseup', stopLeftResize)
+  stopWorkspaceNodeRequests?.()
   window.removeEventListener('keydown', onWorkspaceKeyDown)
 })
 
-watch(leftSidebarWidth, (value) => {
-  try {
-    window.localStorage.setItem(LEFT_WIDTH_KEY, String(value))
-  } catch {
-    // ignore local storage errors
-  }
-})
-
-watch(memoryPanelWidth, (value) => {
-  try {
-    window.localStorage.setItem(RIGHT_MEMORY_WIDTH_KEY, String(value))
-  } catch {
-    // ignore local storage errors
-  }
-})
-
-watch(graphPanelWidth, (value) => {
-  try {
-    window.localStorage.setItem(RIGHT_GRAPH_WIDTH_KEY, String(value))
-  } catch {
-    // ignore local storage errors
-  }
-})
-
-watch(leftCollapsed, (value) => {
-  try {
-    window.localStorage.setItem(LEFT_COLLAPSED_KEY, value ? '1' : '0')
-  } catch {
-    // ignore local storage errors
-  }
-})
-
-watch(graphCollapsed, (value) => {
-  try {
-    window.localStorage.setItem(GRAPH_COLLAPSED_KEY, value ? '1' : '0')
-  } catch {
-    // ignore local storage errors
-  }
-})
-
-watch(memoryMode, (mode) => {
-  if (mode === 'agent') {
-    memoryOverlayOpen.value = true
-  } else if (mode === 'graph') {
-    memoryOverlayOpen.value = false
-  }
-})
-
-watch(
-  () => [agentBoard.selectedNodeWorkingPathRevision.value, currentGraphWorkingPath.value],
-  () => {
-    fileExplorerRootPath.value = String(agentBoard.selectedNodeWorkingPath.value || currentGraphWorkingPath.value || '').trim()
-  },
-)
 </script>
 
 <template>
   <div class="desktop-workspace">
-    <DesktopTopbar
-      :active-view="activeView"
-      :left-collapsed="leftCollapsed"
-      :graph-collapsed="graphCollapsed"
-      :can-access-local-files="canAccessLocalFiles"
-      :can-open-settings="isDeveloper"
-      :initial-remotes="props.bootstrap.remotes"
-      @toggle-left="toggleLeftSidebar"
-      @toggle-graph="toggleGraphPanel"
-      @toggle-settings="toggleSettingsView"
-      @error="lastError = $event || null"
-    />
+    <DesktopTopbar :can-use-device-chat="isDeveloper" />
 
-    <SettingsPage
-      v-if="activeView === 'settings'"
-      ref="settingsPageRef"
-      :show-back-button="false"
-      @back="activeView = 'board'"
-      @open-node="openNodeTarget($event).catch(error => { lastError = String(error?.message || error) })"
-      @providers-updated="refreshProviders"
-      @tools-updated="availableTools = $event"
-      @defaults-updated="applyDefaultSettings"
-    />
-
-    <div v-else class="content" :style="{ '--graph-panel-width': `${boardGraphWidth}px` }">
-      <aside v-if="canAccessLocalFiles" class="left-sidebar" :class="{ collapsed: leftCollapsed }" :style="{ width: `${leftWidth}px` }">
-        <FileExplorer v-if="!leftCollapsed" :root-path="fileExplorerRootPath" @file-selected="onFileSelected" />
-        <div v-else class="collapsed-mark">{{ t('common.files') }}</div>
-      </aside>
-      <div v-if="canAccessLocalFiles" class="sidebar-resizer" @mousedown="startLeftResize"></div>
+    <div class="content">
+      <DesktopWorkspaceDirectory
+        ref="directory" :arrangement-scope="arrangementScope" :delete-project="deleteDirectoryProject"
+        :rename-node="renameDirectoryNode" :rename-project="renameDirectoryProject"
+        :open-project-folder="openDirectoryProjectFolder" :toggle-project-privacy="toggleDirectoryProjectPrivacy"
+        :clear-project-memory="clearDirectoryProjectMemory"
+        :activate-node-board="activateDirectoryNodeBoard"
+        :projects="projectCatalog" :current-project-id="currentGraphId"
+        :home="homeOpen" :active-feature="activeFeature" :nodes="directoryNodes" :current-node-id="selectedNodeId"
+        :node-notes="agentBoard.nodeNotes.value"
+        :node-states="agentBoard.graphSnapshot.value?.id === currentGraphId ? agentBoard.nodeStates.value : {}"
+        :can-manage="isDeveloper" :creating-project="projectFormOpen && !projectFormExistingId" :busy="creatingProject"
+        @open-home="openHome" @new-node="openNodePalette()" @open-node="openDirectoryNode"
+        @start-group-chat="(graphId, nodeId) => groupChatSource = { graphId, nodeId }"
+        @open-project="openProjectFromDirectory" @open-project-knowledge="knowledgeProject = $event"
+        @open-feature="openDirectoryFeature" @new-project="openProjectForm()"
+      >
+        <template #footer>
+          <WorkspacePersonalMenu :can-manage="isDeveloper" :device-name="deviceName"
+            :can-switch-account="canSignInToWorkspace()" @switch-account="$emit('switchAccount')"
+            @open-panel="openDirectoryFeature" />
+          <WorkspacePhoneLink v-if="bootstrap.access.is_direct_desktop" :can-manage="isDeveloper"
+            @open-settings="openDirectoryFeature('peer-network')" />
+        </template>
+      </DesktopWorkspaceDirectory>
 
       <div class="center">
-        <main class="agent-stage">
-          <NodeConfigDock v-if="isDeveloper" />
+        <ScheduledTasksPanel v-if="activeFeature === 'schedule'" ref="scheduledTasks" :projects="projectCatalog"
+          :current-project-id="currentGraphId" :current-node-id="selectedNodeId" @close="activeFeature = undefined" />
+        <SettingsPage v-else-if="activeFeature" :key="activeFeature" ref="featureSettings"
+          :focused-section="featureSection" :exclude-desktop-shortcuts="activeFeature === 'settings'"
+          @back="activeFeature = undefined" @providers-updated="refreshProviders" @device-name-updated="updateDeviceName"
+          @tools-updated="availableTools = $event" @defaults-updated="applyDefaultSettings" @open-node="openNodeFromSettings" />
+        <WorkspaceHome v-else-if="homeOpen" :can-manage="isDeveloper" :current-project-id="currentGraphId"
+          :projects="projectCatalog" :nodes="directoryNodes" :node-directory-error="directoryError"
+          @new-project="openProjectForm()"
+          @open-project="openProjectFromDirectory" @open-node="(graphId, nodeId) => openDirectoryNode(graphId, nodeId, false)" />
+        <header v-show="!activeFeature && !homeOpen" class="project-workspace-head">
+          <h1 :title="currentGraphName || ''">{{ currentGraphName }}</h1>
+          <div class="project-workspace-actions">
+            <div class="project-workspace-views" role="group" :aria-label="t('workspace.projectView')">
+              <SelectionButton :active="projectView === 'conversation'" @click="switchProjectView('conversation')">{{ t('workspace.projectConversation') }}</SelectionButton>
+              <SelectionButton :active="projectView === 'board'" @click="switchProjectView('board')">{{ t('workspace.canvas') }}</SelectionButton>
+            </div>
+            <div ref="conversationActionsTarget" class="project-session-actions" />
+            <ActionButton v-if="projectView === 'conversation' && isDeveloper && workspaceReady && selectedConversationNode"
+              compact class="project-settings-button" :aria-expanded="conversationSettingsOpen"
+              @click="toggleConversationSettings">{{ t('nodeUi.nodeSettings') }}</ActionButton>
+          </div>
+        </header>
+        <main v-show="!activeFeature && !homeOpen && projectView === 'board'" class="agent-stage">
+          <NodeConfigDock v-if="isDeveloper && nodeSettingsRequest && nodeSettingsRequest.id === selectedNodeId"
+            :key="JSON.stringify([currentGraphId, nodeSettingsRequest.id])" closable @close="nodeSettingsRequest = null" />
           <AgentBoard v-if="workspaceReady" />
-          <AppErrorToast
-            :message="lastError"
-            placement="desktop"
-            @dismiss="lastError = null"
-          />
         </main>
-        <div
-          v-if="!isMemoryFloating"
-          class="memory-resizer"
-          data-board-occlusion="left"
-          @mousedown="startMemoryResize"
-        ></div>
+        <DesktopProjectConversation
+          v-if="!activeFeature && !homeOpen && projectView === 'conversation' && workspaceReady && currentGraphId"
+          :key="currentGraphId" :graph-id="currentGraphId" :graphs="projectCatalog" :graph-profiles="props.bootstrap.graph_profiles"
+          :can-configure="isDeveloper" :sessions-enabled="sessionsEnabled" :working-path="currentGraphWorkingPath"
+          :settings-open="conversationSettingsOpen"
+          :session-actions-target="conversationActionsTarget"
+          @open-board="switchProjectView('board')" @attach-folder="openProjectForm(currentGraphId)" @new-node="openNodePalette(currentGraphId)"
+        />
+        <AppErrorToast :message="lastError" placement="desktop" @dismiss="lastError = null" />
         <ConversationWindow
-          class="graph-dock" :floating="isMemoryFloating" :label="t('common.memory')"
-          :data-board-occlusion="isMemoryFloating ? undefined : 'left'"
-          :class="{ collapsed: graphCollapsed && !isMemoryFloating, floating: isMemoryFloating }"
-          :style="graphPanelStyle" :data-memory-overlay="isMemoryFloating ? 'true' : undefined"
+          v-if="workspacePanelOpen"
+          :size="memoryMode === 'graph' ? 'utility' : 'conversation'"
+          :label="t(memoryMode === 'graph' ? 'nodeUi.graph' : memoryMode === 'file' ? 'common.files' : 'common.memory')"
+          :data-memory-overlay="memoryMode === 'agent' ? 'true' : undefined"
           @close="closeMemoryOverlay"
         >
-          <template v-if="isMemoryFloating || !graphCollapsed">
-            <div class="memory-panel-content">
-              <MemoryPanel
-                :initial-graphs="props.bootstrap.graphs"
-                :initial-graph-profiles="props.bootstrap.graph_profiles"
-                :closable="isMemoryFloating"
-                @close="closeMemoryOverlay"
-              />
-            </div>
-            <NodeInputDock v-show="isMemoryFloating" />
-          </template>
-          <div v-else class="collapsed-mark">{{ t('common.memory') }}</div>
+          <WorkspaceConversationContent closable
+            :floating="memoryMode === 'agent'" :graphs="projectCatalog" :graph-profiles="props.bootstrap.graph_profiles"
+            :sessions-enabled="sessionsEnabled"
+            :skill-selection-enabled="isDeveloper"
+            @graphs-updated="projectCatalog = $event"
+            @create-project="openProjectForm()"
+            @close="closeMemoryOverlay" />
         </ConversationWindow>
       </div>
+      <SelectionSideChatPanel
+        v-if="selectionSideChat"
+        class="desktop-side-chat"
+        :request="selectionSideChat"
+        @close="selectionSideChat = null"
+      />
     </div>
+    <ProjectCreateDialog v-if="projectFormOpen" :key="projectFormExistingId || 'new'" :busy="creatingProject" :error="projectCreateStatus"
+      :project-name="projectFormExistingId ? currentGraphName || projectFormExistingId : undefined" :initial-folder="currentGraphWorkingPath"
+      @create="submitNewProject" @cancel="projectFormOpen = false" />
+    <ProjectKnowledgeDialog v-if="knowledgeProject" :project="knowledgeProject" @close="knowledgeProject = null" />
+    <StartGroupChatDialog v-if="groupChatSource" :projects="projectCatalog"
+      :source-graph-id="groupChatSource.graphId" :source-node-id="groupChatSource.nodeId"
+      @open="openGroupChat" @close="groupChatSource = null" />
+    <GroupBoardPanel v-if="activeGroupChat" :graph-id="activeGroupChat.graphId" :group="activeGroupChat.chat"
+      :project-name="projectCatalog.find(project => project.id === activeGroupChat?.graphId)?.name"
+      @close="activeGroupChat = null" />
   </div>
 </template>
 
 <style scoped>
 .desktop-workspace {
+  --desktop-workspace-gutter: clamp(10px, 1.2vw, 18px);
+  --desktop-workspace-top-inset: clamp(10px, 2vh, 20px);
+  --desktop-workspace-panel-shadow: 0 2px 5px rgb(0 0 0 / 8%), 0 12px 28px -8px rgb(0 0 0 / 20%);
   height: 100%;
   width: 100%;
   display: flex;
@@ -476,100 +638,63 @@ watch(
 
 .content {
   position: relative;
+  gap: var(--desktop-workspace-gutter);
+  padding: var(--desktop-workspace-top-inset) var(--desktop-workspace-gutter) var(--desktop-workspace-gutter);
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--text-primary) 5%, transparent), transparent 112px),
+    radial-gradient(ellipse at 17% 0%, var(--bg-secondary), transparent 64%),
+    var(--theme-panel-app-background-image, none) center / cover no-repeat,
+    var(--theme-panel-app-background-color, var(--desktop-workspace-background, var(--bg-tertiary)));
 }
 
 .center {
   position: relative;
-}
-
-/* 左侧文件浏览器 */
-.left-sidebar {
-  width: 280px;
-  display: flex;
-  flex-direction: column;
-  background-color: var(--theme-panel-file-panel-background-color, var(--bg-primary));
-  background-image: var(--theme-panel-file-panel-background-image, none);
-  background-size: var(--theme-panel-file-panel-background-size, cover);
-  background-position: var(--theme-panel-file-panel-background-position, center);
-  background-repeat: var(--theme-panel-file-panel-background-repeat, no-repeat);
-  background-blend-mode: var(--theme-panel-file-panel-background-blend-mode, normal);
-  border-right: 1px solid var(--theme-panel-file-panel-border-color, var(--border-subtle));
   overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius);
+  background: var(--bg-primary);
+  box-shadow: var(--desktop-workspace-panel-shadow);
 }
 
-.left-sidebar.collapsed {
-  align-items: center;
-  justify-content: center;
+.desktop-side-chat {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius);
+  box-shadow: var(--desktop-workspace-panel-shadow);
 }
 
-.collapsed-mark {
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  letter-spacing: 2px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--theme-panel-memory-panel-text-muted, var(--text-tertiary));
-  text-transform: uppercase;
-  user-select: none;
+.project-workspace-head {
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 48px; padding: 6px clamp(14px, 2vw, 24px); border-bottom: 1px solid var(--border-subtle);
+  background: linear-gradient(to bottom, var(--bg-primary), color-mix(in srgb, var(--bg-secondary) 70%, var(--bg-primary)));
 }
-
-/* 调整分隔条 - 视觉细但拖拽区域大 */
-.sidebar-resizer {
-  width: 3px;
-  cursor: col-resize;
-  background: var(--theme-panel-app-border-subtle, var(--border-subtle));
-  transition: background 0.15s ease;
-  flex-shrink: 0;
-  position: relative;
+.project-workspace-head h1 {
+  margin: 0; min-width: 0; font-size: 17px; line-height: 1.3; font-weight: var(--desktop-title-weight);
+  letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-
-.sidebar-resizer::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -8px;
-  right: -8px;
-  background: transparent;
+.project-workspace-actions { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 10px; margin-inline-start: auto; }
+.project-session-actions { display: flex; align-items: center; min-width: 0; }
+.project-session-actions:empty { display: none; }
+.project-workspace-views {
+  display: flex; gap: 2px; padding: 3px; border-radius: var(--desktop-control-radius);
+  background: var(--bg-tertiary);
+  --ui-selection-radius: 7px;
+  --ui-selection-height: 28px;
+  --ui-selection-hover-background: var(--bg-hover);
+  --ui-selection-hover-border: transparent;
+  --ui-selection-active-background: var(--bg-primary);
+  --ui-selection-active-border: transparent;
+  --ui-selection-active-text: var(--text-primary);
 }
-
-.sidebar-resizer:hover,
-.sidebar-resizer:active {
-  background: var(--theme-panel-app-text-accent, var(--accent-blue));
+.project-workspace-views button { width: auto; white-space: nowrap; }
+.project-workspace-views button:focus:not(:focus-visible) { outline: none; }
+.project-workspace-views .active { box-shadow: var(--shadow-sm); }
+.project-settings-button {
+  --ui-control-radius: var(--desktop-control-radius);
+  --ui-control-height-compact: 34px;
+  color: var(--text-primary); font-weight: 700; white-space: nowrap;
 }
-
-.memory-resizer {
-  width: 3px;
-  position: absolute;
-  top: 0;
-  left: var(--graph-panel-width);
-  bottom: 0;
-  cursor: col-resize;
-  background: var(--theme-panel-app-border-subtle, var(--border-subtle));
-  transition: background 0.15s ease;
-  flex-shrink: 0;
-  z-index: 120;
+@media (max-width: 760px) {
+  .project-workspace-head { flex-wrap: wrap; gap: 8px; }
+  .project-workspace-actions { max-width: 100%; flex-wrap: wrap; gap: 6px; }
 }
-
-.memory-resizer::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -8px;
-  right: -8px;
-  background: transparent;
-}
-
-.memory-resizer:hover,
-.memory-resizer:active {
-  background: var(--theme-panel-app-text-accent, var(--accent-blue));
-}
-
-.memory-panel-content {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-}
-
 </style>

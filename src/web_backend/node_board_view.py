@@ -27,7 +27,7 @@ BOARD_PERSISTENT_FIELDS = {
     "node_id",
     "graph_id",
     "type_id",
-    "name",
+    "DisplayName",
     "input_num",
     "output_num",
     "ui",

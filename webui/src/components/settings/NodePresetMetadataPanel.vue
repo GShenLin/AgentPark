@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
 import ExpandableTextarea from '../ExpandableTextarea.vue'
 import FormTextInput from '../FormTextInput.vue'
@@ -20,51 +21,48 @@ const eventRulesContent = defineModel<string>('eventRulesContent', { required: t
 </script>
 
 <template>
-  <details class="profile-metadata">
-    <summary>
-      <span>Preset metadata and event rules</span>
-      <span aria-hidden="true">›</span>
-    </summary>
+  <details class="config-field-group">
+    <summary class="config-field-group-summary">{{ t('settingsDetail.presetMetadata') }}</summary>
     <div class="profile-metadata-content">
       <div class="profile-metadata-grid">
         <label>
-          <span>Node type</span>
+          <span>{{ t('settingsDetail.nodeType') }}</span>
           <FormTextInput :model-value="nodeTypeId" readonly />
         </label>
         <label>
-          <span>Node name</span>
-          <FormTextInput v-model="nodeName" placeholder="Optional" />
+          <span>{{ t('settingsDetail.nodeName') }}</span>
+          <FormTextInput v-model="nodeName" :placeholder="t('settingsDetail.optional')" />
         </label>
         <label class="profile-description-field">
-          <span>Description</span>
+          <span>{{ t('settingsDetail.description') }}</span>
           <ExpandableTextarea
             v-model="description"
-            title="Preset description"
-            aria-label="Preset description"
+            :title="t('settingsDetail.presetDescription')"
+            :aria-label="t('settingsDetail.presetDescription')"
             :rows="3"
           />
         </label>
         <label>
-          <span>Source graph</span>
-          <FormTextInput v-model="sourceGraphId" placeholder="Optional" />
+          <span>{{ t('settingsDetail.sourceGraph') }}</span>
+          <FormTextInput v-model="sourceGraphId" :placeholder="t('settingsDetail.optional')" />
         </label>
         <label>
-          <span>Source node</span>
-          <FormTextInput v-model="sourceNodeId" placeholder="Optional" />
+          <span>{{ t('settingsDetail.sourceNode') }}</span>
+          <FormTextInput v-model="sourceNodeId" :placeholder="t('settingsDetail.optional')" />
         </label>
       </div>
       <div class="profile-event-head">
         <div>
-          <strong>Event rules</strong>
-          <span>Advanced preset data; preserved independently from node fields.</span>
+          <strong>{{ t('settingsDetail.eventRules') }}</strong>
+          <span>{{ t('settingsDetail.eventRulesHint') }}</span>
         </div>
-        <ActionButton compact :disabled="saving" @click="$emit('format')">Format</ActionButton>
+        <ActionButton compact :disabled="saving" @click="$emit('format')">{{ t('settings.format') }}</ActionButton>
       </div>
       <ExpandableTextarea
         v-model="eventRulesContent"
-        title="Preset event rules JSON"
+        :title="t('settingsDetail.eventRulesJson')"
         spellcheck="false"
-        aria-label="Preset event rules JSON"
+        :aria-label="t('settingsDetail.eventRulesJson')"
         :rows="8"
         min-height="160px"
       />
@@ -73,47 +71,11 @@ const eventRulesContent = defineModel<string>('eventRulesContent', { required: t
 </template>
 
 <style scoped>
-.profile-metadata {
-  border: 1px solid var(--theme-panel-node-side-editor-input-border, var(--border-subtle));
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.2);
-  overflow: hidden;
-}
-
-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 11px 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  list-style: none;
-  user-select: none;
-}
-
-summary::-webkit-details-marker {
-  display: none;
-}
-
-summary span:last-child {
-  color: var(--text-tertiary);
-  font-size: 18px;
-  line-height: 1;
-  transition: transform 0.16s ease;
-}
-
-details[open] > summary span:last-child {
-  transform: rotate(90deg);
-}
-
 .profile-metadata-content {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 2px 12px 12px;
+  padding: 12px;
 }
 
 .profile-metadata-grid {
@@ -133,8 +95,8 @@ label {
 }
 
 label > span {
-  color: var(--text-secondary);
-  font-size: 11px;
+  color: var(--text-primary);
+  font-size: 12px;
   font-weight: 600;
 }
 

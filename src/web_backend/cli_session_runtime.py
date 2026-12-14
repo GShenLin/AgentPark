@@ -6,7 +6,11 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
-from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+try:
+    from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+except ModuleNotFoundError:
+    ClaudeSessionManager = None  # Optional desktop harness SDK (unavailable on Android).
+
 from nodes.claude_node.runtime.session_projection import project_session_records
 from nodes.claude_node.runtime.session_state import SESSION_STATE_FILENAME
 from nodes.claude_node.runtime.session_state import read_selected_session_id
@@ -22,25 +26,47 @@ from nodes.codex_node.runtime.thread_state import session_runtime_key as codex_r
 from nodes.codex_node.runtime.thread_state import write_selected_thread_id
 from src.workspace_settings import get_workspace_root
 
-from .node_memory_store import replace_node_memory_records
-from .node_state_machine import parse_node_state
+from src.node_storage.node_execution_context import resolve_node_storage_paths
+from src.node_storage.node_memory_store import replace_node_memory_records
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID, live_target, session_directory
+from src.node_storage.node_session_turns import inflight_sessions
+from src.node_storage.node_state_machine import parse_node_state
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
 from .shared import HTTPException
 from .shared import _read_json_dict
 
 
+def _claude_session_manager():
+    if ClaudeSessionManager is not None:
+        return ClaudeSessionManager
+    try:
+        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager as manager
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"Claude Code session runtime is unavailable on this platform: {exc}") from exc
+    return manager
+
+
 class CliSessionRuntime(HostBoundService):
-    def list_cli_sessions(self, node_id: str, graph_id: str = "") -> dict[str, Any]:
-        target = self._target(node_id, graph_id, require_supported=False)
+    def list_cli_sessions(self, node_id: str, graph_id: str = "", session_id: str = "") -> dict[str, Any]:
+        target = self._target(node_id, graph_id, session_id=session_id, require_supported=False)
         if not target["supported"]:
             return self._response(target, active_session_id="", sessions=[])
         try:
+            if target["session_kind"] == "acp":
+                from src.harness.acp_sessions import list_acp_sessions
+                supported, active_session_id, sessions = list_acp_sessions(
+                    target["config_path"], target["config"], target["session_dir"],
+                )
+                if not supported:
+                    return self._response({**target, "supported": False}, active_session_id="", sessions=[])
+                return self._response(target, active_session_id=active_session_id, sessions=sessions)
             active_session_id = self._read_selected(target)
             sessions = self._list(target)
             if active_session_id and all(item["id"] != active_session_id for item in sessions):
                 active = self._active_summary(target, active_session_id)
                 sessions.insert(0, active)
-        except (CodexAppServerError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        except (CodexAppServerError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return self._response(
             target,
@@ -48,10 +74,21 @@ class CliSessionRuntime(HostBoundService):
             sessions=sessions,
         )
 
-    def select_cli_session(self, node_id: str, payload: dict, graph_id: str = "") -> dict[str, Any]:
-        target = self._target(node_id, graph_id, require_supported=True)
+    def select_cli_session(
+        self,
+        node_id: str,
+        payload: dict,
+        graph_id: str = "",
+        node_session_id: str = "",
+    ) -> dict[str, Any]:
+        target = self._target(node_id, graph_id, session_id=node_session_id, require_supported=True)
         config = _read_json_dict(target["config_path"])
-        if parse_node_state(config.get("state")) == "working":
+        if target["session_kind"] == "acp":
+            state = runtime_state_memory_store.snapshot(target["config_path"])
+            is_busy = target["node_session_id"] in inflight_sessions(state)
+        else:
+            is_busy = parse_node_state(config.get("state")) == "working"
+        if is_busy:
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot switch {target['session_label']} Session while the node is working.",
@@ -64,10 +101,23 @@ class CliSessionRuntime(HostBoundService):
             )
         session_id = str(raw_session_id or "").strip()
         records: list[dict[str, Any]] = []
+        selected_cwd = target["cwd"]
         if session_id:
             try:
-                records = self._read_records(target, session_id)
-            except (CodexAppServerError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                if target["session_kind"] == "acp":
+                    from src.harness.acp_sessions import AcpSessionUnsupportedError, load_acp_session_history
+                    records, selected_cwd = load_acp_session_history(
+                        target["config_path"], target["config"], target["session_dir"], session_id,
+                    )
+                else:
+                    records = self._read_records(target, session_id)
+            except HTTPException:
+                raise
+            except ValueError as exc:
+                if target["session_kind"] == "acp" and type(exc).__name__ == "AcpSessionUnsupportedError":
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            except (CodexAppServerError, OSError, RuntimeError, TimeoutError, TypeError) as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
         self._close_runtime_session(target)
         try:
@@ -76,37 +126,47 @@ class CliSessionRuntime(HostBoundService):
                 target["messages_path"],
                 records,
             )
-            self._write_selected(target, session_id)
+            if target["session_kind"] == "acp":
+                from src.harness.acp_sessions import write_acp_selected_session
+                write_acp_selected_session(
+                    target["config_path"], target["config"], target["session_dir"], session_id, selected_cwd,
+                )
+            else:
+                self._write_selected(target, session_id)
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
                 detail=f"Failed to select {target['session_label']} Session: {exc}",
             ) from exc
-        self.core.node_live_outputs.clear(target["graph_id"], target["node_id"])
+        if target["session_kind"] == "acp":
+            store, live_key = live_target(self.core, target["node_id"], target["node_session_id"])
+            store.clear(target["graph_id"], live_key)
+        else:
+            self.core.node_live_outputs.clear(target["graph_id"], target["node_id"])
         return {
             "ok": True,
-            **self.list_cli_sessions(target["node_id"], target["graph_id"]),
+            **self.list_cli_sessions(target["node_id"], target["graph_id"], target["node_session_id"]),
         }
 
     def _list(self, target: dict[str, Any]) -> list[dict[str, Any]]:
         if target["session_kind"] == "codex":
             threads = CodexSessionManager.instance().list_threads(target["command"])
             return [_codex_summary(thread) for thread in threads]
-        sessions = ClaudeSessionManager.instance().list_sessions(target["cwd"])
+        sessions = _claude_session_manager().instance().list_sessions(target["cwd"])
         return [_claude_summary(session) for session in sessions]
 
     def _active_summary(self, target: dict[str, Any], session_id: str) -> dict[str, Any]:
         if target["session_kind"] == "codex":
             thread = CodexSessionManager.instance().read_thread(target["command"], session_id)
             return _codex_summary(thread)
-        info = ClaudeSessionManager.instance().get_session_info(target["cwd"], session_id)
+        info = _claude_session_manager().instance().get_session_info(target["cwd"], session_id)
         return _claude_summary(info) if info is not None else _missing_summary(session_id)
 
     def _read_records(self, target: dict[str, Any], session_id: str) -> list[dict[str, Any]]:
         if target["session_kind"] == "codex":
             thread = CodexSessionManager.instance().read_thread(target["command"], session_id)
             return project_thread_records(thread)
-        messages = ClaudeSessionManager.instance().read_session(target["cwd"], session_id)
+        messages = _claude_session_manager().instance().read_session(target["cwd"], session_id)
         return project_session_records(messages)
 
     def _read_selected(self, target: dict[str, Any]) -> str:
@@ -123,7 +183,9 @@ class CliSessionRuntime(HostBoundService):
     def _close_runtime_session(self, target: dict[str, Any]) -> None:
         from src.harness.process_manager import HarnessProcesses
         if HarnessProcesses._instance is not None:
-            HarnessProcesses._instance.stop(os.path.dirname(target["config_path"]))
+            HarnessProcesses._instance.forget(target["session_dir"])
+        if target["session_kind"] == "acp":
+            return
         if target["session_kind"] == "codex":
             runtime_key = codex_runtime_key(
                 target["graph_id"],
@@ -137,7 +199,7 @@ class CliSessionRuntime(HostBoundService):
                 target["node_id"],
                 target["state_path"],
             )
-            ClaudeSessionManager.instance().close_session(runtime_key)
+            _claude_session_manager().instance().close_session(runtime_key)
 
     def _response(
         self,
@@ -162,6 +224,7 @@ class CliSessionRuntime(HostBoundService):
         node_id: str,
         graph_id: str,
         *,
+        session_id: str = "",
         require_supported: bool,
     ) -> dict[str, Any]:
         safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
@@ -169,7 +232,7 @@ class CliSessionRuntime(HostBoundService):
         config_path = self.graph_runtime._node_config_path(safe_node_id, safe_graph_id)
         config = _read_json_dict(config_path)
         type_id = str(config.get("type_id") or "").strip()
-        session_kind = {"codex_node": "codex", "claude_node": "claude"}.get(type_id, "")
+        session_kind = {"codex_node": "codex", "claude_node": "claude", "acp_agent_node": "acp"}.get(type_id, "")
         supported = bool(session_kind)
         if require_supported and not supported:
             raise HTTPException(
@@ -177,24 +240,43 @@ class CliSessionRuntime(HostBoundService):
                 detail=f"Node {safe_node_id!r} does not support native CLI Sessions.",
             )
         node_directory = os.path.dirname(config_path)
-        cwd = (
-            _working_directory(config)
-            if session_kind == "claude"
-            else os.path.abspath(get_workspace_root())
-        )
+        node_session_id = str(session_id or "").strip() or DEFAULT_SESSION_ID
+        session_dir = session_directory(config_path, node_session_id)
+        session_label = {"codex": "Codex", "claude": "Claude"}.get(session_kind, "")
+        if session_kind == "acp":
+            from src.harness.acp_sessions import resolve_acp_working_directory
+            from src.harness.acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
+            raw_acp_config = config.get("acp_config")
+            target_id, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+            session_label = TARGETS[target_id].label
+            cwd = resolve_acp_working_directory(config_path, config)
+            storage_paths = resolve_node_storage_paths(config_path, node_session_id)
+            memory_path = storage_paths["memory_path"]
+            messages_path = storage_paths["messages_path"]
+        else:
+            cwd = (
+                _working_directory(config)
+                if session_kind == "claude"
+                else os.path.abspath(get_workspace_root())
+            )
+            memory_path = self.graph_runtime._node_memory_path(safe_node_id, safe_graph_id)
+            messages_path = self.graph_runtime._node_messages_path(safe_node_id, safe_graph_id)
         return {
             "supported": supported,
             "session_kind": session_kind,
-            "session_label": {"codex": "Codex", "claude": "Claude"}.get(session_kind, ""),
+            "session_label": session_label,
             "node_id": safe_node_id,
             "graph_id": safe_graph_id,
+            "node_session_id": node_session_id,
             "config_path": config_path,
+            "config": config,
+            "session_dir": session_dir,
             "state_path": os.path.join(
                 node_directory,
                 THREAD_STATE_FILENAME if session_kind == "codex" else SESSION_STATE_FILENAME,
             ),
-            "memory_path": self.graph_runtime._node_memory_path(safe_node_id, safe_graph_id),
-            "messages_path": self.graph_runtime._node_messages_path(safe_node_id, safe_graph_id),
+            "memory_path": memory_path,
+            "messages_path": messages_path,
             "command": resolve_command("codex", str(config.get("codex_command") or "codex").strip()),
             "cwd": cwd,
         }

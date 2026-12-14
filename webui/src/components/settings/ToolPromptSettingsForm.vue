@@ -80,7 +80,7 @@ function add() {
 </template>
 
 <style scoped>
-.prompt-settings { padding: 20px; }
+.prompt-settings { min-width: 0; }
 h2 { margin: 0 0 10px; font-size: 18px; }
 .intro, .hint { color: var(--text-secondary); line-height: 1.65; }
 .intro { max-width: 960px; }
@@ -102,6 +102,5 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font
 @media (max-width: 760px) {
   .prompt-columns { grid-template-columns: minmax(0, 1fr); }
   .prompt-list { max-height: 220px; }
-  .prompt-settings { padding: 12px; }
 }
 </style>

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,3 +176,26 @@ def test_sse_stream_remains_cancellable_without_total_timeout(monkeypatch):
         )
 
     assert process.poll() is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_curl_exit_code_survives_request_and_stream_errors(monkeypatch, stream):
+    transport = CurlHttpTransport()
+    monkeypatch.setattr(transport, "_provider_pressure_slot", _unlocked_provider_slot)
+
+    def popen(*_args, **kwargs):
+        if stream:
+            kwargs["stderr"].write(b"curl: (35) TLS handshake failed")
+            process = _FakeProcess(BytesIO())
+            process._return_code = 35
+            return process
+        return SimpleNamespace(returncode=35, poll=lambda: 35,
+            communicate=lambda **_: (b"000", b"curl: (35) TLS handshake failed"))
+
+    monkeypatch.setattr(curl_transport.subprocess, "Popen", popen)
+    with pytest.raises(CurlTransportError) as caught:
+        if stream:
+            list(transport.stream_sse_data(url="https://example.test/responses", headers={}, payload_json="{}", timeout_sec=1))
+        else:
+            transport.request(url="https://example.test/responses", timeout_sec=1)
+    assert caught.value.curl_exit_code == 35

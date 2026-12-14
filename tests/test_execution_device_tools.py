@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.providers.agent_runtime_context import (
+from src.runtime_context.agent_runtime_context import (
     AgentRuntimeContext, bind_agent_runtime_context, get_agent_runtime_context,
 )
 from src.providers.tool_call_execution import execute_tool_call_envelopes_parallel
 from src.remote_workspace import device_tools
 from src.remote_workspace.device_state import device_state, execution_operation
 from src.remote_workspace.inspection import inspect_workspace
-from src.remote_workspace.model_context import refresh_execution_messages
+from src.runtime_context.model_context import refresh_execution_messages
 from src.tool.base_tool import BaseTool
 from src.tool.tool_call_protocol import ToolCallEnvelope
 

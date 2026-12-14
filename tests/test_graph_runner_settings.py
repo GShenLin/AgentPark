@@ -2,7 +2,7 @@ import json
 import threading
 import time
 
-from src.web_backend import state_store
+from src.node_storage import state_store
 from src.web_backend.graph_runner_runtime import _GraphRunnerWakeSignal
 from src.web_backend.graph_runner_state import GraphExecutor, GraphRunnerState
 
@@ -103,7 +103,7 @@ def test_graph_scheduler_submits_one_task_per_ready_pending_node(monkeypatch, tm
 
 def test_graph_scheduler_releases_finished_task_and_schedules_next_pending(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     facade = backend.WebBackendFacade()
     graph_runtime = facade.core.graph_runtime
@@ -166,7 +166,7 @@ def test_graph_scheduler_releases_finished_task_and_schedules_next_pending(monke
 
 def test_graph_scheduler_reports_remaining_ready_pending_after_submission(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import state_store
+    from src.node_storage import state_store
 
     facade = backend.WebBackendFacade()
     graph_runtime = facade.core.graph_runtime

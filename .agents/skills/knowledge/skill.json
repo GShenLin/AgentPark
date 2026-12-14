@@ -67,7 +67,7 @@
             "type": "integer"
           },
           "mode": {
-            "default": "hybrid",
+            "description": "不传时，有 Embedding 配置的库默认用混合检索，未配置的库默认用关键词检索。",
             "enum": [
               "hybrid",
               "semantic",

@@ -25,7 +25,7 @@ function setup() {
 describe('node open diagnostic capture', () => {
   it('measures app work without replacing its value or swallowing its error', () => {
     const send = setup()
-    beginNodeOpenTrace('XYJ', 'Package1')
+    beginNodeOpenTrace('DemoGame', 'Package1')
     expect(measureNodeOpenWork('sse_parse', 10, () => 42)).toBe(42)
     const error = new Error('original failure')
     expect(() => measureNodeOpenWork('sse_dispatch', 10, () => { throw error })).toThrow(error)
@@ -36,11 +36,11 @@ describe('node open diagnostic capture', () => {
   })
   it('correlates requests and measurements and saves after the capture window', () => {
     const send = setup()
-    beginNodeOpenTrace('XYJ', 'Package1')
-    const request = traceNodeOpenRequest('/api/nodes/instances/Package1/memory?graph_id=XYJ')!
+    beginNodeOpenTrace('DemoGame', 'Package1')
+    const request = traceNodeOpenRequest('/api/nodes/instances/Package1/memory?graph_id=DemoGame')!
     request.mark('response_headers', { status: 200 })
     request.mark('response_json', { body_and_json_ms: 3 })
-    nodeOpenMarker('XYJ', 'Package1')!('scroll_layout', { height_read_ms: 85 })
+    nodeOpenMarker('DemoGame', 'Package1')!('scroll_layout', { height_read_ms: 85 })
     expect(traceNodeOpenRequest('/api/nodes/instances/Package1/open-diagnostics')).toBeNull()
     expect(send).not.toHaveBeenCalled()
     vi.advanceTimersByTime(10000)
@@ -49,15 +49,15 @@ describe('node open diagnostic capture', () => {
     expect(trace.events.find((event: {stage: string}) => event.stage === 'response_json')?.request_id).toBe(request.requestId)
     expect(trace.events.at(-1)?.stage).toBe('capture_end')
     expect(JSON.stringify(trace)).not.toContain('?graph_id')
-    expect(nodeOpenMarker('XYJ', 'Package1')).toBeNull()
+    expect(nodeOpenMarker('DemoGame', 'Package1')).toBeNull()
   })
 
   it('keeps a stale response from being attributed to the next node', () => {
     const send = setup()
-    beginNodeOpenTrace('XYJ', 'Package1')
+    beginNodeOpenTrace('DemoGame', 'Package1')
     const request = traceNodeOpenRequest('/api/sample')!
-    const mark = nodeOpenMarker('XYJ', 'Package1')!
-    beginNodeOpenTrace('XYJ', 'Build1')
+    const mark = nodeOpenMarker('DemoGame', 'Package1')!
+    beginNodeOpenTrace('DemoGame', 'Build1')
     request.mark('response_json', { body_and_json_ms: 99 })
     mark('scroll_layout', { height_read_ms: 99 })
     vi.advanceTimersByTime(10000)

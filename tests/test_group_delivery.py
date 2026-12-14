@@ -30,13 +30,13 @@ class GroupDeliveryTests(unittest.TestCase):
         self.events = []
         self.enqueue_error = None
 
-        def enqueue(node, item, *, graph_id):
+        def enqueue(node, item, *, graph_id, title=None):
             if self.enqueue_error:
                 raise RuntimeError(self.enqueue_error)
             self.queued.setdefault((graph_id, node, item["idempotency_key"]), item)
             return {"ok": True}
 
-        self.core = SimpleNamespace(node_ops=SimpleNamespace(enqueue_node_instance_pending=enqueue),
+        self.core = SimpleNamespace(node_ops=SimpleNamespace(enqueue_node_instance_pending=enqueue, enqueue_session_task=enqueue),
                                     graph_events=SimpleNamespace(publish=lambda graph, event: self.events.append((graph, event))))
         self.service = GroupDeliveryService(self.core)
 
@@ -225,14 +225,12 @@ class GroupDeliveryTests(unittest.TestCase):
         for title in ['Independent UI review', 'Second review queued for same member']:
             tasks.create(self.group.id, CreateTask(title=title, owner_id='engine'), None)
         self.service.poll_graph(self.graph)
-        self.assertEqual(len(self.queued), 2)  # One anchor per member, even while busy.
+        self.assertEqual(len(self.queued), 4)  # The two tasks can start while the chat is active.
         self.assertEqual({e['seq'] for e in active.events}, old_sequences)
-        active.complete()
-        self.service.poll_graph(self.graph)
-        new_batches = [batch for batch in self.delivery.batches() if batch['node_id'] == 'engine']
-        self.assertEqual(len(new_batches), 1)
-        pending = self.delivery.resolve('engine', new_batches[0]['reference'])
-        self.assertEqual(len(pending), 2)
+        task_batches = [batch for batch in self.delivery.batches() if batch['node_id'] == 'engine' and batch['task_title']]
+        runs = [self.delivery.resolve('engine', batch['reference']) for batch in task_batches]
+        self.assertEqual([len(run) for run in runs], [1, 1])
+        pending = [run[0] for run in runs]
         self.assertTrue(all(e['kind'] == 'task_created' for e in pending))
         self.assertFalse(old_sequences & {e['seq'] for e in pending})
 

@@ -1,10 +1,9 @@
 import json
-import random
-import time
 from typing import Callable
 
-from src.providers.doubao_agent_common import _CurlHTTPError, _CurlTransportError, _ResponsesIncompleteError, format_doubao_http_error
+from src.providers.doubao_agent_common import _CurlHTTPError, _CurlTransportError, _ResponsesIncompleteError, raise_doubao_chat_error
 from src.providers.doubao_curl_stream_transport import DoubaoCurlStreamTransport
+from src.providers.doubao_stream_retry import retry_doubao_stream
 from src.providers.openai_responses_stream_normalizer import OpenAIResponsesStreamEventNormalizer
 from src.providers.provider_runtime_events import ProviderRuntimeEventMixin
 from src.providers.responses_stream_events import ResponsesOutputItemAdded
@@ -65,6 +64,7 @@ class DoubaoStreamRuntime(DoubaoCurlStreamTransport, ProviderRuntimeEventMixin, 
                 debug_events.append({"index": len(debug_events), "raw": "[DONE]"})
                 continue
             event = self._parse_sse_json_event(data_text, stage="chat_completions_stream_parse")
+            raise_doubao_chat_error(event)
             debug_events.append(
                 self._build_chat_sse_debug_event(
                     index=len(debug_events),
@@ -181,55 +181,18 @@ class DoubaoStreamRuntime(DoubaoCurlStreamTransport, ProviderRuntimeEventMixin, 
         thinking_stream_handler: Callable[[object, object, object], None] | None = None,
     ) -> dict:
         timeout = self.config.get("timeoutMs", 60000) / 1000
-        current_delay = float(retry_delay)
-        for attempt in range(max_retries + 1):
-            try:
-                return self._stream_chat_completions_once(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    timeout_sec=timeout,
-                    stream_handler=stream_handler,
-                    thinking_stream_handler=thinking_stream_handler,
-                )
-            except _CurlHTTPError as e:
-                status_code = int(e.status_code or 0)
-                response_body = str(e.response_body or "")
-                if status_code == 400:
-                    self._dump_http_400_request(
-                        endpoint=endpoint,
-                        url=url,
-                        method="POST",
-                        headers=headers,
-                        payload_json=payload_json,
-                        status_code=status_code,
-                        response_body=response_body,
-                    )
-                error_str = format_doubao_http_error(status_code, response_body)
-                retryable = self._http_status_retryable(status_code)
-                if retryable and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="chat_completions_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(error_str)
-            except _CurlTransportError as e:
-                error_str = str(e)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="chat_completions_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
-            except Exception as e:
-                error_str = str(e)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="chat_completions_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
-        raise RuntimeError("Error: Max retries exceeded")
+
+        def stream_once():
+            return self._stream_chat_completions_once(
+                url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout,
+                stream_handler=stream_handler, thinking_stream_handler=thinking_stream_handler,
+            )
+
+        return retry_doubao_stream(
+            self, stream_once, endpoint=endpoint, url=url, headers=headers, payload_json=payload_json,
+            stage="chat_completions_retry", max_retries=max_retries, retry_delay=retry_delay,
+        )
+
     def _stream_responses_once(
         self,
         *,
@@ -293,7 +256,9 @@ class DoubaoStreamRuntime(DoubaoCurlStreamTransport, ProviderRuntimeEventMixin, 
                     item_event_handler(normalized_event)
                 if isinstance(normalized_event, ResponsesStreamFailure):
                     if normalized_event.event_type in {"response.failed", "response.error", "error"} or normalized_event.status_code:
-                        raise _CurlHTTPError(normalized_event.status_code, normalized_event.message)
+                        raise _CurlHTTPError(
+                            normalized_event.status_code, normalized_event.message, provider_code=normalized_event.code,
+                        )
                     raise _CurlTransportError(normalized_event.message)
                 if isinstance(normalized_event, ResponsesResponseIncomplete):
                     raise _ResponsesIncompleteError(
@@ -404,6 +369,7 @@ class DoubaoStreamRuntime(DoubaoCurlStreamTransport, ProviderRuntimeEventMixin, 
                 return synthesized
             return completed_response
         return _build_synthetic_response()
+
     def _stream_responses_with_retry(
         self,
         *,
@@ -418,55 +384,16 @@ class DoubaoStreamRuntime(DoubaoCurlStreamTransport, ProviderRuntimeEventMixin, 
         item_event_handler: Callable[[ResponsesStreamEvent], None] | None = None,
     ) -> dict:
         timeout = self.config.get("timeoutMs", 60000) / 1000
-        current_delay = float(retry_delay)
-        for attempt in range(max_retries + 1):
-            try:
-                return self._stream_responses_once(
-                    url=url,
-                    headers=headers,
-                    payload_json=payload_json,
-                    timeout_sec=timeout,
-                    stream_handler=stream_handler,
-                    thinking_stream_handler=thinking_stream_handler,
-                    item_event_handler=item_event_handler,
-                )
-            except _CurlHTTPError as e:
-                status_code = int(e.status_code or 0)
-                response_body = str(e.response_body or "")
-                if status_code == 400:
-                    self._dump_http_400_request(
-                        endpoint=endpoint,
-                        url=url,
-                        method="POST",
-                        headers=headers,
-                        payload_json=payload_json,
-                        status_code=status_code,
-                        response_body=response_body,
-                    )
-                error_str = format_doubao_http_error(status_code, response_body)
-                retryable = self._http_status_retryable(status_code)
-                if retryable and attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="responses_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(error_str)
-            except _CurlTransportError as e:
-                error_str = str(e)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="responses_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
-            except _ResponsesIncompleteError as e:
-                raise RuntimeError(str(e)) from e
-            except Exception as e:
-                error_str = str(e)
-                if attempt < max_retries:
-                    self._emit_retry_notice(error=error_str, delay=current_delay, stage="responses_retry")
-                    time.sleep(current_delay + random.uniform(0, 0.5))
-                    current_delay *= 2
-                    continue
-                raise RuntimeError(f"Error after {max_retries} retries: {error_str}")
-        raise RuntimeError("Error: Max retries exceeded")
+
+        def stream_once():
+            return self._stream_responses_once(
+                url=url, headers=headers, payload_json=payload_json, timeout_sec=timeout,
+                stream_handler=stream_handler, thinking_stream_handler=thinking_stream_handler,
+                item_event_handler=item_event_handler,
+            )
+
+        return retry_doubao_stream(
+            self, stream_once, endpoint=endpoint, url=url, headers=headers, payload_json=payload_json,
+            stage="responses_retry", max_retries=max_retries, retry_delay=retry_delay,
+            item_event_handler=item_event_handler,
+        )

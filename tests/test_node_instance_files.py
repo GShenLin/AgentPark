@@ -3,7 +3,7 @@ import json
 
 def test_list_node_instance_files_returns_recursive_relative_paths(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     graph_id = "file_picker"
     node_id = "node1"
@@ -34,7 +34,7 @@ def test_list_node_instance_files_returns_recursive_relative_paths(monkeypatch, 
 
 def test_list_node_instance_files_rejects_missing_node_directory(monkeypatch, tmp_path):
     import src.web_backend as backend
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     runtime_root = tmp_path / "runtime"
     (runtime_root / "memories").mkdir(parents=True)

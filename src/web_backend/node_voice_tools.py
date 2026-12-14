@@ -18,7 +18,7 @@ class VoiceToolFeedback:
             if not call_id or len(call_id) > 200:
                 raise HTTPException(400, '工具调用编号无效。')
             if call_id in lease.tasks:
-                raise HTTPException(400, '后台任务状态必须从节点执行记录回传。')
+                raise HTTPException(400, '后台任务状态必须从智能体执行记录回传。')
             if payload.image_frame_id is not None and payload.image_frame_id not in lease.screenshots:
                 raise HTTPException(400, '图片结果不属于当前通话的截图。')
             session = lease.call.session

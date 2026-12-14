@@ -7,12 +7,12 @@ import pytest
 
 from src.tool.task_direction_tools import get_task_direction
 from src.tool.task_direction_tools import replace_task_direction
-from src.task_direction_completion import TaskDirectionCompletion
-from src.task_direction_models import TaskDirectionContractError
-from src.task_direction_models import TaskDirectionState
-from src.task_direction_store import TaskDirectionRevisionConflict
-from src.task_direction_store import TaskDirectionStore
-from src.task_direction_store import archive_legacy_task_artifacts
+from src.task_direction.task_direction_completion import TaskDirectionCompletion
+from src.task_direction.task_direction_models import TaskDirectionContractError
+from src.task_direction.task_direction_models import TaskDirectionState
+from src.task_direction.task_direction_store import TaskDirectionRevisionConflict
+from src.task_direction.task_direction_store import TaskDirectionStore
+from src.task_direction.task_direction_store import archive_legacy_task_artifacts
 def _state(**overrides):
     payload = {
         "objective": "Analyze the repository and report evidence-backed architecture risks.",

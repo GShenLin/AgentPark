@@ -1,5 +1,7 @@
 # Shared node/group composer — 2026-09-27
 
+> 历史记录：保留当时的实现、环境与验证结论；当前使用与合同请读[协作组指南](agent-groups-guide.md)。其他记录见[历史索引](history/README.md)。
+
 NodeInputDock and GroupComposer now render the same MessageComposer. Shared
 useMessageAttachments owns file selection uploads, clipboard image/file uploads,
 mixed clipboard text insertion, internal/native drops, deduplication and upload
@@ -17,7 +19,7 @@ Private recipients and membership revocation apply to attachments as to text.
 ## Verification
 
 - vue-tsc and canonical Vite production build passed. Deployed instance
-  `83eaa4a6e9834754967e7d232d44c88b`, PID4048; restart worker13780. All graph runners
+  `example-id`, PID4048; restart worker13780. All graph runners
   had zero active work before restart; checkpoint captured zero nodes.
 - 36 focused domain/API/delivery tests passed. Added attachment-only/invalid input,
   attachment-sensitive idempotency, restored outbox delivery to both members,

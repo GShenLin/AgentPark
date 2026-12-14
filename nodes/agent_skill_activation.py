@@ -3,9 +3,23 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from nodes.agent_skill_loader import SkillDefinition
+from src.runtime_cancellation import raise_if_cancel_requested
+from src.skills.message_selection import SkillSelectionError
 
 
 SKILL_ACTIVATION_CATALOG_TAG = "available_skill_activations"
+
+
+def activate_requested_skills(
+    agent: object, names: tuple[str, ...], cancel_source: object,
+) -> tuple[SkillDefinition, ...]:
+    if not names:
+        return ()
+    raise_if_cancel_requested(cancel_source)
+    runtime = getattr(agent, "_agentpark_skill_runtime", None)
+    if runtime is None:
+        raise SkillSelectionError(f"Skills are not available on this node: {', '.join(names)}")
+    return runtime.activate_requested(names)
 
 
 def bind_deferred_skills(
@@ -17,7 +31,7 @@ def bind_deferred_skills(
 ) -> None:
     definitions = list(skills or [])
     if not definitions:
-        from src.providers.agent_runtime_context import get_agent_runtime_context
+        from src.runtime_context.agent_runtime_context import get_agent_runtime_context
         from src.skills.activation_state import clear_active_skills
         directory = get_agent_runtime_context(agent).node_directory
         if directory:
@@ -46,9 +60,14 @@ def render_skill_context(agent: object) -> str:
         return ""
     lines = [
         f"<{SKILL_ACTIVATION_CATALOG_TAG}>",
-        "Use activate_skill to load a skill's instructions and tools, and deactivate_skill to close it; "
-        "activation lasts for this user turn unless scope is conversation. Reading files does not "
-        "activate skills. The current state below overrides history.",
+        "For each user request, match the intended result and any attachments against the skill descriptions below. "
+        "When a skill applies, use it proactively without waiting for the user to name it. "
+        "Use an explicitly selected skill first when the user selects one.",
+        "Activate a matching inactive skill with activate_skill before starting the work it covers. "
+        "Follow the active skill's instructions, use its tools as needed, and verify the result before delivery. "
+        "If no skill applies, use the appropriate available tools.",
+        "Use deactivate_skill to close a skill. Activation lasts for this user turn unless scope is conversation. "
+        "Reading files does not activate skills. The current state below overrides history.",
     ]
     for skill in runtime.definitions.values():
         lines.extend([

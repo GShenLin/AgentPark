@@ -7,14 +7,13 @@ import os
 import queue
 import subprocess
 import threading
-import time
 
 from src.runtime_cancellation import raise_if_cancel_requested
 from .process import stop_process
 
 
 class JsonlProcess:
-    def __init__(self, argv, *, cwd, env, timeout, cancel_source=None):
+    def __init__(self, argv, *, cwd, env, cancel_source=None):
         self.job = None
         self.closed = threading.Event()
         self.disposed = False
@@ -37,14 +36,13 @@ class JsonlProcess:
             if self.job:
                 self.job.close()
             raise
-        self.reset(timeout, cancel_source)
+        self.set_cancel_source(cancel_source)
         self.workers = [threading.Thread(target=self._read, daemon=True),
                         threading.Thread(target=self._read_errors, daemon=True)]
         for worker in self.workers:
             worker.start()
 
-    def reset(self, timeout, cancel_source):
-        self.deadline = time.monotonic() + timeout
+    def set_cancel_source(self, cancel_source):
         self.cancel_source = cancel_source
 
     def is_alive(self):
@@ -84,11 +82,11 @@ class JsonlProcess:
         self.process.stdin.write(json.dumps(value, ensure_ascii=False) + "\n")
         self.process.stdin.flush()
 
-    def receive(self):
+    def receive(self, *, on_poll=None):
         while True:
             raise_if_cancel_requested(self.cancel_source)
-            if time.monotonic() >= self.deadline:
-                raise TimeoutError("Harness response timed out. " + "".join(self.errors)[-4000:])
+            if on_poll is not None:
+                on_poll()
             try:
                 value = self.inbox.get(timeout=0.1)
             except queue.Empty:

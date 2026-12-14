@@ -203,7 +203,12 @@ def test_realtime_call_uses_existing_auth_and_ga_multipart_contract(monkeypatch)
     assert edit["parameters"]["required"] == ["expected_text", "text"]
     assert edit["parameters"]["additionalProperties"] is False
     assert session["audio"]["output"]["voice"] == "marin"
-    assert session["audio"]["input"]["turn_detection"]["interrupt_response"] is True
+    audio_input = session["audio"]["input"]
+    assert audio_input["noise_reduction"] == {"type": "far_field"}
+    assert audio_input["turn_detection"] == {
+        "type": "server_vad", "threshold": 0.7, "create_response": True,
+        "interrupt_response": True, "silence_duration_ms": 650,
+    }
     assert "private" not in repr(result)
 
 

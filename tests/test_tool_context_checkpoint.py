@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from src.tool_context_checkpoint import normalize_tool_context_checkpoint
-from src.tool_context_checkpoint import render_tool_context_checkpoint
+from src.tool_context_compaction.tool_context_checkpoint import normalize_tool_context_checkpoint
+from src.tool_context_compaction.tool_context_checkpoint import render_tool_context_checkpoint
 
 
 def _checkpoint():

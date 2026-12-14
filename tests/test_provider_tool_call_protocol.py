@@ -6,7 +6,7 @@ import pytest
 from src.tool.base_tool import BaseTool
 from src.providers.provider_errors import ProviderImageAttachmentError
 from src.tool.tool_call_protocol import ToolCallExecution
-from src.tool_context_compaction_trigger import ToolContextCompactionWindow
+from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
 
 
 def _runtime_notice_payloads(events, stage):
@@ -1362,7 +1362,7 @@ def test_openai_stream_retries_response_failed_503(monkeypatch):
 
     monkeypatch.setattr(agent, "_curl_post_sse_data_lines", fake_sse_lines)
     monkeypatch.setattr(
-        "src.providers.openai_retry_transport.sleep_with_cancel",
+        "src.providers.model_recovery.sleep_with_cancel",
         lambda _seconds, _cancel: None,
     )
     result = agent._stream_responses_with_retry(
@@ -1381,8 +1381,8 @@ def test_openai_stream_retries_response_failed_503(monkeypatch):
         if event.get("type") == "runtime_notice"
     }
     assert "openai_responses_sse_failure_debug" in notices_by_stage
-    assert "openai_responses_retry" in notices_by_stage
-    assert "503" in notices_by_stage["openai_responses_retry"]["message"]
+    assert notices_by_stage["model_recovery_retry"]["retry"]["max_retries"] is None
+    assert "503" in notices_by_stage["model_recovery_retry"]["message"]
 
 
 def test_openai_stream_does_not_retry_account_quota_exceeded(monkeypatch):

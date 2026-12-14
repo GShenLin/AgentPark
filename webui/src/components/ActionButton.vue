@@ -41,6 +41,7 @@ const emit = defineEmits<{
   background: var(--ui-button-background, #1e293b);
   color: var(--ui-button-text, #f1f5f9);
   font: inherit;
+  font-size: var(--ui-button-font-size, inherit);
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
 }
@@ -48,7 +49,7 @@ const emit = defineEmits<{
 .action-button.compact {
   min-height: var(--ui-control-height-compact, 32px);
   padding-inline: 10px;
-  font-size: 12px;
+  font-size: var(--ui-button-font-size, 12px);
 }
 
 .action-button.block {

@@ -9,6 +9,8 @@ defineProps<{
   dirty: boolean
   loading: boolean
   saving: boolean
+  canCreateAgent: boolean
+  creatingAgent: boolean
   deleting: boolean
 }>()
 
@@ -16,6 +18,7 @@ defineEmits<{
   delete: []
   reload: []
   save: []
+  createAgent: []
 }>()
 </script>
 
@@ -24,25 +27,28 @@ defineEmits<{
     <div class="profile-heading">
       <strong>{{ profile?.name || t('settings.nodePreset') }}</strong>
       <span v-if="profile">{{ profile.id }} · {{ profile.node_type_id }}</span>
-      <em v-if="dirty">Unsaved</em>
+      <em v-if="dirty">{{ t('settings.unsaved') }}</em>
     </div>
     <div class="profile-actions">
       <DangerButton
         compact
-        :disabled="!profile || loading || saving || deleting"
+        :disabled="!profile || loading || saving || deleting || creatingAgent"
         @click="$emit('delete')"
       >
-        {{ deleting ? 'Deleting...' : 'Delete Preset' }}
+        {{ t(deleting ? 'settingsDetail.deleting' : 'settingsDetail.deletePreset') }}
       </DangerButton>
-      <ActionButton compact :disabled="loading || saving || deleting" @click="$emit('reload')">Reload</ActionButton>
+      <ActionButton compact :disabled="loading || saving || deleting || creatingAgent" @click="$emit('reload')">{{ t('settings.reload') }}</ActionButton>
       <ActionButton
         variant="primary"
         compact
-        :disabled="!dirty || loading || saving || deleting"
+        :disabled="!dirty || loading || saving || deleting || creatingAgent"
         @click="$emit('save')"
       >
-        {{ saving ? 'Saving...' : 'Save Profile' }}
+        {{ t(saving ? 'common.saving' : 'settingsDetail.savePreset') }}
       </ActionButton>
+      <ActionButton compact :disabled="!profile || !canCreateAgent || loading || saving || deleting || creatingAgent"
+        :title="!canCreateAgent ? t('settingsDetail.selectProjectForPreset') : undefined"
+        @click="$emit('createAgent')">{{ t('board.createNode') }}</ActionButton>
     </div>
   </div>
 </template>
@@ -53,6 +59,7 @@ defineEmits<{
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--theme-panel-settings-panel-editor-border, var(--border-subtle));
@@ -91,8 +98,9 @@ defineEmits<{
 }
 
 .profile-actions {
-  flex: 0 0 auto;
   display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

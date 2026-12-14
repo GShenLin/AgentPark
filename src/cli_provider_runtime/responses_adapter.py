@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
-from src.provider_auth.credentials import resolve_provider_request_credentials
+from src.provider_auth.credentials import resolve_provider_request_credentials, uses_openai_oauth
 
 from .contracts import CanonicalRequest
 from .contracts import CanonicalResult
@@ -25,7 +25,7 @@ class ResponsesConversationAdapter:
 
     def complete(self, request: CanonicalRequest) -> CanonicalResult:
         payload = canonical_request_to_responses(request)
-        requires_stream = str(self.config.get("authMode") or "").strip().lower() == "codex"
+        requires_stream = uses_openai_oauth(self.config)
         payload["stream"] = requires_stream
         passthrough = ResponsesPassthrough(self.config)
         prepared = passthrough.prepare_request(payload)

@@ -1,0 +1,164 @@
+"""Live and persisted ACP v1 per-session metadata (controls, commands, session info)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from typing import Any
+
+from .acp_controls import controls as parse_controls
+from .adapters.cli_session import write_json
+
+SESSION_META_FILENAME = "session_meta.json"
+
+
+def normalize_available_commands(raw_commands: object) -> list[dict[str, str]]:
+    if not isinstance(raw_commands, list):
+        return []
+    commands: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_commands:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip().lstrip("/")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        description = str(item.get("description") or "").strip()
+        raw_input = item.get("input")
+        input_hint = ""
+        if isinstance(raw_input, dict):
+            input_hint = str(raw_input.get("hint") or "").strip()
+        commands.append({
+            "name": name,
+            "description": description,
+            "input_hint": input_hint,
+        })
+    return commands
+
+
+def normalize_pending_tools(raw_tools: object) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw_tools, dict):
+        return {}
+    normalized: dict[str, dict[str, Any]] = {}
+    for raw_call_id, raw_info in raw_tools.items():
+        if not isinstance(raw_call_id, str) or not raw_call_id.strip():
+            continue
+        if not isinstance(raw_info, dict):
+            continue
+        name = str(raw_info.get("name") or "").strip()
+        if not name:
+            continue
+        entry: dict[str, Any] = {"name": name}
+        if "arguments" in raw_info:
+            entry["arguments"] = raw_info["arguments"]
+        normalized[raw_call_id.strip()] = entry
+    return normalized
+
+
+def load_session_meta(state_dir: Path) -> dict[str, Any]:
+    path = Path(state_dir) / SESSION_META_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@dataclass
+class AcpSessionState:
+    target_id: str
+    session_id: str
+    capabilities: dict[str, Any] = field(default_factory=dict)
+    steering_supported: bool = False
+    controls: list[dict[str, Any]] = field(default_factory=list)
+    commands: list[dict[str, str]] = field(default_factory=list)
+    session_info: dict[str, Any] = field(default_factory=dict)
+    selections: dict[str, Any] = field(default_factory=dict)
+    pending_tools: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def set_pending_tools(self, raw_tools: object) -> bool:
+        normalized = normalize_pending_tools(raw_tools)
+        if normalized == self.pending_tools:
+            return False
+        self.pending_tools = normalized
+        return True
+
+    def apply_update(self, kind: str, update: dict[str, Any]) -> bool:
+        if kind == "config_option_update":
+            parsed = parse_controls({"configOptions": update.get("configOptions", [])})
+            mode_fallback = next(
+                (item for item in self.controls if item.get("setter") == "set_mode" and item["id"] not in parsed),
+                None,
+            )
+            next_controls = list(parsed.values())
+            if mode_fallback is not None:
+                next_controls.append(dict(mode_fallback))
+            self.controls = next_controls
+            return True
+        if kind == "current_mode_update":
+            mode_id = str(update.get("currentModeId") or "").strip()
+            if not mode_id:
+                return False
+            updated = False
+            for control in self.controls:
+                if control.get("id") == "mode" or control.get("setter") == "set_mode":
+                    control["current"] = mode_id
+                    updated = True
+            self.session_info["current_mode_id"] = mode_id
+            return updated or True
+        if kind == "available_commands_update":
+            self.commands = normalize_available_commands(update.get("availableCommands"))
+            return True
+        if kind == "session_info_update":
+            title = update.get("title")
+            updated_at = update.get("updatedAt") or update.get("updated_at")
+            changed = False
+            if isinstance(title, str) and title.strip():
+                self.session_info["title"] = title.strip()
+                changed = True
+            if isinstance(updated_at, str) and updated_at.strip():
+                self.session_info["updated_at"] = updated_at.strip()
+                changed = True
+            return changed
+        return False
+
+    def save(self, state_dir: Path) -> None:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        write_json(state_dir / SESSION_META_FILENAME, self.to_dict())
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_id": self.target_id,
+            "session_id": self.session_id,
+            "capabilities": dict(self.capabilities),
+            "steering_supported": bool(self.steering_supported),
+            "controls": [dict(item) for item in self.controls],
+            "commands": [dict(item) for item in self.commands],
+            "session_info": dict(self.session_info),
+            "selections": dict(self.selections),
+            "pending_tools": normalize_pending_tools(self.pending_tools),
+        }
+
+
+def session_supports_steering(session_dir: str | Path, config: dict) -> bool:
+    if config.get("type_id") != "acp_agent_node":
+        return False
+    from .acp_targets import DEFAULT_CONFIG, parse_config
+    from .process_manager import HarnessProcesses
+    from .session_state import peek_state_directory
+
+    adapter = HarnessProcesses.instance().peek_adapter(str(session_dir))
+    if adapter is not None and getattr(adapter, "session_state", None) is not None:
+        return bool(adapter.session_state.steering_supported)
+
+    raw_acp_config = config.get("acp_config")
+    try:
+        target_id, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
+    except ValueError:
+        return False
+    state_dir = peek_state_directory(Path(session_dir).resolve() / ".harness" / "acp_agent" / target_id)
+    if state_dir is None:
+        return False
+    meta = load_session_meta(state_dir)
+    return meta.get("steering_supported") is True

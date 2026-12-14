@@ -4,9 +4,9 @@ import os
 from typing import Any
 
 from .companion_capabilities import infer_node_can
-from .node_config_service import node_config_service
-from .node_event_sequence import read_node_event_seq
-from .node_state_machine import parse_node_state
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.node_event_sequence import read_node_event_seq
+from src.node_storage.node_state_machine import parse_node_state
 
 
 LAST_MESSAGE_TRUNCATION_HINT_CHARS = 10000
@@ -54,7 +54,7 @@ class CompanionNodeSummarizer:
             "graph_id": str(payload.get("graph_id") or graph_id),
             "node_id": str(payload.get("node_id") or ""),
             "type_id": str(payload.get("type_id") or ""),
-            "name": str(payload.get("name") or payload.get("node_id") or ""),
+            "name": str(payload.get("DisplayName") or payload.get("node_id") or ""),
             "state": parse_node_state(payload.get("state")),
             "pending_count": int(payload.get("pending_count") or 0),
             "has_inflight": isinstance(payload.get("inflight"), dict),

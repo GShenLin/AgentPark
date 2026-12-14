@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 
+PROJECT_GOOGLE_CLOUD_LOCATION = "US"
 
 @dataclass(frozen=True)
 class RuntimeEnvironment:
@@ -26,7 +27,17 @@ class RuntimeEnvironment:
             "AGENTPARK_SHELL_EXECUTABLE": self.shell_executable,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
+            "GOOGLE_CLOUD_LOCATION": PROJECT_GOOGLE_CLOUD_LOCATION,
         }
+
+
+def is_android_runtime() -> bool:
+    return (
+        sys.platform == "android"
+        or hasattr(sys, "getandroidapilevel")
+        or bool(os.environ.get("TERMUX_VERSION"))
+        or os.environ.get("AGENTPARK_ANDROID_APP") == "1"
+    )
 
 
 def _detect_platform() -> str:
@@ -34,7 +45,7 @@ def _detect_platform() -> str:
         return "windows"
     if os.environ.get("TERMUX_VERSION"):
         return "termux"
-    if sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
+    if sys.platform == "android" or hasattr(sys, "getandroidapilevel") or os.environ.get("AGENTPARK_ANDROID_APP") == "1":
         return "android"
     if sys.platform == "darwin":
         return "macos"
@@ -51,6 +62,8 @@ def get_runtime_environment() -> RuntimeEnvironment:
     # Keep Windows PowerShell, including its existing command/UTF-8 semantics.
     candidate = "powershell" if platform == "windows" else str(os.environ.get("SHELL") or "sh")
     executable = shutil.which(candidate)
+    if not executable and platform == "android" and os.path.isfile("/system/bin/sh"):
+        executable = "/system/bin/sh"
     if not executable:
         raise RuntimeError(f"Execution shell is unavailable: {candidate!r} on {platform}")
     shell = "powershell" if platform == "windows" else os.path.basename(executable)

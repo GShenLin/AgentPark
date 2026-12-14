@@ -1,27 +1,28 @@
 const { Tray, Menu, nativeImage, dialog, shell } = require('electron')
 const { TrayChannel } = require('./tray-channel.cjs')
 const { trayMenu, validateSnapshot } = require('./tray-menu.cjs')
+const { openWorkspace } = require('./workspace-window.cjs')
+const { trayIconPath } = require('./brand.cjs')
 
-function trayIcon() {
-  // A crisp opaque blue tile with a white A; no downloaded icon dependency.
-  const size = 32, pixels = Buffer.alloc(size * size * 4)
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const i = (y * size + x) * 4
-    const inset = Math.abs(x - 15.5)
-    const white = y >= 6 && y <= 25 && ((inset >= (y - 6) * 0.36 && inset <= (y - 6) * 0.36 + 3)
-      || (y >= 18 && y <= 21 && inset <= 7))
-    pixels[i] = white ? 255 : 216
-    pixels[i + 1] = white ? 255 : 105
-    pixels[i + 2] = white ? 255 : 40
-    pixels[i + 3] = 255
-  }
-  return nativeImage.createFromBitmap(pixels, { width: size, height: size })
+const TRAY_ICON_SIZE = 32
+
+function trayIcon(iconPath) {
+  const icon = nativeImage.createFromPath(iconPath)
+  if (icon.isEmpty()) throw new Error(`Could not load AgentPark icon: ${iconPath}`)
+  return icon.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE, quality: 'best' })
 }
 
 function startTray(target, onDisconnect) {
-  const tray = new Tray(trayIcon())
+  const normalIcon = trayIcon(trayIconPath)
+  // Keep the tray slot and its click target while the icon is invisible.
+  const hiddenIcon = nativeImage.createFromBitmap(Buffer.alloc(TRAY_ICON_SIZE ** 2 * 4), {
+    width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE,
+  })
+  const tray = new Tray(normalIcon)
   tray.setToolTip('AgentPark · 正在连接')
   let disposed = false, opening = false
+  let unread = 0, working = null, pollFailed = false
+  let pollTimer, flashTimer
   const channel = new TrayChannel(target, () => { if (!disposed) onDisconnect() })
   const report = error => {
     console.error('Desktop tray:', error)
@@ -30,17 +31,62 @@ function startTray(target, onDisconnect) {
   const run = operation => { Promise.resolve().then(operation).catch(report) }
   const command = action => () => run(() => channel.request(action))
   const actions = {
-    openApp: () => run(() => shell.openExternal(`${target.origin}/`)),
+    openApp: () => run(() => openWorkspace(target.origin)),
     newNode: () => run(() => shell.openExternal(`${target.origin}/?desktop_action=new-node`)),
     openNode: node => run(() => channel.request('open-node', { graph_id: node.graph_id, node_id: node.node_id })),
     console: command('console'), restart: command('restart'), exit: command('exit'),
   }
+  function updateTooltip() {
+    const workingText = working === null ? '' : ` · Working ${working}`
+    const unreadText = unread > 0 ? ` · ${unread} 条未读设备消息` : ''
+    tray.setToolTip(`AgentPark · 运行中${workingText}${unreadText}`)
+  }
+  function updateUnread(count) {
+    if (unread === count) return
+    unread = count
+    updateTooltip()
+    if (unread > 0 && flashTimer === undefined) {
+      let visible = false
+      tray.setImage(hiddenIcon)
+      flashTimer = setInterval(() => {
+        visible = !visible
+        tray.setImage(visible ? normalIcon : hiddenIcon)
+      }, 600)
+    } else if (unread === 0 && flashTimer !== undefined) {
+      clearInterval(flashTimer)
+      flashTimer = undefined
+      tray.setImage(normalIcon)
+    }
+  }
+  async function pollUnread() {
+    if (disposed) return
+    try {
+      const state = await channel.request('device-chat-unread')
+      if (disposed) return
+      if (!Number.isSafeInteger(state?.unread) || state.unread < 0) throw new Error('Invalid tray unread count.')
+      updateUnread(state.unread)
+      pollFailed = false
+    } catch (error) {
+      if (!disposed && !pollFailed) console.error('Desktop tray unread:', error)
+      pollFailed = true
+    } finally {
+      if (!disposed) pollTimer = setTimeout(pollUnread, 1200)
+    }
+  }
   async function snapshot() {
     const state = validateSnapshot(await channel.request('snapshot'))
-    if (!disposed) tray.setToolTip(`AgentPark · 运行中 · Working ${state.working.length}`)
+    if (!disposed) {
+      working = state.working.length
+      updateTooltip()
+    }
     return state
   }
-  channel.ready.then(snapshot).catch(report)
+  channel.ready.then(() => {
+    if (disposed) return
+    if (target.openWorkspace) actions.openApp()
+    void pollUnread()
+    return snapshot()
+  }).catch(report)
   tray.on('double-click', actions.openApp)
   tray.on('right-click', () => {
     if (opening) return
@@ -56,7 +102,16 @@ function startTray(target, onDisconnect) {
       ]))
     }).finally(() => { opening = false })
   })
-  return { token: target.token, dispose() { disposed = true; channel.dispose(); tray.destroy() } }
+  return {
+    token: target.token,
+    dispose() {
+      disposed = true
+      clearTimeout(pollTimer)
+      clearInterval(flashTimer)
+      channel.dispose()
+      tray.destroy()
+    },
+  }
 }
 
 module.exports = { startTray }

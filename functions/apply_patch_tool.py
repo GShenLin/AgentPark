@@ -6,7 +6,7 @@ from functions.file_change_details import build_file_change_hunks
 from functions.patch_diff_artifacts import maybe_use_full_model_file_changes
 from functions.patch_diff_artifacts import summarize_file_changes
 from functions.patch_diff_artifacts import write_patch_diff_artifact
-from src.providers.agent_environment_context import resolve_agent_relative_path
+from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 from src.tool.tool_json_response import tool_json_error
 
 

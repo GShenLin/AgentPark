@@ -5,11 +5,11 @@ import uuid
 from pydantic import Field
 from src.peer_network.remote_contracts import RemoteDescriptor
 
-from src.providers.agent_environment_context import resolve_agent_working_directory
-from src.providers.agent_runtime_context import bind_agent_runtime_context, get_agent_runtime_context
+from src.runtime_context.agent_environment_context import resolve_agent_working_directory
+from src.runtime_context.agent_runtime_context import bind_agent_runtime_context, get_agent_runtime_context
 from src.providers.curl_transport import CurlHttpTransport
 from src.runtime_cancellation import cancel_source_from_agent, raise_if_cancel_requested
-from src.tool.tool_json_response import tool_json_payload
+from src.tool_contracts import tool_json_payload
 from .client import execute_remote_request
 from .device_state import device_state, switching_device
 from .inspection import WorkspaceInspection, inspect_workspace

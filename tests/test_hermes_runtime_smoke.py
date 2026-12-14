@@ -17,7 +17,6 @@ from src.harness.registry import create_adapter
 @pytest.mark.skipif(not os.environ.get("AGENTPARK_TEST_HERMES_PYTHON"), reason="Set Hermes environment Python")
 @pytest.mark.parametrize("provider_type,effort", [("openai", ""), ("deepseek", "high"), ("deepseek", "max")])
 def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, provider_type, effort):
-    from src.harness.adapters import hermes_agent
     work = tmp_path / "work"
     work.mkdir()
     target = work / "read-me.txt"
@@ -30,7 +29,7 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
             received.append(payload)
             has_result = any(message["role"] == "tool" for message in payload["messages"])
             delta = {"role": "assistant", "content": "HERMES_TOOL_OK."} if has_result else {
-                "role": "assistant", "tool_calls": [{"index": 0, "id": "read-one", "type": "function",
+                "role": "assistant", "content": "Reading the file now.", "tool_calls": [{"index": 0, "id": "read-one", "type": "function",
                     "function": {"name": "read_file", "arguments": json.dumps({"path": str(target)})}}]}
             chunks = [
                 {"id": "chat-test", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
@@ -63,16 +62,22 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
         candidate = os.environ["AGENTPARK_TEST_HERMES_PYTHON"]
         previous = os.environ.get("AGENTPARK_TEST_HERMES_PREVIOUS_PYTHON", candidate)
         return [previous if launches == 1 else candidate]
-    monkeypatch.setattr(hermes_agent, "command_argv", command)
+    monkeypatch.setattr("src.harness.adapters.resident.command_argv", command)
     captured = []
-    monkeypatch.setattr("src.harness.adapters.cli_session.stream_callback", lambda values: captured.append)
     node = tmp_path / "node"
     node.mkdir()
     context = HarnessContext(str(node / "config.json"), str(node),
-                             {"provider_id": "p", "model": "second", "working_path": str(work), "timeout_seconds": 90,
-                              "reasoning_effort": effort})
+                             {"provider_id": "p", "model": "second", "working_path": str(work),
+                              "reasoning_effort": effort, "stream_callback": captured.append})
+    def run_turn(text):
+        adapter = create_adapter("hermes_agent")
+        try:
+            return adapter.run(text, context)
+        finally:
+            adapter.close()
+
     try:
-        result = create_adapter("hermes_agent").run("Read read-me.txt and reply HERMES_TOOL_OK.", context)
+        result = run_turn("Read read-me.txt and reply HERMES_TOOL_OK.")
         assert result.text == "HERMES_TOOL_OK."
         assert len(received) == 2
         assert "HERMES_TOOL_FILE_CONTENT" in json.dumps(received[-1]["messages"])
@@ -82,6 +87,11 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
         assert tools[0]["call_id"] == tools[1]["call_id"]
         assert tools[0]["name"] == "read_file"
         assert tools[1]["status"] == "completed"
+        committed = [event for event in captured if event["type"] == "node_assistant_message_committed"]
+        assert [event["text"] for event in committed] == ["Reading the file now.", "HERMES_TOOL_OK."]
+        rows = [json.loads(line) for line in (node / "messages.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert [row["id"] for row in rows] == [event["message_id"] for event in committed]
+        assert result.metadata["assistant_message_id"] == rows[-1]["id"]
         state_dir = next((node / ".harness" / "hermes_agent").glob("*/conversation.json")).parent
         snapshot = json.loads((state_dir / "conversation.json").read_text(encoding="utf-8"))
         session_id = snapshot["session_id"]
@@ -103,7 +113,7 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
         # persist its own turn even when no recall tool ever opens the database.
         for question in ("What did the file say?", "What did we just discuss?"):
             before = json.loads((state_dir / "conversation.json").read_text(encoding="utf-8"))
-            result = create_adapter("hermes_agent").run(question, context)
+            result = run_turn(question)
             assert result.text == "HERMES_TOOL_OK."
             wire_history = json.dumps(received[-1]["messages"])
             assert "HERMES_TOOL_FILE_CONTENT" in wire_history
@@ -120,7 +130,7 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
             {"role": "assistant", "content": "SNAPSHOT_ONLY_ANSWER"},
         ])
         (state_dir / "conversation.json").write_text(json.dumps(history), encoding="utf-8")
-        create_adapter("hermes_agent").run("Continue from the saved snapshot.", context)
+        run_turn("Continue from the saved snapshot.")
         assert_native_history()
         assert "SNAPSHOT_ONLY_ANSWER" in json.dumps(received[-1]["messages"])
         # AgentPark must not introduce an output budget on this Hermes route.
@@ -141,7 +151,7 @@ def test_hermes_executes_tool_and_projects_live_events(tmp_path, monkeypatch, pr
                 messages_path=str(node / "messages.jsonl"))
             assert not state_dir.exists()
             first_new_request = len(received)
-            create_adapter("hermes_agent").run("Start a fresh conversation.", context)
+            run_turn("Start a fresh conversation.")
             new_wire = json.dumps(received[first_new_request]["messages"])
             for old_text in ("SNAPSHOT_ONLY_ANSWER", "OLD_NATIVE_MEMORY_PROBE", "Read read-me.txt",
                              "What did we just discuss?", "HERMES_TOOL_FILE_CONTENT"):

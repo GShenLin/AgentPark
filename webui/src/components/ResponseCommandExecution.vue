@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+import { memoryStatusLabel } from './memoryDetailLabels'
+
 type DataRecord = Record<string, any>
 
 const props = defineProps<{ command: DataRecord }>()
@@ -42,30 +45,30 @@ function parsedOutput(item: DataRecord): DataRecord {
 
 <template>
   <div class="command-execution">
-    <div class="command-label">Command</div>
+    <div class="command-label">{{ t('memory.detail.command') }}</div>
     <pre class="command-code">{{ commandText() }}</pre>
     <div class="command-meta">
-      <span v-if="command.working_directory">Working directory: {{ command.working_directory }}</span>
-      <span v-if="command.timeout_seconds">Timeout: {{ command.timeout_seconds }}s</span>
-      <span v-else-if="command.timeout_ms">Timeout: {{ command.timeout_ms }}ms</span>
+      <span v-if="command.working_directory">{{ t('memory.detail.workingDirectory', { path: command.working_directory }) }}</span>
+      <span v-if="command.timeout_seconds">{{ t('memory.detail.timeout', { duration: t('memory.detail.seconds', { count: command.timeout_seconds }) }) }}</span>
+      <span v-else-if="command.timeout_ms">{{ t('memory.detail.timeout', { duration: t('memory.detail.milliseconds', { count: command.timeout_ms }) }) }}</span>
     </div>
     <div v-for="(item, index) in outputRecords()" :key="index" class="execution-result">
       <div class="result-meta">
-        <span v-if="parsedOutput(item).returncode !== undefined">Exit code: {{ parsedOutput(item).returncode }}</span>
-        <span v-if="parsedOutput(item).status">{{ parsedOutput(item).status }}</span>
-        <span v-if="parsedOutput(item).duration_ms !== undefined">{{ parsedOutput(item).duration_ms }}ms</span>
+        <span v-if="parsedOutput(item).returncode !== undefined">{{ t('memory.detail.exitCode', { code: parsedOutput(item).returncode }) }}</span>
+        <span v-if="parsedOutput(item).status">{{ memoryStatusLabel(parsedOutput(item).status) }}</span>
+        <span v-if="parsedOutput(item).duration_ms !== undefined">{{ t('memory.detail.milliseconds', { count: parsedOutput(item).duration_ms }) }}</span>
       </div>
       <template v-if="parsedOutput(item).stdout !== undefined">
-        <div class="stream-label">stdout</div>
-        <pre class="stream stdout">{{ text(parsedOutput(item).stdout) || '(empty)' }}</pre>
+        <div class="stream-label">{{ t('memory.detail.stdout') }}</div>
+        <pre class="stream stdout">{{ text(parsedOutput(item).stdout) || t('memory.empty') }}</pre>
       </template>
       <template v-if="parsedOutput(item).stderr !== undefined">
-        <div class="stream-label stderr-label">stderr</div>
-        <pre class="stream stderr">{{ text(parsedOutput(item).stderr) || '(empty)' }}</pre>
+        <div class="stream-label stderr-label">{{ t('memory.detail.stderr') }}</div>
+        <pre class="stream stderr">{{ text(parsedOutput(item).stderr) || t('memory.empty') }}</pre>
       </template>
       <pre v-if="parsedOutput(item).stdout === undefined && parsedOutput(item).stderr === undefined" class="stream">{{ JSON.stringify(parsedOutput(item), null, 2) }}</pre>
     </div>
-    <div v-if="!outputRecords().length" class="no-output">No command output was included in this provider response.</div>
+    <div v-if="!outputRecords().length" class="no-output">{{ t('memory.detail.noCommandOutput') }}</div>
   </div>
 </template>
 
@@ -89,8 +92,8 @@ function parsedOutput(item: DataRecord): DataRecord {
   padding: 7px;
   overflow: auto;
   border-radius: 6px;
-  background: rgba(2, 6, 23, 0.5);
-  color: rgba(203, 213, 225, 0.92);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 10px;
@@ -102,14 +105,14 @@ function parsedOutput(item: DataRecord): DataRecord {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
-  color: rgba(148, 163, 184, 0.88);
+  color: var(--text-secondary);
   font-size: 10px;
 }
 
 .execution-result {
   margin-top: 7px;
   padding-top: 1px;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-top: 1px solid var(--border-light);
 }
 
 .stderr-label {
@@ -122,7 +125,7 @@ function parsedOutput(item: DataRecord): DataRecord {
 
 .no-output {
   margin-top: 6px;
-  color: rgba(148, 163, 184, 0.8);
+  color: var(--text-secondary);
   font-size: 10px;
   font-style: italic;
 }

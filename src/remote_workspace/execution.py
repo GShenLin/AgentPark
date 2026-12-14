@@ -4,7 +4,7 @@ import threading
 import json
 
 from src.peer_network.remote_contracts import RemoteRequest
-from src.remote_worker.protocol import RemoteTask
+from .protocol import RemoteTask
 
 
 class WorkspaceExecutor:

@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from src.web_backend.node_config_service import read_node_config_optional
+from src.node_storage.node_config_service import read_node_config_optional
 from src.workspace_settings import get_workspace_root
 
 

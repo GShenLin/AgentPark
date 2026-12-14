@@ -104,17 +104,20 @@ def canonical_path_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(text))
 
 
-def atomic_write_text(path: str, text: str, *, encoding: str = "utf-8") -> None:
+def atomic_write_text(path: str, text: str, *, encoding: str = "utf-8", durable: bool = False) -> None:
     if not path:
         raise ValueError("path is empty")
     parent = os.path.dirname(path)
-    if parent:
+    if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
 
     fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=parent or os.curdir)
     try:
         with os.fdopen(fd, "w", encoding=encoding) as handle:
             handle.write(text)
+            if durable:
+                handle.flush()
+                os.fsync(handle.fileno())
         _replace_with_retry(tmp_path, path)
         tmp_path = ""
     finally:
@@ -129,7 +132,7 @@ def append_text(path: str, text: str, *, encoding: str = "utf-8") -> None:
     if not path:
         raise ValueError("path is empty")
     parent = os.path.dirname(path)
-    if parent:
+    if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
     with open(path, "a", encoding=encoding) as handle:
         handle.write(text)

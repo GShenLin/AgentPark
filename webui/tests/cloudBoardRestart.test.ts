@@ -13,10 +13,11 @@ function connection(instance: string, post: 'ok' | 'lost' | 'denied' = 'ok') {
   }
 }
 beforeEach(() => vi.useFakeTimers())
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('cloud Board update and restart', () => {
-  it('waits for a different process over new P2P connections and sends restart only once', async () => {
+  it('waits for a different process and sends restart once without AbortSignal.any', async () => {
+    vi.stubGlobal('AbortSignal', { timeout: AbortSignal.timeout })
     const current = connection('before')
     const stillOld = connection('before')
     const restarted = connection('after')

@@ -1,7 +1,13 @@
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+
+from .local_model_settings import get_local_model_settings, set_expert_model
+from .request_access import has_owner_access
+from src.windows_package_update import install_update, update_info
 
 from .channel_api import channel_http_endpoint
+from .android_model_login import android_model_login_status, cancel_android_model_login, start_android_model_login
 from .node_open_diagnostics import receive_browser_trace
+from .directory_api import create_folder
 
 
 class ApiRouteRegistry:
@@ -23,6 +29,10 @@ class ApiRouteRegistry:
         ("get", "/api/skills/detail", lambda core: core.skills_api.detail),
         ("post", "/api/skills/operations", lambda core: core.skills_api.operate),
         ("post", "/api/skills/roots", lambda core: core.skills_api.configure_roots),
+        ("get", "/api/acp/targets", lambda core: core.harness_api.acp_targets),
+        ("post", "/api/acp/controls", lambda core: core.harness_api.acp_controls),
+        ("get", "/api/nodes/instances/{node_id}/sessions/{session_id}/acp-state", lambda core: core.acp_session_api.get_acp_session_state),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/acp-controls", lambda core: core.acp_session_api.set_acp_session_control),
         ("get", "/api/harnesses", lambda core: core.harness_api.list_harnesses),
         ("get", "/api/harnesses/{harness_id}", lambda core: core.harness_api.check_harness),
         ("get", "/api/harnesses/{harness_id}/processes", lambda core: core.harness_api.list_processes),
@@ -32,13 +42,16 @@ class ApiRouteRegistry:
         ("get", "/api/harness-jobs/{job_id}", lambda core: core.harness_api.get_job),
         ("post", "/api/nodes/instances/{node_id}/open-diagnostics", lambda core: receive_browser_trace),
         ("get", "/api/workspace/bootstrap", lambda core: core.workspace_bootstrap.get_workspace_bootstrap),
+        ("put", "/api/workspace/desktop-conversation", lambda core: core.workspace_bootstrap.set_desktop_conversation),
         ("get", "/api/access/status", lambda core: core.access_api.get_status),
         ("get", "/api/access/settings", lambda core: core.access_api.get_settings),
         ("put", "/api/access/settings", lambda core: core.access_api.update_settings),
         ("get", "/api/runs/{task_id}/subagents/{name}/memory", lambda core: core.agent_domain.get_subagent_memory),
         ("get", "/api/mobile/pcs", lambda core: core.mobile_api.list_mobile_pcs),
+        ("get", "/api/mobile/device-directory", lambda core: core.mobile_api.get_mobile_device_directory),
         ("get", "/api/mobile/pcs/{pc_id}/graphs", lambda core: core.mobile_api.list_mobile_graphs),
         ("get", "/api/mobile/pcs/{pc_id}/graphs/{graph_id}/nodes", lambda core: core.mobile_api.list_mobile_nodes),
+        ("get", "/api/mobile/pcs/{pc_id}/graphs/{graph_id}/entry", lambda core: core.mobile_api.get_mobile_project_entry),
         ("get", "/api/mobile/pcs/{pc_id}/graphs/{graph_id}/nodes/{node_id}/conversation", lambda core: core.mobile_api.get_mobile_node_conversation),
         ("delete", "/api/mobile/pcs/{pc_id}/graphs/{graph_id}/nodes/{node_id}/messages/{message_id}", lambda core: core.mobile_api.delete_mobile_node_message),
         ("post", "/api/mobile/pcs/{pc_id}/graphs/{graph_id}/nodes/{node_id}/messages/delete", lambda core: core.mobile_api.delete_mobile_node_messages),
@@ -68,6 +81,7 @@ class ApiRouteRegistry:
         ("delete", "/api/nodes/instances/{node_id}/memory/messages/{message_id}", lambda core: core.node_ops.delete_node_instance_memory_message),
         ("post", "/api/nodes/instances/{node_id}/memory/messages/delete", lambda core: core.node_ops.delete_node_instance_memory_messages),
         ("post", "/api/nodes/instances/{node_id}/memory/turns/delete", lambda core: core.node_ops.delete_node_instance_memory_turn),
+        ("get", "/api/nodes/instances/{node_id}/path", lambda core: core.node_ops.get_node_instance_path),
         ("post", "/api/nodes/instances/{node_id}/open-node-folder", lambda core: core.node_ops.open_node_instance_node_folder),
         ("post", "/api/nodes/instances/{node_id}/open-window", lambda core: core.node_windows.open),
         ("post", "/api/nodes/instances/{node_id}/open-work-folder", lambda core: core.node_ops.open_node_instance_work_folder),
@@ -77,6 +91,32 @@ class ApiRouteRegistry:
         ("get", "/api/nodes/instances/{node_id}/config", lambda core: core.node_ops.get_node_instance_config),
         ("patch", "/api/nodes/instances/{node_id}/visibility", lambda core: core.node_ops.set_node_visibility),
         ("get", "/api/nodes/instances/{node_id}/memory", lambda core: core.node_ops.get_node_instance_memory),
+        ("get", "/api/nodes/instances/{node_id}/sessions", lambda core: core.node_ops.list_node_sessions),
+        ("get", "/api/nodes/instances/{node_id}/schedules", lambda core: core.node_ops.list_node_schedules),
+        ("post", "/api/nodes/instances/{node_id}/schedules", lambda core: core.node_ops.create_node_schedule),
+        ("patch", "/api/nodes/instances/{node_id}/schedules", lambda core: core.node_ops.update_node_schedule),
+        ("delete", "/api/nodes/instances/{node_id}/schedules/{job_id}", lambda core: core.node_ops.delete_node_schedule),
+        ("get", "/api/nodes/instances/{node_id}/skill-choices", lambda core: core.node_ops.list_node_skill_choices),
+        ("get", "/api/nodes/instances/{node_id}/file-choices", lambda core: core.node_ops.list_node_file_choices),
+        ("get", "/api/nodes/instances/{node_id}/git/status", lambda core: core.node_ops.get_node_git_status),
+        ("get", "/api/nodes/instances/{node_id}/git/diff", lambda core: core.node_ops.get_node_git_diff),
+        ("get", "/api/nodes/instances/{node_id}/git/file", lambda core: core.node_ops.read_node_git_file),
+        ("put", "/api/nodes/instances/{node_id}/git/file", lambda core: core.node_ops.write_node_git_file),
+        ("post", "/api/nodes/instances/{node_id}/git/action", lambda core: core.node_ops.run_node_git_action),
+        ("post", "/api/nodes/instances/{node_id}/sessions", lambda core: core.node_ops.create_node_session),
+        ("post", "/api/nodes/instances/{node_id}/sessions/clear-archived", lambda core: core.node_ops.clear_archived_node_sessions),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/copy", lambda core: core.node_ops.copy_node_session),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/move", lambda core: core.node_ops.move_node_session),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/knowledge-deposit", lambda core: core.node_ops.deposit_node_session),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/history/delete", lambda core: core.node_ops.delete_node_session_history),
+        ("patch", "/api/nodes/instances/{node_id}/sessions/{session_id}", lambda core: core.node_ops.update_node_session),
+        ("get", "/api/nodes/instances/{node_id}/sessions/{session_id}/history", lambda core: core.node_ops.get_node_session_history),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/messages", lambda core: core.node_ops.send_session_message),
+        ("get", "/api/nodes/instances/{node_id}/sessions/{session_id}/draft", lambda core: core.node_ops.get_node_session_draft),
+        ("put", "/api/nodes/instances/{node_id}/sessions/{session_id}/draft", lambda core: core.node_ops.save_node_session_draft),
+        ("get", "/api/nodes/instances/{node_id}/sessions/{session_id}/live", lambda core: core.node_ops.get_node_session_live),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/read", lambda core: core.node_ops.acknowledge_node_session_completion),
+        ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/stop", lambda core: core.node_ops.stop_node_session),
         ("get", "/api/nodes/instances/{node_id}/cli-sessions", lambda core: core.node_ops.list_cli_sessions),
         ("post", "/api/nodes/instances/{node_id}/cli-sessions/select", lambda core: core.node_ops.select_cli_session),
         ("get", "/api/nodes/instances/{node_id}/live", lambda core: core.node_ops.get_node_instance_live),
@@ -84,6 +124,8 @@ class ApiRouteRegistry:
         ("post", "/api/nodes/instances/{node_id}/state", lambda core: core.node_ops.set_node_instance_state),
         ("post", "/api/nodes/instances/{node_id}/control", lambda core: core.node_ops.control_node_instance),
         ("post", "/api/nodes/instances/{node_id}/pending", lambda core: core.node_ops.enqueue_node_instance_pending),
+        ("get", "/api/nodes/instances/{node_id}/message-queue", lambda core: core.node_ops.get_node_message_queue),
+        ("post", "/api/nodes/instances/{node_id}/message-queue/{message_id}", lambda core: core.node_ops.update_node_message_queue),
         ("post", "/api/nodes/instances/{node_id}/pending/pop", lambda core: core.node_ops.pop_node_instance_pending),
         ("post", "/api/nodes/run_async", lambda core: core.node_ops.run_node_async),
         ("get", "/api/nodes/run/{run_id}", lambda core: core.node_ops.get_node_run),
@@ -97,11 +139,16 @@ class ApiRouteRegistry:
         ("post", "/api/graphs/{graph_id}/emit", lambda core: core.graph_api.emit_graph),
         ("get", "/api/graphs/startup/config", lambda core: core.graph_api.get_startup_graph_config),
         ("post", "/api/graphs/startup/config", lambda core: core.graph_api.set_startup_graph_config),
+        ("get", "/api/profiles/local-models", lambda core: get_local_model_settings),
+        ("put", "/api/profiles/local-models/{profile_id}", lambda core: set_expert_model),
         ("get", "/api/profiles/agents", lambda core: core.profile_api.list_agent_profiles),
+        ("post", "/api/profiles/agents", lambda core: core.profile_api.create_agent_profile),
+        ("post", "/api/profiles/agent-folders", lambda core: core.profile_api.create_agent_profile_folder),
         ("put", "/api/profiles/agents/{profile_id}", lambda core: core.profile_api.update_agent_profile),
         ("post", "/api/profiles/agents/from-node", lambda core: core.profile_api.save_agent_profile_from_node),
         ("post", "/api/profiles/agents/{profile_id}/load", lambda core: core.profile_api.load_agent_profile_into_node),
         ("post", "/api/profiles/agents/{profile_id}/create", lambda core: core.profile_api.create_agent_node_from_profile),
+        ("post", "/api/profiles/agents/{profile_id}/create-from-draft", lambda core: core.profile_api.create_agent_node_from_draft),
         ("delete", "/api/profiles/agents/{profile_id}", lambda core: core.profile_api.delete_agent_profile),
         ("get", "/api/profiles/graphs", lambda core: core.profile_api.list_graph_profiles),
         ("post", "/api/profiles/graphs/from-graph", lambda core: core.profile_api.save_graph_profile_from_graph),
@@ -116,13 +163,18 @@ class ApiRouteRegistry:
         ("post", "/api/ue/build-event", lambda core: core.graph_api.notify_ue_build_success),
         ("get", "/api/graphs", lambda core: core.graph_api.list_graphs),
         ("patch", "/api/graphs/{graph_id}/visibility", lambda core: core.graph_api.set_graph_visibility),
+        ("patch", "/api/graphs/{graph_id}/name", lambda core: core.graph_api.rename_graph),
+        ("post", "/api/graphs/{graph_id}/open-folder", lambda core: core.graph_api.open_graph_folder),
         ("get", "/api/graphs/{graph_id}", lambda core: core.graph_api.get_graph),
         ("post", "/api/graphs/{graph_id}", lambda core: core.graph_api.save_graph),
         ("delete", "/api/graphs/{graph_id}", lambda core: core.graph_api.delete_graph),
         ("get", "/api/files", lambda core: core.system_api.list_files),
+        ("post", "/api/files/directories", lambda core: create_folder),
         ("get", "/api/files/read", lambda core: core.system_api.read_file),
+        ("get", "/api/files/preview", lambda core: core.system_api.preview_file),
         ("get", "/api/files/raw", lambda core: core.system_api.raw_file),
         ("post", "/api/files/open", lambda core: core.system_api.open_file),
+        ("post", "/api/files/open-containing-folder", lambda core: core.system_api.open_containing_folder),
         ("post", "/api/files/upload", lambda core: core.system_api.upload_files),
         ("post", "/api/files/select-folder", lambda core: core.system_api.select_folder),
         ("post", "/api/files/select-file", lambda core: core.system_api.select_file),
@@ -130,11 +182,30 @@ class ApiRouteRegistry:
         ("post", "/api/files/rename", lambda core: core.system_api.rename_file),
         ("post", "/api/files/delete", lambda core: core.system_api.delete_file),
         ("get", "/api/providers", lambda core: core.system_api.list_providers),
+        ("get", "/api/harness-auth/antigravity/status", lambda core: core.provider_auth_api.antigravity_account_status),
+        ("post", "/api/harness-auth/antigravity/login", lambda core: core.provider_auth_api.antigravity_account_login),
+        ("post", "/api/harness-auth/antigravity/sync-local", lambda core: core.provider_auth_api.antigravity_account_sync),
+        ("post", "/api/harness-auth/antigravity/import-local", lambda core: core.provider_auth_api.antigravity_account_import),
+        ("post", "/api/harness-auth/antigravity/accounts/{account_id}/activate", lambda core: core.provider_auth_api.antigravity_account_select),
+        ("delete", "/api/harness-auth/antigravity/accounts/{account_id}", lambda core: core.provider_auth_api.antigravity_account_remove),
+        ("get", "/api/harness-auth/antigravity/usage", lambda core: core.provider_auth_api.antigravity_account_usage),
+        ("get", "/api/harness-auth/local-accounts", lambda core: core.provider_auth_api.list_local_native_accounts),
+        ("get", "/api/harness-auth/local-accounts/codex/quota", lambda core: core.provider_auth_api.get_local_codex_quota),
+        ("post", "/api/harness-auth/local-accounts/{target_id}/import-local", lambda core: core.provider_auth_api.import_local_native_account),
+        ("post", "/api/harness-auth/local-accounts/{target_id}/sync-local", lambda core: core.provider_auth_api.sync_local_native_account),
+        ("post", "/api/harness-auth/local-accounts/{target_id}/apply", lambda core: core.provider_auth_api.apply_local_native_account),
+        ("post", "/api/harness-auth/local-accounts/{target_id}/login", lambda core: core.provider_auth_api.start_local_native_account_login),
+        ("get", "/api/harness-auth/local-accounts/{target_id}", lambda core: core.provider_auth_api.get_local_native_account),
+        ("post", "/api/provider-auth/android/start", lambda core: start_android_model_login),
+        ("get", "/api/provider-auth/android/attempts/{attempt}", lambda core: android_model_login_status),
+        ("delete", "/api/provider-auth/android/attempts/{attempt}", lambda core: cancel_android_model_login),
         ("get", "/api/provider-auth/api-key-aliases", lambda core: core.provider_auth_api.get_api_key_aliases),
         ("post", "/api/provider-auth/api-key-aliases", lambda core: core.provider_auth_api.add_api_key_alias),
         ("get", "/api/provider-auth/codex/status", lambda core: core.provider_auth_api.get_codex_status),
         ("post", "/api/provider-auth/codex/login", lambda core: core.provider_auth_api.start_codex_login),
         ("post", "/api/provider-auth/codex/sync-local", lambda core: core.provider_auth_api.sync_codex_credentials),
+        ("post", "/api/provider-auth/codex/import-local", lambda core: core.provider_auth_api.import_codex_account),
+        ("get", "/api/provider-auth/codex/accounts/{account_id}/quota", lambda core: core.provider_auth_api.get_codex_quota),
         ("get", "/api/provider-auth/{provider_id}/status", lambda core: core.provider_auth_api.get_provider_status),
         ("post", "/api/provider-auth/{provider_id}/login", lambda core: core.provider_auth_api.start_provider_login),
         ("post", "/api/provider-auth/{provider_id}/login/code", lambda core: core.provider_auth_api.submit_provider_login_code),
@@ -142,10 +213,15 @@ class ApiRouteRegistry:
         ("post", "/api/provider-auth/{provider_id}/accounts/{account_id}/activate", lambda core: core.provider_auth_api.activate_provider_account),
         ("delete", "/api/provider-auth/{provider_id}/accounts/{account_id}", lambda core: core.provider_auth_api.delete_provider_account),
         ("get", "/api/gateway", lambda core: core.public_gateway_api.get_settings),
+        ("get", "/api/gateway/access", lambda core: core.public_gateway_api.get_access),
+        ("get", "/api/gateway/egress", lambda core: core.peer_api.gateway_egress),
+        ("get", "/api/gateway/billing", lambda core: core.public_gateway_api.get_billing),
+        ("get", "/api/gateway/billing/tasks", lambda core: core.public_gateway_api.get_task_billing),
         ("get", "/api/gateway/usage/{date_text}", lambda core: core.public_gateway_api.get_usage),
         ("put", "/api/gateway", lambda core: core.public_gateway_api.update_settings),
         ("put", "/api/gateway/models", lambda core: core.public_gateway_api.replace_models),
         ("post", "/api/gateway/keys", lambda core: core.public_gateway_api.create_key),
+        ("patch", "/api/gateway/keys/{key_id}", lambda core: core.public_gateway_api.update_key),
         ("delete", "/api/gateway/keys/{key_id}", lambda core: core.public_gateway_api.delete_key),
         ("post", "/api/gateway/test", lambda core: core.public_gateway_api.test),
         ("get", "/api/providers/pressure", lambda core: core.settings_api.get_provider_pressure),
@@ -171,11 +247,14 @@ class ApiRouteRegistry:
         ("get", "/api/theme/img/{asset_path:path}", lambda core: core.settings_api.get_theme_image),
         ("post", "/api/system/restart/checkpoint", lambda core: core.system_api.checkpoint_restart),
         ("get", "/api/system/status", lambda core: core.system_api.server_status),
+        ("get", "/api/system/update", lambda core: update_info),
+        ("post", "/api/system/update/install", lambda core: install_update),
         ("post", "/api/system/restart", lambda core: core.system_api.restart_server),
         ("post", "/api/system/exit", lambda core: core.system_api.exit_server),
         ("get", "/api/remote-workers", lambda core: core.remote_workspace_api.list_workers),
         ("get", "/api/remote-workers/service", lambda core: core.remote_workspace_api.service_info),
         ("post", "/api/remote-workers/directories", lambda core: core.remote_workspace_api.list_worker_directories),
+        ("post", "/api/remote-workers/directories/create", lambda core: core.remote_workspace_api.create_worker_directory),
         ("post", "/api/remote-workers/register", lambda core: core.remote_workspace_api.register_worker),
         ("post", "/api/remote-workers/{worker_id}/wait-online", lambda core: core.remote_workspace_api.wait_worker_online),
         ("post", "/api/remote-workers/{worker_id}/poll", lambda core: core.remote_workspace_api.poll_worker),
@@ -206,9 +285,28 @@ class ApiRouteRegistry:
         def require_node_visible(request: Request, node_id: str, graph_id: str = "") -> None:
             core.node_ops.require_node_visible(node_id, graph_id, request)
 
+        def require_owner(request: Request) -> None:
+            if not has_owner_access(request):
+                raise HTTPException(403, "This operation requires owner access.")
+
+        def require_registered_user(request: Request) -> None:
+            core.access_api.require_registered_user(request)
+
+        def protect_event_settings(request: Request, section: str) -> None:
+            if section.strip() == "events":
+                require_owner(request)
+
         for method_name, path, resolver in cls.ROUTES:
             handler = resolver(core)
             dependencies = []
             if path.startswith("/api/nodes/instances/{node_id}") and not path.endswith("/visibility"):
                 dependencies.append(Depends(require_node_visible))
+            if path == "/api/gateway/access":
+                dependencies.append(Depends(require_registered_user))
+            if path in {"/api/gateway/billing", "/api/gateway/billing/tasks", "/api/gateway/usage/{date_text}"}:
+                dependencies.append(Depends(require_owner))
+            if path in {"/api/events/apply", "/api/events/delete", "/api/events/diagnostics"} or path.startswith("/api/profiles/"):
+                dependencies.append(Depends(require_owner))
+            if path == "/api/settings/{section}":
+                dependencies.append(Depends(protect_event_settings))
             getattr(app, method_name)(path, dependencies=dependencies)(handler)

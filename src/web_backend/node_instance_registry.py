@@ -1,21 +1,21 @@
 import json
 import os
-import subprocess
 from types import SimpleNamespace
 
 from fastapi import Request
 
 from src.provider_options import PROVIDER_VISIBILITY_CONTEXT_KEY
-from src.providers.agent_environment_context import resolve_agent_model_workspace_path
+from src.runtime_context.agent_environment_context import resolve_agent_model_workspace_path
+from src.windows_explorer import open_folder_in_foreground
 
-from .node_config_errors import NodeConfigWriteError
-from .node_config_errors import NodeConfigReadError
-from .node_config_service import node_config_service
+from src.node_storage.node_config_errors import NodeConfigWriteError
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_config_service import node_config_service
 from .node_metadata_reader import NodeMetadataError
-from .node_memory_store import NodeMemoryPersistenceError
+from src.node_storage.node_memory_store import NodeMemoryPersistenceError
 from .node_memory_reset import NodeMemoryResetBlocked, NodeMemoryResetError, reset_node_memory
-from .node_event_sequence import bump_node_event_seq
-from .graph_grid_layout import (
+from src.node_storage.node_event_sequence import bump_node_event_seq
+from src.node_storage.graph_grid_layout import (
     GridLayoutDataError,
     graph_layout_lock,
     resolve_available_node_ui,
@@ -28,6 +28,7 @@ from .shared import (
     _write_json_dict,
 )
 from .node_instance_rename import NodeInstanceRename
+from .retired_chat_nodes import RETIRED_CHAT_NODE
 
 
 class NodeInstanceRegistry(NodeInstanceCloning, NodeInstanceRename):
@@ -41,6 +42,8 @@ class NodeInstanceRegistry(NodeInstanceCloning, NodeInstanceRename):
             raise HTTPException(status_code=400, detail="node_id is required")
         if not isinstance(type_id, str) or not type_id.strip():
             raise HTTPException(status_code=400, detail="type_id is required")
+        if type_id.strip() == RETIRED_CHAT_NODE:
+            raise HTTPException(status_code=400, detail="DeviceMessager was replaced by Device Messages.")
         if ui is not None and not isinstance(ui, dict):
             raise HTTPException(status_code=400, detail="ui must be object")
 
@@ -181,7 +184,15 @@ class NodeInstanceRegistry(NodeInstanceCloning, NodeInstanceRename):
 
     @staticmethod
     def _launch_folder_explorer(target_dir: str) -> None:
-        subprocess.Popen(["explorer.exe", os.path.normpath(target_dir)], close_fds=True)
+        open_folder_in_foreground(target_dir)
+
+    def get_node_instance_path(self, node_id: str, graph_id: str = ""):
+        safe_graph_id, safe_node_id, node_dir, _config_path = self._resolve_node_instance_folder(node_id, graph_id)
+        return {
+            "node_id": safe_node_id,
+            "graph_id": safe_graph_id,
+            "path": os.path.abspath(node_dir),
+        }
 
     def open_node_instance_node_folder(self, node_id: str, graph_id: str = ""):
         safe_graph_id, safe_node_id, node_dir, _config_path = self._resolve_node_instance_folder(node_id, graph_id)

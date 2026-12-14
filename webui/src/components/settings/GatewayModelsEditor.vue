@@ -25,7 +25,7 @@ const { groups, providerFor, addGroup, removeGroup, addModelId, removeModelId, s
       <fieldset v-for="(group, index) in groups" :key="group.key" class="model-form" :disabled="disabled">
         <legend>{{ t('gateway.providerGroup', { index: index + 1 }) }}</legend>
         <label>
-          Provider
+          {{ t('settingsDetail.provider') }}
           <FormSelect v-model="group.settings.providerId" @change="selectProvider(group.settings)">
             <option v-if="!providerFor(group.settings)" :value="group.settings.providerId" disabled>
               {{ group.settings.providerId || t('gateway.selectProvider') }}
@@ -35,24 +35,15 @@ const { groups, providerFor, addGroup, removeGroup, addModelId, removeModelId, s
             </option>
           </FormSelect>
         </label>
-        <label>
-          Fixed account
-          <FormSelect v-model="group.settings.accountId">
-            <option value="">{{ t('gateway.providerDefault') }}</option>
-            <option v-for="account in providerFor(group.settings)?.accounts || []" :key="account.id" :value="account.id">
-              {{ account.alias || account.identity || account.id }} · {{ account.id }}
-            </option>
-          </FormSelect>
-        </label>
         <label class="enabled-field"><FormCheckbox v-model="group.settings.enabled" /> {{ t('gateway.enabled') }}</label>
         <div class="model-ids-field">
           <div class="model-ids-head">
-            <strong>Public model IDs</strong>
+            <strong>{{ t('settingsDetail.publicModelIds') }}</strong>
             <ActionButton compact @click="addModelId(group)">{{ t('gateway.addModelId') }}</ActionButton>
           </div>
           <p>{{ t('gateway.modelIdsHelp') }}</p>
           <div v-for="(entry, modelIndex) in group.modelIds" :key="entry.key" class="model-id-row">
-            <FormTextInput v-model="entry.value" :aria-label="`Public model ID ${modelIndex + 1}`" placeholder="model-id" />
+            <FormTextInput v-model="entry.value" :aria-label="t('settingsDetail.publicModelId', { index: modelIndex + 1 })" placeholder="model-id" />
             <DangerButton compact :aria-label="t('gateway.removeModelId', { index: modelIndex + 1 })" @click="removeModelId(group, entry.key)">{{ t('common.delete') }}</DangerButton>
           </div>
           <p v-if="!group.modelIds.length">{{ t('gateway.emptyModelIds') }}</p>
@@ -61,7 +52,7 @@ const { groups, providerFor, addGroup, removeGroup, addModelId, removeModelId, s
           <span>{{ t('gateway.protocols') }}</span>
           <label v-for="option in gatewayProtocolOptions.filter((item) => providerFor(group.settings)?.protocols.includes(item.id))" :key="option.id">
             <FormCheckbox :model-value="group.settings.protocols.includes(option.id)" @update:model-value="toggleProtocol(group.settings, option.id, $event)" />
-            {{ option.label }}
+            {{ t(option.labelKey) }}
           </label>
         </div>
         <div class="form-actions">

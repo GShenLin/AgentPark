@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+
 withDefaults(
   defineProps<{
     ariaLabel?: string
     disabled?: boolean
   }>(),
   {
-    ariaLabel: 'Close',
+    ariaLabel: '',
     disabled: false,
   },
 )
@@ -19,9 +21,9 @@ const emit = defineEmits<{
   <button
     class="dialog-close-button"
     type="button"
-    :aria-label="ariaLabel"
+    :aria-label="ariaLabel || t('common.close')"
     :disabled="disabled"
-    title="Close"
+    :title="ariaLabel || t('common.close')"
     @click="emit('click', $event)"
   >
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -38,17 +40,18 @@ const emit = defineEmits<{
   width: 30px;
   height: 30px;
   padding: 0;
-  border: 1px solid rgba(248, 113, 113, 0.72);
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background: rgba(127, 29, 29, 0.72);
-  color: rgba(254, 226, 226, 0.98);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
 }
 
 .dialog-close-button:hover {
-  border-color: rgba(252, 165, 165, 0.94);
-  background: rgba(185, 28, 28, 0.88);
+  border-color: var(--border-light);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .dialog-close-button:active {
@@ -56,7 +59,7 @@ const emit = defineEmits<{
 }
 
 .dialog-close-button:focus-visible {
-  outline: 2px solid rgba(252, 165, 165, 0.92);
+  outline: 2px solid var(--ui-control-focus, var(--accent-blue));
   outline-offset: 2px;
 }
 

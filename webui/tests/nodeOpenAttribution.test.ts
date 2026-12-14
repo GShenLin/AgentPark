@@ -3,7 +3,7 @@ import { addFrameAttribution, diagnosticSourceUrl, type AttributionReport, type 
 
 function report(): AttributionReport {
   return {
-    schema_version: 1, trace_id: 'test', graph_id: 'XYJ', node_id: 'Package1', started_at: '', assets: [],
+    schema_version: 1, trace_id: 'test', graph_id: 'DemoGame', node_id: 'Package1', started_at: '', assets: [],
     frames: [], app_work: [], dropped_frames: 0, dropped_scripts: 0, dropped_app_work: 0,
   }
 }

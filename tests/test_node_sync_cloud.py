@@ -18,7 +18,7 @@ from src.web_backend.node_sync.jobs import SyncJobs
 from src.web_backend.node_sync.contracts import SyncRequest
 from src.web_backend.node_sync.routes import register_node_sync_routes
 from src.web_backend.node_sync.service import SyncService
-from src.web_backend.node_memory_records import write_jsonl_records, read_jsonl_records
+from src.node_storage.node_memory_records import write_jsonl_records, read_jsonl_records
 from tests.test_node_sync import core_for, make_node, record
 
 
@@ -52,7 +52,7 @@ def test_cloud_sync_two_real_devices_incremental_and_permissions(tmp_path):
         write_jsonl_records(str(nodes[0] / 'archive/2026-09-27/messages.jsonl'),
                             [user, record('process1', 'assistant_progress'), record('answer1', 'assistant')])
         cores, peers, services = [], [], []
-        for i, root in enumerate(roots):
+        for root in roots:
             core = core_for(root)
             core.access_api = AccessApiDomain()
             app = FastAPI()
@@ -61,8 +61,6 @@ def test_cloud_sync_two_real_devices_incremental_and_permissions(tmp_path):
             services.append(sync)
             peer = PeerNetworkService(root / '.peer', PeerOperations(core, None))
             peer.board_dispatch = PeerBoardHttp(core, app)
-            admissions.request(peer.identity.peer_id, f'Device {i}', '127.0.0.1')
-            admissions.decide(peer.identity.peer_id, 'approved')
             cores.append(core); peers.append(peer)
         host_core = core_for(tmp_path / 'host')
         host_core.access_api = AccessApiDomain()
@@ -79,7 +77,7 @@ def test_cloud_sync_two_real_devices_incremental_and_permissions(tmp_path):
             await wait_for(lambda: all(p.socket for p in peers))
             # An ordinary paired peer must still be unable to use Board administrator operations.
             with pytest.raises(PermissionError):
-                PeerOperations(cores[0], None).execute(PeerGrant(peer_id='a' * 64, name='ordinary', view=True),
+                PeerOperations(cores[0], None).execute(PeerGrant(peer_id='a' * 64, name='ordinary', read_only=True),
                                                        PeerCall(operation='board_http'))
             with pytest.raises(ValueError, match='密码错误'):
                 await asyncio.to_thread(jobs.cloud.login, request, 'wrong-password')

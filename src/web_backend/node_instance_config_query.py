@@ -5,12 +5,12 @@ import os
 
 from fastapi import Request
 
-from .node_config_errors import NodeConfigReadError
-from .node_config_service import node_config_service, node_runtime_state_version
+from src.node_storage.node_config_errors import NodeConfigReadError
+from src.node_storage.node_config_service import node_config_service, node_runtime_state_version
 from .node_board_view import BOARD_RUNTIME_FIELDS, build_node_board_view
 from .node_metadata_reader import NodeMetadataError
-from .node_diagnostics_projection import node_diagnostics_projection_store
-from .node_state_machine import parse_node_state
+from src.node_storage.node_diagnostics_projection import node_diagnostics_projection_store
+from src.node_storage.node_state_machine import parse_node_state
 from .request_access import has_owner_access
 from .service_host import HostBoundService
 from .shared import HTTPException, _write_json_dict
@@ -187,7 +187,9 @@ class NodeInstanceConfigQuery(HostBoundService):
         cfg["graph_id"] = graph_id
         cfg["state"] = parse_node_state(cfg.get("state"))
         pending = cfg.get("pending")
-        cfg["pending_count"] = len(pending) if isinstance(pending, list) else 0
+        # Board/editor projections omit payloads but carry the authoritative count.
+        if isinstance(pending, list):
+            cfg["pending_count"] = len(pending)
         cfg["_config_version"] = config_version
         return cfg, config_version
 

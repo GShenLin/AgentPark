@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { appErrorMessage } from '../../appErrorMessage'
+import { t } from '../../i18n'
 import SettingsDetailLayout from './SettingsDetailLayout.vue'
 import { useSettingsDetail } from './settingsNavigation'
 import { computed, onMounted, ref } from 'vue'
@@ -136,7 +138,7 @@ function changeScope() {
 }
 
 async function clearStats() {
-  const ok = window.confirm('Clear all tool stats?')
+  const ok = window.confirm(t('settingsDetail.clearStatsConfirm'))
   if (!ok) return
   clearing.value = true
   error.value = ''
@@ -153,14 +155,14 @@ async function clearStats() {
 }
 
 async function clearLongTermMemoryFiles() {
-  const ok = window.confirm('Clear derived long-term memories for all nodes? Original chat histories remain and can be summarized again.')
+  const ok = window.confirm(t('settingsDetail.clearMemoryConfirm'))
   if (!ok) return
   clearingLongTermMemory.value = true
   error.value = ''
   operationStatus.value = ''
   try {
     const result = await clearLongTermMemory()
-    operationStatus.value = result.stdout || 'Long-term memory cleared.'
+    operationStatus.value = result.stdout || t('settingsDetail.clearedLongTermMemory')
   } catch (e: any) {
     error.value = String(e?.message || e)
   } finally {
@@ -176,17 +178,17 @@ onMounted(loadStats)
     <template #list>
       <aside class="settings-split__side">
         <ActionButton class="tool-stats-action" block :disabled="loading || clearing || clearingLongTermMemory" @click="loadStats">
-          {{ loading ? 'Loading...' : 'Reload' }}
+          {{ t(loading ? 'common.loading' : 'settings.reload') }}
         </ActionButton>
         <DangerButton class="tool-stats-action" :disabled="loading || clearing || clearingLongTermMemory" @click="clearStats">
-          {{ clearing ? 'Clearing...' : 'Clear' }}
+          {{ t(clearing ? 'settingsDetail.clearingLogs' : 'settingsDetail.clear') }}
         </DangerButton>
         <DangerButton
           class="tool-stats-action"
           :disabled="loading || clearing || clearingLongTermMemory"
           @click="clearLongTermMemoryFiles"
         >
-          {{ clearingLongTermMemory ? 'Clearing...' : 'Clear long-term memory' }}
+          {{ t(clearingLongTermMemory ? 'settingsDetail.clearingLogs' : 'settingsDetail.clearLongTermMemory') }}
         </DangerButton>
 
         <SelectionButton
@@ -199,39 +201,39 @@ onMounted(loadStats)
         >
           <span>{{ provider.provider_id }}</span>
           <template #detail>
-            {{ provider.success }} / {{ provider.total }} tools · {{ provider.model_turn_count }} model turns · {{ provider.turn_count }} runs
-            <template v-if="provider.missing_usage_turn_count"> · {{ provider.missing_usage_turn_count }} missing usage</template>
+            {{ t('settingsDetail.toolProviderSummary', { success: provider.success, total: provider.total, turns: provider.model_turn_count, runs: provider.turn_count }) }}
+            <template v-if="provider.missing_usage_turn_count"> · {{ t('settingsDetail.missingProviderUsage', { count: provider.missing_usage_turn_count }) }}</template>
         </template>
       </SelectionButton>
 
-      <div v-if="!providerOptions.length && !loading" class="tool-stats-empty">No provider stats</div>
+      <div v-if="!providerOptions.length && !loading" class="tool-stats-empty">{{ t('settingsDetail.noProviderStats') }}</div>
     </aside>
     </template>
 
     <section class="tool-stats-main settings-split__detail">
       <div class="tool-stats-head">
         <div>
-          <h2>{{ selectedProviderId || 'Tool Statistics' }}</h2>
+          <h2>{{ selectedProviderId || t('settingsDetail.toolStatistics') }}</h2>
           <span>
-            Scope: {{ scopeGraphId || 'all graphs' }} / {{ scopeHours ? `${scopeHours}h` : 'all time' }}
-            <template v-if="stats?.summary.updated_at"> · updated {{ stats.summary.updated_at }}</template>
+            {{ t('settingsDetail.statsScope', { project: scopeGraphId || t('settingsDetail.allGraphs'), duration: scopeHours ? t('settingsDetail.statsHours', { count: scopeHours }) : t('settingsDetail.allTime') }) }}
+            <template v-if="stats?.summary.updated_at"> · {{ t('settingsDetail.statsUpdated', { time: stats.summary.updated_at }) }}</template>
           </span>
         </div>
         <div class="tool-stats-scope-controls">
           <label>
-            Graph
+            {{ t('nodeUi.graph') }}
             <FormSelect v-model="scopeGraphId" @change="changeScope">
-              <option value="">All graphs</option>
+              <option value="">{{ t('settingsDetail.allGraphs') }}</option>
               <option v-for="graphId in stats?.scope.available_graph_ids || []" :key="graphId" :value="graphId">{{ graphId }}</option>
             </FormSelect>
           </label>
           <label>
-            Window
+            {{ t('settingsDetail.timeWindow') }}
             <FormSelect :model-value="scopeHours" @change="scopeHours = Number($event); changeScope()">
-              <option :value="0">All time</option>
-              <option :value="24">24 hours</option>
-              <option :value="168">7 days</option>
-              <option :value="720">30 days</option>
+              <option :value="0">{{ t('settingsDetail.allTime') }}</option>
+              <option :value="24">{{ t('settingsDetail.period24Hours') }}</option>
+              <option :value="168">{{ t('settingsDetail.period7Days') }}</option>
+              <option :value="720">{{ t('settingsDetail.period30Days') }}</option>
             </FormSelect>
           </label>
         </div>
@@ -239,26 +241,26 @@ onMounted(loadStats)
 
       <div class="metric-grid">
         <div class="metric-item">
-          <span>Provider Tool Calls</span>
+          <span>{{ t('settingsDetail.providerToolCalls') }}</span>
           <strong>{{ totalCalls }}</strong>
         </div>
         <div class="metric-item">
-          <span>Provider Success</span>
+          <span>{{ t('settingsDetail.providerSuccess') }}</span>
           <strong>{{ successCalls }}</strong>
         </div>
         <div class="metric-item">
-          <span>Provider Failure</span>
+          <span>{{ t('settingsDetail.providerFailure') }}</span>
           <strong>{{ failureCalls }}</strong>
         </div>
         <div class="metric-item">
-          <span>Provider Rate</span>
+          <span>{{ t('settingsDetail.providerRate') }}</span>
           <strong>{{ successRate }}</strong>
         </div>
       </div>
 
       <div v-if="selectedProvider" class="provider-summary-line">
-        <strong>{{ selectedProvider.success }} success</strong>
-        <span>{{ selectedProvider.failure }} failure</span>
+        <strong>{{ t('settingsDetail.successCount', { count: selectedProvider.success }) }}</strong>
+        <span>{{ t('settingsDetail.failureCount', { count: selectedProvider.failure }) }}</span>
         <span>{{ selectedProvider.last_call_at }}</span>
       </div>
 
@@ -275,7 +277,7 @@ onMounted(loadStats)
         :provider-stats="stats?.turn_stats?.providers?.[selectedProviderId] || null"
       />
 
-      <div class="tool-section-title">Tools</div>
+      <div class="tool-section-title">{{ t('settingsDetail.tools') }}</div>
       <div class="tool-summary-list">
         <div v-for="tool in providerTools" :key="tool.tool_name" class="tool-summary-row">
           <div>
@@ -287,12 +289,12 @@ onMounted(loadStats)
             <small :class="{ bad: tool.failure > 0 }">{{ tool.last_status }}</small>
           </div>
         </div>
-        <div v-if="selectedProvider && !providerTools.length" class="tool-stats-empty">No tools</div>
+        <div v-if="selectedProvider && !providerTools.length" class="tool-stats-empty">{{ t('settingsDetail.noTools') }}</div>
       </div>
 
       <div class="tool-section-title">
-        Recent Calls
-        <span v-if="selectedProvider">{{ providerFailureCalls.length }} failures in recent records</span>
+        {{ t('settingsDetail.recentCalls') }}
+        <span v-if="selectedProvider">{{ t('settingsDetail.recentFailureCount', { count: providerFailureCalls.length }) }}</span>
       </div>
       <div class="recent-call-list">
         <button
@@ -314,23 +316,23 @@ onMounted(loadStats)
             <small>{{ call.recorded_at }}</small>
           </div>
         </button>
-        <div v-if="!providerRecentCalls.length && !loading" class="tool-stats-empty">No recent calls for this provider</div>
+        <div v-if="!providerRecentCalls.length && !loading" class="tool-stats-empty">{{ t('settingsDetail.noRecentProviderCalls') }}</div>
       </div>
 
       <section v-if="selectedCall" class="call-review" :class="{ failed: !selectedCall.success }">
         <div class="call-review-head">
           <div>
-            <div class="tool-section-title">{{ selectedCall.success ? 'Call Review' : 'Failure Review' }}</div>
+            <div class="tool-section-title">{{ t(selectedCall.success ? 'settingsDetail.callReview' : 'settingsDetail.failureReview') }}</div>
             <h3>{{ selectedCall.tool_name }}</h3>
           </div>
           <span class="call-review-status" :class="{ bad: !selectedCall.success }">{{ statusLabel(selectedCall) }}</span>
         </div>
 
         <dl class="call-review-meta">
-          <div><dt>Provider</dt><dd>{{ selectedCall.provider_id }}</dd></div>
-          <div><dt>Graph / Node</dt><dd>{{ shortText(selectedCall.graph_id) }} / {{ shortText(selectedCall.node_id) }}</dd></div>
-          <div><dt>Call ID</dt><dd>{{ shortText(selectedCall.call_id) }}</dd></div>
-          <div><dt>Recorded</dt><dd>{{ selectedCall.recorded_at }}</dd></div>
+          <div><dt>{{ t('settingsDetail.provider') }}</dt><dd>{{ selectedCall.provider_id }}</dd></div>
+          <div><dt>{{ t('settingsDetail.graphAndNode') }}</dt><dd>{{ shortText(selectedCall.graph_id) }} / {{ shortText(selectedCall.node_id) }}</dd></div>
+          <div><dt>{{ t('settingsDetail.callId') }}</dt><dd>{{ shortText(selectedCall.call_id) }}</dd></div>
+          <div><dt>{{ t('settingsDetail.recorded') }}</dt><dd>{{ selectedCall.recorded_at }}</dd></div>
         </dl>
 
         <div class="call-review-grid">
@@ -339,24 +341,24 @@ onMounted(loadStats)
             <pre>{{ invocationText(selectedCall) }}</pre>
           </article>
           <article :class="{ failure: !selectedCall.success }">
-            <h4>Failure reason</h4>
+            <h4>{{ t('settingsDetail.failureReason') }}</h4>
             <pre>{{ failureReason(selectedCall) }}</pre>
           </article>
         </div>
 
         <article class="call-result">
-          <h4>Complete tool result</h4>
+          <h4>{{ t('settingsDetail.toolResult') }}</h4>
           <pre>{{ formatStructuredValue(selectedCall.result, shortText(selectedCall.result_preview)) }}</pre>
         </article>
 
         <article v-if="selectedCall.diagnostics?.length" class="call-result diagnostics">
-          <h4>Diagnostics</h4>
+          <h4>{{ t('settingsDetail.diagnostics') }}</h4>
           <pre>{{ selectedCall.diagnostics.join('\n') }}</pre>
         </article>
       </section>
 
       <div v-if="operationStatus" class="tool-stats-status">{{ operationStatus }}</div>
-      <div v-if="error" class="tool-stats-error">{{ error }}</div>
+      <div v-if="error" class="tool-stats-error">{{ appErrorMessage(error) }}</div>
     </section>
   </SettingsDetailLayout>
 </template>

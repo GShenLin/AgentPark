@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from typing import Any
+from collections.abc import Callable
 
 from nodes.agent_message_adapter import build_response_metadata_message
 from src.message_protocol import normalize_envelope
-from src.web_backend.node_memory_store import append_node_memory_entry
+from src.node_storage.node_memory_store import append_node_memory_entry
 
 
 def persist_assistant_progress(
@@ -12,6 +13,7 @@ def persist_assistant_progress(
     message: Any,
     memory_path: str,
     messages_path: str,
+    on_committed: Callable[[dict], None] | None = None,
 ) -> bool:
     if not _is_assistant_progress(message):
         return False
@@ -40,6 +42,9 @@ def persist_assistant_progress(
     )
     if metadata_envelope is not None:
         append_node_memory_entry(memory_path, messages_path, "metadata", metadata_envelope)
+    if on_committed:
+        on_committed({"type": "node_assistant_message_committed",
+                      "message_id": progress_envelope["id"], "text": content, "stream_reset": True})
     return True
 
 

@@ -13,16 +13,20 @@ from src.cli_provider_runtime.provider_adapter import provider_protocol
 from src.config_loader import ConfigLoader
 from src.file_transaction import atomic_write_text
 from src.file_transaction import run_with_interprocess_lock
-from src.provider_auth.store import get_account
-from src.provider_auth.store import list_accounts
 from src.workspace_settings import get_workspace_root
 from .protocols import PROTOCOLS, supported_protocols
 
 
 CONFIG_VERSION = 1
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
-_ACCOUNT_ID = re.compile(r"^[a-f0-9]{12}$")
 _KEY_ID = re.compile(r"^[a-f0-9]{12}$")
+
+
+class GatewayRouteError(ValueError):
+    def __init__(self, status: int, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.reason = reason
 
 
 class PublicGatewayStore:
@@ -70,10 +74,7 @@ class PublicGatewayStore:
     def replace_models(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
             raise ValueError("Gateway models payload must contain a models array.")
-        models = [self._validate_model(item) for item in payload["models"]]
-        ids = [item["id"] for item in models]
-        if len(ids) != len(set(ids)):
-            raise ValueError("Gateway model ids must be unique.")
+        models = self._validate_models(payload["models"])
         for model in models:
             self._validate_model_source(model)
 
@@ -85,31 +86,55 @@ class PublicGatewayStore:
 
         return run_with_interprocess_lock(self.config_path + ".lock", mutate)
 
-    def resolve_model(self, model_id: str, protocol: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        safe_id = self._model_id(model_id)
+    def resolve_model(
+        self, model_id: str, protocol: str, provider_id: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if not isinstance(model_id, str) or not _MODEL_ID.fullmatch(model_id.strip()):
+            raise GatewayRouteError(400, "invalid_model_id", "Gateway request requires a valid model ID.")
+        safe_id = model_id.strip()
         if protocol not in PROTOCOLS:
             raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
         config = self.load_config()
         if not config["enabled"]:
-            raise RuntimeError("AgentPark Public Gateway is disabled.")
-        model = next((item for item in config["models"] if item["id"] == safe_id), None)
-        if model is None:
-            raise KeyError(f"Gateway model {safe_id!r} does not exist.")
-        if not model["enabled"]:
-            raise RuntimeError(f"Gateway model {safe_id!r} is disabled.")
+            raise GatewayRouteError(503, "gateway_disabled", "AgentPark Public Gateway is disabled.")
+        candidates = [
+            item for item in config["models"]
+            if item["id"] == safe_id and (provider_id is None or item["providerId"] == provider_id)
+        ]
+        if not candidates:
+            raise GatewayRouteError(
+                404, "model_unavailable", f"Gateway model {safe_id!r} is unavailable for this Provider selection.",
+            )
+        enabled = [item for item in candidates if item["enabled"]]
+        if not enabled:
+            raise GatewayRouteError(503, "model_disabled", f"Gateway model {safe_id!r} is disabled.")
+        if len(enabled) > 1:
+            raise GatewayRouteError(
+                400, "provider_assignment_required",
+                f"Gateway model {safe_id!r} has multiple Providers. Assign a Provider to the Endpoint Key.",
+            )
+        model = enabled[0]
         if protocol not in model["protocols"]:
-            raise ValueError(f"Gateway model {safe_id!r} does not enable protocol {protocol!r}.")
-        self._validate_model_source(model)
-        provider_config = {**self._resolve_source_config(model["providerId"]), "model": safe_id}
-        if model["accountId"]:
-            provider_config = {**provider_config, "authAccountId": model["accountId"]}
-        return model, provider_config
+            raise GatewayRouteError(
+                400, "protocol_not_enabled", f"Gateway model {safe_id!r} does not enable protocol {protocol!r}.",
+            )
+        provider_config = self._validate_model_source(model)
+        return model, {**provider_config, "model": safe_id}
 
-    def list_public_models(self) -> list[dict[str, Any]]:
+    def list_public_models(self, provider_id: str | None = None) -> list[dict[str, Any]]:
         config = self.load_config()
         if not config["enabled"]:
             return []
-        return [dict(item) for item in config["models"] if item["enabled"]]
+        models = {}
+        ambiguous = set()
+        for item in config["models"]:
+            if not item["enabled"] or (provider_id is not None and item["providerId"] != provider_id):
+                continue
+            model_id = item["id"]
+            if model_id in models:
+                ambiguous.add(model_id)
+            models[model_id] = item
+        return [item for model_id, item in models.items() if model_id not in ambiguous]
 
     def list_providers(self) -> list[dict[str, Any]]:
         output: list[dict[str, Any]] = []
@@ -122,7 +147,6 @@ class PublicGatewayStore:
             except ValueError:
                 continue
             auth_provider = str(config.get("authProvider") or config.get("type") or "").strip().lower()
-            accounts = list_accounts(auth_provider) if auth_provider else []
             output.append(
                 {
                     "id": provider_id,
@@ -130,7 +154,6 @@ class PublicGatewayStore:
                     "protocol": protocol,
                     "protocols": list(protocols),
                     "authProvider": auth_provider,
-                    "accounts": accounts,
                     "kind": "provider",
                 }
             )
@@ -147,6 +170,7 @@ class PublicGatewayStore:
                 "name": item["name"],
                 "prefix": item["prefix"],
                 "createdAt": item["createdAt"],
+                "providerId": item.get("providerId"),
             }
             for item in payload["keys"]
         ]
@@ -171,6 +195,7 @@ class PublicGatewayStore:
             "prefix": _key_prefix(plaintext),
             "sha256": digest,
             "createdAt": int(time.time() * 1000),
+            "providerId": self._key_provider(payload.get("providerId")),
         }
 
         def mutate() -> dict[str, Any]:
@@ -184,10 +209,39 @@ class PublicGatewayStore:
                 "name": name,
                 "prefix": record["prefix"],
                 "createdAt": record["createdAt"],
+                "providerId": record["providerId"],
                 "key": plaintext,
             }
 
         return run_with_interprocess_lock(self.keys_path + ".lock", mutate)
+
+    def update_key(self, key_id: str, payload: dict[str, Any]) -> None:
+        if not _KEY_ID.fullmatch(key_id):
+            raise ValueError("Invalid Gateway key id.")
+        if not isinstance(payload, dict) or "providerId" not in payload:
+            raise ValueError("Gateway key update requires providerId.")
+        provider_id = self._key_provider(payload["providerId"])
+
+        def mutate() -> None:
+            keys = self._load_keys()
+            for item in keys["keys"]:
+                if item["id"] == key_id:
+                    item["providerId"] = provider_id
+                    self._write_json(self.keys_path, keys)
+                    return
+            raise KeyError(f"Gateway key {key_id!r} does not exist.")
+
+        run_with_interprocess_lock(self.keys_path + ".lock", mutate)
+
+    def _key_provider(self, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Gateway key providerId must be a Provider ID or null.")
+        provider_id = value.strip()
+        if not any(item["id"] == provider_id for item in self.list_providers()):
+            raise ValueError(f"Gateway Provider {provider_id!r} is unavailable.")
+        return provider_id
 
     def delete_key(self, key_id: str) -> dict[str, Any]:
         safe_id = str(key_id or "").strip()
@@ -206,11 +260,21 @@ class PublicGatewayStore:
         return run_with_interprocess_lock(self.keys_path + ".lock", mutate)
 
     def authenticate(self, plaintext: str) -> bool:
+        return self.authenticated_key_name(plaintext) is not None
+
+    def authenticated_key_name(self, plaintext: str) -> str | None:
+        identity = self.authenticated_key(plaintext)
+        return identity[1] if identity else None
+
+    def authenticated_key(self, plaintext: str) -> tuple[str, str, str | None] | None:
         value = str(plaintext or "")
         if not value:
-            return False
+            return None
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
-        return any(hmac.compare_digest(item["sha256"], digest) for item in self._load_keys()["keys"])
+        for item in self._load_keys()["keys"]:
+            if hmac.compare_digest(item["sha256"], digest):
+                return item["id"], item["name"], item.get("providerId")
+        return None
 
     def _validate_config(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict) or payload.get("version") != CONFIG_VERSION:
@@ -222,16 +286,20 @@ class PublicGatewayStore:
             raise ValueError("Gateway enabled and requireApiKey must be booleans.")
         if not isinstance(models, list):
             raise ValueError("Gateway models must be an array.")
-        normalized = [self._validate_model(item) for item in models]
-        ids = [item["id"] for item in normalized]
-        if len(ids) != len(set(ids)):
-            raise ValueError("Gateway model ids must be unique.")
+        normalized = self._validate_models(models)
         return {
             "version": CONFIG_VERSION,
             "enabled": enabled,
             "requireApiKey": require_key,
             "models": normalized,
         }
+
+    def _validate_models(self, models: list[Any]) -> list[dict[str, Any]]:
+        normalized = [self._validate_model(item) for item in models]
+        identities = {(item["providerId"], item["id"]) for item in normalized}
+        if len(identities) != len(normalized):
+            raise ValueError("Gateway model IDs must be unique within each Provider.")
+        return normalized
 
     def _validate_model(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -250,38 +318,23 @@ class PublicGatewayStore:
                 raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
             if protocol not in normalized_protocols:
                 normalized_protocols.append(protocol)
-        account_id = str(payload.get("accountId") or "").strip()
-        if account_id and not _ACCOUNT_ID.fullmatch(account_id):
-            raise ValueError("Gateway model accountId must be a 12-character account id.")
         enabled = payload.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("Gateway model enabled must be a boolean.")
         return {
             "id": model_id,
             "providerId": provider_id,
-            "accountId": account_id,
             "protocols": normalized_protocols,
             "enabled": enabled,
         }
 
-    def _validate_model_source(self, model: dict[str, Any]) -> None:
+    def _validate_model_source(self, model: dict[str, Any]) -> dict[str, Any]:
         provider = self._resolve_source_config(model["providerId"])
         supported = supported_protocols(provider)
         unsupported = set(model["protocols"]) - set(supported)
         if unsupported:
             raise ValueError(f"Gateway Provider {model['providerId']!r} does not support protocols {sorted(unsupported)!r}.")
-        account_id = model["accountId"]
-        if not account_id:
-            return
-        auth_provider = str(
-            provider.get("authProvider")
-            or provider.get("type")
-            or ("openai" if provider.get("authMode") == "codex" else "")
-        ).strip().lower()
-        if not auth_provider or get_account(auth_provider, account_id) is None:
-            raise ValueError(
-                f"Gateway model account {account_id!r} does not exist for {auth_provider or 'provider'}."
-            )
+        return provider
 
     def _resolve_source_config(self, source_id: str) -> dict[str, Any]:
         safe_source_id = str(source_id or "").strip()
@@ -299,6 +352,9 @@ class PublicGatewayStore:
                 not isinstance(item, dict)
                 or not _KEY_ID.fullmatch(str(item.get("id") or ""))
                 or not isinstance(item.get("sha256"), str)
+                or (item.get("providerId") is not None and (
+                    not isinstance(item["providerId"], str) or not item["providerId"].strip()
+                ))
             ):
                 raise ValueError("Gateway key store contains an invalid key record.")
         return payload

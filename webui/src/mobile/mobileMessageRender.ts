@@ -1,5 +1,5 @@
 import type { MessageEnvelope, MessagePart } from '../api'
-import { renderMarkdownText } from '../components/memoryMarkdown'
+import { renderConversationMarkdown, type MarkdownFileContext } from '../components/memoryMarkdown'
 
 export function messageText(message: MessageEnvelope) {
   return (message.parts || [])
@@ -7,27 +7,6 @@ export function messageText(message: MessageEnvelope) {
     .map((part) => String(part.text || ''))
     .join('\n')
     .trim()
-}
-
-export function buildMessageSignature(messages: MessageEnvelope[]) {
-  return messages
-    .map((message, index) => {
-      const id = String(message.id || index)
-      const role = String(message.role || '')
-      const createdAt = String(message.created_at || '')
-      const text = messageText(message)
-      const parts = (message.parts || [])
-        .map((part) => {
-          if (part.type === 'resource') {
-            const resource = part.resource || {}
-            return `resource:${resource.uri || ''}:${resource.kind || ''}:${resource.mime || ''}`
-          }
-          return `${part.type}:${JSON.stringify(part).length}`
-        })
-        .join(',')
-      return `${id}:${role}:${createdAt}:${text.length}:${parts}`
-    })
-    .join('|')
 }
 
 export function messageRoleClass(message: MessageEnvelope) {
@@ -51,11 +30,11 @@ export function shouldRenderMarkdown(message: MessageEnvelope) {
   return !role.includes('user')
 }
 
-export function renderMessageMarkdown(message: MessageEnvelope) {
+export function renderMessageMarkdown(message: MessageEnvelope, options: MarkdownFileContext = {}) {
   const raw = messageText(message)
   if (!raw) return ''
   try {
-    return renderMarkdownText(raw)
+    return renderConversationMarkdown(raw, options)
   } catch {
     return `<pre>${escapeHtml(raw)}</pre>`
   }

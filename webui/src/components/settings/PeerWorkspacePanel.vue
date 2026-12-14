@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../../i18n'
+import { appErrorMessage } from '../../appErrorMessage'
 import { computed, ref, watch } from 'vue'
 import { callPeer, type PeerConversation, type PeerNode } from '../../peerNetworkApi'
 import { createBrowserUuid } from '../../utils/browserId'
@@ -47,12 +49,12 @@ async function send() {
     operation: 'message', graph_id: graphId.value, node_id: nodeId.value,
     text: text.value, message_id: messageId.value,
   })
-  receipt.value = result.duplicate ? '这条消息已经送达，没有重复入队。' : '消息已进入对方节点队列，等待执行。'
+  receipt.value = result.duplicate ? '这条消息已经送达，没有重复入队。' : '消息已进入对方智能体队列，等待执行。'
   text.value = ''; messageId.value = createBrowserUuid()
 }
 async function stop() {
   await callPeer(props.peerId, { operation: 'control', action: 'stop', graph_id: graphId.value, node_id: nodeId.value })
-  receipt.value = '已请求停止对方节点。'
+  receipt.value = '已请求停止对方智能体。'
   await loadConversation()
 }
 watch(() => props.peerId, () => {
@@ -64,28 +66,28 @@ watch(text, () => { messageId.value = createBrowserUuid() })
 
 <template>
   <section class="workspace">
-    <h3>{{ peerName }} · 远程工作区</h3>
-    <p>查看已共享的节点和最近对话，向节点发送消息，或停止当前执行。权限由对方设备控制。</p>
-    <button :disabled="busy" @click="run(loadGraphs)">加载共享画板</button>
-    <label>画板
+    <h3>{{ peerName }} {{ t('settingsContent.peer.workspace') }}</h3>
+    <p>{{ t('settingsContent.peer.workspaceHelp') }}</p>
+    <button :disabled="busy" @click="run(loadGraphs)">{{ t('settingsContent.peer.loadProjects') }}</button>
+    <label>{{ t('settingsContent.peer.board') }}
       <select v-model="graphId" :disabled="busy" @change="run(loadNodes)">
-        <option value="">选择画板</option><option v-for="g in graphs" :key="g.id" :value="g.id">{{ g.name }}</option>
+        <option value="">{{ t('settingsContent.peer.selectBoard') }}</option><option v-for="g in graphs" :key="g.id" :value="g.id">{{ g.name }}</option>
       </select>
     </label>
-    <label>节点
+    <label>{{ t('settingsContent.peer.agent') }}
       <select v-model="nodeId" :disabled="busy" @change="run(loadConversation)">
-        <option value="">选择节点</option><option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.name }} · {{ n.state }}</option>
+        <option value="">{{ t('settingsContent.peer.selectAgent') }}</option><option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.name }} · {{ n.state }}</option>
       </select>
     </label>
     <div v-if="selectedNode">
-      <button :disabled="busy" @click="run(loadConversation)">刷新对话</button>
-      <button :disabled="busy" @click="run(stop)">停止节点</button>
-      <p v-if="conversation">状态：{{ conversation.state }} · {{ conversation.history_complete ? '完整历史' : '最近的对话' }}</p>
+      <button :disabled="busy" @click="run(loadConversation)">{{ t('settingsContent.peer.refreshConversation') }}</button>
+      <button :disabled="busy" @click="run(stop)">{{ t('settingsContent.peer.stopAgent') }}</button>
+      <p v-if="conversation">{{ t('settingsContent.peer.status') }}{{ conversation.state }} · {{ conversation.history_complete ? t('settingsContent.peer.historyFull') : t('settingsContent.peer.historyRecent') }}</p>
       <pre v-if="conversation">{{ conversation.text }}{{ conversation.live_message ? '\n' + conversation.live_message : '' }}</pre>
-      <textarea v-model="text" :disabled="busy" maxlength="32000" rows="4" placeholder="向这个节点发送消息" />
-      <button :disabled="busy || !text.trim()" @click="run(send)">发送消息</button>
+      <textarea v-model="text" :disabled="busy" maxlength="32000" rows="4" :placeholder="t('settingsContent.peer.messagePlaceholder')" />
+      <button :disabled="busy || !text.trim()" @click="run(send)">{{ t('settingsContent.peer.sendMessage') }}</button>
     </div>
-    <p v-if="receipt" role="status">{{ receipt }}</p><p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="receipt" role="status">{{ receipt }}</p><p v-if="error" role="alert">{{ appErrorMessage(error) }}</p>
   </section>
 </template>
 

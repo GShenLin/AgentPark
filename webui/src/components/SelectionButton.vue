@@ -41,7 +41,7 @@ const emit = defineEmits<{
   background: var(--ui-selection-background, transparent);
   color: var(--ui-selection-text, var(--ui-button-text, #f1f5f9));
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ui-selection-font-size, 13px);
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -97,12 +97,12 @@ const emit = defineEmits<{
 }
 
 .selection-button.stacked .selection-button__label {
-  font-weight: 650;
+  font-weight: var(--ui-selection-label-weight, 650);
 }
 
 .selection-button__detail {
   color: var(--ui-selection-detail-text, var(--text-secondary, #94a3b8));
-  font-size: 11px;
+  font-size: var(--ui-selection-detail-size, 11px);
   font-weight: 400;
 }
 </style>

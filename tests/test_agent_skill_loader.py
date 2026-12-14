@@ -16,6 +16,11 @@ from nodes.agent_skill_loader import (
 from src.capabilities.discovery_cache import invalidate_discovery_cache
 
 
+@pytest.fixture(autouse=True)
+def isolate_codex_skill_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+
+
 def _write_skill(root, name, description="Demo skill", body="Use this skill.", version=""):
     skill_dir = root / name
     skill_dir.mkdir(parents=True)
@@ -35,12 +40,16 @@ def test_default_skill_root_uses_agents_directory_without_legacy_fallback():
     assert Path(default_skill_root()) != project_root / "skills"
 
 
-def test_default_skill_roots_include_project_before_user_directory():
+def test_default_skill_roots_include_project_before_user_directory(tmp_path, monkeypatch):
+    from src.skills import roots
+    monkeypatch.setattr(roots, "get_workspace_root", lambda: str(tmp_path))
     assert default_skill_roots() == (default_skill_root(), user_skill_root())
 
 
 def test_default_skill_discovery_and_loading_include_user_root_with_project_precedence(tmp_path, monkeypatch):
     import nodes.agent_skill_loader as skill_loader
+    from src.skills import roots
+    monkeypatch.setattr(roots, "get_workspace_root", lambda: str(tmp_path))
 
     project_root = tmp_path / "project-skills"
     user_root = tmp_path / "user-skills"

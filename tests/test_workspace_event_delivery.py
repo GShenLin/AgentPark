@@ -1,12 +1,12 @@
 from pathlib import Path
 
 from src.web_backend.core import BackendCore
-from src.web_backend.node_config_service import node_config_service
-from src.web_backend.runtime_state_memory_store import runtime_state_memory_store
+from src.node_storage.node_config_service import node_config_service
+from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 
 
 def _patch_workspace(monkeypatch, tmp_path):
-    from src.web_backend import profile_storage, runtime_paths
+    from src.node_storage import profile_storage, runtime_paths
 
     monkeypatch.setattr(runtime_paths, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(profile_storage, "get_workspace_root", lambda: str(tmp_path))

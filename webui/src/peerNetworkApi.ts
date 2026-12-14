@@ -3,24 +3,41 @@ import { getActiveApiBase, requestApiJson } from './api'
 export interface PeerGrant {
   peer_id: string
   name: string
-  view: boolean
-  control: boolean
-  collaborate: boolean
+  read_only: boolean
+  share_billing: boolean
   graph_ids: string[]
 }
-export interface PeerInfo extends PeerGrant { state: string; error: string }
+export interface PeerLanAddress { ip: string; port: number }
+export interface PeerInfo extends PeerGrant { paired: boolean; has_grant: boolean; state: string; error: string; lan?: PeerLanAddress | null }
 export interface PeerSettings {
   enabled: boolean
   server_ip: string
   display_name: string
 }
+export function isDeviceCode(value: string): boolean {
+  return /^[0-9a-f]{64}$/.test(value)
+}
+export type PairCommand =
+  | { target: string; action: 'invite' }
+  | { target: string; action: 'accept' | 'decline' | 'remove'; invitation: string }
+export interface PairDevice {
+  peer_id: string
+  name: string
+  invitation: string
+  state: 'incoming' | 'outgoing' | 'linked' | 'declined'
+}
 export interface PeerStatus {
+  can_manage_accounts?: boolean
+  pairing_ready: boolean
+  cloud_pairing: PairDevice[]
+  lan_pairing: PairDevice[]
   peer_id: string
   settings: PeerSettings
   peers: PeerInfo[]
   coordinator_connected: boolean
+  portal_board: boolean
   error: string
-  enrollment_state: 'disconnected' | 'pending' | 'approved' | 'rejected'
+  enrollment_state: 'disconnected' | 'approved' | 'rejected'
   device_name: string
 }
 export interface PeerNode { id: string; name: string; state: string; pending_count: number }

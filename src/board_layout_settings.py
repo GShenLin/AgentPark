@@ -7,16 +7,11 @@ from . import workspace_settings
 
 DEFAULT_GRID_CELL_WIDTH = 300
 DEFAULT_GRID_CELL_HEIGHT = 320
-MIN_GRID_CELL_WIDTH = 230
-MIN_GRID_CELL_HEIGHT = 250
-MAX_GRID_CELL_SIZE = 2000
-
 DEFAULT_NODE_WIDTH = 230
 DEFAULT_NODE_HEIGHT = 250
-MIN_NODE_WIDTH = 50
-MIN_NODE_HEIGHT = 50
-MAX_NODE_WIDTH = 720
-MAX_NODE_HEIGHT = 760
+
+# Dimensions must round-trip losslessly through the browser's JSON numbers.
+_MAX_SAFE_INTEGER = (1 << 53) - 1
 
 
 def normalize_board_layout_settings(value: object) -> dict[str, int]:
@@ -25,29 +20,21 @@ def normalize_board_layout_settings(value: object) -> dict[str, int]:
     if not isinstance(value, dict):
         raise ValueError("config.json field 'boardLayout' must be an object")
     return {
-        "gridCellWidth": _bounded_integer(
+        "gridCellWidth": positive_board_dimension(
             value.get("gridCellWidth", DEFAULT_GRID_CELL_WIDTH),
-            field="config.json field 'boardLayout.gridCellWidth'",
-            minimum=MIN_GRID_CELL_WIDTH,
-            maximum=MAX_GRID_CELL_SIZE,
+            "config.json field 'boardLayout.gridCellWidth'",
         ),
-        "gridCellHeight": _bounded_integer(
+        "gridCellHeight": positive_board_dimension(
             value.get("gridCellHeight", DEFAULT_GRID_CELL_HEIGHT),
-            field="config.json field 'boardLayout.gridCellHeight'",
-            minimum=MIN_GRID_CELL_HEIGHT,
-            maximum=MAX_GRID_CELL_SIZE,
+            "config.json field 'boardLayout.gridCellHeight'",
         ),
-        "nodeWidth": _bounded_integer(
+        "nodeWidth": positive_board_dimension(
             value.get("nodeWidth", DEFAULT_NODE_WIDTH),
-            field="config.json field 'boardLayout.nodeWidth'",
-            minimum=MIN_NODE_WIDTH,
-            maximum=MAX_NODE_WIDTH,
+            "config.json field 'boardLayout.nodeWidth'",
         ),
-        "nodeHeight": _bounded_integer(
+        "nodeHeight": positive_board_dimension(
             value.get("nodeHeight", DEFAULT_NODE_HEIGHT),
-            field="config.json field 'boardLayout.nodeHeight'",
-            minimum=MIN_NODE_HEIGHT,
-            maximum=MAX_NODE_HEIGHT,
+            "config.json field 'boardLayout.nodeHeight'",
         ),
     }
 
@@ -68,16 +55,13 @@ def board_layout_graph_payload(settings: dict[str, int]) -> dict[str, dict[str, 
     }
 
 
-def _bounded_integer(value: object, *, field: str, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be an integer between {minimum} and {maximum}")
-    try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be an integer between {minimum} and {maximum}") from exc
-    if not number.is_integer() or number < minimum or number > maximum:
-        raise ValueError(f"{field} must be an integer between {minimum} and {maximum}")
-    return int(number)
+def positive_board_dimension(value: object, field: str) -> int:
+    message = f"{field} must be a positive safe integer"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(message)
+    if not 1 <= value <= _MAX_SAFE_INTEGER or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(message)
+    return int(value)
 
 
 __all__ = [
@@ -85,14 +69,8 @@ __all__ = [
     "DEFAULT_GRID_CELL_WIDTH",
     "DEFAULT_NODE_HEIGHT",
     "DEFAULT_NODE_WIDTH",
-    "MAX_GRID_CELL_SIZE",
-    "MAX_NODE_HEIGHT",
-    "MAX_NODE_WIDTH",
-    "MIN_GRID_CELL_HEIGHT",
-    "MIN_GRID_CELL_WIDTH",
-    "MIN_NODE_HEIGHT",
-    "MIN_NODE_WIDTH",
     "board_layout_graph_payload",
     "normalize_board_layout_settings",
+    "positive_board_dimension",
     "read_board_layout_settings",
 ]

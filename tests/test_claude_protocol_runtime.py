@@ -218,18 +218,12 @@ def test_provider_gateway_serves_claude_messages_over_canonical_adapter(monkeypa
             )
 
     monkeypatch.setattr(
-        "nodes.claude_node.runtime.provider_gateway.ConfigLoader",
-        lambda: SimpleNamespace(
-            get_provider_config=lambda _provider_id: {
-                "model": "provider-model",
-                "supportmode": ["chat"],
-                "type": "openai",
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        "nodes.claude_node.runtime.provider_gateway.provider_protocol",
-        lambda _config: "openai_chat",
+        "src.config_loader.ConfigLoader.get_provider_config",
+        lambda self, _provider_id: {
+            "model": "provider-model",
+            "supportmode": ["chat"],
+            "type": "openai",
+        },
     )
     monkeypatch.setattr(
         "src.cli_provider_runtime.gateway_dispatch.create_chat_adapter",

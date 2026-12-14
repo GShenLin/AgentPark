@@ -12,6 +12,7 @@ from src.peer_network.enrollment import DeviceAdmissions
 from src.peer_network.identity import DeviceIdentity
 from src.peer_network.remote_contracts import RemoteRequest
 from src.peer_network.service import PeerNetworkService
+from src.peer_network.pairing import PairBook
 from src.peer_network.signaling import create_signaling_app
 
 
@@ -31,16 +32,17 @@ def test_packaged_remote_registers_with_center_and_executes_over_webrtc(tmp_path
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         admissions = DeviceAdmissions()
-        server = uvicorn.Server(uvicorn.Config(create_signaling_app(admissions=admissions), log_level="error"))
+        pairs = PairBook(None)
+        server = uvicorn.Server(uvicorn.Config(create_signaling_app(admissions=admissions, pairs=pairs), log_level="error"))
         server_task = asyncio.create_task(server.serve(sockets=[sock]))
         async def reject(grant, call):
             raise PermissionError("not granted")
         runtime = PeerNetworkService(tmp_path / "runtime", reject)
         remote_state = tmp_path / "remote"
         identity = DeviceIdentity.load(remote_state / "peer-network" / "identity.json")
+        pairs.admin(identity.peer_id, runtime.identity.peer_id, True)
         for peer in [identity.peer_id, runtime.identity.peer_id]:
             admissions.request(peer, "Packaged test", "127.0.0.1")
-            admissions.decide(peer, "approved")
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         (workspace / "cloud.txt").write_text("packaged-cloud-ok", encoding="utf-8")

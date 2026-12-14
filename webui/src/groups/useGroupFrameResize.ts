@@ -41,10 +41,14 @@ export function useGroupFrameResize(state: BoardGroups, grid: Ref<BoardGridSetti
     clear()
     if (moved && JSON.stringify(bounds) !== JSON.stringify(group.bounds)) await state.resize(group, bounds)
   }
-  function onKey(event: KeyboardEvent) { if (event.key === 'Escape') clear() }
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || !drag) return
+    event.preventDefault()
+    clear()
+  }
   watch([state.graphId, state.ready, grid], clear)
-  window.addEventListener('keydown', onKey)
+  document.addEventListener('keydown', onKey)
   window.addEventListener('blur', clear)
-  onBeforeUnmount(() => { clear(); window.removeEventListener('keydown', onKey); window.removeEventListener('blur', clear) })
+  onBeforeUnmount(() => { clear(); document.removeEventListener('keydown', onKey); window.removeEventListener('blur', clear) })
   return { preview, start, move, finish, cancel: clear }
 }

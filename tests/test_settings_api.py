@@ -316,7 +316,7 @@ def test_settings_api_rejects_invalid_defaults_section(monkeypatch, tmp_path):
 
 def test_settings_api_marks_changed_memories_path_as_restart_required(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -345,7 +345,7 @@ def test_settings_api_marks_changed_memories_path_as_restart_required(monkeypatc
 
 def test_settings_api_marks_changed_project_proxy_as_restart_required(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -376,7 +376,7 @@ def test_settings_api_marks_changed_project_proxy_as_restart_required(monkeypatc
 
 def test_settings_api_merges_memory_local_config_into_defaults(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -408,7 +408,7 @@ def test_settings_api_merges_memory_local_config_into_defaults(monkeypatch, tmp_
 
 def test_settings_api_falls_back_for_relative_memories_path(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
@@ -445,30 +445,25 @@ def test_settings_api_validates_board_layout_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
     domain = SettingsApiDomain(SimpleNamespace())
 
-    result = domain.update_settings_section(
-        "defaults",
-        {
-            "content": json.dumps(
-                {
-                    "boardLayout": {
-                        "gridCellWidth": 400,
-                        "gridCellHeight": 500,
-                        "nodeWidth": 50,
-                        "nodeHeight": 50,
-                    }
-                }
-            )
-        },
-    )
-
-    assert result["data"]["boardLayout"]["nodeWidth"] == 50
-    assert result["data"]["boardLayout"]["nodeHeight"] == 50
-    with pytest.raises(HTTPException) as exc:
-        domain.update_settings_section(
+    for layout in (
+        {"gridCellWidth": 100, "gridCellHeight": 120, "nodeWidth": 24, "nodeHeight": 16},
+        {"gridCellWidth": 3000, "gridCellHeight": 4000, "nodeWidth": 2100, "nodeHeight": 2200},
+    ):
+        result = domain.update_settings_section(
             "defaults",
-            {"content": json.dumps({"boardLayout": {"nodeWidth": 49}})},
+            {"content": json.dumps({"boardLayout": layout})},
         )
-    assert "boardLayout.nodeWidth" in str(exc.value.detail)
+        assert result["data"]["boardLayout"] == layout
+        assert workspace_settings.load_workspace_settings()["boardLayout"] == layout
+
+    for invalid_dimension in (0, -1, 1.5, True, "120", 2**53):
+        with pytest.raises(HTTPException) as exc:
+            domain.update_settings_section(
+                "defaults",
+                {"content": json.dumps({"boardLayout": {"gridCellHeight": invalid_dimension}})},
+            )
+        assert exc.value.status_code == 400
+        assert "boardLayout.gridCellHeight" in str(exc.value.detail)
 
 
 def test_settings_api_rejects_non_boolean_companion_node_review_switch(monkeypatch, tmp_path):
@@ -507,7 +502,7 @@ def test_settings_api_rejects_non_boolean_tool_failure_memory_switch(monkeypatch
 
 
 def test_settings_api_rejects_invalid_companion_config(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path))
 
@@ -521,7 +516,7 @@ def test_settings_api_rejects_invalid_companion_config(monkeypatch, tmp_path):
 
 
 def test_settings_api_exposes_events_config_and_validates_updates(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
 
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
     calls = []
@@ -638,7 +633,7 @@ def test_settings_api_clears_tool_stats(monkeypatch, tmp_path):
 
 
 def test_settings_api_clears_derived_memory_and_keeps_source_history(monkeypatch, tmp_path):
-    from src.web_backend import runtime_paths
+    from src.node_storage import runtime_paths
     from src.long_term_memory.store import MemoryStore
     root = tmp_path / "memories"
     node_dir = root / "graph" / "node"
@@ -655,7 +650,8 @@ def test_settings_api_clears_derived_memory_and_keeps_source_history(monkeypatch
 
 def test_settings_api_clear_logs_runs_clear_log_bat(monkeypatch, tmp_path):
     from src import workspace_settings
-    from src.web_backend import runtime_paths, settings_maintenance
+    from src.web_backend import settings_maintenance
+    from src.node_storage import runtime_paths
 
     script_path = tmp_path / "ClearLog.bat"
     script_path.write_text("@echo off\necho Cleared 4 log files. Failed 0 files. Matched 4 files.\n", encoding="utf-8")

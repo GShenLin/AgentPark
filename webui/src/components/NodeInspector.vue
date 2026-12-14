@@ -215,14 +215,14 @@ watch(
     </div>
 
     <div v-if="!isCollapsed" class="creator-body">
-      <div v-if="!selectedNode" class="empty-hint">未选择节点</div>
+      <div v-if="!selectedNode" class="empty-hint">未选择智能体</div>
       <template v-else>
         <div class="node-meta">
           <div class="node-meta-title">{{ selectedNode.name }}</div>
           <div class="node-meta-sub">{{ selectedNode.typeId }} · {{ selectedNode.id }}</div>
         </div>
 
-        <div v-if="fieldKeys.length === 0" class="empty-hint">这个节点没有可编辑属性</div>
+        <div v-if="fieldKeys.length === 0" class="empty-hint">这个智能体没有可编辑属性</div>
 
         <label v-for="key in fieldKeys" :key="key" class="field" :class="{ 'field-check': getFieldType(key) === 'boolean' }">
           <span class="field-label">{{ getFieldLabel(key) }}</span>
@@ -319,18 +319,18 @@ watch(
 .node-meta-title {
   font-weight: 600;
   font-size: 14px;
-  color: #e2e8f0;
+  color: var(--text-primary);
 }
 
 .node-meta-sub {
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.75);
+  color: var(--text-secondary);
   word-break: break-all;
 }
 
 .empty-hint {
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.7);
+  color: var(--text-secondary);
 }
 
 .multi-select-dropdown {
@@ -350,7 +350,7 @@ watch(
 .multi-select-summary::after {
   content: 'v';
   float: right;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--text-secondary);
 }
 
 .multi-select-dropdown[open] .multi-select-summary::after {
@@ -364,9 +364,9 @@ watch(
   margin-top: 6px;
   max-height: 180px;
   overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid var(--border-light);
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.98);
+  background: var(--bg-primary);
   padding: 8px;
   position: absolute;
   z-index: 20;
@@ -379,7 +379,7 @@ watch(
   align-items: flex-start;
   gap: 8px;
   font-size: 12px;
-  color: rgba(226, 232, 240, 0.95);
+  color: var(--text-primary);
   line-height: 1.35;
 }
 
@@ -389,6 +389,6 @@ watch(
 
 .multi-select-empty {
   font-size: 12px;
-  color: rgba(148, 163, 184, 0.78);
+  color: var(--text-secondary);
 }
 </style>

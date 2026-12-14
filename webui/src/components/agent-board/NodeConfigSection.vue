@@ -11,7 +11,7 @@ import {
   type ProviderInfo,
 } from '../../api'
 import { ASSET_FIELD_KEYS, mergeDroppedPaths, resolveDroppedPaths } from '../../composables/droppedPaths'
-import { getSchemaFieldType, normalizeSchemaFieldValue } from '../../composables/nodeSchemaFields'
+import { getSchemaFieldType, isSchemaBooleanValue, normalizeSchemaFieldValue } from '../../composables/nodeSchemaFields'
 import { PROVIDER_HARNESS_NODE_TYPES, resolveAgentProviderSchemaContext } from '../../composables/useAgentNodeCreateSchema'
 import { waitForSelectionRequestWindow } from '../../selectionRequestPolicy'
 import ActionButton from '../ActionButton.vue'
@@ -25,9 +25,12 @@ import {
 } from './nodeConfigAutoApply'
 import NodeConfigFields from './NodeConfigFields.vue'
 import NodeNoteField from './NodeNoteField.vue'
+import NodeMemorySettings from './NodeMemorySettings.vue'
 import NodeProfileLoadControl from './NodeProfileLoadControl.vue'
 import NodeRuntimeEventsFieldGroup from './NodeRuntimeEventsFieldGroup.vue'
+import NodeCronFieldGroup from './NodeCronFieldGroup.vue'
 import { t } from '../../i18n'
+import { cronWorkerId } from '../../nodeCronApi'
 
 const injectedCtx = inject(AgentBoardKey, null)
 if (!injectedCtx) {
@@ -55,6 +58,7 @@ const autoApplying = ref(false)
 const profileLoading = ref(false)
 const runtimeEventsRevision = ref(0)
 const templateSchema = ref<Record<string, any>>({})
+const templateError = ref('')
 const fieldSchemaCache = ref<Record<string, any>>({})
 const templateFields = ref<Record<string, any>>({})
 const dropFieldKey = ref('')
@@ -65,7 +69,8 @@ const qrModalOpen = ref(false)
 const qrCodeUrl = ref('')
 const loginSessionKey = ref('')
 const loginMessage = ref('')
-const applySummary = ref('')
+const applySummaryMessage = ref<(() => string) | null>(null)
+const applySummary = computed(() => applySummaryMessage.value?.() || '')
 let templateRequestId = 0
 let loadedSchemaContextKey = ''
 let openRequestId = 0
@@ -78,9 +83,9 @@ const isChannelReceiver = computed(() => String(props.node?.typeId || '').trim()
 const channelRunning = computed(() => Boolean(channelStatus.value?.running))
 const channelStatusText = computed(() => {
   if (channelStatus.value?.last_error) return String(channelStatus.value.last_error)
-  if (channelStatus.value?.last_message_at) return `Last message: ${channelStatus.value.last_message_at}`
-  if (channelStatus.value?.account_id) return `Account: ${channelStatus.value.account_id}`
-  return 'Not started'
+  if (channelStatus.value?.last_message_at) return t('nodeUi.lastChannelMessage', { time: channelStatus.value.last_message_at })
+  if (channelStatus.value?.account_id) return t('nodeUi.channelAccount', { account: channelStatus.value.account_id })
+  return t('nodeUi.notStarted')
 })
 const canShowQrImage = computed(() => /^https?:\/\//i.test(qrCodeUrl.value) || /^data:image\//i.test(qrCodeUrl.value))
 
@@ -123,7 +128,7 @@ const autoApplyQueue = createNodeConfigAutoApplyQueue({
 
 function setField(key: string, value: any, applyMode: 'immediate' | 'explicit' = 'immediate') {
   draftFields.value = { ...draftFields.value, [key]: value }
-  applySummary.value = ''
+  applySummaryMessage.value = null
   if (applyMode === 'explicit') {
     if (!dirtyKeys.value[key]) {
       dirtyKeys.value = { ...dirtyKeys.value, [key]: true }
@@ -152,8 +157,9 @@ function resetDraftFromConfig(configOverride?: Record<string, any> | null) {
 }
 
 function schemaContextKey(fields: Record<string, any> | null | undefined) {
-  const context = resolveAgentProviderSchemaContext(props.providers, fields)
-  return context.providerId
+  const { providerId } = resolveAgentProviderSchemaContext(props.providers, fields)
+  if (props.node.typeId !== 'agent_node') return providerId
+  return JSON.stringify([providerId, String(fields?.working_path ?? '').trim(), isSchemaBooleanValue(fields?.remote_enabled)])
 }
 
 async function loadTemplate(
@@ -165,6 +171,7 @@ async function loadTemplate(
   const safeTypeId = String(typeId || '').trim()
   templateRequestId += 1
   const requestId = templateRequestId
+  templateError.value = ''
   if (!safeTypeId) {
     templateSchema.value = {}
     fieldSchemaCache.value = {}
@@ -174,7 +181,15 @@ async function loadTemplate(
   }
   try {
     const contextKey = schemaContextKey(contextFields)
-    const tpl = await getNodeTemplate(safeTypeId, { providerId: contextKey }, { signal })
+    const { providerId } = resolveAgentProviderSchemaContext(props.providers, contextFields)
+    const nodeContext = safeTypeId === 'agent_node' ? {
+      nodeId: props.node.id, graphId: currentGraphId(),
+      ...(preserveDraft && {
+        workingPath: String(contextFields?.working_path ?? '').trim(),
+        remoteEnabled: isSchemaBooleanValue(contextFields?.remote_enabled),
+      }),
+    } : {}
+    const tpl = await getNodeTemplate(safeTypeId, { providerId, ...nodeContext }, { signal })
     if (requestId !== templateRequestId) return
     const nextSchema = (tpl.schema || {}) as Record<string, any>
     templateSchema.value = nextSchema
@@ -199,7 +214,7 @@ async function loadTemplate(
     fieldSchemaCache.value = {}
     templateFields.value = {}
     loadedSchemaContextKey = ''
-    showError(String(e?.message || e))
+    templateError.value = normalizeApplyError(e)
   }
 }
 
@@ -209,6 +224,7 @@ async function openForNode(nodeId: string) {
   openAbortController?.abort()
   openAbortController = null
   templateRequestId += 1
+  templateError.value = ''
   if (!targetId) {
     draftFields.value = {}
     dirtyKeys.value = {}
@@ -216,7 +232,7 @@ async function openForNode(nodeId: string) {
     fieldSchemaCache.value = {}
     templateFields.value = {}
     loadedSchemaContextKey = ''
-    applySummary.value = ''
+    applySummaryMessage.value = null
     loading.value = false
     channelStatus.value = null
     qrModalOpen.value = false
@@ -282,7 +298,7 @@ async function applyChanges(requestedKeys?: string[]): Promise<boolean> {
   applying.value = true
   applyingKey.value = keys.length === 1 ? (keys[0] || '') : ''
   showError('')
-  applySummary.value = ''
+  applySummaryMessage.value = null
   try {
     const result = await ctx.setNodeFields(nodeId, fields)
     await ctx.ensureNodeConfig(nodeId).catch(() => null)
@@ -291,7 +307,7 @@ async function applyChanges(requestedKeys?: string[]): Promise<boolean> {
       if (draftFields.value[key] === rawFields[key]) delete nextDirty[key]
     }
     dirtyKeys.value = nextDirty
-    applySummary.value = formatNodeConfigChangeSummary(result)
+    applySummaryMessage.value = () => formatNodeConfigChangeSummary(result)
     return true
   } catch (e: any) {
     showError(normalizeApplyError(e))
@@ -310,11 +326,11 @@ async function loadProfile(profileId: string) {
   const safeProfileId = String(profileId || '').trim()
   const nodeId = String(props.node?.id || '').trim()
   if (!safeProfileId || !nodeId || profileLoading.value || applying.value || autoApplying.value) return
-  if (dirtyCount.value > 0 && !window.confirm('加载 Profile 将替换当前尚未保存的修改，是否继续？')) return
+  if (dirtyCount.value > 0 && !window.confirm(t('nodeUi.replaceProfile'))) return
 
   profileLoading.value = true
   showError('')
-  applySummary.value = ''
+  applySummaryMessage.value = null
   try {
     const result = await loadAgentProfileIntoNode(safeProfileId, {
       graph_id: currentGraphId(),
@@ -326,7 +342,7 @@ async function loadProfile(profileId: string) {
     runtimeEventsRevision.value += 1
     const eventWarnings = (result.event_rules.warnings || []).map((item) => String(item || '').trim()).filter(Boolean)
     const warningText = eventWarnings.length ? ` ${eventWarnings.slice(0, 2).join(' ')}` : ''
-    applySummary.value = `Loaded Profile ${safeProfileId}. ${formatNodeConfigChangeSummary(result.config)}${warningText}`
+    applySummaryMessage.value = () => `${t('nodeUi.loadedProfile', { profile: safeProfileId })} ${formatNodeConfigChangeSummary(result.config)}${warningText}`
   } catch (error) {
     showError(normalizeApplyError(error))
   } finally {
@@ -460,8 +476,8 @@ async function onFieldDrop(key: string, event: DragEvent) {
 }
 
 watch(
-  () => props.node.id,
-  async (nodeId) => {
+  [currentGraphId, () => props.node.id],
+  async ([, nodeId]) => {
     await openForNode(String(nodeId || ''))
   },
   { immediate: true },
@@ -477,7 +493,7 @@ watch(
 )
 
 watch(
-  () => schemaContextKey(draftFields.value),
+  () => loading.value ? '' : schemaContextKey(draftFields.value),
   (contextKey) => {
     const typeId = String(props.node?.typeId || '').trim()
     if (typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(typeId)) return
@@ -502,8 +518,12 @@ watch(
     </div>
 
     <div v-if="applySummary" class="apply-summary">{{ applySummary }}</div>
+    <NodeMemorySettings :key="`memory:${currentGraphId()}:${node.id}`" :node-id="node.id" :graph-id="currentGraphId()" />
 
     <div v-if="loading" class="empty-hint">{{ t('board.loadingConfig') }}</div>
+    <div v-else-if="templateError" class="empty-hint" role="alert">
+      {{ t('nodeUi.configLoadFailed', { detail: templateError }) }}
+    </div>
     <div v-else-if="fieldKeys.length === 0" class="empty-hint">{{ t('board.noEditableFields') }}</div>
 
     <NodeConfigFields
@@ -534,39 +554,39 @@ watch(
       <div class="channel-state">
         <span class="channel-state-label">{{ t('board.status') }}</span>
         <span class="channel-status" :class="{ running: channelRunning }">
-          {{ channelRunning ? 'Running' : 'Stopped' }}
+          {{ channelRunning ? 'Running' : t('nodeUi.stopped') }}
         </span>
         <ActionButton compact :disabled="!!channelBusy" @click="refreshChannelStatus">
-          {{ channelBusy === 'status' ? 'Checking...' : 'Status' }}
+          {{ channelBusy === 'status' ? t('nodeUi.checking') : t('nodeUi.status') }}
         </ActionButton>
       </div>
       <div class="channel-hint">{{ channelStatusText }}</div>
       <div class="channel-actions">
         <ActionButton variant="primary" compact :disabled="!!channelBusy" @click="openLoginQr">
-          {{ channelBusy === 'login-start' ? 'Opening...' : 'Login QR' }}
+          {{ channelBusy === 'login-start' ? t('nodeUi.opening') : t('nodeUi.loginQr') }}
         </ActionButton>
         <ActionButton v-if="!channelRunning" compact :disabled="!!channelBusy" @click="startReceiver">
-          {{ channelBusy === 'start' ? 'Starting...' : 'Start' }}
+          {{ channelBusy === 'start' ? t('nodeUi.starting') : t('nodeUi.start') }}
         </ActionButton>
         <DangerButton v-else compact :disabled="!!channelBusy" @click="stopReceiver">
-          {{ channelBusy === 'stop' ? 'Stopping...' : 'Stop' }}
+          {{ channelBusy === 'stop' ? t('nodeUi.stopping') : t('nodeUi.stop') }}
         </DangerButton>
       </div>
 
       <div v-if="qrModalOpen" class="channel-login">
         <div class="login-copy">
-          <div class="login-title">Weixin Login</div>
+          <div class="login-title">{{ t('nodeUi.weixinLogin') }}</div>
           <ActionButton compact @click="qrModalOpen = false">{{ t('board.hide') }}</ActionButton>
         </div>
         <div class="qr-frame">
-          <img v-if="canShowQrImage" class="qr-image" :src="qrCodeUrl" alt="Weixin login QR code" />
+          <img v-if="canShowQrImage" class="qr-image" :src="qrCodeUrl" :alt="t('nodeUi.weixinQr')" />
           <a v-else class="qr-link" :href="qrCodeUrl" target="_blank" rel="noreferrer">{{ qrCodeUrl }}</a>
         </div>
         <div v-if="loginMessage" class="qr-message">{{ loginMessage }}</div>
         <div class="qr-actions">
           <a class="qr-open-link" :href="qrCodeUrl" target="_blank" rel="noreferrer">{{ t('board.open') }}</a>
           <ActionButton variant="primary" compact :disabled="channelBusy === 'login-wait'" @click="waitLogin">
-            {{ channelBusy === 'login-wait' ? 'Waiting...' : 'I scanned it' }}
+            {{ channelBusy === 'login-wait' ? t('nodeUi.waiting') : t('nodeUi.scanned') }}
           </ActionButton>
         </div>
       </div>
@@ -577,6 +597,14 @@ watch(
       :node="node"
       :graph-id="currentGraphId()"
       @error="showError"
+    />
+
+    <NodeCronFieldGroup
+      v-if="node.typeId === 'agent_node'"
+      :key="`${currentGraphId()}:${node.id}`"
+      :node-id="node.id"
+      :graph-id="currentGraphId()"
+      :worker-id="cronWorkerId(config)"
     />
 
     <NodeNoteField
@@ -616,7 +644,7 @@ watch(
   top: 0;
   z-index: 5;
   padding-bottom: 8px;
-  background: linear-gradient(180deg, #020617 0%, rgba(2, 6, 23, 0.92) 78%, rgba(2, 6, 23, 0) 100%);
+  background: var(--theme-panel-node-side-editor-background-color, var(--bg-primary));
 }
 
 .config-title-actions {
@@ -642,8 +670,8 @@ watch(
 .apply-summary {
   border: 1px solid rgba(45, 212, 191, 0.24);
   border-radius: 8px;
-  background: rgba(15, 118, 110, 0.14);
-  color: #ccfbf1;
+  background: color-mix(in srgb, var(--accent-green) 9%, var(--bg-primary));
+  color: var(--accent-green);
   font-size: 12px;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -661,7 +689,7 @@ watch(
   gap: 8px;
   flex: 0 0 auto;
   margin-top: 2px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  border-top: 1px solid var(--border-light);
   padding-top: 12px;
 }
 
@@ -679,24 +707,24 @@ watch(
 .login-title {
   font-size: 12px;
   font-weight: 600;
-  color: #cbd5e1;
+  color: var(--text-secondary);
 }
 
 .channel-status {
   margin-right: auto;
   font-size: 12px;
-  color: #f97316;
+  color: var(--accent-amber);
 }
 
 .channel-status.running {
-  color: #22c55e;
+  color: var(--accent-green);
 }
 
 .channel-hint,
 .qr-message {
   font-size: 12px;
   line-height: 1.45;
-  color: rgba(203, 213, 225, 0.86);
+  color: var(--text-secondary);
   word-break: break-word;
 }
 
@@ -726,7 +754,7 @@ watch(
   flex-direction: column;
   gap: 8px;
   margin-top: 2px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  border-top: 1px solid var(--border-light);
   padding-top: 10px;
 }
 
@@ -735,7 +763,7 @@ watch(
   align-items: center;
   justify-content: center;
   min-height: 154px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid var(--border-light);
   border-radius: 8px;
   background: #fff;
   padding: 10px;

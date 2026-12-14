@@ -4,9 +4,10 @@ import os
 
 from fastapi import Request
 
-from . import runtime_paths
-from .graph_config_file import read_graph_config, write_graph_config
+from src.node_storage import runtime_paths
+from src.node_storage.graph_config_file import read_graph_config, write_graph_config
 from .graph_runtime_registry import GraphConfigReadError
+from src.node_storage.graph_layout_lock import graph_layout_lock
 from .request_access import has_owner_access
 from .service_host import HostBoundService
 from .shared import HTTPException
@@ -43,22 +44,25 @@ class GraphVisibilityService(HostBoundService):
             raise HTTPException(status_code=400, detail="private must be a boolean")
 
         config_path = self._graph_config_path(safe_id)
-        if os.path.exists(config_path):
-            try:
-                graph = read_graph_config(config_path)
-            except GraphConfigReadError as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
-        elif safe_id == "default":
-            graph = {"id": "default", "name": "default", "working_path": "", "output_routes": {}}
-        else:
+        if not os.path.exists(config_path) and safe_id != "default":
             raise HTTPException(status_code=404, detail="graph not found")
+        with graph_layout_lock(os.path.dirname(config_path)):
+            if os.path.exists(config_path):
+                try:
+                    graph = read_graph_config(config_path)
+                except GraphConfigReadError as exc:
+                    raise HTTPException(status_code=500, detail=str(exc)) from exc
+            elif safe_id == "default":
+                graph = {"id": "default", "name": "default", "working_path": "", "output_routes": {}}
+            else:
+                raise HTTPException(status_code=404, detail="graph not found")
 
-        graph["private"] = private
-        os.makedirs(os.path.dirname(config_path), exist_ok=True)
-        try:
-            write_graph_config(config_path, graph)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            graph["private"] = private
+            os.makedirs(os.path.dirname(config_path), exist_ok=True)
+            try:
+                write_graph_config(config_path, graph)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"ok": True, "graph_id": safe_id, "private": private}
 
 
