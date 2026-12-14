@@ -67,16 +67,32 @@ class HarnessEvents:
             if call_id not in self.started:
                 raise ValueError(f"Harness tool result has no matching call: {call_id}")
             previous = self.tools[call_id]
-            preview = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            result_fields = self._tool_result_fields(value, error=error)
             resolved_status = status if status is not None else ("failed" if error else "completed")
             event = {**previous, "type": "tool_call_end", "status": resolved_status,
                      "duration_ms": round((time.monotonic() - self.started.pop(call_id)) * 1000),
-                     "result_preview": preview[:4000], "result_chars": len(preview),
-                     "result_preview_truncated": len(preview) > 4000}
-            if error:
-                event["error"] = preview[:4000]
+                     **result_fields}
         self.tools[call_id] = event
         self.emit(event)
+
+    @staticmethod
+    def _tool_result_fields(value: object, *, error: bool) -> dict:
+        preview = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        fields = {"result_preview": preview[:4000], "result_chars": len(preview),
+                  "result_preview_truncated": len(preview) > 4000}
+        if error:
+            fields["error"] = preview[:4000]
+        return fields
+
+    def amend_tool_result(self, call_id: str, *, name: str, arguments: object, value: object) -> None:
+        """Include late details in the final summary without delivering completion twice."""
+        previous = self.tools[call_id]
+        if previous["type"] != "tool_call_end" or previous["status"] not in {"completed", "failed"}:
+            raise ValueError(f"Cannot amend an unfinished harness tool: {call_id}")
+        self.tools[call_id] = {
+            **previous, "name": name, "arguments": arguments,
+            **self._tool_result_fields(value, error=previous["status"] == "failed"),
+        }
 
     def plan_update(self, entries: list[dict]) -> None:
         self.plan_entries = [dict(entry) for entry in entries]

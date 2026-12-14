@@ -61,6 +61,7 @@ def run_acp_turn(
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
     active_pending_tools: dict[str, dict] = dict(pending_tools or {})
+    tool_calls: dict[str, dict] = {}
     has_live_inputs = (
         callable(getattr(request, "consume_user_envelopes", None))
         or getattr(request, "consume_user_inputs", None) is not None
@@ -78,6 +79,7 @@ def run_acp_turn(
             artifacts_dir=artifacts_dir,
             on_state_update=on_state_update,
             pending_tools=active_pending_tools,
+            tool_calls=tool_calls,
         )
         parser.bind(session_id)
         client.on_update = parser.handle

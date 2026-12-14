@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 from pathlib import Path
 
 from src.harness.contracts import HarnessResult
 from src.harness.events import HarnessEvents
 from .acp_content import acp_content_to_output, normalize_acp_plan, normalize_acp_usage
 from .adapters.cli_session import string_field
+
+
+logger = logging.getLogger(__name__)
+TERMINAL_TOOL_STATUSES = {"completed", "failed"}
 
 
 class AcpEvents:
@@ -27,13 +32,14 @@ class AcpEvents:
         artifacts_dir: Path | None = None,
         on_state_update: Callable[[str, dict], None] | None = None,
         pending_tools: dict[str, dict] | None = None,
+        tool_calls: dict[str, dict] | None = None,
     ):
         self.events = events
         self.artifacts_dir = artifacts_dir
         self.on_state_update = on_state_update
         self.session_id = ""
         self.pending: list[dict] = []
-        self.tools: dict[str, dict] = {}
+        self.tools = tool_calls if tool_calls is not None else {}
         self.resumable_tools: dict[str, dict] = {
             call_id: dict(info)
             for call_id, info in (pending_tools or {}).items()
@@ -154,13 +160,11 @@ class AcpEvents:
 
     def _update_resumed_tool(self, call_id: str, update: dict) -> None:
         tool = self.resumed_tools[call_id]
-        tool.update(update)
-        if "rawInput" in update:
+        tool.update({key: value for key, value in update.items() if value is not None})
+        if update.get("rawInput") is not None:
             tool["arguments"] = update["rawInput"]
         status = tool.get("status")
-        if status not in {None, "pending", "in_progress", "completed", "failed"}:
-            raise ValueError(f"Unsupported ACP tool status: {status}")
-        if status in {"completed", "failed"}:
+        if status in TERMINAL_TOOL_STATUSES:
             self.resumed_active.discard(call_id)
             if status == "failed":
                 resumed_id = f"{call_id}:resumed"
@@ -178,16 +182,31 @@ class AcpEvents:
                     error=True,
                 )
 
+    def _amend_terminal_tool(self, call_id: str, tool: dict, update: dict, *, projection_id: str | None) -> None:
+        status = tool.get("status")
+        if update.get("status") not in (None, status):
+            raise ValueError(f"ACP tool {call_id!r} changed terminal status {status!r} to {update['status']!r}.")
+        tool.update({key: value for key, value in update.items() if value is not None})
+        if projection_id is not None:
+            self.events.amend_tool_result(
+                projection_id, name=tool["name"], arguments=tool.get("rawInput", tool.get("arguments")),
+                value=self._extract_tool_output(tool),
+            )
+
     def _tool(self, update: dict, *, initial: bool) -> None:
         self._settled = False
         call_id = string_field(update, "toolCallId")
         if not call_id:
             raise ValueError("ACP tool requires a nonempty id.")
+        status = update.get("status")
+        if status not in (None, "pending", "in_progress", "completed", "failed"):
+            raise ValueError(f"Unsupported ACP tool status: {status}")
+        name = string_field(update, "name") if update.get("name") is not None else None
         if initial:
-            if call_id in self.tools:
+            if (call_id in self.tools or call_id in self.resumed_tools) and call_id not in self.resumable_tools:
                 raise ValueError("Duplicate ACP tool call.")
             title = string_field(update, "title")
-            name = string_field(update, "name") if "name" in update else title
+            name = title if name is None else name
             self.resumable_tools.pop(call_id, None)
             self.commit_progress()
             self.tools[call_id] = {"name": name}
@@ -200,25 +219,35 @@ class AcpEvents:
         elif call_id in self.resumable_tools:
             prior = self.resumable_tools.pop(call_id)
             name = (
-                string_field(update, "name")
-                if "name" in update
+                name if name is not None
                 else str(prior.get("name") or "").strip() or string_field(update, "title")
             )
-            arguments = update["rawInput"] if "rawInput" in update else prior.get("arguments")
+            arguments = update["rawInput"] if update.get("rawInput") is not None else prior.get("arguments")
             self.resumed_tools[call_id] = {"name": name, "arguments": arguments}
             self.resumed_active.add(call_id)
             self._update_resumed_tool(call_id, update)
             return
+        elif call_id in self.resumed_tools:
+            tool = self.resumed_tools[call_id]
+            projection_id = f"{call_id}:resumed" if tool["status"] == "failed" else None
+            self._amend_terminal_tool(call_id, tool, update, projection_id=projection_id)
+            return
+        elif call_id in self.tools:
+            tool = self.tools[call_id]
+            if tool.get("status") in TERMINAL_TOOL_STATUSES:
+                self._amend_terminal_tool(call_id, tool, update, projection_id=call_id)
+            else:
+                # A cancel-and-reprompt can retire a call before the agent sends its final update.
+                logger.debug("Received a late ACP update for locally cancelled tool %s", call_id)
+            return
         else:
-            raise ValueError("ACP tool update has no active call.")
+            raise ValueError(f"ACP tool update has no active call: {call_id!r}.")
         tool = self.tools[call_id]
-        tool.update(update)
-        if "rawInput" in update:
+        tool.update({key: value for key, value in update.items() if value is not None})
+        if update.get("rawInput") is not None:
             self.events.tools[call_id]["arguments"] = update["rawInput"]
         status = tool.get("status")
-        if status not in {None, "pending", "in_progress", "completed", "failed"}:
-            raise ValueError(f"Unsupported ACP tool status: {status}")
-        if status in {"completed", "failed"}:
+        if status in TERMINAL_TOOL_STATUSES:
             self.events.tool(
                 call_id=call_id,
                 name=tool["name"],

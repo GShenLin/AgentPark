@@ -202,8 +202,17 @@ def test_acp_cancelled_turn_commits_partial_progress_resets_stream_and_keeps_att
                     "sessionId": "s1",
                     "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial first reply"}},
                 })
+                self.on_update({"sessionId": "s1", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "command", "title": "Run command", "status": "in_progress",
+                }})
                 assert on_poll() is True
+                self.on_update({"sessionId": "s1", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "command", "status": "failed",
+                }})
                 return {"stopReason": "cancelled"}
+            self.on_update({"sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "command", "status": "failed", "rawOutput": "command interrupted",
+            }})
             self.on_update({
                 "sessionId": "s1",
                 "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "fresh second reply"}},
@@ -221,6 +230,9 @@ def test_acp_cancelled_turn_commits_partial_progress_resets_stream_and_keeps_att
     )
     assert cancelled_notifications == [("session/cancel", {"sessionId": "s1"})]
     assert result.text == "fresh second reply"
+    assert [e["call_id"] for e in emitted if e.get("type") == "tool_call_end"] == ["command"]
+    call, = result.metadata["response_metadata"]["runtime_tool_calls"]
+    assert call["error"] == "command interrupted"
     # Second turn's delta must not concatenate onto the cancelled turn's partial text.
     deltas = [e for e in emitted if e.get("type") == "node_message_delta"]
     assert deltas[-1]["text"] == "fresh second reply"

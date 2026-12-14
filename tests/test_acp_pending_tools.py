@@ -140,14 +140,20 @@ def test_acp_resumed_tool_direct_complete_and_failure_reporting():
     })
     parser_fail.handle({
         "sessionId": "s1",
+        "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_q3", "rawOutput": "Please choose one option"},
+    })
+    parser_fail.handle({
+        "sessionId": "s1",
         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Failed"}},
     })
-    parser_fail.finish({"stopReason": "end_turn"})
+    failed = parser_fail.finish({"stopReason": "end_turn"})
     failed_ends = [e for e in emitted_fail if e.get("type") == "tool_call_end"]
     assert len(failed_ends) == 1
     assert failed_ends[0]["call_id"] == "call_q3:resumed"
     assert failed_ends[0]["status"] == "failed"
     assert "User input invalid" in failed_ends[0]["error"]
+    amended, = failed.metadata["response_metadata"]["runtime_tool_calls"]
+    assert amended["error"] == "Please choose one option"
 
 
 def test_acp_in_progress_or_empty_pending_tool_still_fails_closed():
@@ -199,3 +205,29 @@ def test_acp_in_progress_or_empty_pending_tool_still_fails_closed():
                 "status": "completed",
             },
         })
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_acp_late_result_updates_a_known_terminal_call_without_emitting_it_twice(status):
+    emitted = []
+    parser = AcpEvents(HarnessEvents("acp_agent", "acp:native", emitted.append))
+    parser.bind("s1")
+
+    def update(kind, **fields):
+        parser.handle({"sessionId": "s1", "update": {"sessionUpdate": kind, **fields}})
+
+    update("tool_call", toolCallId="call1", title="Run command", status="in_progress")
+    update("tool_call_update", toolCallId="call1", status=status)
+    update("tool_call_update", toolCallId="call1", status=status)
+    update("tool_call_update", toolCallId="call1", rawOutput="result arrived separately")
+    update("agent_message_chunk", content={"type": "text", "text": "Continued"})
+
+    result = parser.finish({"stopReason": "end_turn"})
+
+    assert result.text == "Continued"
+    ends = [event for event in emitted if event.get("type") == "tool_call_end"]
+    assert [event["call_id"] for event in ends] == ["call1"]
+    call, = result.metadata["response_metadata"]["runtime_tool_calls"]
+    assert call["status"] == status
+    assert call["result_preview"] == "result arrived separately"
+    assert call.get("error") == ("result arrived separately" if status == "failed" else None)
