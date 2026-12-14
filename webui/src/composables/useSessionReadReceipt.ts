@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { acknowledgeSessionCompletion, type SessionTarget } from '../nodeSessionsApi'
 import { acknowledgeSessionWorkAlerts } from './useWorkAlerts'
 
@@ -6,11 +6,18 @@ export function useSessionReadReceipt(options: {
   target: SessionTarget
   sessionId: string
   renderedCompletionId: Ref<string | null>
+  requestedCompletionId: () => string | null
   visible: Ref<boolean>
   onRead: () => void
   report: (message: string) => void
 }) {
-  const { target, sessionId, renderedCompletionId, visible, onRead, report } = options
+  const { target, sessionId, renderedCompletionId, requestedCompletionId, visible, onRead, report } = options
+  const interactedCompletionId = ref<string | null>(null)
+  // Focus and rendering can both happen automatically. A read request applies only to the completion the user opened or interacted with.
+  const requestedRenderedCompletion = computed(() => {
+    const receipt = renderedCompletionId.value
+    return receipt === requestedCompletionId() || receipt === interactedCompletionId.value ? receipt : null
+  })
   const focused = ref(false)
   const updateFocus = () => { focused.value = document.visibilityState === 'visible' && document.hasFocus() }
   updateFocus()
@@ -24,7 +31,7 @@ export function useSessionReadReceipt(options: {
   })
 
   let acknowledged: string | null = null
-  watch([renderedCompletionId, visible, focused], async ([receipt, shown, hasFocus], _, onCleanup) => {
+  watch([requestedRenderedCompletion, visible, focused], async ([receipt, shown, hasFocus], _, onCleanup) => {
     if (!receipt || receipt === acknowledged || !shown || !hasFocus) return
     const controller = new AbortController()
     onCleanup(() => controller.abort())
@@ -39,4 +46,9 @@ export function useSessionReadReceipt(options: {
       if (!controller.signal.aborted) report(error instanceof Error ? error.message : String(error))
     }
   }, { flush: 'post' })
+  return {
+    requestRenderedCompletionRead() {
+      if (visible.value) interactedCompletionId.value = renderedCompletionId.value
+    },
+  }
 }

@@ -14,7 +14,6 @@ const menuPoint = ref<{ x: number; y: number }>()
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const copySupported = typeof navigator !== 'undefined' && !!navigator.clipboard?.write && typeof ClipboardItem !== 'undefined'
 let operation: AbortController | undefined
 
 function reset() {
@@ -87,7 +86,6 @@ async function act(action: 'copy' | 'save') {
   menuPoint.value = undefined
   try {
     if (action === 'copy') {
-      if (!copySupported) throw new Error(t('image.copyUnsupported'))
       await copyPreviewImage(props.src, controller.signal)
     } else {
       await savePreviewImage(props.src, props.fileName, controller.signal)

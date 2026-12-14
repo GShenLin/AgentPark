@@ -59,7 +59,7 @@ onScopeDispose(() => download.value?.abort())
 
 <template>
   <div class="chat-attachment">
-    <button v-if="previewUrl && !previewFailed" type="button" class="chat-attachment-preview"
+    <button v-if="previewUrl && !previewFailed" type="button" class="chat-attachment-preview" :data-chat-image-position="file.position"
       :aria-label="`查看大图 ${file.name}`" aria-haspopup="dialog" @click="previewOpen = true">
       <img :src="previewUrl" :alt="file.name" loading="lazy" @error="previewFailed = true" />
     </button>

@@ -36,6 +36,7 @@ const props = defineProps<{
   session: NodeSession
   scrollPosition: SessionScrollPosition
   active: boolean
+  requestedReadCompletionId: string | null
   voiceEnabled: boolean
   windowPaste: boolean
   nodeType?: string
@@ -49,8 +50,9 @@ const report = (message: string) => { lastError.value = message }
 const { messages, renderedCompletionId, live, loading, problem, loadTurnDetails, stop, stopping, invalidateHistory } = useNodeSessionChat(
   props.target, props.session.id, report, history => props.onHistory?.(props.target, props.session, history),
 )
-useSessionReadReceipt({
+const { requestRenderedCompletionRead } = useSessionReadReceipt({
   target: props.target, sessionId: props.session.id, renderedCompletionId,
+  requestedCompletionId: () => props.requestedReadCompletionId,
   visible: computed(() => props.active && !loading.value && !problem.value),
   onRead: () => emit('completionRead'), report,
 })
@@ -162,7 +164,9 @@ async function deleteMessage(target: ConversationDeletion) {
     :content="{ messages, loadTurnDetails, markdownPreview: true, nodeId: target.nodeId, graphId: target.graphId,
       liveMessage: activeLive?.live_message, thinkingMessage: activeLive?.thinking_message,
       activityBlocks: activeLive?.activity_blocks, responseState }"
-    @copy="copyMessage" @save="openSaveMessageDialog" @delete="deleteMessage">
+    @copy="copyMessage" @save="openSaveMessageDialog" @delete="deleteMessage"
+    @pointerdown.capture="requestRenderedCompletionRead" @wheel.passive.capture="requestRenderedCompletionRead"
+    @keydown.capture="requestRenderedCompletionRead">
     <p v-if="loading" class="session-note" role="status">正在加载会话…</p>
     <p v-else-if="problem" class="session-note" role="alert">{{ problem }}</p>
     <p v-else-if="!messages.length && !activeLive" class="session-note session-empty">这段会话暂无消息。</p>

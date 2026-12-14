@@ -435,3 +435,40 @@ test('the background row spins, then shows a blue dot until its history is loade
   expect(acknowledgeSessionCompletion).toHaveBeenCalledExactlyOnceWith(target, other.id, completionId, expect.any(AbortSignal))
   expect(indicator('后台任务', 'session-unread-dot')).toBe(false)
 })
+
+test('passively loading a completed reply in the focused session keeps the blue dot', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true,
+    querySelector: () => null, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  const completion = 'c'.repeat(32)
+  let session: NodeSession = { ...base, processing: true }
+  vi.mocked(listNodeSessions).mockImplementation(async () => ({ sessions: [session] }))
+  vi.mocked(readSessionLive).mockImplementation(async () => ({ ...idle,
+    history_version: session.processing ? 'empty' : 'saved', unread_completion_id: session.unread_completion_id }))
+  vi.mocked(readSessionHistory).mockResolvedValue([])
+  vi.mocked(acknowledgeSessionCompletion).mockImplementation(async () => {
+    session = { ...session, unread_completion_id: null }
+    return { ok: true, read_completion_cursor: null }
+  })
+  const root = element()
+  const app = renderer.createApp(NodeSessionsPanel, target)
+  app.mount(root); unmount = () => app.unmount()
+  await flush()
+
+  session = { ...session, processing: false, unread_completion_id: completion }
+  const event = { event: 'work_persisted_alert', graph_id: 'g', node_instance_id: 'n', session_id: session.id }
+  for (const [listener] of vi.mocked(subscribeAppEvents).mock.calls) listener(event)
+  await flush()
+  await vi.advanceTimersByTimeAsync(1200)
+  const hasDot = () => walk(root).some(node => node.props.class === 'session-unread-dot')
+  expect(readSessionHistory).toHaveBeenCalledTimes(2)
+  expect(acknowledgeSessionCompletion).not.toHaveBeenCalled()
+  expect(hasDot()).toBe(true)
+
+  const feed = walk(root).find(node => node.props.class === 'session-scroll-area')!
+  ;(feed.props.onPointerdownCapture as () => void)()
+  await flush()
+  expect(acknowledgeSessionCompletion).toHaveBeenCalledExactlyOnceWith(target, session.id, completion, expect.any(AbortSignal))
+  expect(hasDot()).toBe(false)
+})

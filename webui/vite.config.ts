@@ -26,7 +26,7 @@ export function loadServerOrigin(configPath = workspaceConfigPath): string {
   }
   const host = String(('host' in server && server.host) || '').trim() || '127.0.0.1'
   const value = 'port' in server ? server.port : 8766
-  const port = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value
+  const port = typeof value === 'string' && /^\+?\d+$/.test(value.trim()) ? Number(value) : value
   if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error("config/config.json field 'server.port' must be between 1 and 65535.")
   }

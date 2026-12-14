@@ -3,6 +3,8 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { appErrorMessage } from '../../appErrorMessage'
 import { copyText } from '../../clipboard'
 import { chatName, deviceChatApi, type ChatDirectory, type ChatMessage, type ChatTranslationLanguage } from '../../deviceChatApi'
+import { t } from '../../i18n'
+import { copyPreviewImage } from '../../imagePreviewActions'
 import ActionButton from '../ActionButton.vue'
 import DeviceChatAttachment from './DeviceChatAttachment.vue'
 import DeviceChatAvatar from './DeviceChatAvatar.vue'
@@ -27,27 +29,40 @@ const totalBytes = (message: ChatMessage) => message.attachments.reduce((sum, fi
 
 const recalled = computed(() => props.message.seq !== null && !!props.message.recalled)
 const canRecall = computed(() => props.message.seq !== null && !recalled.value && props.message.sender === props.directory?.me)
-const canOpenMenu = computed(() => !recalled.value && (!!props.message.text || canRecall.value))
-const menu = ref<{ x: number; y: number; trigger: HTMLElement } | null>(null)
+const imageAttachments = computed(() => props.message.seq === null ? [] : props.message.attachments.filter(file => file.preview_type))
+const canOpenMenu = computed(() => !recalled.value && (!!props.message.text || canRecall.value || imageAttachments.value.length > 0))
+const menu = ref<{ x: number; y: number; trigger: HTMLElement; imagePosition: number | null } | null>(null)
 const translation = ref<{ language: ChatTranslationLanguage; text: string } | null>(null)
 const translationPanel = ref<HTMLElement | null>(null)
 const translating = ref(false)
 const feedback = ref('')
 const actionError = ref('')
 let translationRequest: AbortController | undefined
+let imageCopyRequest: AbortController | undefined
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 let touchPress: { id: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined
 let suppressTouchClick = false
 
-function openMenu(event: MouseEvent | KeyboardEvent) {
+function menuTarget(event: Event) {
   if (!canOpenMenu.value) return
+  const image = event.target instanceof Element
+    ? event.target.closest<HTMLElement>('[data-chat-image-position]') : null
+  const images = imageAttachments.value
+  const selected = image ? images.find(file => String(file.position) === image.dataset.chatImagePosition) : undefined
+  const imagePosition = selected?.position ?? (images.length === 1 ? images[0]!.position : null)
+  if (imagePosition === null && !props.message.text && !canRecall.value) return
+  return { trigger: image ?? event.currentTarget as HTMLElement, imagePosition }
+}
+
+function openMenu(event: MouseEvent | KeyboardEvent) {
+  const target = menuTarget(event)
+  if (!target) return
   event.preventDefault()
   event.stopPropagation()
   if (event.type === 'contextmenu' && (touchPress || ('pointerType' in event && event.pointerType === 'touch'))) return
-  const trigger = event.currentTarget as HTMLElement
-  const { left, bottom } = trigger.getBoundingClientRect()
+  const { left, bottom } = target.trigger.getBoundingClientRect()
   menu.value = 'clientX' in event && (event.clientX || event.clientY)
-    ? { x: event.clientX, y: event.clientY, trigger } : { x: left, y: bottom, trigger }
+    ? { x: event.clientX, y: event.clientY, ...target } : { x: left, y: bottom, ...target }
 }
 
 function closeMenu() {
@@ -64,14 +79,15 @@ function cancelTouch() {
 function startTouch(event: PointerEvent) {
   if (!event.isPrimary) return
   suppressTouchClick = false
-  if (!canOpenMenu.value || event.pointerType !== 'touch') return
+  if (event.pointerType !== 'touch') return
+  const target = menuTarget(event)
+  if (!target) return
   cancelTouch()
   const { pointerId: id, clientX: x, clientY: y } = event
-  const trigger = event.currentTarget as HTMLElement
   touchPress = { id, x, y, timer: setTimeout(() => {
     touchPress = undefined
     suppressTouchClick = true
-    menu.value = { x, y, trigger }
+    menu.value = { x, y, ...target }
   }, 500) }
 }
 
@@ -111,6 +127,26 @@ async function copyMessage() {
   }
 }
 
+async function copyImage() {
+  const position = menu.value?.imagePosition
+  closeMenu()
+  const { seq } = props.message
+  if (position == null || seq === null || recalled.value || imageCopyRequest) return
+  clearFeedback()
+  const request = new AbortController()
+  imageCopyRequest = request
+  try {
+    await copyPreviewImage(api.previewUrl(props.roomId, seq, position), request.signal)
+    if (request.signal.aborted) return
+    feedback.value = t('image.copied')
+    feedbackTimer = setTimeout(() => { feedback.value = '' }, 2000)
+  } catch (error) {
+    if (!request.signal.aborted) actionError.value = `${t('image.copyFailed')} ${appErrorMessage(error)}`
+  } finally {
+    imageCopyRequest = undefined
+  }
+}
+
 async function translateMessage(language: ChatTranslationLanguage) {
   const trigger = menu.value?.trigger
   closeMenu()
@@ -144,12 +180,14 @@ watch(recalled, value => {
   closeMenu()
   cancelTouch()
   translationRequest?.abort()
+  imageCopyRequest?.abort()
   translation.value = null
   clearFeedback()
 })
 onScopeDispose(() => {
   cancelTouch()
   translationRequest?.abort()
+  imageCopyRequest?.abort()
   clearTimeout(feedbackTimer)
 })
 </script>
@@ -206,9 +244,9 @@ onScopeDispose(() => {
       </div>
       <div v-if="actionError" class="device-chat-action-error" role="alert">{{ actionError }}</div>
     </div>
-    <DeviceChatMessageMenu v-if="menu && canOpenMenu" :anchor="menu" :has-text="!!message.text" :can-recall="canRecall"
+    <DeviceChatMessageMenu v-if="menu && canOpenMenu" :anchor="menu" :has-text="!!message.text" :has-image="menu.imagePosition !== null" :can-recall="canRecall"
       :recalling="recalling" :translating="translating" @close="closeMenu" @blur="menu = null" @copy="copyMessage"
-      @translate="translateMessage" @recall="recallMessage" />
+      @copy-image="copyImage" @translate="translateMessage" @recall="recallMessage" />
   </article>
 </template>
 

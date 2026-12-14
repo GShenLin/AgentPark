@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import DeviceChatMessage from '../src/components/device-chat/DeviceChatMessage.vue'
 import { refreshOlderMessages, type LocalMessage } from '../src/components/device-chat/deviceChatHistory'
 import type { ChatDirectory, ChatHistory, ChatMessage } from '../src/deviceChatApi'
+import { t } from '../src/i18n'
 
 const directory: ChatDirectory = { me: 'local', ready: true, devices: [{ peer_id: 'peer', name: '其他设备', online: true }] }
 const message: ChatMessage = {
@@ -16,12 +17,17 @@ const render = async (value: ChatMessage | LocalMessage, recalling = false) => (
   message: value, directory, roomId: room.id, cancelling: false, recalling,
 }))).replace(/<!--[\s\S]*?-->/g, '')
 
-const actions = vi.hoisted(() => ({ translate: vi.fn(), copy: vi.fn() }))
+const actions = vi.hoisted(() => ({ translate: vi.fn(), copy: vi.fn(), copyImage: vi.fn() }))
 vi.mock('../src/deviceChatApi', async importOriginal => ({
   ...await importOriginal<typeof import('../src/deviceChatApi')>(),
-  deviceChatApi: () => ({ translate: actions.translate, downloadUrl: () => '/test-attachment' }),
+  deviceChatApi: () => ({
+    translate: actions.translate,
+    downloadUrl: () => '/test-attachment',
+    previewUrl: (room: string, seq: number, position: number) => `/${room}/${seq}/${position}?preview=true`,
+  }),
 }))
 vi.mock('../src/clipboard', () => ({ copyText: actions.copy }))
+vi.mock('../src/imagePreviewActions', () => ({ copyPreviewImage: actions.copyImage }))
 
 let unmount: (() => void) | undefined
 afterEach(() => { unmount?.(); unmount = undefined; vi.resetAllMocks() })
@@ -86,6 +92,31 @@ test('keeps attachment-only recall available and disables it during a request', 
   expect(buttons()).toHaveLength(1)
   expect(buttons()[0]?.textContent?.trim()).toBe('撤回中…')
   expect(buttons()[0]?.disabled).toBe(true)
+})
+
+test.each(['local', 'peer'])('copies an image-only message from %s, with recall restricted to the sender', async sender => {
+  actions.copyImage.mockResolvedValue(undefined)
+  const { bubble, container } = mountMessage({ ...message, sender, text: null,
+    attachments: [{ position: 0, name: 'photo.png', size: 3, preview_type: 'image/png' }],
+  })
+  await openMenu(bubble.querySelector('img')!)
+  expect(buttons().map(button => button.textContent?.trim())).toEqual(
+    sender === 'local' ? [t('image.copy'), '撤回'] : [t('image.copy')],
+  )
+  await click(t('image.copy'))
+  expect(actions.copyImage).toHaveBeenCalledExactlyOnceWith('/room/1/0?preview=true', expect.any(AbortSignal))
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(t('image.copied'))
+})
+
+test('copies the thumbnail selected in a message with multiple images', async () => {
+  actions.copyImage.mockResolvedValue(undefined)
+  const { bubble } = mountMessage({ ...message, attachments: [
+    { position: 0, name: 'first.png', size: 3, preview_type: 'image/png' },
+    { position: 1, name: 'second.png', size: 3, preview_type: 'image/png' },
+  ] })
+  await openMenu(bubble.querySelector('img[alt="second.png"]')!)
+  await click(t('image.copy'))
+  expect(actions.copyImage).toHaveBeenCalledExactlyOnceWith('/room/1/1?preview=true', expect.any(AbortSignal))
 })
 
 test('opens the message menu on touch hold and dismisses it on Escape', async () => {

@@ -1,3 +1,5 @@
+import { t } from './i18n'
+
 type ImageSaveFile = {
   createWritable(): Promise<WritableStream<Uint8Array>>
 }
@@ -35,6 +37,7 @@ async function pngBlob(src: string, signal?: AbortSignal): Promise<Blob> {
 }
 
 export async function copyPreviewImage(src: string, signal?: AbortSignal): Promise<void> {
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error(t('image.copyUnsupported'))
   const png = pngBlob(src, signal)
   // Pass a promise to ClipboardItem so the clipboard request retains the menu click's user gesture.
   await Promise.all([navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]), png])

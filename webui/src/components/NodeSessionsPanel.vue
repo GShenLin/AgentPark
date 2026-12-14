@@ -25,6 +25,7 @@ const target = computed(() => ({ graphId: props.graphId, nodeId: props.nodeId })
 const storageKey = computed(() => `agentpark:last-session:${JSON.stringify([props.graphId, props.nodeId])}`)
 const sessions = ref<NodeSession[]>([])
 const selectedId = ref('')
+const requestedReadCompletionId = ref<string | null>(null)
 const session = computed(() => sessions.value.find(item => item.id === selectedId.value))
 const canCopySession = computed(() => true)
 const selectedSessionTitle = computed(() => session.value?.title || '')
@@ -38,7 +39,11 @@ const title = ref('')
 const renaming = ref(false)
 const inlineEditor = computed(() => !props.mobile && renaming.value ? { id: selectedId.value, title: title.value } : null)
 const sessionActionsOpen = ref(false)
-watch(selectedId, () => { sessionActionsOpen.value = false; renaming.value = false }, { flush: 'sync' })
+watch(selectedId, () => {
+  sessionActionsOpen.value = false
+  renaming.value = false
+  requestedReadCompletionId.value = null
+}, { flush: 'sync' })
 const depositOpen = ref(false)
 const retry = ref(0)
 const scrollPosition = computed(() => selectedId.value
@@ -98,6 +103,10 @@ function select(id: string, remember = true) {
     try { localStorage.setItem(storageKey.value, id) } catch { /* Storage is optional. */ }
   }
   return true
+}
+
+function selectFromList(id: string) {
+  if (select(id)) requestedReadCompletionId.value = session.value?.unread_completion_id ?? null
 }
 
 watch([target, retry, () => props.sessionRequest], async ([nodeTarget, , request], _, onCleanup) => {
@@ -292,12 +301,12 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
           <p v-else-if="!sessions.length" class="session-status">{{ readOnly ? '暂无会话。' : '暂无会话，点击“新建会话”开始。' }}</p>
         </template>
         <NodeSessionList :rows="available" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
-          :editor="inlineEditor" @select="select" @move="move" @rename="beginRename" @edit-title="title = $event"
+          :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
           @save-title="saveTitle" @cancel-rename="cancelRename" />
         <details v-if="archived.length" :open="session?.archived || undefined">
           <summary>已归档 <span>{{ archived.length }}</span></summary>
           <NodeSessionList :rows="archived" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
-            :editor="inlineEditor" @select="select" @move="move" @rename="beginRename" @edit-title="title = $event"
+            :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
             @save-title="saveTitle" @cancel-rename="cancelRename" />
           <ActionButton v-if="!readOnly" compact :disabled="!active || busy || loading" @click="clearArchived(archived)">清除全部归档</ActionButton>
         </details>
@@ -346,6 +355,7 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
       <p v-if="notice" class="session-status" role="status">{{ notice }}</p>
       <slot v-if="readOnly && session && scrollPosition" name="history" :scroll-position="scrollPosition" :target="target" :session="session" :active="active" />
       <NodeSessionChat v-else-if="session && scrollPosition" :key="`${session.id}/${session.archived}`" ref="chat" :target="target" :session="session" :scroll-position="scrollPosition"
+        :requested-read-completion-id="requestedReadCompletionId"
         :active="active" :voice-enabled="voiceEnabled" :window-paste="windowPaste" :node-type="nodeType" :send-message="sendMessage" :on-history="onHistory"
         @completion-read="refresh()" @open-session="openSentSession" />
       <NodeSessionDepositDialog v-if="active && depositOpen && session" :target="target" :session="session"
