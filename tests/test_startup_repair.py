@@ -133,7 +133,8 @@ def test_repair_turn_runs_without_web_server_and_persists_its_selected_model(mon
     assert Path(calls[0][0].config_path).with_name("failure-context.txt").is_file()
 
 
-def test_repair_skips_an_unconfigured_companion(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("has_config", [False, True])
+def test_repair_skips_an_unconfigured_companion(monkeypatch, tmp_path, capsys, has_config):
     from src import project_process_environment, startup_repair, workspace_settings
     from src.node_storage import runtime_paths
 
@@ -141,8 +142,9 @@ def test_repair_skips_an_unconfigured_companion(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
     monkeypatch.setattr(project_process_environment, "apply_project_process_environment", lambda: None)
     source = tmp_path / "memories" / "Companion" / "Companion" / "config.json"
-    source.parent.mkdir(parents=True)
-    source.write_text("{}", encoding="utf-8")
+    if has_config:
+        source.parent.mkdir(parents=True)
+        source.write_text("{}", encoding="utf-8")
     log = tmp_path / "failed.log"
     log.write_text("compiler error TS2322", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["startup_repair", "--workspace-root", str(tmp_path), "--failure-log", str(log)])

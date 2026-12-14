@@ -186,8 +186,12 @@ def _default_log_path() -> str:
 
 
 def resolve_chat_target(config_path: object = "") -> ChatTarget:
-    config_path = _resolve_companion_config_path(config_path)
+    explicit_path = str(config_path or "").strip()
+    config_path = (os.path.abspath(explicit_path) if explicit_path
+                   else companion_node_config_path(runtime_paths._get_graphs_dir()))
     if not os.path.isfile(config_path):
+        if not explicit_path and not os.path.lexists(config_path):
+            raise CompanionPresetError(f"No Companion configured at {config_path}. Select a Preset in Settings > Companion.")
         raise ValueError(f"companion config does not exist: {config_path}")
     try:
         cfg = read_companion_config(config_path)
@@ -246,13 +250,6 @@ def _run_one_turn(
     final_text = str((result or {}).get("display") or "")
     printer.finish(final_text)
     return {"graph": target.graph_id, "response": final_text}
-
-
-def _resolve_companion_config_path(config_path: object = "") -> str:
-    text = str(config_path or "").strip()
-    if text:
-        return os.path.abspath(text)
-    return companion_node_config_path(runtime_paths._get_graphs_dir())
 
 
 def _safe_id(value: object, default: str) -> str:

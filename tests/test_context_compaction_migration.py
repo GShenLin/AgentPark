@@ -78,3 +78,35 @@ def test_startup_consumes_the_saved_conflict_decision(tmp_path, monkeypatch):
     assert len(migrate_workspace_compaction()) == 2
     assert not decision.exists()
     assert compaction_catalog(json.loads(workspace.read_text(encoding="utf-8"))).runtime.toolContextCompactionInputTokens == 200000
+
+
+def test_first_start_initializes_empty_catalog_only_once(tmp_path, monkeypatch):
+    from src.config_loader import ConfigLoader
+    from src.context_compaction_migration import migrate_workspace_compaction
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENTPARK_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.delenv(ConfigLoader.CONFIG_PATH_ENV, raising=False)
+    catalog = tmp_path / "config" / "modelProvider.json"
+    assert migrate_workspace_compaction() == []
+    assert json.loads(catalog.read_text(encoding="utf-8")) == {"providers": {}}
+    assert ConfigLoader().get_provider_catalog() == {}
+    existing = '{"providers": {"custom": {}}}'
+    catalog.write_text(existing, encoding="utf-8")
+    assert migrate_workspace_compaction() == []
+    assert catalog.read_text(encoding="utf-8") == existing
+    catalog.write_text("{", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        migrate_workspace_compaction()
+    assert catalog.read_text(encoding="utf-8") == "{"
+
+
+def test_first_start_rejects_missing_explicit_catalog(tmp_path, monkeypatch):
+    from src.context_compaction_migration import migrate_workspace_compaction
+
+    monkeypatch.setenv("AGENTPARK_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("AGENTPARK_CONFIG_PATH", str(tmp_path / "other.json"))
+    with pytest.raises(FileNotFoundError, match="AGENTPARK_CONFIG_PATH"):
+        migrate_workspace_compaction()
+    assert not (tmp_path / "other.json").exists()
+    assert not (tmp_path / "config" / "modelProvider.json").exists()

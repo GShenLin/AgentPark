@@ -98,7 +98,7 @@ def migrate_compaction_files(workspace_path: Path, provider_path: Path, *, prefe
 def migrate_workspace_compaction() -> list[str]:
     from src.config_loader import ConfigLoader
     loader = ConfigLoader()
-    provider_path = Path(loader.get_provider_config_path())
+    provider_path = Path(loader.get_provider_config_path(initialize=True))
     workspace_path = Path(loader._resolve_workspace_config_path(str(provider_path)) or provider_path.with_name("config.json"))
     choice_path = workspace_path.with_name(".context-compaction-migration.json")
     choice = json.loads(choice_path.read_text(encoding="utf-8")) if choice_path.exists() else {}

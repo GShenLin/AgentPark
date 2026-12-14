@@ -2,6 +2,7 @@ import copy
 import json
 import os
 
+from src.file_transaction import atomic_write_text, run_with_interprocess_lock
 from src.provider_feature_matrix import build_provider_feature_matrix
 from src.doubao_reasoning_effort import require_doubao_reasoning_effort
 from src.deepseek_provider_config import validate_deepseek_provider_config
@@ -79,7 +80,7 @@ class ConfigLoader:
         "wan_animate_mix_mode",
     }
 
-    def _resolve_provider_config_path(self):
+    def _resolve_provider_config_path(self, *, initialize: bool = False) -> str:
         explicit_path = str(os.environ.get(self.CONFIG_PATH_ENV) or "").strip()
         if explicit_path:
             resolved = os.path.abspath(explicit_path)
@@ -97,10 +98,20 @@ class ConfigLoader:
         for candidate in candidates:
             if os.path.isfile(candidate):
                 return candidate
-        raise FileNotFoundError(f"Config file not found. Checked: {candidates}")
+        if not initialize:
+            raise FileNotFoundError(f"Config file not found. Checked: {candidates}")
 
-    def get_provider_config_path(self):
-        return self._resolve_provider_config_path()
+        target = candidates[0]
+
+        def initialize_catalog() -> str:
+            if not os.path.lexists(target):
+                atomic_write_text(target, '{"providers": {}}\n', encoding="utf-8")
+            return target
+
+        return run_with_interprocess_lock(target + ".lock", initialize_catalog)
+
+    def get_provider_config_path(self, *, initialize: bool = False) -> str:
+        return self._resolve_provider_config_path(initialize=initialize)
 
     def _resolve_workspace_config_path(self, provider_config_path):
         explicit_path = str(os.environ.get(self.CONFIG_PATH_ENV) or "").strip()

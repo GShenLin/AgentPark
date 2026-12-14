@@ -30,6 +30,8 @@ cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 echo [ERROR] Startup failed with exit code !AGENTPARK_START_EXIT!. See %AGENTPARK_STARTUP_LOG%
 >> "%AGENTPARK_STARTUP_LOG%" echo [ERROR] Startup failed with exit code !AGENTPARK_START_EXIT!.
 if defined AGENTPARK_SERVER_LAUNCHED (
+    echo [ERROR] Server readiness failed. Inspect "!AGENTPARK_WEB_STDERR!"
+    >> "%AGENTPARK_STARTUP_LOG%" echo [ERROR] Server readiness failed. Inspect "!AGENTPARK_WEB_STDERR!"
     call :stop_existing_workspace_processes >> "%AGENTPARK_STARTUP_LOG%" 2>&1
     if errorlevel 1 (
         echo [ERROR] Failed to stop the incomplete server; recovery stopped.
