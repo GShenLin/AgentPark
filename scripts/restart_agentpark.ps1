@@ -2,16 +2,13 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$WorkspaceRoot,
 
-    [int]$StopTimeoutSeconds = 15
+    [int]$StopTimeoutSeconds = 15,
+
+    [int[]]$ProtectedProcessIds = @()
 )
 
 $ErrorActionPreference = 'Stop'
-
-function Normalize-PathText {
-    param([Parameter(Mandatory = $true)][string]$PathText)
-    $cleanPath = $PathText.Trim().Trim('"')
-    return [System.IO.Path]::GetFullPath($cleanPath).TrimEnd('\')
-}
+. (Join-Path $PSScriptRoot 'restart_process_utils.ps1')
 
 function Read-JsonFile {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -75,113 +72,6 @@ function Save-RestartCheckpoint {
     Write-Host "[INFO] Restart checkpoint saved: active nodes=$([int]$response.captured) restart_id=$([string]$response.restart_id)"
     return $true
 }
-function Test-ProjectProcess {
-    param(
-        [Parameter(Mandatory = $true)]$ProcessInfo,
-        [Parameter(Mandatory = $true)][string]$Root,
-        [bool]$TrustWorkspaceIdentity = $false
-    )
-    $commandLine = [string]$ProcessInfo.CommandLine
-    if ([string]::IsNullOrWhiteSpace($commandLine)) {
-        return $false
-    }
-    $processName = [string]$ProcessInfo.Name
-    $isPythonProcess = (
-        $processName -ieq 'python.exe' -or
-        $processName -ieq 'pythonw.exe'
-    )
-    $rootText = (Normalize-PathText -PathText $Root)
-    $hasServerEntry = $isPythonProcess -and (Test-ServerCommandLine -CommandLine $commandLine)
-    $hasCompanionCliEntry = $isPythonProcess -and (Test-CompanionCliCommandLine -CommandLine $commandLine)
-    $hasWorkspaceRoot = $commandLine.IndexOf($rootText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
-    if ($TrustWorkspaceIdentity) {
-        return $hasServerEntry
-    }
-    if (-not $hasServerEntry -and -not $hasCompanionCliEntry) {
-        return $false
-    }
-    return ($hasWorkspaceRoot -or (Test-ProcessTreeHasWorkspaceRoot -ProcessInfo $ProcessInfo -Root $Root))
-}
-function Test-ServerCommandLine {
-    param([Parameter(Mandatory = $true)][string]$CommandLine)
-    return (
-        $CommandLine -like '*src.fast_api*' -or
-        $CommandLine -like '*src\fast_api.py*' -or
-        $CommandLine -like '*src/fast_api.py*'
-    )
-}
-function Test-CompanionCliCommandLine {
-    param([Parameter(Mandatory = $true)][string]$CommandLine)
-    return (
-        ($CommandLine -like '* -m src.cli chat*') -or
-        ($CommandLine -like '*\src\cli.py chat*') -or
-        ($CommandLine -like '*/src/cli.py chat*')
-    )
-}
-
-function Get-ProjectProcessKind {
-    param([Parameter(Mandatory = $true)][string]$CommandLine)
-    if (Test-ServerCommandLine -CommandLine $CommandLine) {
-        return 'server'
-    }
-    if (Test-CompanionCliCommandLine -CommandLine $CommandLine) {
-        return 'companion-cli'
-    }
-    return 'unknown'
-}
-
-function Test-ProjectWrapperProcess {
-    param(
-        [Parameter(Mandatory = $true)]$ProcessInfo,
-        [Parameter(Mandatory = $true)][string]$Root
-    )
-    $processName = [string]$ProcessInfo.Name
-    if ($processName -ine 'cmd.exe') {
-        return $false
-    }
-    $commandLine = [string]$ProcessInfo.CommandLine
-    if ([string]::IsNullOrWhiteSpace($commandLine)) {
-        return $false
-    }
-    $rootText = (Normalize-PathText -PathText $Root)
-    return (
-        $commandLine.IndexOf($rootText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and (
-            $commandLine -like '*build_and_run.bat*' -or
-            $commandLine -like '*Restart.bat*'
-        )
-    )
-}
-
-function Get-CimProcessById {
-    param([Parameter(Mandatory = $true)][int]$ProcessId)
-    return Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-}
-
-function Test-ProcessTreeHasWorkspaceRoot {
-    param(
-        [Parameter(Mandatory = $true)]$ProcessInfo,
-        [Parameter(Mandatory = $true)][string]$Root,
-        [int]$MaxDepth = 4
-    )
-    $rootText = (Normalize-PathText -PathText $Root)
-    $current = $ProcessInfo
-    for ($depth = 0; $depth -lt $MaxDepth; $depth++) {
-        $parentId = [int]$current.ParentProcessId
-        if ($parentId -le 0) {
-            return $false
-        }
-        $parent = $processSnapshot[$parentId]
-        if ($null -eq $parent) {
-            return $false
-        }
-        $parentCommandLine = [string]$parent.CommandLine
-        if (-not [string]::IsNullOrWhiteSpace($parentCommandLine) -and $parentCommandLine.IndexOf($rootText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            return $true
-        }
-        $current = $parent
-    }
-    return $false
-}
 
 function Add-ProcessCandidate {
     param(
@@ -189,6 +79,7 @@ function Add-ProcessCandidate {
         [Parameter(Mandatory = $true)][int]$ProcessId,
         [Parameter(Mandatory = $true)][string]$Reason,
         [Parameter(Mandatory = $true)][string]$Root,
+        [Parameter(Mandatory = $true)][hashtable]$ProcessSnapshot,
         [bool]$TrustWorkspaceIdentity = $false
     )
     if ($ProcessId -le 0 -or $Map.ContainsKey($ProcessId)) {
@@ -198,7 +89,7 @@ function Add-ProcessCandidate {
     if ($null -eq $procInfo) {
         return
     }
-    if (-not (Test-ProjectProcess -ProcessInfo $procInfo -Root $Root -TrustWorkspaceIdentity $TrustWorkspaceIdentity)) {
+    if (-not (Test-ProjectProcess -ProcessInfo $procInfo -Root $Root -ProcessSnapshot $ProcessSnapshot -TrustWorkspaceIdentity $TrustWorkspaceIdentity)) {
         Write-Host "[WARN] Ignoring PID $ProcessId from $Reason because it is not an AgentPark server for this workspace."
         Write-Host "       $($procInfo.CommandLine)"
         return
@@ -210,60 +101,6 @@ function Add-ProcessCandidate {
         Name = $procInfo.Name
         CommandLine = $procInfo.CommandLine
     }
-}
-
-function Get-ProjectWrapperProcessIds {
-    param(
-        [Parameter(Mandatory = $true)]$ProcessInfo,
-        [Parameter(Mandatory = $true)][string]$Root,
-        [int]$MaxDepth = 4
-    )
-    $rootText = (Normalize-PathText -PathText $Root)
-    $ids = @()
-    $current = $ProcessInfo
-    for ($depth = 0; $depth -lt $MaxDepth; $depth++) {
-        $parentId = [int]$current.ParentProcessId
-        if ($parentId -le 0) {
-            return $ids
-        }
-        $parent = $processSnapshot[$parentId]
-        if ($null -eq $parent) {
-            return $ids
-        }
-        $parentName = [string]$parent.Name
-        $parentCommandLine = [string]$parent.CommandLine
-        $isCmd = $parentName -ieq 'cmd.exe'
-        $isProjectScript = $parentCommandLine.IndexOf($rootText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and (
-            $parentCommandLine -like '*build_and_run.bat*' -or
-            $parentCommandLine -like '*Restart.bat*'
-        )
-        if ($isCmd -and $isProjectScript) {
-            $ids += $parentId
-        }
-        $current = $parent
-    }
-    return $ids
-}
-
-function Get-ListeningPids {
-    param([Parameter(Mandatory = $true)][int]$Port)
-    return @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-}
-
-function Wait-ProcessesExited {
-    param(
-        [Parameter(Mandatory = $true)][int[]]$Pids,
-        [Parameter(Mandatory = $true)][int]$TimeoutSeconds
-    )
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    do {
-        $remaining = @($Pids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
-        if ($remaining.Count -eq 0) {
-            return $true
-        }
-        Start-Sleep -Milliseconds 300
-    } while ((Get-Date) -lt $deadline)
-    return $false
 }
 
 $root = Normalize-PathText -PathText $WorkspaceRoot
@@ -280,34 +117,66 @@ $processSnapshot = @{}
 foreach ($processInfo in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine)) {
     $processSnapshot[[int]$processInfo.ProcessId] = $processInfo
 }
-$currentProcessInfo = Get-CimProcessById -ProcessId $PID
-$protectedWrapperIds = @(Get-ProjectWrapperProcessIds -ProcessInfo $currentProcessInfo -Root $root -MaxDepth 16)
+
+$protectedWrapperIds = New-Object 'System.Collections.Generic.HashSet[int]'
+foreach ($seedPid in (@($PID) + @($ProtectedProcessIds))) {
+    if ([int]$seedPid -le 0) {
+        continue
+    }
+    $null = $protectedWrapperIds.Add([int]$seedPid)
+    $seedInfo = $processSnapshot[[int]$seedPid]
+    if ($null -eq $seedInfo) {
+        $seedInfo = Get-CimProcessById -ProcessId ([int]$seedPid)
+    }
+    if ($null -ne $seedInfo) {
+        foreach ($wrapperId in (Get-ProjectWrapperProcessIds -ProcessInfo $seedInfo -Root $root -ProcessSnapshot $processSnapshot -MaxDepth 16)) {
+            $null = $protectedWrapperIds.Add([int]$wrapperId)
+        }
+    }
+}
 
 Write-Host "[INFO] Workspace: $root"
 Write-Host "[INFO] Configured server port: $configuredPort"
 
+$pidFilePort = $null
 $pidPayload = Read-JsonFile -Path $pidFile
 if ($null -ne $pidPayload) {
     $payloadRoot = Normalize-PathText -PathText ([string]$pidPayload.workspace_root)
     if ($pidPayload.app -ne 'AgentPark' -or $pidPayload.kind -ne 'fast_api_server' -or $payloadRoot -ine $root) {
         throw "Refusing to trust pid file with unexpected identity: $pidFile"
     }
-    Add-ProcessCandidate -Map $candidates -ProcessId ([int]$pidPayload.pid) -Reason 'pid-file' -Root $root -TrustWorkspaceIdentity $true
+    if ($pidPayload.PSObject.Properties.Name -contains 'port') {
+        $parsedPidPort = 0
+        if ([int]::TryParse([string]$pidPayload.port, [ref]$parsedPidPort) -and $parsedPidPort -gt 0 -and $parsedPidPort -le 65535) {
+            $pidFilePort = $parsedPidPort
+        }
+    }
+    Add-ProcessCandidate -Map $candidates -ProcessId ([int]$pidPayload.pid) -Reason 'pid-file' -Root $root -ProcessSnapshot $processSnapshot -TrustWorkspaceIdentity $true
 }
 
-foreach ($listeningProcessId in (Get-ListeningPids -Port $configuredPort)) {
-    Add-ProcessCandidate -Map $candidates -ProcessId ([int]$listeningProcessId) -Reason "configured-port:$configuredPort" -Root $root
+$candidatePorts = New-Object 'System.Collections.Generic.List[int]'
+if ($null -ne $pidFilePort) {
+    $candidatePorts.Add($pidFilePort)
+}
+if (-not $candidatePorts.Contains($configuredPort)) {
+    $candidatePorts.Add($configuredPort)
 }
 
-$projectProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectProcess -ProcessInfo $_ -Root $root })
+foreach ($port in $candidatePorts) {
+    foreach ($listeningProcessId in (Get-ListeningPids -Port $port)) {
+        Add-ProcessCandidate -Map $candidates -ProcessId ([int]$listeningProcessId) -Reason "configured-port:$port" -Root $root -ProcessSnapshot $processSnapshot
+    }
+}
+
+$projectProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectProcess -ProcessInfo $_ -Root $root -ProcessSnapshot $processSnapshot })
 foreach ($proc in $projectProcesses) {
-    Add-ProcessCandidate -Map $candidates -ProcessId ([int]$proc.ProcessId) -Reason 'command-line-scan' -Root $root
+    Add-ProcessCandidate -Map $candidates -ProcessId ([int]$proc.ProcessId) -Reason 'command-line-scan' -Root $root -ProcessSnapshot $processSnapshot
 }
 
 $projectWrapperProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectWrapperProcess -ProcessInfo $_ -Root $root })
 foreach ($proc in $projectWrapperProcesses) {
     $wrapperProcessId = [int]$proc.ProcessId
-    if ($protectedWrapperIds -contains $wrapperProcessId) {
+    if ($protectedWrapperIds.Contains($wrapperProcessId)) {
         continue
     }
     if (-not $wrapperProcessIds.ContainsKey($wrapperProcessId)) {
@@ -324,7 +193,7 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
         if ($null -eq $procInfo) {
             continue
         }
-        foreach ($wrapperProcessId in (Get-ProjectWrapperProcessIds -ProcessInfo $procInfo -Root $root)) {
+        foreach ($wrapperProcessId in (Get-ProjectWrapperProcessIds -ProcessInfo $procInfo -Root $root -ProcessSnapshot $processSnapshot)) {
             if (-not $wrapperProcessIds.ContainsKey($wrapperProcessId)) {
                 $wrapperProcessIds[$wrapperProcessId] = $true
             }
@@ -337,15 +206,22 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
     if ($processIds.Count -gt 0) {
         $serverProcessIds = @($processIds | Where-Object { $candidates[$_].Kind -eq 'server' })
         if ($serverProcessIds.Count -gt 0) {
-            $listeningProcessIds = @(Get-ListeningPids -Port $configuredPort)
-            $listeningServerProcessIds = @($serverProcessIds | Where-Object { $listeningProcessIds -contains $_ })
-            if ($listeningServerProcessIds.Count -gt 0) {
-                $checkpointSaved = Save-RestartCheckpoint -Port $configuredPort
+            $checkpointPort = $null
+            foreach ($port in $candidatePorts) {
+                $listeningProcessIds = @(Get-ListeningPids -Port $port)
+                $listeningServerProcessIds = @($serverProcessIds | Where-Object { $listeningProcessIds -contains $_ })
+                if ($listeningServerProcessIds.Count -gt 0) {
+                    $checkpointPort = $port
+                    break
+                }
+            }
+            if ($null -ne $checkpointPort) {
+                $checkpointSaved = Save-RestartCheckpoint -Port $checkpointPort
                 if (-not $checkpointSaved) {
                     Write-Host '[WARN] Restart will rely on persisted node state and startup recovery.'
                 }
             } else {
-                Write-Host "[WARN] Verified AgentPark server PID(s) $($serverProcessIds -join ', ') are not listening on port $configuredPort."
+                Write-Host "[WARN] Verified AgentPark server PID(s) $($serverProcessIds -join ', ') are not listening on port(s) $($candidatePorts -join ', ')."
                 Write-Host '[WARN] Skipping the unavailable checkpoint API and continuing stale-process cleanup.'
             }
         }
@@ -364,7 +240,7 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
         }
     }
     foreach ($wrapperProcessId in @($wrapperProcessIds.Keys | Sort-Object)) {
-        if ($protectedWrapperIds -contains [int]$wrapperProcessId) {
+        if ($protectedWrapperIds.Contains([int]$wrapperProcessId)) {
             continue
         }
         if (Get-Process -Id $wrapperProcessId -ErrorAction SilentlyContinue) {
@@ -374,10 +250,28 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
     }
 }
 
-foreach ($listeningProcessId in (Get-ListeningPids -Port $configuredPort)) {
-    $procInfo = Get-CimProcessById -ProcessId ([int]$listeningProcessId)
-    if ($null -ne $procInfo) {
-        throw "Configured port $configuredPort is still occupied by PID ${listeningProcessId}: $($procInfo.CommandLine)"
+$preservedPort = $null
+if ($env:AGENTPARK_RESTART_LISTENER -eq '1' -and -not [string]::IsNullOrWhiteSpace($env:AGENTPARK_SERVER_PORT)) {
+    $parsedPreservedPort = 0
+    if ([int]::TryParse($env:AGENTPARK_SERVER_PORT.Trim(), [ref]$parsedPreservedPort) -and $parsedPreservedPort -gt 0 -and $parsedPreservedPort -le 65535) {
+        $preservedPort = $parsedPreservedPort
+    }
+}
+
+foreach ($port in $candidatePorts) {
+    foreach ($listeningProcessId in (Get-ListeningPids -Port $port)) {
+        $listeningPid = [int]$listeningProcessId
+        $procInfo = Get-CimProcessById -ProcessId $listeningPid
+        if ($null -eq $procInfo) {
+            continue
+        }
+        if ($candidates.ContainsKey($listeningPid) -or (Test-ProjectProcess -ProcessInfo $procInfo -Root $root -ProcessSnapshot $processSnapshot)) {
+            throw "Workspace AgentPark process PID $listeningPid is still listening on port ${port}: $($procInfo.CommandLine)"
+        }
+        if ($null -ne $preservedPort -and $port -eq $preservedPort) {
+            throw "Preserved server port $port is occupied by PID ${listeningPid}: $($procInfo.CommandLine)"
+        }
+        Write-Host "[WARN] Port $port is occupied by another process (PID $listeningPid); AgentPark startup will select an available port."
     }
 }
 

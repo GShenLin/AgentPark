@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$WorkspaceRoot,
-    [string]$StopEventName
+    [string]$StopEventName,
+    [int]$InvokerPid = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,30 +11,18 @@ $runtimeDir = Join-Path $root '.runtime'
 $logPath = Join-Path $runtimeDir ("restart-worker-{0}.log" -f $PID)
 $stopScript = Join-Path $root 'scripts\restart_agentpark.ps1'
 $buildScript = Join-Path $root 'build_and_run.bat'
+$powershellPath = Join-Path $PSHOME 'powershell.exe'
 $env:AGENTPARK_NO_PAUSE = '1'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-
-New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
-. (Join-Path $PSScriptRoot 'restart_guard.ps1')
-$stopEvent = if ($StopEventName) {
-    try { [Threading.EventWaitHandle]::OpenExisting($StopEventName) }
-    catch [Threading.WaitHandleCannotBeOpenedException] {
-        # The invoking process has already exited. The worker still owns restart.
-    }
-}
-$restartGuard = Open-RestartGuard $runtimeDir
-if ($null -eq $restartGuard) {
-    if ($stopEvent) { $stopEvent.Set() | Out-Null; $stopEvent.Dispose() }
-    Write-Host '[INFO] Restart already in progress for this workspace; duplicate request ignored.'
-    exit 0
-}
-
-Set-Content -LiteralPath $logPath -Encoding UTF8 -Value "===== restart worker $(Get-Date -Format o) PID=$PID ====="
+$logInitialized = $false
+$stopEvent = $null
+$restartGuard = $null
 
 function Write-RestartLog([string]$Message) {
-    Add-Content -LiteralPath $logPath -Encoding UTF8 -Value $Message
+    if ($logInitialized -or (Test-Path -LiteralPath $runtimeDir -PathType Container)) {
+        Add-Content -LiteralPath $logPath -Encoding UTF8 -Value $Message
+    }
     Write-Host $Message
 }
 
@@ -50,8 +39,35 @@ function Invoke-LoggedCommand([string]$Executable, [string[]]$CommandArguments) 
 }
 
 try {
+    New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    } catch {
+        # Detached or redirected workers may not have a modifiable console handle.
+    }
+    . (Join-Path $PSScriptRoot 'restart_guard.ps1')
+    $stopEvent = if ($StopEventName) {
+        try { [Threading.EventWaitHandle]::OpenExisting($StopEventName) }
+        catch [Threading.WaitHandleCannotBeOpenedException] {
+            # The invoking process has already exited. The worker still owns restart.
+        }
+    }
+    $restartGuard = Open-RestartGuard $runtimeDir
+    if ($null -eq $restartGuard) {
+        if ($stopEvent) { $stopEvent.Set() | Out-Null }
+        Write-Host '[INFO] Restart already in progress for this workspace; duplicate request ignored.'
+        exit 0
+    }
+
+    Set-Content -LiteralPath $logPath -Encoding UTF8 -Value "===== restart worker $(Get-Date -Format o) PID=$PID ====="
+    $logInitialized = $true
+
     Write-RestartLog '[INFO] Stopping previous workspace processes.'
-    $stopExit = Invoke-LoggedCommand 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-WorkspaceRoot', $root)
+    $stopArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-WorkspaceRoot', $root)
+    if ($InvokerPid -gt 0) {
+        $stopArgs += @('-ProtectedProcessIds', [string]$InvokerPid)
+    }
+    $stopExit = Invoke-LoggedCommand $powershellPath $stopArgs
     if ($stopExit -ne 0) { throw "Stop phase failed with exit code $stopExit." }
     if ($stopEvent) { $stopEvent.Set() | Out-Null }
     $env:AGENTPARK_RESTART_PREPARED = '1'
@@ -78,9 +94,13 @@ try {
     }
     throw "build_and_run.bat failed with exit code $buildExit."
 } catch {
+    if (-not $logInitialized -and (Test-Path -LiteralPath $runtimeDir -PathType Container)) {
+        Set-Content -LiteralPath $logPath -Encoding UTF8 -Value "===== restart worker $(Get-Date -Format o) PID=$PID ====="
+        $logInitialized = $true
+    }
     Write-RestartLog "[ERROR] $($_.Exception.Message) Inspect $logPath"
     exit 1
 } finally {
     if ($stopEvent) { $stopEvent.Dispose() }
-    $restartGuard.Dispose()
+    if ($null -ne $restartGuard) { $restartGuard.Dispose() }
 }
