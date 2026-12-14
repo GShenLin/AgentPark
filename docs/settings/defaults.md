@@ -4,7 +4,9 @@
 
 本页配置平台的存储与运行默认策略；具体智能体行为在智能体或预设中定义。对话摘要、长期记忆、进程内状态和重启检查点各有独立生命周期，先读[平台概念](../platform-concepts.md)与[运行状态](../runtime-state-machine.md)可避免把“保留记忆”误解为“保留所有进程”。
 
-入口：**Settings → 默认设置 / Default settings**。大部分配置保存到 `config/config.json`，Memories Directory 单独保存在本机 `.cache/memoryLocalConfig.json`。普通字段用页顶保存；Paste Agent 区有自己的保存按钮。
+入口：**系统设置 → 默认设置（`defaults`）**（顶部含 `默认设置 | 伴侣` 切换标签）。大部分配置保存到 `config/config.json`，`Memories Directory` 保存在 `.cache/memoryLocalConfig.json`，新建智能体默认模型与本机专家模型保存在 `config/*.local.json`。普通字段用页顶保存；Paste Agent 区有独立保存按钮。
+
+> **界面入口提示**：原先位于本页中的 **上下文压缩（`context-compaction`）**、**智能体长期记忆（`long-term-memory`）** 与 **MCP 服务器（`mcp-servers`）** 现已拆分为系统设置侧栏的独立一级入口，配置仍持久化在同一 `config/config.json` 中，详细字段说明保留在下文对应小节以便集中查阅。
 
 ## 1. Storage
 
@@ -26,6 +28,15 @@ Clear Logs 使用后端维护脚本，不等于清空对话或清空长期记忆
 
 该选择保存在 `config/pastagent.json`。若显示 Missing Profile，先在智能体预设中恢复或选择有效预设。预设管理提示词、工具、运行字段和事件规则。运行模型取自「本机专家模型」或「新建 Agent 默认配置」；仅修改这里的选择不会重配已有智能体。
 
+## 2.5 任务完成提醒、新建智能体与子智能体默认配置
+
+- **任务完成提醒（`notifications`）**：
+  - `completionSound`（完成任务提示音）：可选 `mute`（静音）、`unfocused`（仅 AgentPark 窗口失去焦点时播放）或 `always`（始终播放，默认）。
+  - `completionPopup`（落盘后弹出通知，默认开启）：关闭后不再自动弹出独立智能体小窗、右下角提醒卡片或浏览器通知，但仍保留未读标记与提示音；单个智能体也可在自身配置中通过 `completion_popup`（继承默认 / 开启 / 关闭）覆盖。
+- **新建 Agent 默认配置（`agentNode.creationDefaults`）**：为新创建的普通智能体指定本机默认 Provider、Model 及默认参数，独立保存于 `config/agent-creation-defaults.local.json`（不随 Git / 公开同步泄露）。
+- **子智能体默认配置（`agentNode.subagentDefaults`）**：配置主智能体派发子智能体时使用的默认运行参数。
+- **本机专家模型（`ExpertModelSettings`）**：为指定专家预设绑定当前机器专用的模型（保存于 `config/expert-models.local.json`），分享 `agent/*.json` 预设文件时不会附带个人模型绑定。
+
 ## 3. Agent 弹窗
 
 | 字段 | 单位/范围 | 效果 |
@@ -35,7 +46,8 @@ Clear Logs 使用后端维护脚本，不等于清空对话或清空长期记忆
 
 保存后生效，超出可用屏幕时缩小。留空使用程序默认值；这是网页 Agent 弹窗设置，不是 Electron 所有窗口的统一尺寸。
 
-## 4. 当前对话上下文
+<a id="当前对话上下文"></a>
+## 4. 当前对话上下文（独立入口：系统设置 → 上下文压缩）
 
 用于普通 Agent 连续聊天的历史预算和后台摘要，配置键为 `conversationContext`。
 
@@ -54,7 +66,8 @@ Clear Logs 使用后端维护脚本，不等于清空对话或清空长期记忆
 
 保存后的后续检查读取新配置，已开始任务使用原配置。该加载器不等同于每种 Harness 的原生上下文机制。
 
-## 5. 智能体长期记忆
+<a id="智能体长期记忆"></a>
+## 5. 智能体长期记忆（独立入口：系统设置 → 智能体长期记忆）
 
 配置键为 `longTermMemory`，策略由工作区共享，各智能体记忆分别保存。它从完成的任务中提取来源摘要，再合成小摘要；与上一节的续聊摘要独立。
 
@@ -132,7 +145,9 @@ Clear Logs 使用后端维护脚本，不等于清空对话或清空长期记忆
 
 `undo.maxSteps` 为 0–100，默认 5。控制画板编辑撤销记录的保留步数，0 关闭保留。它不是对已经执行的模型请求、命令或外部文件修改的事务回滚。
 
-## 11. MCP 服务器
+<a id="mcp-服务器"></a>
+<a id="11-mcp-服务器"></a>
+## 11. MCP 服务器（独立入口：系统设置 → MCP 服务器）
 
 1. 在 MCP Servers 输入唯一名称并添加，选中该服务。
 2. 设置 Label；选择 `streamable-http` 或 `stdio`。

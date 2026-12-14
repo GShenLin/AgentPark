@@ -1,385 +1,110 @@
-# Harness runtimes
+# Harness 与原生 ACP 运行时指南
 
-[Model settings](settings/models.md#harness) · [Platform concepts](platform-concepts.md) · [Architecture](architecture/agentpark-architecture-overview.md)
+[模型与 Harness 设置](settings/models.md#harness) · [平台概念](platform-concepts.md) · [架构概览](architecture/agentpark-architecture-overview.md) · [文档索引](README.md)
 
-AgentPark separates the graph node boundary, Harness runtime and Provider/Model binding.
-Settings → Harness manages the runtimes registered in `src/harness/registry.py`. The current adapters use the node's AgentPark Provider/Model binding while preserving native tools, conversations and permission semantics:
+AgentPark 将**智能体画板边界**、**外部 Agent 运行时（Harness / ACP）**与**模型凭据路由**严格解耦，让你可以在同一张画板上同时编排自有智能体、10 个 Provider 绑定 Harness，以及 10 个原生账号 ACP 目标。
 
-| Harness | Node type | Transport | Conversation storage |
-| --- | --- | --- | --- |
-| Codex | `codex_node` | app-server | Existing native Codex thread pointer |
-| Claude Code | `claude_node` | Claude Agent SDK | Existing native Claude session pointer |
-| OpenClaw | `openclaw_node` | Node-owned Gateway WebSocket | Isolated OpenClaw state directory |
-| DeepSeek Harness | `deepseek_harness_node` | ACP JSON-RPC over stdio | ACP session ID and isolated DSH home |
-| MiniMax Code | `minimax_code_node` | ACP JSON-RPC over stdio | ACP session ID and isolated MiniMax data directory |
-| OpenCode CLI | `opencode_node` | Resident ACP | Node-owned SQLite database and session pointer |
-| Antigravity CLI | `antigravity_node` | Resident stream-json | Native conversation and node resume pointer |
-| Pi | `pi_node` | Resident `--mode rpc` | Explicit Pi session JSONL file |
-| Hermes Agent | `hermes_agent_node` | Python AIAgent SDK in a resident subprocess | Conversation snapshot and isolated Hermes home |
+```mermaid
+flowchart LR
+  subgraph PB["Provider 绑定 Harness（10 个专用智能体）"]
+    N1["Codex / Claude / OpenClaw / DeepSeek / MiniMax\nOpenCode / Antigravity / Gemini CLI / Pi / Hermes"]
+    GW["AgentPark 本地短期租约网关\n（上游 Key 不落盘到 CLI 配置）"]
+    PR["AgentPark 模型提供商与模型"]
+    N1 --> GW --> PR
+  end
+  subgraph ACP["原生账号 ACP（acp_agent_node · 10 个目标）"]
+    N2["ACP Agent 智能体\n（多会话 · 实时配置 · 斜杠命令 · 中途引导）"]
+    CLI["本机外部 CLI（原生登录账号与模型目录）\nAntigravity / OpenCode / Qwen / Kimi / Codex / Claude\nDeepSeek / MiniMax / Gemini CLI / WorkBuddy"]
+    N2 <-->|ACP v1 JSON-RPC over stdio| CLI
+  end
+```
 
-## Use
+---
 
-1. Open Settings → Harness and check the installed runtimes.
-2. Install the desired Harness, or use a detected external installation.
-3. Create its node and select a conversational Provider, then one of that Provider's allowed models.
-4. Set the working directory and Harness-specific options, then send a message.
+## 1. 10 个 Provider 绑定 Harness
 
-An empty model uses the first configured model. An explicit model outside the Provider's allow-list fails.
-Node instances may select different models from the same Provider concurrently.
-Provider credentials stay behind AgentPark's local gateways. CLI configuration contains only a short-lived local lease;
-it never contains the upstream API key. Authentication and protocol conversion continue to use AgentPark's existing
-Responses, Chat Completions, Anthropic and Gemini dispatchers.
+在 **系统设置 → Agent 管理（Harness）** 中检查、安装、升级或卸载以下注册在 `src/harness/registry.py` 中的 10 个运行时。它们统一路由到智能体所选的 **AgentPark Provider / Model**，同时保留各自的原生工具、会话与权限语义：
 
-## Generic ACP Agent node (native accounts)
+| Harness | 智能体类型 | 传输协议 | 安装源 | 会话存储方式 |
+| --- | --- | --- | --- | --- |
+| **Codex** | `codex_node` | `app-server` | npm (`@openai/codex`) | 原生 Codex Thread 指针（支持多会话） |
+| **Claude Code** | `claude_node` | Claude Agent SDK | npm (`@anthropic-ai/claude-code`) | 原生 Claude Session 指针 |
+| **OpenClaw** | `openclaw_node` | 智能体自有 Gateway WebSocket | npm (`openclaw`) | 隔离的 OpenClaw 状态目录 |
+| **DeepSeek Harness** | `deepseek_harness_node` | ACP JSON-RPC over stdio | npm (`@deepseek-ai/dsh`) | ACP 会话 ID + 隔离 DSH 目录 |
+| **MiniMax Code** | `minimax_code_node` | ACP JSON-RPC over stdio | npm (`@minimax-ai/code`) | ACP 会话 ID + 隔离 MiniMax 数据目录 |
+| **OpenCode CLI** | `opencode_node` | 常驻 ACP | npm (`@opencode/cli`) | 智能体自有 SQLite + 会话指针 |
+| **Antigravity CLI** | `antigravity_node` | 常驻 `stream-json` | 原生安装器 (`agy`) | 原生对话与恢复指针 |
+| **Gemini CLI** | `gemini_cli_node` | ACP JSON-RPC over stdio (`gemini --acp`) | npm (`@google/gemini-cli`) | ACP 会话 ID + 隔离状态目录 |
+| **Pi** | `pi_node` | 常驻 `--mode rpc` | npm (`@earendil-works/pi-coding-agent`) | 显式 Pi JSONL 会话文件 |
+| **Hermes Agent** | `hermes_agent_node` | 独立子进程 Python `AIAgent` SDK | 官方 GitHub Release 隔离 Python 环境 | 对话快照 + 隔离 Hermes 主目录 |
 
-Install the desired target in **Settings → Harness**. In the canvas create **ACP Agent**, choose
-the target, then choose from the model, mode and other options reported by its live ACP session.
-Unlike the dedicated provider-bound nodes above, this node runs the target with its native
-authentication and model configuration. Installing an adapter does not sign in to the service.
-If session creation requires authentication, sign in to the corresponding CLI as the same OS
-user on the execution device, then retry discovery. The node does not substitute another target
-or fall back to an AgentPark Provider.
+### 使用方式与凭据隔离
 
-| Target | ACP executable and arguments |
+1. 打开 **系统设置 → Agent 管理（Harness）**，检查或安装目标运行时（也支持自动识别并原地升级外部 npm 安装）。
+2. 在画板创建对应类型智能体，选择具备对话能力的 AgentPark Provider 与该 Provider 白名单内的明确 Model。
+3. 设置工作目录与权限模式后即可对话。
+
+- **短期租约网关隔离**：上游 API Key 与 OAuth Token 始终留在 AgentPark 后端网关内，写入子进程环境的仅为短期本地租约，不会泄露真实密钥。同一 Provider 下的不同智能体可并发绑定不同模型。
+- **路由别名说明**：OpenCode 的 `agentpark/selected` 或 Antigravity 内部模型标识仅是能力/路由配置，实际请求的模型以 AgentPark 租约锁定为准。详见 [OpenCode 适配](opencode-harness.md) 与 [Antigravity 适配](antigravity-harness.md)。
+
+---
+
+## 2. 通用 ACP Agent 智能体（10 个原生账号目标）
+
+如果希望直接使用外部编程 CLI **自带的原生账号、订阅套餐与模型目录**，可在画板创建 **ACP Agent（`acp_agent_node`）**，选择以下 10 个由 `src/harness/acp_targets.py` 动态注册的 ACP v1 目标：
+
+| ACP 目标 | 启动命令与参数 | 说明 |
+| --- | --- | --- |
+| **Antigravity** | `agy acp --include-default-customizations=false` | YOLO 模式附带 `--dangerously-skip-permissions` |
+| **OpenCode** | `opencode acp` | 支持原生配置项与模式切换 |
+| **Qwen Code** | `qwen --acp` | 独立 ACP 安装项 |
+| **Kimi Code CLI** | `kimi acp` | 独立 ACP 安装项 |
+| **Codex ACP** | `codex-acp` | 复用工作区托管或系统 `codex` CLI（Windows 自动解析原生 `.exe`） |
+| **Claude Agent ACP** | `claude-agent-acp` | Claude Agent 官方 ACP 适配器 |
+| **DeepSeek Harness** | `dsh --profile acp` | 原生 DeepSeek 账号 |
+| **MiniMax Code** | `mcode acp` | 原生 MiniMax 账号 |
+| **Gemini CLI** | `gemini --acp` | 原生 Google Gemini CLI 账号 |
+| **WorkBuddy Code CLI** | `codebuddy --acp` | 原生 WorkBuddy / CodeBuddy 账号 |
+
+> 安装 ACP 目标不会自动登录对应服务；若会话初始化提示需要认证，请在执行后端的同一操作系统用户下先完成对应 CLI 登录，再点击刷新配置。ACP Agent **不会**悄悄回退到 AgentPark Provider。
+
+### ACP 核心能力
+
+- **完整多会话支持**：`acp_agent_node` 与 `agent_node`、`codex_node` 共同构成多会话智能体家族，完整支持 ACP `session/new`、`session/resume`、`session/load`（历史回放）、`session/list`（最多 50 条）与复制会话时的 `session/fork`，并由进程管理器按会话目录常驻最多 6 个活跃子进程（空闲自动 LRU 回收）。
+- **实时配置项与斜杠命令**：从实时 ACP 会话动态发现 `configOptions`（下拉、开关、文本）与 `modes`、`availableCommands` 斜杠命令，支持在会话内即时切换模式或模型（需拥有者权限且当前无进行中轮次）。
+- **宿主反向能力**：通过 `src/harness/acp_host.py` 向 ACP 子进程提供受工作目录约束的 `fs/read_text_file`、`fs/write_text_file` 及 `terminal/*` 能力；勾选 `connect_agentpark_mcp` 后还可桥接 AgentPark 自身 MCP 服务。
+- **审批模式与中途交互问卷**：默认采用 `interactive` 交互审批（收到 ACP 权限请求时在界面弹窗确认，并非操作系统沙箱）；仅在完全信任的工作目录开启 `yolo` 自动一次性放行。同时支持中途挂起工具发起 `NodeQuestion` 向用户提问。
+- **内置 Git 视图**：ACP 智能体同样支持在右键菜单打开内置 **Git 工作区**审查 diff、编辑与提交。
+
+> 此外，模型提供商 → 原生 CLI 账号目录还内置管理了 `ark_cli`（火山方舟 CLI）、`doubao_cli`（豆包 CLI）与 `workbuddy_cli`（`PROVIDER_CLI_INSTALLATIONS`）的安装与凭据状态检查。
+
+---
+
+## 3. 运行中追加输入与中途引导（Busy-Input Steering）
+
+所有支持运行中输入的 Harness 与 ACP 智能体均接入统一的直接用户输入队列（桌面浏览器、Windows 小窗与移动端共用），严格保持会话串行锁，不并发破坏原生上下文：
+
+| 运行时 | 运行中追加输入 / 中途引导协议 |
 | --- | --- |
-| Antigravity | `agy acp --include-default-customizations=false` |
-| OpenCode | `opencode acp` |
-| Qwen Code | `qwen --acp` |
-| Kimi CLI | `kimi acp` |
-| Codex CLI (ACP adapter) | `codex-acp` |
-| Claude Agent (ACP adapter) | `claude-agent-acp` |
+| **ACP Agent（`acp_agent_node`）** | 优先检测初始化 `_meta.steering.supported` 并发送 `_session/steering` 实时引导；若返回 `promptRequired` 或目标不支持，自动回退为 `session/cancel`、提交阶段进展并合并后续输入重新发起 `session/prompt`。 |
+| **Codex** | `turn/steer`（携带 `expectedTurnId`），若遇到回合完成竞态则先读取原生线程确认后再开新轮。 |
+| **Claude Code** | SDK `interrupt()` 消费显式中断结果后在同一会话继续 `query()`。 |
+| **Pi** | RPC `prompt`（`streamingBehavior: "steer"`），跟踪每条输入状态直至 `agent_settled`。 |
+| **DeepSeek / MiniMax / OpenCode / Gemini CLI** | ACP v1 `session/cancel` 排空原 `session/prompt` 后在同一会话提交新输入。 |
+| **OpenClaw** | Gateway `chat.send`（`queueMode: "steer"`）多路复用原 RPC 与后续事件流。 |
+| **Hermes Agent** | 原生 SDK `redirect()` 配合 `input_barrier` / `input_settled` 完成围栏。 |
+| **Antigravity CLI（`antigravity_node`）** | `stream-json` 协议按单轮完整执行，运行中新输入在队列中排队等待下一轮。 |
 
-The Codex ACP adapter uses the same default CLI as the Codex node for model discovery,
-live sessions and session history. AgentPark selects the workspace-managed Codex CLI first,
-then the standalone CLI on `PATH`. On Windows it resolves the official npm launcher to the
-native executable. An explicit `CODEX_PATH` takes precedence for the adapter only. The
-`codex_command` setting on an individual Codex node stays local to that node.
+---
 
-With only the adapter installed, its bundled CLI supplies the models. A broken standalone
-installation reports an error. After installing or updating the shared CLI, use **刷新已安装列表**
-to read the current model choices. AgentPark coordinates Codex CLI updates with both types
-of resident processes and preserves each node's session and authentication settings.
+## 4. 请求重试归属、进程生命周期与安装管理
 
-Interactive approval is the default. AgentPark asks about tool calls **when the target sends
-an ACP permission request**; it is not a sandbox for the target process. YOLO opts into automatic
-one-time approvals (and Antigravity's native skip-permissions flag). Use it only in a trusted
-working directory. Native accounts, runtime permissions and model access remain target-specific.
+- **重试归属**：Provider 绑定 Harness 各自负责模型请求重试、退避与是否结束轮次；AgentPark 对话网关对每次上游请求执行单次转发，保留上游 HTTP 状态码、响应体与 `Retry-After` 等重试头，不重放已开始流式输出的响应。
+- **常驻进程与升级协调**：`src/harness/process_manager.py` 按智能体/会话目录管理常驻子进程。在设置页执行 Harness 安装或升级时，系统通过 OS 文件锁与运行中轮次互斥，自动关闭受影响类型的常驻进程并在验证安装通过后恢复，且保留全部原生会话历史。
+- **工作区隔离**：OpenClaw、Pi、DeepSeek、MiniMax、Hermes 等未填写显式工作目录时，默认使用 `<智能体目录>/.harness/<id>/workspace/`，绝不默认落到 AgentPark 源码根目录。
+- **无终端权限边界**：Codex（`danger-full-access`）与 Claude Code（`bypassPermissions`）默认采用无人值守全权模式，对非 Developer 访问则自动降级为只读/`plan`；Pi、OpenClaw、DeepSeek、MiniMax、OpenCode、Antigravity、Gemini CLI 与 Hermes 目前需要 Developer 权限。
+- **核心模块边界**：`src/harness/registry.py`（目录注册）、`src/harness/acp_targets.py`（ACP 目标）、`src/harness/acp_turn.py`（ACP 轮次与引导）、`src/harness/acp_sessions.py`（ACP 多会话）、`src/harness/process_manager.py`（常驻进程池）、`src/harness/responses_gateway.py`（本地短期租约网关）、`src/harness/install_manager.py`（安装与升级作业）。
 
-## Request retry ownership
+## 上游参考
 
-Each Harness owns model-request retries, backoff, recovery and the decision to end a turn.
-AgentPark's conversation gateways make one upstream attempt for each incoming request;
-they do not apply Provider `maxRetries` / `retryDelaySec`, replay a rejected request after
-OAuth refresh, or restart an entire Harness turn on failure. Credential resolution still
-refreshes expired credentials before a request is sent.
-
-Upstream HTTP errors retain their status, body and retry instructions (`Retry-After`,
-`retry-after-ms`, `x-should-retry`). A curl transport failure without an upstream HTTP
-response is reported as HTTP 502. Lazy protocol streams are opened before committing
-HTTP 200, so connection failures and rate limits remain visible to the Harness. After
-streaming starts, failures use the client protocol's error event; the gateway never replays
-partial output. A failed request leaves the gateway lease available for the Harness's
-next request. The node receives a terminal failure only when the native runtime ends
-its turn unsuccessfully (or its process/protocol fails).
-
-The shared `cli_provider_runtime` transport also serves the public API gateway, whose
-callers now own transport retries. AgentPark's direct Provider agent runtimes have their
-own retry policies and do not use this conversation-gateway policy.
-
-`tests/test_harness_gateway_failures.py` checks error propagation across gateway entry
-points and provider protocols. `tests/test_hermes_retry_runtime.py` exercises a real Hermes
-runtime against a simulated upstream; set `AGENTPARK_TEST_HERMES_PYTHON` to its interpreter
-to verify native recovery from TLS failure, rate limiting and a dropped stream.
-
-OpenCode's `agentpark/selected` and Antigravity's internal CLI model identifier are routing/capability profiles, not the actual upstream model. The lease pins requests to the selected AgentPark model. See [OpenCode](opencode-harness.md) and [Antigravity](antigravity-harness.md).
-
-## Node Process Lifecycle
-
-Harness responses have explicit presentation boundaries inside a running task. The shared node emits
-`node_response_started` for the initial input and whenever the native input consumer admits a follow-up batch.
-Queued inputs do not change the active response. The execution trace and native session continue unchanged.
-The live store separates text, thinking and tool activity by the admitted message IDs, retaining earlier Live
-segments until the execution hands off to persisted history. Late tool updates keep their original segment.
-Both HTTP snapshots and coalesced event frames carry these boundaries, so reconnecting or reselecting a node
-reconstructs the same display. Browser, detached node windows and mobile use `MemoryMessageFeed` to insert
-each Live segment after its associated user turn; only the active segment has a streaming indicator.
-
-`src/harness/process_manager.py` owns processes by resolved node directory. A node can prepare its process without a user prompt, or start it on the first message. Normal completion retains the process for later turns. Different nodes, including nodes of the same Harness type, retain separate owners and sessions.
-
-Closing a process preserves persisted conversation data. A later message starts a process and resumes through that adapter's native protocol. Resident adapters compare configuration signatures before reuse; changed bindings or execution options can require reopening the child. Process readiness and a successful model/tool turn are distinct checks.
-
-Install/update coordination stops the affected type's resident processes and restores previously wanted instances after successful installation validation, without replaying messages. Installation and per-node restore failures remain visible. Manual close can cancel restore intent. Current implementation is in `process_manager.py` and `adapters/resident.py`; dated live evidence is in the [2026-10-22 lifecycle report](validation/harness-process-lifecycle-2026-10-22.md).
-
-## Ownership and installation
-
-AgentPark installs npm-distributed runtimes into `.runtime/harnesses/<id>/node_modules`; Antigravity uses its native installer path and Hermes uses an isolated Python installation.
-New installations are workspace scoped. Upgrades replace the active installation in place, including external npm
-installations; their local/global scope and original prefix are preserved. The prefix is derived from the detected
-launcher and validated against its package manifest, rather than taken from npm's current default configuration.
-External installations cannot be uninstalled from AgentPark. A managed installation takes precedence over an external command unless a Codex/Claude
-node explicitly names a different executable.
-
-External Codex installations also support the Android/Termux distribution `@mmmbuto/codex-cli-termux`.
-On POSIX hosts, the actual launcher target selects the package; its name and declared binary are validated
-against the manifest. Settings shows this package identity. Update checks and in-place upgrades use that same
-package and preserve its prefix and scope, so Termux releases are never compared with or replaced by
-`@openai/codex` releases. Unrecognized distributions require their original installer and do not report an
-upstream npm release as an available update.
-
-Installation, upgrade and removal run as background jobs. Errors and npm output are returned to the settings page; a successful
-install is followed by an executable version probe. npm engine constraints are enforced, so an incompatible Node.js
-version is an installation failure rather than an apparently successful setup. Install uses the registry's current
-`latest` tag and saves the resolved version exactly.
-
-Opening Harness settings or choosing **Check for updates** compares the installed package's SemVer version with
-the npm registry's `latest` tag. Registry failures appear separately from runtime health, and can be retried with
-another check. Prerelease precedence is respected; a locally newer release is never offered a downgrade.
-**Upgrade** appears only when a newer release is available. The job rechecks the version under the installation
-lock, installs the exact resolved release with engine constraints enforced, and verifies the package version and
-executable before reporting success. **Reinstall** remains available when no update is offered.
-Both managed and external npm installations use **Upgrade**. External updates do not create a workspace copy or
-change installation source. Unknown native installers, linked development packages and unsupported layouts display
-an explicit reason and require their original installer; they never fall back to installing a second copy.
-Permissions and file-lock failures are reported by the job. Session data is preserved.
-Nodes with an explicitly configured executable continue to use it; settings manages the detected default installation.
-
-Hermes Agent uses the official NousResearch GitHub **stable release** instead of an npm package or an unrelated
-PyPI name. Release discovery reads the redirect from GitHub's official `releases/latest` link, then validates
-`pyproject.toml` at that exact tag. It does not call the GitHub REST API or require a GitHub token. Unexpected redirects
-and network failures are reported explicitly. Release tags (calendar or semantic version) and Python package versions
-are checked separately. PM releases declare `0.0.0` in the package manifest; their runtime identity comes from
-the official semantic release tag and the upstream `scripts/write_install_stamp.py` tool. AgentPark records itself
-as the external update owner, checks the stamp against the exact Git commit/tag, and prepares dependencies with
-the release's official `pm.build_env` entry point and pinned toolchain/lock. Each candidate lives in
-`.runtime/harnesses/hermes_agent/versions/<generation>/`, with a private shared PM tool store under `tools/`.
-Only after source, version, interpreter and SDK-import verification does an atomic `current.json` selection activate it.
-Failed builds leave the current selection untouched; previous installations are retained. Existing managed Git/venv
-installations migrate through this same path. External installations must use their official installer for the PM migration.
-
-Older releases with explicit package versions use Git and create
-`.runtime/harnesses/hermes_agent/source` plus an isolated Python 3.12 `.venv` using uv. If uv is missing, a private
-bootstrap environment supplies it; AgentPark's interpreter and dependencies are not modified. The SDK runtime is
-imported to verify the installation. This path was tested against release `v2026.9.14` / Python package `0.21.3`.
-For those older releases, upgrades retain the existing source directory and Python environment. External official Git/venv installations are
-located through their launcher and upgraded in place. Dirty source trees and local commits on a tracking branch
-are rejected; unfamiliar installers require their own update workflow. Managed uninstall removes only the installation,
-preserving node conversation snapshots and Hermes homes.
-
-For older releases, Android/Termux uses native Python's `venv` and `pip`, with the selected Hermes release's
-`constraints-termux.txt` and Android dependency preparation script, instead of uv's desktop Python downloads.
-The interpreter must satisfy that release's `requires-python`; incompatible versions fail explicitly before
-creating a virtual environment or installing dependencies. For example, Hermes `0.21.3` requires
-`>=3.11,<3.14`, so native Python 3.14 cannot install it. Incomplete managed installations report that
-reinstallation is required. Hermes checks updates only after verifying its official source, matching the npm
-backends' policy of checking releases for a verified installation identity.
-For a new Android environment, AgentPark also checks installed `python3.13`, `python3.12`, and `python3.11`
-commands against the release requirement. Termux users can install `tur-repo` and `python3.13` with `pkg`;
-the compatible interpreter coexists with the host Python. Existing Hermes environments retain their interpreter.
-New PM source releases require the official Termux APT package; AgentPark refuses a source migration on Android
-before changing the existing installation.
-
-Active turns and installation operations exclude each other through OS-backed shared/exclusive file locks, including
-spawned node workers. Concurrent node turns may hold shared locks. Idle native clients in the backend close before
-replacing their installation. Coordination is local to the host and is not a distributed installation service.
-
-CLI conversation identity is stored in `<node-directory>/.harness/<id>/current-session.json`, independently of
-Provider and Model. Switching either keeps the same native conversation and routes the next turn through the new
-binding. Runtime configuration changes do not implicitly create a conversation. On first use after upgrading,
-the exact existing binding directory is adopted in place, preserving native IDs and history. If historical
-directories exist but none matches, restore the previous configuration once to adopt it; the runtime fails
-explicitly instead of guessing another conversation or starting an empty one. Uninstall preserves session data.
-Codex/Claude retain their existing native session browser and IDs.
-
-For OpenClaw, Pi, DeepSeek Harness, MiniMax Code and Hermes Agent, an empty working directory creates and uses
-`<node-directory>/.harness/<id>/workspace/`. It never defaults to the AgentPark source directory.
-An explicitly selected working directory must already exist and is passed through unchanged. Native runtimes own
-their prompt, tool and skill discovery; AgentPark does not copy its project instructions or skills into the node's
-workspace. Changing a previously implicit host workspace to the node workspace starts a new native conversation,
-preserving the old state on disk without replaying its host-project context.
-
-## Boundaries
-
-- `src/harness/contracts.py`: immutable descriptors, execution context, adapter protocol and result.
-- `src/harness/registry.py`: descriptors and lazy adapter construction.
-- `src/harness/node.py`: Provider/Model schema, graph envelope, channel metadata, cancellation/installation lease.
-- `src/harness/provider_binding.py`: allowed-model validation without putting credentials in a public binding.
-- `src/harness/responses_gateway.py`: shared Responses-facing local gateway, with a model pinned per lease.
-- `src/harness/install_manager.py`, `jobs.py`: package ownership, executable resolution, lifecycle and background jobs.
-- `src/harness/installation.py`: npm installation location, scope and package entry validation.
-- `src/harness/hermes_installation.py`, `hermes_release.py`: isolated Python lifecycle and official release lookup.
-- `src/harness/updates.py`, `npm.py`: registry queries, explicit CLI version formats, SemVer comparison and npm resolution.
-- `src/harness/process.py`, `acp_client.py`: bounded subprocess IO, cancellation and strict ACP request handling.
-- `src/harness/adapters/`: native runtime orchestration and protocol-specific event parsing.
-- `src/web_backend/harness_api.py`: owner-only management routes and closed request schema.
-
-The adapter boundary is a complete graph turn, not a fabricated universal session protocol. Codex app-server and
-Claude SDK continue to own persistent clients and their existing event projections. Pi and OpenClaw own
-their on-disk histories; DeepSeek uses ACP `session/new`, `session/resume`, `session/set_config_option`, `session/prompt`
-and `session/close`. Unsupported client permission requests fail explicitly, except where the adapter resolves them
-itself as described for Claude Code below. No adapter substitutes another runtime.
-
-Hermes runs its real `AIAgent` SDK in its own interpreter. `hermes_runner.py` owns only the process wire protocol and
-atomic conversation snapshot; Hermes owns inference, tools, memory and skill discovery. AgentPark supplies the current
-model and a local Responses gateway lease owned by the resident adapter. Reopening a child also recreates its lease.
-The importing host pins all standalone bridge sources to an immutable content-addressed generation in the node's
-state directory. Editing the checkout cannot make an already-running host launch a newer bridge implementation.
-The initialize/ready handshake checks an explicit protocol version before accepting a model turn. Backend changes
-still require a controlled service restart; restarting only the native Hermes child does not reload host modules.
-Text, reasoning and stable-ID tool callbacks project into the same live node event protocol. Failed/interrupted or
-incomplete SDK results fail the node and do not overwrite the successful conversation snapshot. Background review is
-disabled in this integration; the adapter does not run a Hermes messaging gateway or cron daemon.
-
-Hermes accepts direct user follow-ups during the current node request through its native `redirect()` API,
-matching the CLI's default busy-input behavior. A model request is corrected in the same conversation;
-tool execution follows Hermes's native steering/yield rules. The host consumes the same direct-user queue
-as the ordinary Agent node (browser, node window and mobile submissions use this queue), preserving routed
-work and nondeveloper requests for separate execution. A dedicated runner input thread keeps reading while
-the SDK works. Rejected boundary input and native `pending_steer` remain owned by the current request,
-including while waiting for delegated work. Before emitting its final result, the runner and host exchange
-`input_barrier` / `input_settled`; late admitted messages resume the request before it completes. Messages
-arriving after that fence remain queued for the next node turn. This does not create a concurrent conversation
-or impose an artificial timeout on tool execution.
-
-### Input while a node is working
-
-All capable Harness nodes opt into the shared direct-user input queue. Only direct `emit` user input
-is consumed; routed work, scheduled work and requests that cannot share the active permission context
-stay queued. Browser, node-window and mobile sends use that same host queue. Native conversations
-remain serialized: the process manager's turn lock is never bypassed to start a concurrent conversation.
-
-| Harness | Busy-input protocol |
-| --- | --- |
-| Codex | `turn/steer` with `expectedTurnId`; a typed refusal is followed by a native thread read to verify a completed-turn race before starting another turn. |
-| Claude | SDK `interrupt()`, consume the terminal result, then `query()` in the same session. Only typed `aborted_streaming` / `aborted_tools` results are recognized as the requested interruption. An idle parent can receive input while its background tasks run. |
-| Pi | RPC `prompt` with `streamingBehavior: "steer"`; track every prompt disposition and native `agent_settled` before completing the host request. |
-| DeepSeek Harness, MiniMax Code, OpenCode | ACP v1 `session/cancel`, drain the original `session/prompt` response, then submit the new prompt to the same session. A cancellation refusal/error is never silently treated as success. |
-| OpenClaw | Gateway `chat.send` with `queueMode: "steer"`; multiplex its receipt and scoped chat terminal events with the original agent RPC, including a follow-up started after a settlement race. |
-| Hermes | SDK `redirect()` with the runner/host completion fence described above. |
-| Antigravity CLI | The public `stream-json` protocol processes one full turn per input and exposes no busy-input steering/cancel message. Inputs remain queued; the node description states this limitation. |
-
-Protocol tests cover active input, completion races and failure visibility. The optional
-`AGENTPARK_TEST_NATIVE_HARNESSES=1` acceptance tests exercise installed Pi, DeepSeek, Codex, Claude
-and OpenClaw against a gated local model server, without paid inference or touching live user nodes.
-
-Harness settings UI state and cards belong to Harness-specific components; keep lifecycle and model-routing logic in their owning backend modules. See the [development guide](development.md) for extension boundaries.
-
-## Unattended permissions
-
-A Codex or Claude node turn has no terminal and no permission dialog. Codex app-server already runs with
-`approvalPolicy: "never"`, so its sandbox is the only authorization boundary; the node defaults to
-**Full Access** (`danger-full-access`) and its schema orders that option first.
-Claude raises a native `can_use_tool` control request instead, and the SDK fails the turn with
-`canUseTool callback is not provided` if one arrives unanswered. The node therefore defaults to
-**Full Access** (`bypassPermissions`), which never raises the request.
-
-Claude modes that can still raise a request — `default`, `acceptEdits` and `auto` — run with an explicit resolver in
-`nodes/claude_node/runtime/permissions.py` that allows the call instead of blocking the turn.
-`plan` and `dontAsk` need no resolver because Claude Code never asks in those modes.
-Both nodes treat the selected mode as an authorization decision made at configuration time; neither
-implements an enforced read-only sandbox. Nondeveloper access still forces Codex `read-only` and Claude `plan`.
-
-## Current limits
-
-- Pi, OpenClaw, DeepSeek Harness, MiniMax Code, OpenCode, Antigravity and Hermes Agent require developer access. They do not implement AgentPark's enforced read-only
-  sandbox. Codex and Claude preserve their existing read-only/plan mapping for nondevelopers.
-
-- OpenClaw now uses a node-owned Gateway WebSocket and `openclaw_progress.py` to project native progress and tool lifecycle events. Event detail depends on the native protocol; do not infer identical streams across Harnesses.
-- DeepSeek uses the **published ACP interface**. The repository's newer headless `--json` documentation was ahead
-  of the tested npm release and is not the adapter contract.
-- The native session picker remains specific to Codex and Claude. Other Harnesses automatically resume their
-  node-specific histories; browsing/importing arbitrary external sessions is not implemented.
-- Inputs follow the existing node envelope-to-text/resource representation. New Harness adapters do not claim
-  native audio/video ingestion or binary assistant output.
-- Node.js/npm must already be available on the backend host. Tested OpenClaw 2026.9.4 requires
-  `>=24.16.0 <25 || >=26.1.0`; the development host has since been upgraded to Node 24.19.0 LTS and its OpenClaw
-  version probe passed. The original integration tests used an isolated temporary Node 26.1.0.
-
-## Verification
-
-The release versions and benchmark results below are historical records, not a rerun for this documentation revision. Newer [Provider verification](validation/harness-provider-2026-10-21.md) and [process lifecycle verification](validation/harness-process-lifecycle-2026-10-22.md) record their own environment and limits.
-
-Unit/integration coverage includes per-lease model isolation and revocation, unsupported model rejection,
-process cancellation/timeouts, strict native output parsing, workspace package ownership, active-turn exclusion,
-owner-only management routes and Provider/Model selection for the then-covered node types.
-Update coverage includes SemVer/prerelease ordering, registry failure isolation, stale upgrade rejection,
-active-turn exclusion, exact-version verification and in-place external upgrades. Frontend tests exercise
-the check/upgrade/poll/refresh flow, disabled actions while running, and failed-job feedback.
-
-`tests/test_harness_upgrade_smoke.py` exercises real install → check → upgrade → verify → uninstall cycles in a
-temporary workspace and a temporary external npm global prefix. Set `AGENTPARK_TEST_PI_UPGRADE_FROM` to an older
-published Pi version (tested with `0.85.0`) to enable them. They verify session preservation and, for external upgrades,
-an unchanged executable path/source and absence of a workspace copy. Existing system/workspace installations are untouched.
-
-`tests/test_harness_cli_smoke.py` runs real CLIs against a local HTTP model stub. It verifies four consecutive turns
-across a model switch, a Provider switch and a switch back, checking prior user/assistant history, selected-model
-routing, Provider authentication and absence of upstream credentials in generated configs.
-Set `AGENTPARK_TEST_PI_ENTRY`, `AGENTPARK_TEST_DSH_ENTRY`, `AGENTPARK_TEST_MCODE_ENTRY`, or `AGENTPARK_TEST_OPENCLAW_ENTRY` to an installed JS entry
-point to enable each test. The test invokes `node` from PATH. It makes no paid model requests.
-For Hermes, set `AGENTPARK_TEST_HERMES_PYTHON` to its environment's Python interpreter instead. The same test verifies
-conversation continuity across binding changes and workspace isolation; `test_hermes_runtime_smoke.py` exercises an actual
-file-read tool call and live event projection. `AGENTPARK_TEST_HERMES_INSTALL=1` enables the real official Git/Python
-install → check → in-place upgrade → uninstall test in a temporary workspace.
-
-Verified CLI releases: Pi 0.85.1, DeepSeek CLI 0.1.5-rc.1 (resolved ACP packages 0.1.5-rc.2), OpenClaw 2026.9.4.
-The existing real Codex app-server test also passed against locally installed Codex 0.145.0, including a tool call.
-Claude SDK behavior is covered with controlled SDK fixtures; real Claude model execution was not part of this run.
-
-## MiniMax Code
-
-Verified against the published `@minimax-ai/code@0.4.12` package on Windows with Node 24.19.0.
-The adapter uses `mcode acp`, negotiates ACP v1 plus resume/close capabilities, and selects the exact
-advertised model belonging to its node-owned `custom_provider:agentpark` configuration. It never uses a
-managed MiniMax account as a fallback. The Responses gateway pins the current Provider and Model for every
-request, including native auxiliary requests. Explicit reasoning effort is validated against the Provider,
-configured in the native session, and enforced by the gateway. Provider `modelContextWindowTokens` and
-`maxTokens`, when configured, also populate the native model's context/output limits; absent limits retain
-MiniMax's native defaults, which must be accounted for when designing controlled comparisons.
-Native background session-title generation is disabled because AgentPark owns node names; it must not
-issue an extra model request after the foreground turn completes and its gateway lease is released.
-
-The native config and SQLite data live under the node's `.harness/minimax_code/<session>/home` directory.
-Each turn refreshes the local gateway lease while retaining historical model descriptors and the native
-session ID. Native `session/resume` avoids replaying previous assistant text into the current output.
-Text, reasoning and partial tool updates are projected with stable tool IDs, including tools first reported
-as already completed. Invalid events, unfinished tools, failed/cancelled turns and empty output fail explicitly.
-Clearing node memory removes this conversation data while preserving workspace files.
-
-The node exposes MiniMax's native `permission_mode`: `default` (Ask), `auto` (the node default),
-and `bypassPermissions` (Full access for trusted tasks/workspaces). Each new or resumed process selects
-the exact advertised ACP `permissionMode` before prompting, so persisted settings cannot override the
-node's current choice. Auto can still request confirmation for commands. Unattended command benchmarks
-must explicitly select Full access, corresponding to Codex's `danger-full-access` configuration.
-Interactive permission requests that remain are explicitly cancelled and reported; the adapter never
-interprets an arbitrary permission request as authorization. It does not implement a permission dialog,
-native binary/media output, or an enforced read-only sandbox.
-
-Version 0.4.12's Windows SQLite backup fails when its generated backup path reaches the Win32 260-character
-limit. The adapter checks this specific path before starting and reports that a shorter AgentPark workspace
-or node directory is required. It does not relocate or silently reset existing conversations. Real CLI tests
-use a short temporary root to exercise the published package within that limitation.
-
-`tests/test_minimax_runtime_smoke.py` uses the actual CLI to read/write temporary files and execute a harmless
-command with explicitly configured Full access, and verifies that
-tool results, stream events, selected model and reasoning effort pass through the local gateway correctly.
-The shared CLI smoke test covers four turns with Model and Provider switches and preserved history. These
-tests use a deterministic local model stub and incur no paid inference; they establish integration correctness,
-not coding-quality scores. For a Codex comparison, use the same explicit Provider, Model, reasoning effort,
-fixture commit, prompt, available external capabilities and time budget, with separate fresh node/workspace
-state for each attempt. The existing benchmark suite currently accepts only agent/codex runners; MiniMax
-quality comparisons use `scripts/compare_minimax_codex.py`, with frozen task/verifier fixtures in
-`scripts/minimax_codex_fixtures.py` and summaries produced by `scripts/report_minimax_codex.py`.
-This small experiment is independent of the main benchmark suite and does not establish a general leaderboard.
-
-## Upstream references
-
-- [OpenClaw local agent CLI](https://docs.openclaw.ai/cli/agent)
-- [Pi coding agent CLI](https://github.com/earendil-works/pi/tree/main/packages/coding-agent)
-- [Pi custom model configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-- [DeepSeek ACP implementation](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp)
-- [MiniMax Code](https://github.com/MiniMax-AI/minimax-code)
-- [MiniMax ACP implementation](https://github.com/MiniMax-AI/minimax-code/tree/main/packages/tui/src/acp)
-- [Hermes Agent release](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.9.14)
-- [Hermes Python SDK](https://github.com/NousResearch/hermes-agent/blob/v2026.9.14/run_agent.py)
-
-Published npm package contents, rather than unshipped repository features, determine the implemented command line.
+- [OpenClaw CLI](https://docs.openclaw.ai/cli/agent) · [Pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) · [Hermes Agent](https://github.com/NousResearch/hermes-agent) · [Gemini CLI](https://github.com/google-gemini/gemini-cli)

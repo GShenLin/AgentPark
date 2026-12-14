@@ -1,73 +1,88 @@
 # Android 独立客户端与 APK 构建
 
+[中文介绍](../README.zh.md) · [个人账号](personal-accounts.md) · [设备消息](device-chat.md) · [文档索引](README.md)
+
+<p align="center">
+  <img src="assets/ui-mobile-workspace.png" alt="AgentPark 移动端工作台 — 会话、对话与设备切换" width="100%" />
+</p>
+
 ## 架构与定位
 
-从 `0.4.0`（versionCode 24）起，`android/` 不再只是远程登陆器，而是**可独立运行 Agent 并参与设备通信的完整 AgentPark 独立节点**：
+从 `0.4.0` 起，`android/` 不再只是远程网页壳，而是**可独立运行智能体并参与 P2P 设备互联的完整 AgentPark 独立端**（当前版本 **`0.4.9`，versionCode 35**）：
 
-- **内嵌 Python 后端运行时（Chaquopy + Python 3.12）**：打包 `src/`、`nodes/`、`functions/`、WebUI 静态资源、Skills、预设与公开根证书，直接在手机沙盒内运行 FastAPI + Graph 调度 + 自有 Agent + SQLite 知识库 + 定时任务 + `PeerNetworkService` + `DeviceChat`。
-- **原生前台保活服务（`AgentParkRuntimeService`）**：以 `foregroundServiceType="dataSync"` 常驻前台通知，切后台或息屏期间持续保持运行中的 Agent 任务、设备消息收发与 P2P 互联在线。
+```mermaid
+flowchart TB
+  UI["WebView 双模工作台（本机工作台 127.0.0.1 / 远程设备中心 HTTPS）"]
+  UI <-->|回环 HTTP + WebMessagePort 通知/绑定| SVC["AgentParkRuntimeService（前台保活 dataSync）"]
+  SVC --> PY["Chaquopy 内嵌 Python 3.12 后端\nFastAPI · 智能体调度 · SQLite 知识库 · Cron · DeviceChat"]
+  PY --> HTTP["AndroidHttpBridge\n（原生 HttpURLConnection + 自定义 CA / SPKI）"]
+  PY --> RTC["AndroidRtcBridge\n（原生 Google libwebrtc DataChannel）"]
+  RTC <-->|E2EE P2P / TURN| PEER["电脑工作台 / 其他手机 / 设备中心"]
+```
+
+- **内嵌 Python 3.12 后端（Chaquopy）**：打包 `src/`、`nodes/`、`functions/`、WebUI 静态资源、内置 Skills、专家预设与已验签的公开默认配置及根证书，直接在手机应用沙盒内运行 FastAPI + Graph 调度 + 自有智能体 + SQLite 知识库 + 定时任务 + `PeerNetworkService` + `DeviceChat`。
+- **内置技能自动初始化**：启动时自动将只读资产包中的 `.agents/skills/*` 原子初始化到手机可写工作区，同时保留用户已修改过的技能。
+- **原生前台保活服务（`AgentParkRuntimeService`）**：以 `foregroundServiceType="dataSync"` 常驻前台通知，切后台或息屏时持续保持运行中的智能体任务、503 自动重试、设备消息与 P2P 连接在线。
 - **原生 HTTP/SSE 与 WebRTC 桥接**：
-  - `AndroidHttpBridge` 注册到 `CurlHttpTransport` 平台后端，使用 Android 原生 `HttpURLConnection`/`HttpsURLConnection` 执行模型请求、SSE 流式输出、自定义 CA 与 SPKI 公钥固定，无需系统 `curl` 二进制。
-  - `AndroidRtcBridge` 基于 `io.github.webrtc-sdk:android`（原生 Google libwebrtc）接入 `src/peer_network/rtc_backend.py`，无需交叉编译 `aiortc`/FFmpeg 即可与桌面端及云端浏览器互通 WebRTC DataChannel。
+  - `AndroidHttpBridge` 接入 `CurlHttpTransport` 平台后端，使用 Android 原生 `HttpURLConnection`/`HttpsURLConnection` 执行模型请求、SSE 流式输出、自定义 CA 与 SPKI 公钥固定，无需系统 `curl`。
+  - `AndroidRtcBridge` 基于 `io.github.webrtc-sdk:android`（原生 Google `libwebrtc`）接入 `src/peer_network/rtc_backend.py`，无需交叉编译 `aiortc`/FFmpeg 即可与桌面端及云端浏览器互通 WebRTC DataChannel。
 - **独立设备身份与双向互联**：
-  - 手机拥有持久化 Ed25519 设备身份（保存在应用私有工作区 `.auth/peer-network/identity.json`）、独立设备名称与 64 位 `peer_id`。
-  - 可接入设备中心或局域网互联，与电脑/其他手机互发**设备消息（私聊/群聊）**、通过 `peer_network_tools` 跨设备调用 Agent，并允许已授权的电脑/浏览器反向打开手机工作台 Board。
-- **本机工作台与远程设备中心无缝双模切换**：
-  - 默认启动进入**手机本机工作台**（`http://127.0.0.1:<port>/`，仅限回环地址放行明文 HTTP）。
-  - 在「我的 → 更换设备 / 远程设备中心」可随时切换到远程设备中心（HTTPS）操控电脑，并在远程设备列表或切换菜单一键「返回手机本机工作台」。
-- **消息通知**：
-  - 在「我的 → 消息通知」中可管理 Android 通知权限。工作台连接在线时，Agent 会话回复与设备聊天未读消息会推送到系统通知栏，点击通知可直接打开原设备的对应会话；设备聊天的分会话通知需要服务端提供按会话查询未读接口。
-  - 远程工作台的在线通知依赖当前连接，系统挂起 WebView 或回收进程后无法提供离线推送。
+  - 手机持有持久化 Ed25519 设备身份（保存在应用私有工作区 `.auth/peer-network/identity.json`）、独立设备名称与 64 位 `peer_id`。
+  - 支持与电脑及其他手机互发 **设备消息**（私聊/群聊、头像、消息撤回、已读回执，详见 [设备消息手册](device-chat.md)）、通过 `peer_network_tools` 跨设备协作，并允许授权的电脑反向打开手机工作台。
+- **本机与远程双模无缝切换**：
+  - 默认启动直达**手机本机工作台**（`http://127.0.0.1:<port>/`，明文 HTTP 仅限回环放行）。
+  - 在「我的 → 更换设备 / 远程设备中心」可随时切换到远程电脑工作台，并随时一键「返回手机本机工作台」。
+- **消息通知与界面体验**：
+  - 在「我的 → 消息通知」管理 Android 通知权限。在线时智能体会话回复与设备聊天未读消息会推送到系统通知栏，点击直达对应设备与会话（远程工作台离线时不提供系统推送）。
+  - 模型遇到 HTTP `503` 或 `server_is_overloaded` 过载时，手机端会话页面同步展示「等待模型恢复」与 5 秒自动重试倒计时，保留本轮进度并支持随时停止。
+  - 在「我的 → 偏好设置」中支持配置移动端皮肤外观（跟随电脑或独立手机皮肤）、字体大小与队列发送方式。
 
-## 安全与网络边界
+<p align="center">
+  <img src="assets/cross-device-mesh.png" alt="AgentPark 跨端互联与 Android 独立节点架构" width="100%" />
+</p>
 
-### 在本机创建智能体
+## 在手机本机创建智能体
 
-手机本机使用独立的模型配置。在「我的 → 模型提供商」添加自己的服务，在智能体中选择模型。设备列表通过设备身份识别当前手机，点自己的手机会直接打开本机工作台。
+手机本机拥有独立的模型提供商配置。进入「我的 → 模型提供商」添加服务或登录账号后，即可直接在手机创建智能体。在设备列表中点击自己的手机会自动直达手机本机工作台。
 
-在荣耀 MTN-AN80 上，30 个内置模板均能读取。以下 19 类已逐一通过手机节点的创建和配置读取接口。AI 智能体还通过了界面创建及重新进入工作台后的持久化检查。
+内置 30 个智能体模板在手机端按运行边界清晰区分：
 
-| 类型 | 运行条件 |
+| 分类 | 可用模板与运行条件 |
 | --- | --- |
-| AI 智能体 | 可以先创建。发送消息需配置能从手机访问的模型及凭证。 |
-| 手动触发、间隔触发、定时触发、事件分发、循环、多路合并、固定回复、回显、追加文本、输入输出测试、保存文件 | 使用手机节点的调度器和工作目录。 |
-| 命令执行、频道发送、频道接收 | 命令需存在于 Android 环境，频道需配置相应服务。 |
-| 三维生成、模型贴图、视频换人、图像抠图 | 生成类任务需适配的服务、额度和输入。图像抠图另有本机魔棒模式。 |
+| **手机本机直接可用（19 类）** | **AI 智能体**（配置手机可达的模型与凭据即可）；**流程与调度类**（手动触发、间隔触发、定时触发、事件分发、循环、多路合并、固定回复、回显、追加文本、输入输出测试、保存文件）；**工具与通道类**（命令执行、频道发送、频道接收，依赖对应环境或服务）；**媒体生成类**（三维生成、模型贴图、视频换人、图像抠图，需对应服务与额度，抠图另有魔棒模式）。 |
+| **需外部桌面运行环境（11 类）** | ACP、Antigravity、Claude Code、Codex、DeepSeek Harness、Gemini CLI、Hermes、MiniMax Code、OpenClaw、OpenCode 和 Pi。手机端创建菜单会明确标出外部运行环境依赖；需要时可从设备目录切换至已安装对应 CLI 的电脑使用。 |
 
-另有 11 个模板依赖外部运行环境，包括 ACP、Antigravity、Claude Code、Codex、DeepSeek Harness、Gemini CLI、Hermes、MiniMax Code、OpenClaw、OpenCode 和 Pi。手机 APK 的创建界面会标出这些依赖。可以从设备目录打开已安装对应工具的电脑。
+### 模型账号与授权方式
 
-### 模型账号与授权
-
-| 服务 | 手机端接入依据 |
+| 服务商 | 手机端接入方式 |
 | --- | --- |
-| ChatGPT | 开源本机应用可动态注册，使用系统浏览器、PKCE 和回环回调取得该账号的模型列表，经公开 Responses API 推理。适用套餐及模型由 OpenAI 返回。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) |
-| DeepSeek、Kimi、智谱 | 开放平台或相应套餐提供个人 Key。手机可保存 Key 别名。付费与可用功能按账号和所选端点确定。[DeepSeek](https://api-docs.deepseek.com/) · [Kimi](https://www.kimi.com/en/help/kimi-code/membership-guide) · [智谱](https://zcode.z.ai/en/docs/configuration) |
-| 豆包／火山方舟、通义千问、MiniMax | 采用相应平台的 API Key 及对应地域和套餐端点。方舟使用 doubao 适配器，提供 OpenAI 兼容接口的服务可用 openai 适配器。[方舟](https://docs.volcengine.com/docs/ark/base-url-and-authentication?lang=zh) · [千问](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/auth.md) · [MiniMax](https://platform.minimax.io/subscribe/token-plan) |
-| Claude、Gemini | 开发者 API 有独立的认证和配额。Firebase AI Logic 的 Android 集成还需要应用自己的 Firebase 项目及 App Check。当前未核实 AgentPark 已获得两家的消费订阅授权资格。[Claude](https://platform.claude.com/docs/en/manage-claude/authentication) · [Firebase](https://firebase.google.com/docs/ai-logic/app-check) |
-| Grok | xAI 提供开发者 API。部分具名应用支持订阅设备码，目前未核实可供 AgentPark 使用的客户端注册。[xAI](https://docs.x.ai/) · [OpenClaw 已有集成](https://docs.openclaw.ai/providers/xai) |
-| Agnes、Hyper3D | 服务商提供鉴权 API，Hyper3D 用于 3D 任务。[Agnes](https://github.com/AgnesAI-Labs/skills) · [Hyper3D](https://docs.hyper3d.ai/en/get-started/quick-start) |
-| alpha_matting、WorkBuddy | alpha_matting 使用本机回环抠图服务，APK 未附带其服务进程。现有 WorkBuddy 接入依赖桌面 CLI 或 ACP。 |
+| **ChatGPT（套餐 OAuth）** | 通过开源本机应用动态注册 + 系统浏览器 PKCE + 回环回调完成登录，自动拉取账号可用模型列表并经公开 Responses API 推理。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) |
+| **DeepSeek、Kimi、智谱** | 使用对应开放平台或套餐的个人 API Key（本机保存密钥别名）；可用模型与功能以所选端点为准。[DeepSeek](https://api-docs.deepseek.com/) · [Kimi](https://www.kimi.com/en/help/kimi-code/membership-guide) · [智谱](https://zcode.z.ai/en/docs/configuration) |
+| **豆包 / 火山方舟、通义千问、MiniMax** | 使用各平台 API Key 及对应地域/套餐端点；方舟选 `doubao` 适配器，OpenAI 兼容接口选 `openai` 适配器。[方舟](https://docs.volcengine.com/docs/ark/base-url-and-authentication?lang=zh) · [千问](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/auth.md) · [MiniMax](https://platform.minimax.io/subscribe/token-plan) |
+| **Claude、Gemini、Grok** | 手机本机以独立模型提供商接入时，使用各自开发者 API Key 与配额。[Claude](https://platform.claude.com/docs/en/manage-claude/authentication) · [xAI](https://docs.x.ai/) |
+| **Agnes、Hyper3D** | 使用服务商鉴权 API（Hyper3D 用于 3D 任务）。[Agnes](https://github.com/AgnesAI-Labs/skills) · [Hyper3D](https://docs.hyper3d.ai/en/get-started/quick-start) |
+| **alpha_matting、WorkBuddy** | `alpha_matting` 依赖本机回环抠图服务（APK 不内置）；WorkBuddy 依赖桌面 CLI 或 ACP。 |
 
-模板创建、账号授权、取得模型列表和模型实际响应是四项独立检查。创建成功只覆盖节点和配置，具体模型仍需用相应服务商的有效账号实测。
+> 模板创建、账号授权、模型列表拉取和实际模型响应是四项独立检查；请使用真实有效账号完成首轮对话验证。
 
-Antigravity 的套餐额度由 Google 原版运行时计量。AgentPark 可通过 ACP 驱动运行原版 CLI 的节点。Google 限制把套餐凭证用于第三方模型后端。手机本机以独立 modelProvider 接入 Gemini 时，使用开发者 API 的凭证与配额。[Google 第三方接入说明](https://antigravity.google/docs/faq/)
+## 安装、安全与个人账号自动绑定
 
-### 安装与设备身份
-
-- 包名 `app.agentpark.mobile`，版本 `0.4.8`（versionCode 34），最低 Android 8.0 / API 26，compile/target SDK 34，默认 ABI：`arm64-v8a`（模拟器构建可传 `-Pagentpark.abiFilters=arm64-v8a,x86_64`）。
-- 在手机上通过「我的 → 切换账号」登录个人账号后，本机会自动加入该账号的设备列表。重复登录保留同一条设备记录，退出后设备页只显示本机。
-- `network_security_config.xml` 仅对 `127.0.0.1` 放行本机回环明文流量；所有外部服务器严格要求 HTTPS，禁止混合内容与忽略 TLS 错误。
-- 仅额外信任项目公开 CA（限定默认服务器 `203.0.113.10`）；构建过程**绝不**拷贝本机私钥、`.auth/`、个人配置或记忆数据进入 APK。
-- 音视频权限与文件选择仅向当前可信源（本机回环工作台或当前所选 HTTPS 设备中心）开放，且均经显式同意与系统权限检查。
+- **安装包规格**：包名 `app.agentpark.mobile`，当前版本 **`0.4.9`（versionCode 35）**，最低 Android 8.0 / API 26，compile/target SDK 34，默认 ABI `arm64-v8a`（模拟器构建可传 `-Pagentpark.abiFilters=arm64-v8a,x86_64`）。
+- **个人账号登录自动添加本机**：在「我的 → 切换账号」登录个人账号后，手机通过受信任 `WebMessagePort` 自动签发一次性绑定码并将本机注册到该账号的设备列表；重复登录复用同一设备记录，退出登录后设备页仅显示本机。详见 [个人账号说明](personal-accounts.md)。
+- **传输与打包安全**：
+  - `network_security_config.xml` 仅对 `127.0.0.1` 放行明文流量，所有外部连接强制 HTTPS，禁止混合内容与忽略 TLS 校验。
+  - 发布构建仅打包经签名的公开默认配置与受信任公开 CA（文档示例默认地址 `203.0.113.10`；自建服务请替换为自有端点与证书信任），**绝不**将开发机私钥、`.auth/`、个人配置或聊天数据打入 APK。
+  - 音视频与文件选择权限仅对当前可信源（本机回环工作台或当前所选 HTTPS 设备中心）开放，且经过显式同意与系统权限检查。
 
 ## 在电脑浏览器预览手机界面
 
-在本机工作台地址后加 `?mobile_preview=1`，用电脑浏览器打开。预览支持 360、390 和 430 像素宽度，使用原工作台账号和项目数据。Android 的独立节点状态、服务器设置和安装更新操作在真机/模拟器 App 中测试。
+在本机工作台地址后附加 `?mobile_preview=1` 打开，可在桌面浏览器中按 `360px`、`390px`、`430px` 宽度实时预览手机端布局（复用当前工作台数据）。Android 原生前台保活、通知栏跳转、账号自绑定和系统更新需在真机或模拟器 APK 中验收。
 
-## Windows 构建
+## 构建 APK
 
-依赖 JDK 17、Android SDK Platform 34、Build Tools 34.0.0、Python 3.12（供 Chaquopy 构建期解析依赖）及 WebUI 使用的 Node/npm。
-首次构建先运行 `npm --prefix webui ci` 安装锁文件中的依赖。Gradle Wrapper 固定为 8.7，Android Gradle Plugin 固定为 8.5.2，Chaquopy 固定为 16.1.0。
+需要 **JDK 17**、**Android SDK Platform 34**、**Build Tools 34.0.0**、**Python 3.12**（供 Chaquopy 构建期解析依赖）及 WebUI 所需的 Node.js/npm。首次构建前先执行 `npm --prefix webui ci`。Gradle Wrapper 固定为 `8.7`，AGP 固定为 `8.5.2`，Chaquopy 固定为 `16.1.0`。
+
+**Windows PowerShell：**
 
 ```powershell
 .\scripts\build_android.ps1 `
@@ -75,23 +90,22 @@ Antigravity 的套餐额度由 Google 原版运行时计量。AgentPark 可通�
   -SdkRoot "$env:LOCALAPPDATA\Android\Sdk"
 ```
 
-参数省略时读取 `JAVA_HOME` / `ANDROID_HOME`；未设置则使用上例标准 Windows 安装目录。
-构建依次执行 `bundlePortal`、`bundlePythonSource`、`bundleRuntimeAssets`、`assembleDebug`、`policyTest`、`lintDebug`，随后用 `apksigner` 和 `aapt` 核验产物并复制到 `artifacts/android/`。
+参数省略时自动读取 `JAVA_HOME` / `ANDROID_HOME` 或标准安装路径。脚本依次执行 `bundlePortal`、`bundlePythonSource`、`bundleRuntimeAssets`、`assembleDebug`、`policyTest`、`lintDebug`，并校验 APK 签名、Chaquopy 原生共享库布局后输出到 `artifacts/android/`。
 
-其他平台可设置对应 JDK/SDK 环境变量后执行：
+**Linux / macOS：**
 
 ```sh
 sh android/gradlew -p android :app:assembleDebug :app:policyTest :app:lintDebug
 ```
 
-## 源码职责
+## 核心源码职责
 
 - **Python 侧**：
-  - `src/android_runtime.py`：嵌入式 Android Uvicorn/FastAPI 生命周期与工作区引导
-  - `src/android_http_adapter.py` + `src/providers/platform_http_backend.py`：`CurlHttpTransport` 的 Android 原生 HTTP/SSE 后端适配
-  - `src/android_rtc_adapter.py` + `src/peer_network/rtc_backend.py`：`PeerNetworkService` 的 Android 原生 WebRTC DataChannel 后端适配
+  - `src/android_runtime.py`：嵌入式 Android Uvicorn/FastAPI 生命周期、内置技能初始化、手机绑定码与工作区引导
+  - `src/android_http_adapter.py` + `src/providers/platform_http_backend.py`：`CurlHttpTransport` 的 Android 原生 HTTP/SSE 桥接
+  - `src/android_rtc_adapter.py` + `src/peer_network/rtc_backend.py`：`PeerNetworkService` 的 Android 原生 WebRTC DataChannel 桥接
 - **Android 原生侧（`android/app/src/main/java/app/agentpark/mobile/`）**：
   - `runtime/AgentParkRuntimeService.java`：前台保活服务与 Chaquopy Python 宿主
-  - `runtime/AndroidHttpBridge.java` / `runtime/AndroidRtcBridge.java`：Java 原生 HTTP/SSE 与 libwebrtc 桥接
+  - `runtime/AndroidHttpBridge.java` / `runtime/AndroidRtcBridge.java`：Java 原生 HTTP/SSE 与 `libwebrtc` 桥接
   - `runtime/RuntimeAssetExtractor.java` / `runtime/RuntimeState.java`：版本化只读资源解压与运行态模型
-  - `MainActivity.java` / `BoardWebViewClient.java` / `EndpointPolicy.java` / `RuntimeStatusDialog.java` / `NativeDialogs.java`：双模 WebView 宿主、安全导航合同与原生控制弹窗
+  - `MainActivity.java` / `BoardWebViewClient.java` / `PhoneAccountBinding.java` / `ConversationNotifications.java` / `EndpointPolicy.java`：双模 WebView 宿主、账号自绑定、系统消息通知与安全导航合同

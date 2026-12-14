@@ -39,15 +39,20 @@ OpenAI 兼容服务通常填写到 `/v1` 或服务指定的兼容根路径；Cla
 | --- | --- | --- |
 | 密钥别名 | API Key Name → Add → 输入名称与真实 Key → 保存 → 选择别名 → 保存 Provider | 复用 `.auth/api-keys/aliases.json` 中的 Key |
 | 命名 API Key 账号 | Accounts 区输入账号名称、唯一标识和 Key → 添加 → 选择账号 → 保存 Provider | 同一授权 Provider 下管理多个账号 |
-| 官方 OAuth | 点 OAuth 开启 → 登录 → 完成浏览器/设备授权 → 选择账号 → 保存 Provider | 仅用于已实现官方授权协议的类型 |
-| 同步本机 Codex 凭据 | OpenAI OAuth 区点击同名按钮 → 查看同步结果 → 选择账号 | 明确从运行后端的设备、同一系统用户的本机 Codex 登录文件导入 |
-| 导入本机 Codex 账号 | OpenAI OAuth 区点击同名按钮 → 在列表选择账号 → 保存 Provider | 保留其他账号，已有匹配账号会更新凭据 |
+| 官方 OAuth | 点 OAuth 开启 → 登录 → 完成浏览器/设备授权 → 选择账号 → 保存 Provider | 适用于 `openai`、`claude`（Anthropic）、`kimi`、`grok`（xAI）、`deepseek`、`doubao`（火山方舟 SSO/OAuth） |
+| ChatGPT 套餐 OAuth（`chatgpt_plan`） | 在 OpenAI 类型或 Android 本机模型登录中通过浏览器 PKCE 登录并拉取可用模型 | 使用 ChatGPT 订阅套餐经公开 Responses API 推理（详见 [Android 指南](../android.md)） |
+| Vertex ADC（`vertex_adc`） | 在 Gemini 类型中选择 `vertex_adc` 并使用后端本机 Google ADC 凭据 | Google Cloud Vertex AI 认证 |
+| 同步 / 导入本机 Codex 凭据 | OpenAI OAuth 区点击对应按钮 → 查看同步结果 → 选择账号并保存 | 从运行后端的同一系统用户的本机 Codex 登录文件导入，并支持查看上游额度窗口与重置时间 |
 
-OpenAI OAuth 的手动选择只切换当前 Provider 的绑定，点击页顶保存后生效。每个 Codex OAuth 账号显示上游提供的额度窗口、剩余百分比和重置时间，可单独刷新。
+官方 OAuth 当前支持的 6 类提供商为：**OpenAI、Anthropic（Claude）、Kimi、xAI（Grok）、DeepSeek 与 豆包/火山方舟（Doubao/Ark）**；另支持 `chatgpt_plan`（OpenAI）与 `vertex_adc`（Gemini）。通用密钥字段填写的是别名引用，不可填入真实 Key。
 
-账号列表显示 kind、当前 Provider 绑定和全局活动账号。选中账号会设置 `authAccountId`；修改后仍需保存当前 Provider 草稿。移除账号会影响使用该账号的连接，不能以“列表中还有别的账号”判断原绑定仍可用。
+### 本机原生 CLI 账号目录
 
-官方授权实现包含 OpenAI、Anthropic、Kimi 和 xAI 协议；仅在当前类型支持时显示可用操作。授权回调、过期和刷新错误以界面原始错误为准。通用密钥字段填写的是引用名，不能填真实 Key；Provider 配置不使用 `apiKeyEnv`。
+在模型提供商页面中，AgentPark 还内置了 **10 种本机原生 CLI 账号目录**（`src/provider_auth/native_local_accounts.py`），涵盖 **Google Antigravity、OpenAI Codex（CLI + ACP）、Claude Code、Gemini CLI、Qwen Code、Kimi Code CLI、DeepSeek Harness、火山方舟 Ark CLI、豆包 CLI 与 WorkBuddy Code CLI**。你可以在此查看本机安装与登录状态、执行 CLI 登录、核对 Codex 额度，或按需同步/应用本机凭据。
+
+### 模型过载自动重试（HTTP 503 / `server_is_overloaded`）
+
+当模型服务返回 HTTP `503` 或结构化 `server_is_overloaded` 时，自有智能体不会直接失败丢弃进度，而是保留本轮上下文及已执行的工具结果，每隔 **5 秒**自动重试（无限次，桌面端与手机端实时显示倒计时，用户随时可停止），并在开启设备互联时协同 [503 备用出口](../peer-network.md#模型请求备用出口)。普通 `429` 限流仍遵循既有有限重试策略。
 
 `alpha_matting` 是受限的无认证特例：`authMode: "none"`、HTTP loopback 根地址，不允许配置认证字段。它不表示其他任意远程接口都可以无认证使用。更完整的合同见 [Provider 字段](../../config/modelProvider.README.md)。
 
@@ -147,29 +152,32 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 | 等待很久 | Pressure 的排队与限流 → 请求空闲超时 → 上游生成状态 |
 
 <a id="harness"></a>
-## Harness
+## Agent 管理（Harness 与 ACP）
 
-入口：**Settings → Harness**。这里管理原生 Agent 软件，区别于配置一个模型 HTTP 连接。
+入口：**系统设置 → Agent 管理（`harness`）**。这里管理外部原生 Agent 运行时的检查、安装、原地升级与卸载，分为 **10 个 Provider 绑定 Harness** 与 **通用 ACP Agent（10 个原生账号目标）** 两类。
 
-### 安装与验证流程
+### 10 个 Provider 绑定 Harness
 
-1. 找到目标运行时卡片，点击 **Check**，核对版本、来源、包名、可执行路径与错误。
-2. 未安装时点击 **Install**；已由项目管理的安装可重装。等待作业完成，展开输出查看真实安装结果。
-3. 为智能体将使用的 AgentPark Provider 完成授权；安装/使用原生软件本身还有要求时按实际错误处理，原生登录不能替代智能体的 Provider 配置。
-4. 返回画板创建对应类型智能体，填写该类型要求的模型、工作目录和执行选项。
-5. 先验证简单对话，再验证一次明确的文件读取；命令执行还需匹配权限模式。
+1. 找到目标运行时卡片，点击 **Check**，核对版本、来源、包名与可执行路径。
+2. 未安装时点击 **Install**（支持自动识别外部 npm 安装并原地升级），等待后台作业完成并核对输出。
+3. 在画板创建对应类型智能体，选择已授权的 AgentPark Provider 与明确模型，设置工作目录后即可对话。
 
-| 卡片 | 智能体类型 | 模型与会话方式 |
+| 卡片 | 智能体类型 | 协议与会话方式 |
 | --- | --- | --- |
-| Codex | `codex_node` | 现有 app-server 适配，保留原生会话与权限映射 |
-| Claude Code | `claude_node` | 现有 SDK 适配，保留其会话与权限规则 |
-| OpenClaw | `openclaw_node` | Provider/Model 绑定，智能体拥有的 Gateway WebSocket 会话与进度事件 |
-| DeepSeek Harness | `deepseek_harness_node` | Provider/Model 绑定，ACP 会话 |
-| MiniMax Code | `minimax_code_node` | Provider/Model 绑定，ACP 会话与原生 permission mode |
-| Pi | `pi_node` | Provider/Model 绑定，常驻 RPC 进程、实时事件与智能体历史 |
-| Hermes Agent | `hermes_agent_node` | 独立 Python 环境中运行真实 SDK，使用当前 Provider/Model 绑定 |
-| OpenCode CLI | `opencode_node` | Provider/Model 绑定；原生 ACP 使用 `agentpark/selected` 路由别名，`agent_mode` 选择 build / plan 等模式 |
-| Antigravity CLI | `antigravity_node` | Provider/Model 绑定；原生 CLI 模型标识用于能力配置，实际请求由本地网关绑定到所选模型 |
+| **Codex** | `codex_node` | `app-server` 适配，支持多会话与原生线程恢复 |
+| **Claude Code** | `claude_node` | Claude Agent SDK 适配，保留原生会话与权限规则 |
+| **OpenClaw** | `openclaw_node` | 智能体自有 Gateway WebSocket 会话与进度事件 |
+| **DeepSeek Harness** | `deepseek_harness_node` | ACP JSON-RPC over stdio 会话 |
+| **MiniMax Code** | `minimax_code_node` | ACP JSON-RPC over stdio 与原生 permission mode |
+| **OpenCode CLI** | `opencode_node` | 常驻 ACP 会话；`agentpark/selected` 路由别名与 `agent_mode` 切换 |
+| **Antigravity CLI** | `antigravity_node` | 常驻 `stream-json` 会话；请求由本地租约网关绑定到所选模型 |
+| **Gemini CLI** | `gemini_cli_node` | ACP JSON-RPC over stdio（`gemini --acp`）会话 |
+| **Pi** | `pi_node` | 常驻 RPC 进程、实时事件与显式 JSONL 会话 |
+| **Hermes Agent** | `hermes_agent_node` | 独立 Python 环境中运行真实 `AIAgent` SDK |
+
+### 通用 ACP Agent（`acp_agent_node` · 10 个原生账号目标）
+
+安装好目标 CLI 后，在画板创建 **ACP Agent**，即可使用外部 CLI 各自的原生账号与模型目录驱动以下 **10 个 ACP 目标**：**Antigravity、OpenCode、Qwen Code、Kimi Code CLI、Codex ACP、Claude Agent ACP、DeepSeek Harness、MiniMax Code、Gemini CLI、WorkBuddy Code CLI**。支持完整多会话（新建/恢复/加载/分叉）、实时配置项与斜杠命令、交互审批/YOLO 及运行中打断引导。详见 [Harness 与 ACP 技术指南](../harness.md)。
 
 各智能体选择的 Provider/Model 决定实际模型请求；原生执行器内的路由别名或能力标识不能当作上游模型或免费额度承诺。模型可用性应通过当前 Provider 目录和实际请求验证。
 
