@@ -35,7 +35,7 @@ async def main():
 
     async def identify(ws):
         challenge = json.loads(await ws.recv())["challenge"]
-        metadata = {"display_name": "Deployment enrollment probe", "portal_board": False, "stun_urls": ["stun:203.0.113.10:3478"]}
+        metadata = {"display_name": "Deployment enrollment probe", "portal_board": False, "stun_urls": []}
         await ws.send(json.dumps({"public_key": identity.public_key, **metadata,
             "signature": identity.sign({"challenge": challenge, **metadata})}))
         return json.loads(await ws.recv())

@@ -7,7 +7,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-IP = ipaddress.ip_address('203.0.113.10')
 PEM = serialization.Encoding.PEM
 
 
@@ -48,34 +47,50 @@ def create_root(key):
     return ca_extensions(cert, key.public_key(), key.public_key(), 1).sign(key, hashes.SHA256())
 
 
-def issuer_csr(key):
+def issuer_subject(server_ip: ipaddress.IPv4Address):
+    return name(f'AgentPark ECS Issuing CA {server_ip}')
+
+
+def issuer_constraints(server_ip: ipaddress.IPv4Address):
+    return x509.NameConstraints([x509.IPAddress(ipaddress.IPv4Network((server_ip, 32)))],
+                                [x509.DNSName('')])
+
+
+def issuer_csr(key, *, server_ip: ipaddress.IPv4Address):
     return (x509.CertificateSigningRequestBuilder()
-            .subject_name(name('AgentPark ECS Issuing CA 203.0.113.10'))
+            .subject_name(issuer_subject(server_ip))
             .sign(key, hashes.SHA256()))
 
 
-def sign_issuer(csr, root, root_key):
-    if not csr.is_signature_valid or csr.subject != name('AgentPark ECS Issuing CA 203.0.113.10'):
+def sign_issuer(csr, root, root_key, *, server_ip: ipaddress.IPv4Address):
+    if not csr.is_signature_valid or csr.subject != issuer_subject(server_ip):
         raise ValueError('Unexpected or invalid issuer CSR.')
     cert = ca_extensions(builder(csr.subject, csr.public_key(), root.subject, 1825),
                          csr.public_key(), root_key.public_key(), 0)
     # The online issuer may only certify this exact public IP, never DNS names.
-    constraints = x509.NameConstraints([x509.IPAddress(ipaddress.ip_network(str(IP) + '/32'))],
-                                      [x509.DNSName('')])
-    return cert.add_extension(constraints, critical=True).sign(root_key, hashes.SHA256())
+    return cert.add_extension(issuer_constraints(server_ip), critical=True).sign(root_key, hashes.SHA256())
 
 
-def sign_server(csr, issuer, issuer_key):
+def validate_issuer(issuer, *, server_ip: ipaddress.IPv4Address):
+    now = datetime.now(timezone.utc)
+    if issuer.not_valid_before_utc > now or issuer.subject != issuer_subject(server_ip):
+        raise ValueError('Issuing CA identity or validity is invalid.')
+    if issuer.not_valid_after_utc <= now + timedelta(days=91):
+        raise ValueError('Issuing CA expires too soon; renew it using the offline root.')
+    constraints = issuer.extensions.get_extension_for_class(x509.NameConstraints)
+    basic = issuer.extensions.get_extension_for_class(x509.BasicConstraints)
+    if (not constraints.critical or constraints.value != issuer_constraints(server_ip)
+            or not basic.critical or basic.value != x509.BasicConstraints(ca=True, path_length=0)):
+        raise ValueError('Issuing CA must be constrained to the configured public IP with no subordinate CAs.')
+
+
+def sign_server(csr, issuer, issuer_key, *, server_ip: ipaddress.IPv4Address):
     if not csr.is_signature_valid:
         raise ValueError('Invalid server CSR signature.')
     names = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if list(names) != [x509.IPAddress(IP)]:
+    if list(names) != [x509.IPAddress(server_ip)]:
         raise ValueError('Server CSR must contain exactly the configured public IP.')
-    now = datetime.now(timezone.utc)
-    if issuer.not_valid_after_utc <= now + timedelta(days=91):
-        raise ValueError('Issuing CA expires too soon; renew it using the offline root.')
-    if issuer.not_valid_before_utc > now or issuer.subject != name('AgentPark ECS Issuing CA 203.0.113.10'):
-        raise ValueError('Issuing CA identity or validity is invalid.')
+    validate_issuer(issuer, server_ip=server_ip)
     if public_bytes(issuer_key) != issuer.public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
         raise ValueError('Issuing CA key does not match its certificate.')

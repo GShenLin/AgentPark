@@ -1,6 +1,7 @@
 """Real TLS handshakes using a temporary CA never installed in the OS."""
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -104,10 +105,18 @@ def test_wss_uses_private_ca_without_system_roots(private_tls, monkeypatch):
 
     asyncio.run(scenario())
 
-def test_wss_pin_checked_before_http_upgrade(private_tls, monkeypatch):
+def test_wss_pin_checked_before_http_upgrade(private_tls, monkeypatch, tmp_path):
     ca_file, server_tls = private_tls
     monkeypatch.setattr('src.peer_network.coordinator_connection.get_proxy', lambda uri: None)
-    monkeypatch.setattr(coordinator_tls, 'COORDINATOR_HOST', 'localhost')
+    monkeypatch.setattr(coordinator_tls, '_get_runtime_root', lambda: str(tmp_path))
+    config = tmp_path / 'config'
+    config.mkdir()
+
+    def configure_pin(pin):
+        (config / 'coordinator-pin.local.json').write_text(json.dumps({
+            'server_ip': '127.0.0.1', 'spki_sha256': pin.hex(),
+        }), encoding='utf-8')
+
     requests = []
 
     async def handler(ws):
@@ -117,14 +126,14 @@ def test_wss_pin_checked_before_http_upgrade(private_tls, monkeypatch):
         async with serve(handler, '127.0.0.1', 0, ssl=server_tls,
                          process_request=lambda ws, request: requests.append(request)) as server:
             port = server.sockets[0].getsockname()[1]
-            url = f'wss://localhost:{port}/connect'
+            url = f'wss://127.0.0.1:{port}/connect'
             monkeypatch.setattr(coordinator_tls, 'COORDINATOR_PORT', port)
-            monkeypatch.setattr(coordinator_tls, 'COORDINATOR_SPKI', bytes(32))
+            configure_pin(bytes(32))
             with pytest.raises(ssl.SSLCertVerificationError, match="public key mismatch"):
                 async with coordinator_connection(url):
                     pytest.fail("wrong public key accepted")
             assert not requests
-            monkeypatch.setattr(coordinator_tls, 'COORDINATOR_SPKI', server_pin(ca_file))
+            configure_pin(server_pin(ca_file))
             async with coordinator_connection(url) as ws:
                 assert await ws.recv() == "ready"
             assert len(requests) == 1

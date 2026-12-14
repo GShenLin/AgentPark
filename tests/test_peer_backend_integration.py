@@ -42,12 +42,17 @@ def test_peer_operations_reach_real_backend_queue_with_remote_identity(monkeypat
     assert "work/sender" in envelope_text(item["payload"])
     assert "Review this task" in envelope_text(item["payload"])
     assert operations.execute(peer, PeerCall(operation="conversation", graph_id="default", node_id="target"))["state"] == "idle"
-    assert client.get("/api/peers").status_code == 200
+    fresh = client.get("/api/peers")
+    assert fresh.status_code == 200
+    assert fresh.json()["settings"]["server_ip"] == ""
+    assert fresh.json()["settings"]["enabled"] is False
+    assert fresh.json()["coordinator_connected"] is False
     saved = client.put("/api/peers/settings", json={"enabled": False, "server_ip": "203.0.113.10", "display_name": "工作电脑"})
     assert saved.status_code == 200
     assert saved.json()["settings"] == {"enabled": False, "server_ip": "203.0.113.10", "display_name": "工作电脑"}
     assert client.put("/api/peers/settings", json={"enabled": True, "access_token": "old-key"}).status_code == 400
     assert client.put("/api/peers/settings", json={"enabled": True, "server_ip": "https://example.com"}).status_code == 400
+    assert client.put("/api/peers/settings", json={"enabled": True, "server_ip": ""}).status_code == 400
     assert client.put("/api/peers/grants", json=peer.model_dump()).status_code == 200
     journal = core.peer_api.service.egress_journal
     journal.start("test-503", "model.example.test", "default/target", "503")

@@ -26,8 +26,7 @@ final class PhoneAccountBinding {
             waitingPage = url;
             return;
         }
-        String server = BundledPortal.isBundledOrigin(url)
-                ? Uri.parse(EndpointPolicy.DEFAULT_URL).getHost() : page.getHost();
+        String server = page.getHost();
         WebMessagePort[] ports = view.createWebMessageChannel();
         receiver = ports[0];
         receiver.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {

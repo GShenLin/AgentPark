@@ -30,7 +30,6 @@ SEED_FILES = (
     "SOUL.md",
     "IDENTITY.md",
     "config/modelProvider.README.md",
-    "deploy/peer-network/client-trust/AgentPark-Root-CA.crt",
 )
 
 
@@ -288,7 +287,7 @@ async def _phone_binding_code(service, server_ip: str) -> str:
     if settings.server_ip and settings.server_ip != server_ip:
         raise ValueError("手机节点与登录账号使用的设备服务器不同。")
     if not settings.server_ip:
-        settings = DeviceSetup(server_ip=server_ip, display_name=settings.display_name).connection_settings()
+        settings = DeviceSetup(enabled=True, server_ip=server_ip, display_name=settings.display_name).connection_settings()
         await service.configure(settings)
     elif not settings.enabled or not settings.portal_board:
         await service.configure(settings.model_copy(update={"enabled": True, "portal_board": True}))

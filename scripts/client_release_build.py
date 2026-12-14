@@ -17,7 +17,6 @@ from scripts.windows_update.publish import legacy
 WIN_VERSION = r"(?m)^WINDOWS_BUILD = (\d+)$"
 ANDROID_CODE = r"(?m)^ *versionCode (\d+)$"
 ANDROID_NAME = r"(?m)^ *versionName '([0-9]+\.[0-9]+\.[0-9]+)'$"
-TRUST = "deploy/peer-network/client-trust/AgentPark-Root-CA.crt"
 PUBLIC_CONFIG = "config/config.json"
 DESKTOP = "desktop/node-window"
 ASSET_DIRS = (".agents/skills", "agent", "docs", "nodes", "functions", "theme", "plugins", "prompt", "instruction")
@@ -53,20 +52,19 @@ def baseline_zip(root, release, scratch):
 def stage_distribution_defaults(source, base, release):
     """Materialize public build inputs in the archived source, never from the local workspace."""
     with zipfile.ZipFile(base) as archive:
-        for name in (TRUST, PUBLIC_CONFIG):
-            data = archive.read(base.stem + "/" + name)
-            if hashlib.sha256(data).hexdigest() != release["files"][name]["sha256"]:
-                raise ValueError(f"Windows signed baseline file failed verification: {name}")
-            target = source / name
-            if name == TRUST and target.exists():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        data = archive.read(base.stem + "/" + PUBLIC_CONFIG)
+    if hashlib.sha256(data).hexdigest() != release["files"][PUBLIC_CONFIG]["sha256"]:
+        raise ValueError(f"Windows signed baseline file failed verification: {PUBLIC_CONFIG}")
+    target = source / PUBLIC_CONFIG
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
 
 
 def payload(source, tree, scratch):
-    # tree was extracted from the verified release. Preserve the public trust
-    # anchor and distribution-only model defaults. Replace source-owned trees.
+    # A verified older baseline can still contain deployment-specific trust.
+    (tree / "deploy/peer-network/client-trust/AgentPark-Root-CA.crt").unlink(missing_ok=True)
+    (tree / "deploy/peer-network/client-trust/certificate-info.json").unlink(missing_ok=True)
+    (tree / "config/coordinator-pin.local.json").unlink(missing_ok=True)
     for name in ASSET_DIRS:
         dest = tree / name
         if dest.exists():
@@ -111,7 +109,6 @@ def build(root, state, plan, release, windows, android, updater):
         stamp(gradle, ANDROID_NAME, plan["name"])
         base = baseline_zip(root, release, scratch)
         stage_distribution_defaults(source, base, release)
-        trust = source / TRUST
         ps = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
         # Windows PowerShell must resolve its own Utility module when the BAT
         # inherits PSModulePath from PowerShell 7 or an embedded shell.
@@ -125,7 +122,6 @@ def build(root, state, plan, release, windows, android, updater):
             if legacy(base, release["version"], tree)["files"] != release["files"]:
                 raise ValueError("Windows 基线文件与签名清单不一致。")
             payload(source, tree, scratch)
-            shutil.copyfile(trust, tree / TRUST)
             subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--distpath", tree,
                             "--workpath", scratch / "remote-build", "AgentParkRemote.spec"], cwd=source, check=True)
             subprocess.run([*ps, source / "scripts/build_windows_release.ps1", "-BaselineZip", base,

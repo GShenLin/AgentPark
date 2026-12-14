@@ -298,6 +298,7 @@ def test_origin_certificate_validation_is_preserved(tmp_path, hostname):
 
 def test_gateway_candidates_exclude_standalone_execution_workers(tmp_path):
     service = PeerNetworkService(tmp_path, None)
+    service.store.settings.enabled = True
     service.socket = SimpleNamespace(state=State.OPEN)
     runtime, standalone = "a" * 64, "b" * 64
     service.cloud_pairs.devices[runtime] = PairDevice(peer_id=runtime, name="Runtime", state="linked", invitation="1" * 32)

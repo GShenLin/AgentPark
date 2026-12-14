@@ -37,8 +37,8 @@ class PeerGrant(Contract):
 
 
 class DeviceSetup(Contract):
-    enabled: bool = True
-    server_ip: str = "203.0.113.10"
+    enabled: bool = False
+    server_ip: str = ""
     display_name: DeviceName = Field(default_factory=default_device_name)
 
     @field_validator("server_ip")

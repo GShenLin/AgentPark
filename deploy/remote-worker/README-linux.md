@@ -23,8 +23,9 @@ chmod +x AgentParkRemote
 ./AgentParkRemote --headless --server 203.0.113.10 --workspace /absolute/path/to/project
 ```
 
-The workspace must already exist. Replace the server with your AgentPark IP/address.
-The built-in coordinator IP connects directly on HTTPS port 443 using its pinned public key. For other bare hosts, Remote probes port 8788 first, then the same host's HTTPS authentication center.
+The workspace must already exist. Replace the example server with your AgentPark IP/address.
+There is no default target: headless mode requires `--server` or a saved server address.
+Addresses covered by the coordinator pin connect directly on HTTPS port 443 using the pinned public key. For other bare hosts, Remote probes port 8788 first, then the same host's HTTPS authentication center.
 Approve first admission at the center. In AgentPark, select this device through
 Settings -> Device interconnection or the node's LinkToRemote action.
 The node's WorkingPath must be an absolute Linux path on this Remote machine.
@@ -36,8 +37,9 @@ Use Ctrl+C to stop. Disconnection does not automatically run work on another dev
 ./AgentParkRemote
 ```
 
-This opens the same connection settings window as the Windows version. An X11 display
-(or XWayland) and its normal desktop libraries are required. Tcl/Tk is included.
+This opens the same connection settings window as the Windows version. On first use,
+enter the server address and select Save and connect. An X11 display (or XWayland)
+and its normal desktop libraries are required. Tcl/Tk is included.
 Remote directory selection is displayed in the initiating AgentPark browser and reads
 the Linux filesystem remotely. It works on headless servers without an X11 display.
 

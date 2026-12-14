@@ -1,3 +1,17 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({
+        $address = $null
+        if (-not [System.Net.IPAddress]::TryParse($_, [ref]$address) -or
+            $address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
+            $address.ToString() -cne $_) {
+            throw 'Provide the deployment IPv4 address in dotted-decimal form.'
+        }
+        $true
+    })]
+    [string]$ServerIP
+)
+
 $ErrorActionPreference = 'Stop'
 $workspace = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (Test-Path -LiteralPath (Join-Path $workspace '.auth\private-ca\root.pem')) {
@@ -9,7 +23,7 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Install the dedicated ACME Python environment before registering certificate renewal.'
 }
 $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $script + '"') -WorkingDirectory $workspace
+$action = New-ScheduledTaskAction -Execute $python -Argument ('"{0}" --server-ip {1}' -f $script, $ServerIP) -WorkingDirectory $workspace
 $periodic = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 6)
 $login = New-ScheduledTaskTrigger -AtLogOn -User $account
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited

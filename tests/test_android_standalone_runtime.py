@@ -368,7 +368,7 @@ def test_prepare_android_workspace_seeds_defaults_without_overwriting(tmp_path):
 
     prepare_android_workspace(workspace, resources)
     assert (workspace / "SOUL.md").read_text(encoding="utf-8") == "soul-default"
-    assert (workspace / "deploy" / "peer-network" / "client-trust" / "AgentPark-Root-CA.crt").read_text(encoding="utf-8") == "CERT"
+    assert not (workspace / "deploy" / "peer-network" / "client-trust" / "AgentPark-Root-CA.crt").exists()
     cfg = json.loads((workspace / "config" / "config.json").read_text(encoding="utf-8"))
     assert cfg["server"]["host"] == "0.0.0.0"
     providers = workspace / "config" / "modelProvider.json"

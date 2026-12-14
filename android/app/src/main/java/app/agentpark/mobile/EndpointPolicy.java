@@ -5,8 +5,6 @@ import java.net.URISyntaxException;
 
 /** Pure URL contract shared by local embedded runtime, remote portal navigation, and permission checks. */
 public final class EndpointPolicy {
-    public static final String DEFAULT_URL = "https://203.0.113.10/";
-
     private EndpointPolicy() {}
 
     public static String localLoopback(int port) {

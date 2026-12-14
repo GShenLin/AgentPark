@@ -5,7 +5,7 @@ This update continues the public main branch from 8c8cd2b5. It includes the Andr
 ## Local setup
 
 - Follow [Getting started](GettingStart.md) and configure providers locally. Model bindings and account files are machine-specific.
-- The coordinator uses the reserved documentation address 203.0.113.10. Replace the example address, instance ID and certificate pins with your deployment settings and provision the client trust certificate before building mobile clients.
+- No private coordinator is provided by default. Set your own endpoint before enabling cloud device connectivity; see [native client trust](remote-portable-trust.md) and [Android setup](../android/README.md).
 - The API gateway is disabled by default. The public tree excludes account data, private project skills, conversation memory, runtime logs and local build artifacts.
 - Benchmark examples use rewritten prompts, anonymous sample IDs and a public baseline. Results from private fixtures are not directly comparable.
 

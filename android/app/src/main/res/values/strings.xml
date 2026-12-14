@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">AgentPark</string>
     <string name="load_error">%1$s\n\n可点击“刷新”重试，切换“本机工作台”，或在“服务器”中检查地址。</string>
-    <string name="server_explanation">配置云端设备中心地址（用于浏览/连接其他电脑与远程协作）。手机本机已内嵌独立 AgentPark 节点，可在菜单中随时切换本机工作台与远程设备中心。\n地址必须使用 HTTPS；更换地址不会迁移登录状态。\n版本 %1$s\n%2$s</string>
+    <string name="server_explanation">远程设备中心没有预设地址。请输入管理员提供的 HTTPS 服务根地址，服务器证书须受 Android 系统信任。无需配置远程地址即可使用手机本机工作台。\n更换地址不会迁移登录状态。\n版本 %1$s\n%2$s</string>
     <string name="runtime_notification_channel">AgentPark 本机节点服务</string>
     <string name="runtime_notification_starting">正在启动手机本机 AgentPark 节点…</string>
     <string name="runtime_notification_running">本机独立节点运行中（端口 %1$d）· 支持本地 Agent 与设备通信</string>

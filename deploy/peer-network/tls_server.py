@@ -16,7 +16,6 @@ from cryptography.hazmat.primitives import serialization
 
 ROOT = Path('/var/lib/agentpark-tls')
 CHALLENGES = Path('/usr/share/nginx/html/.well-known/acme-challenge')
-SERVER_IP = ipaddress.ip_address('203.0.113.10')
 
 
 def atomic_write(path: Path, data: bytes, mode=0o600):
@@ -27,12 +26,12 @@ def atomic_write(path: Path, data: bytes, mode=0o600):
     os.replace(temporary, path)
 
 
-def install(ca_file: Path | None = None):
+def install(ca_file: Path | None = None, *, server_ip: ipaddress.IPv4Address):
     candidate = (ROOT / 'incoming.pem').read_bytes()
     certs = x509.load_pem_x509_certificates(candidate)
     leaf = certs[0]
     names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if list(names) != [x509.IPAddress(SERVER_IP)]:
+    if list(names) != [x509.IPAddress(server_ip)]:
         raise ValueError('Certificate must cover exactly the configured server IP.')
     now = datetime.now(timezone.utc)
     if not leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc:
@@ -45,7 +44,7 @@ def install(ca_file: Path | None = None):
         (directory / 'leaf.pem').write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
         (directory / 'chain.pem').write_bytes(b''.join(c.public_bytes(serialization.Encoding.PEM) for c in certs[1:]))
         trust = ['-CAfile', str(ca_file)] if ca_file else []
-        subprocess.run(['openssl', 'verify', *trust, '-purpose', 'sslserver', '-verify_ip', str(SERVER_IP),
+        subprocess.run(['openssl', 'verify', *trust, '-purpose', 'sslserver', '-verify_ip', str(server_ip),
                         '-untrusted', str(directory / 'chain.pem'), str(directory / 'leaf.pem')], check=True, capture_output=True)
     target = ROOT / 'fullchain.pem'
     previous = target.read_bytes() if target.exists() else None
@@ -65,15 +64,19 @@ def install(ca_file: Path | None = None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=['info', 'publish', 'clean', 'install'])
-    parser.add_argument('--token')
-    parser.add_argument('--validation')
+    commands = parser.add_subparsers(dest='operation', required=True)
+    commands.add_parser('info')
+    publish = commands.add_parser('publish')
+    publish.add_argument('--token', required=True)
+    publish.add_argument('--validation', required=True)
+    commands.add_parser('clean').add_argument('--token', required=True)
+    commands.add_parser('install').add_argument('--server-ip', required=True, type=ipaddress.IPv4Address)
     args = parser.parse_args()
     if args.operation == 'info':
         path = ROOT / 'fullchain.pem'
         print(json.dumps({'csr': (ROOT / 'server.csr').read_text(), 'certificate': path.read_text() if path.exists() else None}))
     elif args.operation == 'install':
-        install()
+        install(server_ip=args.server_ip)
     else:
         if not args.token or not re.fullmatch(r'[A-Za-z0-9_-]{20,200}', args.token):
             raise ValueError('Invalid HTTP-01 challenge token.')

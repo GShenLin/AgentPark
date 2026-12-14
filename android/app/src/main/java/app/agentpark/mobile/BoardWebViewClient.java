@@ -15,10 +15,6 @@ final class BoardWebViewClient extends WebViewClient {
 
     BoardWebViewClient(MainActivity activity) { this.activity = activity; }
 
-    @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-        return activity.bundledResponse(request);
-    }
-
     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
         String url = request.getUrl().toString();
         if (activity.handleAppAction(request)) return true;

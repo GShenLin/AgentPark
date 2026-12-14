@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.net.URI;
+import java.util.function.Consumer;
 
 /** Native Android dialogs for server configuration, board links, and external URL confirmation. */
 final class NativeDialogs {
@@ -45,7 +46,7 @@ final class NativeDialogs {
     }
 
     static void showServerSettings(Activity activity, String currentRemoteServer, String updateStatus,
-                                   int padHorizontal, int padTop, RemoteConnectHandler onConnect) {
+                                   int padHorizontal, int padTop, Consumer<String> onConnect) {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(padHorizontal, padTop, padHorizontal, 0);
@@ -55,27 +56,24 @@ final class NativeDialogs {
         EditText address = new EditText(activity);
         address.setSingleLine(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setHint("https://");
         address.setText(currentRemoteServer);
         content.addView(address);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("AgentPark 服务器")
                 .setView(content)
                 .setNegativeButton("取消", null)
-                .setNeutralButton("默认地址", null)
                 .setPositiveButton("连接远程设备中心", null)
                 .create();
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> address.setText(EndpointPolicy.DEFAULT_URL));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                try {
-                    String next = EndpointPolicy.normalize(address.getText().toString());
-                    dialog.dismiss();
-                    onConnect.connect(next, next + "?devices=1");
-                } catch (IllegalArgumentException invalid) {
-                    address.setError(invalid.getMessage());
-                }
-            });
-        });
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                String next = EndpointPolicy.normalize(address.getText().toString());
+                dialog.dismiss();
+                onConnect.accept(next);
+            } catch (IllegalArgumentException invalid) {
+                address.setError(invalid.getMessage());
+            }
+        }));
         dialog.show();
     }
 

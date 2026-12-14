@@ -17,6 +17,11 @@ public final class EndpointPolicyTest {
             check(rejected);
         }
         check(EndpointPolicy.sameOrigin("https://example.com/", "https://EXAMPLE.COM:443/chat?a=1"));
+        // Without a selected remote server, no HTTPS portal matches the app's remote origin.
+        check(!EndpointPolicy.sameOrigin(null, "https://example.com/?devices=1"));
+        String remote = EndpointPolicy.normalize("https://devices.example:8443");
+        check(EndpointPolicy.sameOrigin(remote, "https://devices.example:8443/?auth=switch"));
+        check(!EndpointPolicy.sameOrigin(remote, "https://devices.example/?auth=switch"));
         for (String other : new String[]{null, "https://example.com.evil.example/", "http://example.com/",
                 "https://example.com:8766/", "https://user@example.com/", "javascript:alert(1)",
                 "https://evil.example/", "file:///tmp/x"}) {
@@ -46,7 +51,10 @@ public final class EndpointPolicyTest {
         check(!EndpointPolicy.externalHttps("intent://other"));
         check(!EndpointPolicy.externalHttps("https://user@other.example"));
         String board = "/board/" + "a".repeat(64);
-        check(EndpointPolicy.boardLink(" HTTPS://EXAMPLE.COM:443" + board + " ").toString().equals("https://example.com" + board));
+        java.net.URI sharedBoard = EndpointPolicy.boardLink(" HTTPS://EXAMPLE.COM:443" + board + " ");
+        check(sharedBoard.toString().equals("https://example.com" + board));
+        check(!EndpointPolicy.sameOrigin(null, sharedBoard.toASCIIString()));
+        check(EndpointPolicy.sameOrigin(sharedBoard.resolve("/").toASCIIString(), sharedBoard.toASCIIString()));
         for (String invalid : new String[]{"http://example.com" + board, "https://user@example.com" + board,
                 "https://example.com" + board + "?token=secret", "https://example.com" + board + "#x",
                 "https://example.com/board/test", "https://example.com/%62oard/" + "a".repeat(64)}) {

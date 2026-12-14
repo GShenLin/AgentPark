@@ -14,20 +14,33 @@ from src.web_backend.peer_api import PeerApiDomain
 def test_device_name_defaults_to_hostname(monkeypatch):
     monkeypatch.setattr('src.peer_network.contracts.socket.gethostname', lambda: 'MY-PC')
     assert DeviceSetup().display_name == 'MY-PC'
-    assert DeviceSetup(server_ip='203.0.113.10').connection_settings().display_name == 'MY-PC'
+    assert DeviceSetup().connection_settings().display_name == 'MY-PC'
 
 
-def test_new_device_defaults_and_saved_settings_are_distinct(tmp_path):
+@pytest.mark.parametrize('enabled', [False, True])
+def test_new_device_defaults_and_saved_settings_are_distinct(tmp_path, enabled):
     store = PeerStore(tmp_path)
-    assert store.settings.enabled is True
-    assert store.settings.server_ip == '203.0.113.10'
-    assert store.settings.signaling_url == 'wss://203.0.113.10/connect'
-    assert store.settings.stun_urls == ['stun:203.0.113.10:3478']
-    store.settings = DeviceSetup(enabled=False, server_ip='192.0.2.10').connection_settings()
+    assert store.settings.enabled is False
+    assert store.settings.server_ip == ''
+    assert store.settings.signaling_url == ''
+    assert store.settings.stun_urls == []
+    store.settings = DeviceSetup(enabled=enabled, server_ip='192.0.2.10').connection_settings()
     store.save()
-    restored = PeerStore(tmp_path)
-    assert restored.settings.enabled is False
-    assert restored.settings.server_ip == '192.0.2.10'
+    assert PeerStore(tmp_path).settings == store.settings
+
+
+def test_fresh_peer_service_starts_lan_without_starting_coordinator(tmp_path):
+    async def scenario():
+        service = PeerNetworkService(tmp_path, None)
+        await service.start()
+        try:
+            assert service.task is None
+            assert service.lan.task is not None
+            assert not service.coordinator_connected
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('value', ['', '   ', 'x' * 101])

@@ -63,12 +63,14 @@ try {
                 foreach ($requiredAsset in @(
                     'nodes/agent_node.py',
                     'functions/system_tools.py',
-                    '.agents/skills/UISplite/SKILL.md',
-                    'deploy/peer-network/client-trust/AgentPark-Root-CA.crt'
+                    '.agents/skills/UISplite/SKILL.md'
                 )) {
                     if ($null -eq $runtimeZip.GetEntry($requiredAsset)) {
                         throw "APK runtime-assets.zip is missing required asset: $requiredAsset"
                     }
+                }
+                foreach ($privateAsset in @('deploy/peer-network/client-trust/AgentPark-Root-CA.crt', 'config/coordinator-pin.local.json')) {
+                    if ($null -ne $runtimeZip.GetEntry($privateAsset)) { throw "Deployment-local asset in APK: $privateAsset" }
                 }
             } finally { $runtimeZip.Dispose() }
         } finally { $runtimeStream.Dispose() }

@@ -40,7 +40,8 @@ class PeerConnection:
 def test_remote_settings_finish_when_they_close_their_own_channel(tmp_path, enabled, through_http):
     async def scenario():
         service = PeerNetworkService(tmp_path, None)
-        settings = DeviceSetup(enabled=enabled, display_name="Renamed device").connection_settings()
+        setup = DeviceSetup(enabled=enabled, server_ip="192.0.2.10", display_name="Renamed device")
+        settings = setup.connection_settings()
 
         async def dispatch(call):
             await service.configure(settings)
@@ -54,7 +55,7 @@ def test_remote_settings_finish_when_they_close_their_own_channel(tmp_path, enab
             core.peer_api = PeerApiDomain(core)
             core.peer_api._service = service
             register_peer_routes(app, core)
-            body = DeviceSetup(enabled=enabled, display_name="Renamed device").model_dump_json().encode()
+            body = setup.model_dump_json().encode()
 
             async def dispatch(call):
                 return await core.peer_api.board_dispatch("browser", BoardHttpRequest(

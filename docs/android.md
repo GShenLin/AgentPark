@@ -20,7 +20,7 @@ flowchart TB
   RTC <-->|E2EE P2P / TURN| PEER["电脑工作台 / 其他手机 / 设备中心"]
 ```
 
-- **内嵌 Python 3.12 后端（Chaquopy）**：打包 `src/`、`nodes/`、`functions/`、WebUI 静态资源、内置 Skills、专家预设与已验签的公开默认配置及根证书，直接在手机应用沙盒内运行 FastAPI + Graph 调度 + 自有智能体 + SQLite 知识库 + 定时任务 + `PeerNetworkService` + `DeviceChat`。
+- **内嵌 Python 3.12 后端（Chaquopy）**：打包 `src/`、`nodes/`、`functions/`、WebUI 静态资源和内置 Skills，直接在手机应用沙盒内运行 FastAPI + Graph 调度 + 自有智能体 + SQLite 知识库 + 定时任务 + `PeerNetworkService` + `DeviceChat`。
 - **内置技能自动初始化**：启动时自动将只读资产包中的 `.agents/skills/*` 原子初始化到手机可写工作区，同时保留用户已修改过的技能。
 - **原生前台保活服务（`AgentParkRuntimeService`）**：以 `foregroundServiceType="dataSync"` 常驻前台通知，切后台或息屏时持续保持运行中的智能体任务、503 自动重试、设备消息与 P2P 连接在线。
 - **原生 HTTP/SSE 与 WebRTC 桥接**：
@@ -71,7 +71,7 @@ flowchart TB
 - **个人账号登录自动添加本机**：在「我的 → 切换账号」登录个人账号后，手机通过受信任 `WebMessagePort` 自动签发一次性绑定码并将本机注册到该账号的设备列表；重复登录复用同一设备记录，退出登录后设备页仅显示本机。详见 [个人账号说明](personal-accounts.md)。
 - **传输与打包安全**：
   - `network_security_config.xml` 仅对 `127.0.0.1` 放行明文流量，所有外部连接强制 HTTPS，禁止混合内容与忽略 TLS 校验。
-  - 发布构建仅打包经签名的公开默认配置与受信任公开 CA（文档示例默认地址 `203.0.113.10`；自建服务请替换为自有端点与证书信任），**绝不**将开发机私钥、`.auth/`、个人配置或聊天数据打入 APK。
+  - APK 不预设远程协调服务器，不内置部署专用 CA。首次进入远程设备中心时填写自己的 HTTPS 地址；WebView 使用 Android 系统信任。不要将开发机私钥、`.auth/`、个人配置或聊天数据打入 APK。
   - 音视频与文件选择权限仅对当前可信源（本机回环工作台或当前所选 HTTPS 设备中心）开放，且经过显式同意与系统权限检查。
 
 ## 在电脑浏览器预览手机界面

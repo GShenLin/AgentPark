@@ -101,6 +101,7 @@ config/
 # Local deployment trust, personal metadata and private workspaces
 /deploy/peer-network/client-trust/*.crt
 /deploy/peer-network/client-trust/certificate-info.json
+/deploy/peer-network/nginx-ip.rendered.conf
 /.agents/*
 !/.agents/skills/
 /USER.md

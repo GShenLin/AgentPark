@@ -7,19 +7,21 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import client_release as flow
-from scripts.client_release_build import PUBLIC_CONFIG, TRUST, stage_distribution_defaults
+from scripts.client_release_build import PUBLIC_CONFIG, stage_distribution_defaults
 
 
 def test_build_uses_verified_public_defaults_without_tracked_local_config(tmp_path):
     source = tmp_path / "src"
     base = tmp_path / "release.zip"
-    files = {TRUST: b"public cert", PUBLIC_CONFIG: b'{"server":{"port":8788}}'}
+    old_trust = 'deploy/peer-network/client-trust/AgentPark-Root-CA.crt'
+    files = {old_trust: b"deployment cert", PUBLIC_CONFIG: b'{"server":{"port":8788}}'}
     with zipfile.ZipFile(base, "w") as archive:
         for name, data in files.items():
             archive.writestr(base.stem + "/" + name, data)
     release = {"files": {k: {"sha256": hashlib.sha256(v).hexdigest()} for k, v in files.items()}}
     stage_distribution_defaults(source, base, release)
-    assert {name: (source / name).read_bytes() for name in files} == files
+    assert (source / PUBLIC_CONFIG).read_bytes() == files[PUBLIC_CONFIG]
+    assert not (source / old_trust).exists()
     release["files"][PUBLIC_CONFIG]["sha256"] = "0" * 64
     with pytest.raises(ValueError, match=PUBLIC_CONFIG):
         stage_distribution_defaults(source, base, release)

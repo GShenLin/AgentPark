@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
         defaults = RemoteSettings(display_name=default_display_name(arguments.workspace), workspace=arguments.workspace)
         settings = load_settings(state_directory / "settings.json", defaults)
         updates = {}
-        if arguments.server:
+        if arguments.server is not None:
             updates["server_address"] = arguments.server
         if arguments.workspace != _default_workspace():
             updates["workspace"] = arguments.workspace
@@ -43,21 +43,23 @@ def main(argv: list[str] | None = None) -> int:
             if launcher.thread:
                 launcher.thread.join(timeout=40)
         return 0
-    except Exception:
+    except Exception as exc:
         logger.exception("AgentPark Remote terminated because startup failed")
+        if arguments.headless:
+            print(f"AgentPark Remote: {exc}", file=sys.stderr)
         return 1
 
 
 def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AgentPark standalone Remote workspace worker")
-    parser.add_argument("--server", default="", help="Target server IP/address: probe AgentPark first, then its authentication center")
+    parser.add_argument("--server", help="Target server IP/address: probe AgentPark first, then its authentication center")
     parser.add_argument("--workspace", default=_default_workspace(), help="Default remote WorkingPath")
     parser.add_argument(
         "--state-directory",
         default=str(default_state_directory()),
         help="Persistent identity and log directory",
     )
-    parser.add_argument("--headless", action="store_true", help="Run using saved settings without opening the settings window")
+    parser.add_argument("--headless", action="store_true", help="Run without a window; requires --server or a saved server address")
     return parser.parse_args(argv)
 
 

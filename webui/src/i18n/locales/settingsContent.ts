@@ -326,7 +326,7 @@ const messages: Record<string, readonly [string, string]> = {
   'settingsContent.skills.confirmRemove': ["Confirm removal","确认移除"],
   'settingsContent.skills.addRoot': ["Add skill root folder","添加技能根文件夹"],
   'settingsContent.skills.rootExample': ["For example, D:\\Shared\\Skills, containing multiple skill folders","例如 D:\\Shared\\Skills（内含多个技能文件夹）"],
-  'settingsContent.peer.serverExample': ["For example, 203.0.113.10","例如 203.0.113.10"],
+  'settingsContent.peer.serverIpHint': ["Your authorization server's IPv4 or IPv6 address","你配置的授权服务器 IPv4 或 IPv6 地址"],
   'settingsContent.peer.lanExample': ["For example, 192.168.1.25","例如 192.168.1.25"],
   'settingsContent.peer.portExample': ["For example, 8766","例如 8766"],
   'settingsContent.peer.historyFull': ["Full history","完整历史"],

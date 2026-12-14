@@ -77,6 +77,7 @@ def test_stalled_board_cleanup_does_not_hide_disconnect_or_block_reconnect(tmp_p
                 await ws.wait_closed()
 
         async with serve(handler, "127.0.0.1", 0) as server:
+            endpoint.store.settings.enabled = True
             endpoint.store.settings.signaling_url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             try:
                 await endpoint.start()

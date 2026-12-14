@@ -35,7 +35,6 @@ android {
     androidResources {
         noCompress += ['zip']
     }
-    sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/trust-res')
     sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/brand-res')
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/portal-assets')
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/runtime-assets')
@@ -150,21 +149,8 @@ tasks.register('bundleRuntimeAssets', Zip) {
             }
         }
     }
-    from(new File(repoRoot, 'deploy/peer-network/client-trust/AgentPark-Root-CA.crt')) {
-        into 'deploy/peer-network/client-trust'
-    }
 }
 
-// Only the public certificate is copied. Private keys/configuration never enter the APK.
-tasks.register('copyPublicTrust', Copy) {
-    from {
-        def certificate = rootProject.file('../deploy/peer-network/client-trust/AgentPark-Root-CA.crt')
-        if (!certificate.isFile()) throw new GradleException('Missing AgentPark public root certificate')
-        certificate
-    }
-    into layout.buildDirectory.dir('generated/trust-res/raw')
-    rename { 'agentpark_root_ca.crt' }
-}
 tasks.register('copyBrandIcon', Sync) {
     def icon = rootProject.file('../desktop/node-window/assets/agentpark.png')
     from icon
@@ -175,7 +161,7 @@ tasks.register('copyBrandIcon', Sync) {
     }
 }
 tasks.named('preBuild').configure {
-    dependsOn 'copyPublicTrust', 'copyBrandIcon', 'bundlePortal', 'bundlePythonSource', 'bundleRuntimeAssets'
+    dependsOn 'copyBrandIcon', 'bundlePortal', 'bundlePythonSource', 'bundleRuntimeAssets'
 }
 tasks.configureEach { task ->
     if (task.name.endsWith('PythonSources')) {

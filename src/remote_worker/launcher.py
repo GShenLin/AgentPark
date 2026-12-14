@@ -17,7 +17,7 @@ from src.remote_workspace.operations import WorkspaceOperationRegistry, validate
 
 class RemoteSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    server_address: str = Field(default="203.0.113.10", min_length=1)
+    server_address: str = ""
     display_name: str = Field(min_length=1, max_length=100)
     workspace: str = Field(min_length=1)
 
@@ -40,6 +40,8 @@ class WorkerLauncher:
     def start(self, settings: RemoteSettings):
         if self.thread and self.thread.is_alive():
             raise RuntimeError("请先断开当前连接，再保存并连接。")
+        if not settings.server_address.strip():
+            raise ValueError("请填写服务器地址。")
         workspace = validate_working_path(settings.workspace)
         atomic_write_text(str(self.state / "settings.json"), settings.model_dump_json(indent=2))
         self.stopped.clear()
@@ -112,7 +114,7 @@ def show_settings(launcher: WorkerLauncher, settings: RemoteSettings):
         if path:
             values["workspace"].set(path)
     ttk.Button(frame, text="选择", command=folder).grid(row=2, column=2)
-    status = tk.StringVar(value="准备连接")
+    status = tk.StringVar(value=launcher.status)
     ttk.Label(frame, textvariable=status, wraplength=580).grid(row=3, column=0, columnspan=3, sticky="w", pady=12)
 
     def connect():
@@ -132,6 +134,7 @@ def show_settings(launcher: WorkerLauncher, settings: RemoteSettings):
         launcher.stop()
         root.destroy()
     root.protocol("WM_DELETE_WINDOW", close)
-    root.after(0, connect)
+    if settings.server_address.strip():
+        root.after(0, connect)
     root.after(500, refresh)
     root.mainloop()

@@ -8,10 +8,6 @@ import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
-import android.webkit.ServiceWorkerClient;
-import android.webkit.ServiceWorkerController;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
@@ -112,11 +108,6 @@ final class MainActivityViews {
         WebCapabilities capabilities = new WebCapabilities(activity);
         web.setWebChromeClient(capabilities);
         web.setWebViewClient(new BoardWebViewClient(activity));
-        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
-            @Override public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
-                return activity.bundledResponse(request);
-            }
-        });
         web.setDownloadListener((url, agent, disposition, mime, length) -> activity.confirmExternal(url));
         return capabilities;
     }

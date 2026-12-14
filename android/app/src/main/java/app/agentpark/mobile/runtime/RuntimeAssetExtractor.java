@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Extracts versioned read-only runtime assets (WebUI dist, nodes, functions, skills, prompts, public CA) into app storage. */
+/** Extracts versioned read-only runtime assets (WebUI dist, nodes, functions, skills, prompts) into app storage. */
 final class RuntimeAssetExtractor {
     private static final String ARCHIVE_ASSET = "runtime-assets.zip";
     private static final String WEBUI_ASSET_ROOT = "webui";

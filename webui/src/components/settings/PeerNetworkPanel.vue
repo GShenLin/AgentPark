@@ -18,7 +18,7 @@ defineProps<{ hideHeading?: boolean }>()
 const emit = defineEmits<{ dirty: [value: boolean]; busy: [value: boolean]; deviceNameUpdated: [name: string] }>()
 
 const status = ref<PeerStatus | null>(null)
-const settings = ref<PeerSettings>({ enabled: true, server_ip: '203.0.113.10', display_name: '' })
+const settings = ref<PeerSettings>({ enabled: false, server_ip: '', display_name: '' })
 const savedSettings = ref<PeerSettings | null>(null)
 const cloudConnection = computed<{ label: string; help?: string } | undefined>(() => {
   const current = status.value
@@ -193,7 +193,7 @@ onUnmounted(() => { disposed = true; pollTimer.stop() })
       <legend>{{ t('settingsContent.peer.connectionSettings') }}</legend>
       <h4 aria-hidden="true">{{ t('settingsContent.peer.connectionSettings') }}</h4>
       <label class="peer-field"><span>{{ t('personal.deviceName') }}</span><input v-model="settings.display_name" maxlength="100" :placeholder="t('settingsContent.peer.deviceNameHint')"></label>
-      <label class="peer-field"><span>{{ t('settingsContent.peer.serverIp') }}</span><input v-model="settings.server_ip" :placeholder="t('settingsContent.peer.serverExample')"></label>
+      <label class="peer-field"><span>{{ t('settingsContent.peer.serverIp') }}</span><input v-model="settings.server_ip" :placeholder="t('settingsContent.peer.serverIpHint')"></label>
       <label class="peer-check"><input v-model="settings.enabled" type="checkbox" @change="run(saveSettings)">{{ t('settingsContent.peer.cloudEnabled') }}</label>
       <div class="peer-connection-help">
         <p v-if="cloudConnection?.help" class="peer-hint">{{ cloudConnection.help }}</p>

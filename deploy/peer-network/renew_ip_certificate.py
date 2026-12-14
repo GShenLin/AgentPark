@@ -23,7 +23,6 @@ from src.providers.curl_transport import CurlHttpTransport
 
 STATE = ROOT / '.auth' / 'acme'
 RUNTIME = ROOT / '.runtime' / 'acme'
-IP = '203.0.113.10'
 
 
 def atomic_json(path: Path, data: dict):
@@ -32,10 +31,10 @@ def atomic_json(path: Path, data: dict):
     os.replace(temporary, path)
 
 
-def valid_candidate(pem: bytes, csr) -> bool:
+def valid_candidate(pem: bytes, csr, *, server_ip: ipaddress.IPv4Address) -> bool:
     cert = x509.load_pem_x509_certificate(pem)
     names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if list(names) != [x509.IPAddress(ipaddress.ip_address(IP))]:
+    if list(names) != [x509.IPAddress(server_ip)]:
         raise ValueError('Certificate IP does not match this deployment.')
     encoding = serialization.Encoding.DER
     form = serialization.PublicFormat.SubjectPublicKeyInfo
@@ -67,7 +66,7 @@ def make_client(staging: bool):
     return acme, key
 
 
-def issue(csr_pem: bytes, staging: bool) -> bytes:
+def issue(csr_pem: bytes, staging: bool, *, server_ip: ipaddress.IPv4Address) -> bytes:
     acme, key = make_client(staging)
     order = acme.new_order(csr_pem, profile='shortlived')
     published = []
@@ -80,7 +79,7 @@ def issue(csr_pem: bytes, staging: bool) -> bytes:
             token = challenge.chall.encode('token')
             published.append(token)
             remote('publish', '--token', token, '--validation', validation)
-            proof = CurlHttpTransport().request(url=f'http://{IP}/.well-known/acme-challenge/{token}',
+            proof = CurlHttpTransport().request(url=f'http://{server_ip}/.well-known/acme-challenge/{token}',
                                                 timeout_sec=15, trust_env=False).raise_for_status()
             if proof.body != validation:
                 raise ValueError('Public HTTP-01 challenge content does not match.')
@@ -92,7 +91,7 @@ def issue(csr_pem: bytes, staging: bool) -> bytes:
             remote('clean', '--token', token)
 
 
-def main(staging: bool):
+def main(staging: bool, *, server_ip: ipaddress.IPv4Address):
     if (ROOT / '.auth' / 'private-ca' / 'root.pem').exists():
         raise RuntimeError('This deployment uses a private CA. Public ACME renewal is disabled.')
     STATE.mkdir(parents=True, exist_ok=True)
@@ -101,32 +100,33 @@ def main(staging: bool):
     info = json.loads(remote('info'))
     csr_pem = info['csr'].encode('ascii')
     csr = x509.load_pem_x509_csr(csr_pem)
-    if not csr.is_signature_valid or list(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value) != [x509.IPAddress(ipaddress.ip_address(IP))]:
+    if not csr.is_signature_valid or list(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value) != [x509.IPAddress(server_ip)]:
         raise ValueError('ECS CSR is invalid or covers an unexpected IP.')
-    if not staging and info['certificate'] and valid_candidate(info['certificate'].encode(), csr):
+    if not staging and info['certificate'] and valid_candidate(info['certificate'].encode(), csr, server_ip=server_ip):
         cert = x509.load_pem_x509_certificate(info['certificate'].encode())
         return {'ok': True, 'action': 'not_due', 'expires_at': cert.not_valid_after_utc.isoformat()}
     cache = RUNTIME / ('staging-fullchain.pem' if staging else 'fullchain.pem')
-    if cache.exists() and valid_candidate(cache.read_bytes(), csr):
+    if cache.exists() and valid_candidate(cache.read_bytes(), csr, server_ip=server_ip):
         pem = cache.read_bytes()
     else:
-        pem = issue(csr_pem, staging)
+        pem = issue(csr_pem, staging, server_ip=server_ip)
         cache.write_bytes(pem)
     cert = x509.load_pem_x509_certificate(pem)
     if staging:
         return {'ok': True, 'action': 'staging_validated', 'expires_at': cert.not_valid_after_utc.isoformat()}
     run('upload', str(cache), '/var/lib/agentpark-tls/incoming.pem', '-i', INSTANCE, '-f')
-    result = json.loads(remote('install'))
+    result = json.loads(remote('install', '--server-ip', str(server_ip)))
     return {'ok': True, 'action': 'renewed', **result}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--staging', action='store_true')
+    parser.add_argument('--server-ip', required=True, type=ipaddress.IPv4Address)
     args = parser.parse_args()
     RUNTIME.mkdir(parents=True, exist_ok=True)
     try:
-        status = main(args.staging)
+        status = main(args.staging, server_ip=args.server_ip)
     except Exception as exc:
         status = {'ok': False, 'error': f'{type(exc).__name__}: {exc}'}
     status['checked_at'] = datetime.now(timezone.utc).isoformat()

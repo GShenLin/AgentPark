@@ -3,16 +3,15 @@ package app.agentpark.mobile;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.CookieManager;
-import android.webkit.ServiceWorkerController;
 import android.webkit.WebBackForwardList;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -21,7 +20,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import app.agentpark.mobile.runtime.AgentParkRuntimeService;
 import app.agentpark.mobile.runtime.RuntimeState;
-import java.net.URI;
+import java.util.Objects;
 import org.json.JSONObject;
 
 /**
@@ -34,6 +33,8 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
     private static final String PREF_MODE = "workspace_mode";
     private static final String MODE_LOCAL = "local";
     private static final String MODE_REMOTE = "remote";
+    private static final String STATE_ENDPOINT = "active_endpoint";
+    private static final String DEVICES_QUERY = "?devices=1";
 
     private WebView web;
     private WebCapabilities capabilities;
@@ -47,7 +48,6 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
     private volatile RuntimeState runtimeState = RuntimeState.stopped();
     private boolean localPageLoaded;
     private boolean clearHistoryOnLoad;
-    private BundledPortal portal;
     private AndroidUpdates updates;
     private ConversationNotifications notifications;
     private final PhoneAccountBinding phoneBinding = new PhoneAccountBinding();
@@ -56,12 +56,13 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        remoteServer = EndpointPolicy.normalize(getPreferences(MODE_PRIVATE)
-                .getString(PREF_SERVER, EndpointPolicy.DEFAULT_URL));
-        String savedMode = getPreferences(MODE_PRIVATE).getString(PREF_MODE, MODE_LOCAL);
-        localMode = !MODE_REMOTE.equals(savedMode);
-        activeEndpoint = remoteServer;
-        portal = new BundledPortal(getAssets());
+        SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+        String savedServer = preferences.getString(PREF_SERVER, null);
+        remoteServer = savedServer == null ? null : EndpointPolicy.normalize(savedServer);
+        localMode = remoteServer == null || !MODE_REMOTE.equals(preferences.getString(PREF_MODE, MODE_LOCAL));
+        runtimeState = AgentParkRuntimeService.currentState();
+        if (!localMode) activeEndpoint = remoteServer;
+        else if (runtimeState.isRunning()) activeEndpoint = EndpointPolicy.localLoopback(runtimeState.port);
         updates = new AndroidUpdates(this);
         notifications = new ConversationNotifications(this);
         buildLayout();
@@ -84,9 +85,10 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
                 showLocalBooting("正在启动手机本机 AgentPark 节点…");
             }
             if (destination == null) handleSharedLink(getIntent());
-        } else if (web.restoreState(state) == null) {
-            if (localMode) showLocalBooting("正在恢复手机本机 AgentPark 节点…");
-            else openRemoteUrl(remoteServer);
+        } else if (localMode) {
+            showLocalBooting("正在恢复手机本机 AgentPark 节点…");
+        } else if (!remoteServer.equals(state.getString(STATE_ENDPOINT)) || web.restoreState(state) == null) {
+            openRemoteUrl(remoteServer);
         }
     }
 
@@ -141,6 +143,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
             return;
         }
         if (!localMode) return;
+        activeEndpoint = null;
         localPageLoaded = false;
         if (state.phase == RuntimeState.Phase.STARTING) {
             showLocalBooting("正在启动手机本机 AgentPark 节点…");
@@ -182,11 +185,11 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
         MainActivityViews.showActionsMenu(
                 this, anchor, updates.hasUpdate(),
                 this::openLocalWorkspace,
-                () -> openRemoteUrl(remoteServer + "?devices=1"),
+                () -> openRemotePortal(DEVICES_QUERY),
                 () -> RuntimeStatusDialog.show(this, runtimeState, this::openLocalWorkspace),
                 () -> showBoardLink(""),
                 this::refreshCurrentPage,
-                this::showServerSettings,
+                () -> showServerSettings(DEVICES_QUERY),
                 () -> updates.check(true));
     }
 
@@ -221,6 +224,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
             resetError();
             web.loadUrl(localOrigin);
         } else {
+            activeEndpoint = null;
             localPageLoaded = false;
             AgentParkRuntimeService.ensureStarted(this);
             showLocalBooting("正在启动手机本机 AgentPark 节点…");
@@ -228,15 +232,15 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
     }
 
     void openRemoteUrl(String destination) {
-        String normalizedBase;
-        try {
-            URI uri = URI.create(destination);
-            normalizedBase = EndpointPolicy.normalize(
-                    new URI(uri.getScheme(), uri.getRawAuthority(), "/", null, null).toString());
-        } catch (Exception ignored) {
-            normalizedBase = remoteServer;
+        if (!EndpointPolicy.sameOrigin(remoteServer, destination)) {
+            throw new IllegalArgumentException("地址不属于已配置的远程设备中心");
         }
-        connectRemote(normalizedBase, destination);
+        connectRemote(remoteServer, destination);
+    }
+
+    private void openRemotePortal(String query) {
+        if (remoteServer == null) showServerSettings(query);
+        else openRemoteUrl(remoteServer + query);
     }
 
     private void showLocalBooting(String message) {
@@ -271,8 +275,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
             notifications.connect(web, url);
             phoneBinding.connect(this, web, url);
             publishAppUpdateAvailability();
-            boolean hideChrome = localMode || BundledPortal.isBundledOrigin(url);
-            recoveryToolbar.setVisibility(hideChrome ? View.GONE : View.VISIBLE);
+            recoveryToolbar.setVisibility(localMode ? View.GONE : View.VISIBLE);
             if (clearHistoryOnLoad) {
                 web.clearHistory();
                 clearHistoryOnLoad = false;
@@ -305,10 +308,10 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
                 openLocalWorkspace();
                 return true;
             case "/__agentpark_android__/remote-portal":
-                openRemoteUrl(remoteServer + "?devices=1");
+                openRemotePortal(DEVICES_QUERY);
                 return true;
             case "/__agentpark_android__/switch-account":
-                openRemoteUrl(remoteServer + "?auth=switch");
+                openRemotePortal("?auth=switch");
                 return true;
             case "/__agentpark_android__/runtime-status":
                 RuntimeStatusDialog.show(this, runtimeState, this::openLocalWorkspace);
@@ -317,7 +320,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
                 showBoardLink("");
                 return true;
             case "/__agentpark_android__/server":
-                showServerSettings();
+                showServerSettings(DEVICES_QUERY);
                 return true;
             case "/__agentpark_android__/notifications":
                 notifications.settings();
@@ -343,11 +346,6 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
 
     boolean isLocalMode() { return localMode; }
 
-    WebResourceResponse bundledResponse(WebResourceRequest request) {
-        if (localMode) return null;
-        return portal.intercept(remoteServer, request);
-    }
-
     boolean isTrusted(String origin) {
         return error.getVisibility() != View.VISIBLE
                 && EndpointPolicy.sameOrigin(activeEndpoint, origin)
@@ -360,7 +358,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
         capabilities.cancelPending();
         notifications.disconnect();
         web.stopLoading();
-        boolean serverChanged = !remoteServer.equals(nextServer);
+        boolean serverChanged = !Objects.equals(remoteServer, nextServer);
         clearHistoryOnLoad |= localMode || serverChanged;
         if (serverChanged) notifications.clear();
         localMode = false;
@@ -377,9 +375,10 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
 
     private void showBoardLink(String initialValue) { NativeDialogs.showBoardLink(this, initialValue, this::connectRemote); }
 
-    private void showServerSettings() {
+    private void showServerSettings(String query) {
         NativeDialogs.showServerSettings(this, remoteServer, updates.status(),
-                MainActivityViews.dp(this, 20), MainActivityViews.dp(this, 8), this::connectRemote);
+                MainActivityViews.dp(this, 20), MainActivityViews.dp(this, 8),
+                server -> connectRemote(server, server + query));
     }
 
     void confirmExternal(String url) { NativeDialogs.confirmExternal(this, url); }
@@ -413,6 +412,7 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString(STATE_ENDPOINT, activeEndpoint);
         web.saveState(state);
         super.onSaveInstanceState(state);
     }
@@ -435,7 +435,6 @@ public final class MainActivity extends Activity implements AgentParkRuntimeServ
         updates.close();
         phoneBinding.close();
         capabilities.cancelPending();
-        ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         web.stopLoading();
         ((android.view.ViewGroup) web.getParent()).removeView(web);
         web.destroy();
