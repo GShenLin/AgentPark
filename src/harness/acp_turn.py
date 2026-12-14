@@ -6,11 +6,14 @@ import inspect
 from pathlib import Path
 
 from src.message_protocol import envelope_text
+from src.runtime_cancellation import raise_if_cancel_requested
 from .acp_content import build_acp_prompt_blocks
 from .acp_events import AcpEvents
 from .user_inputs import take_user_inputs
 
 ACP_STEERING_METHOD = "_session/steering"
+ANTIGRAVITY_NOT_FOUND_WARNING = "⚠ NOT_FOUND (code 404): Requested entity was not found."
+ANTIGRAVITY_CONTINUE_PROMPT = "Continue from where the previous response stopped. Use the existing results of completed tool calls and do not repeat those operations."
 
 
 def _take_pending_inputs(request) -> list[tuple[str, dict | None]]:
@@ -57,11 +60,13 @@ def run_acp_turn(
     on_state_update: Callable[[str, dict], None] | None = None,
     host=None,
     steering_supported: bool = False,
+    target_id: str | None = None,
 ):
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
     active_pending_tools: dict[str, dict] = dict(pending_tools or {})
     tool_calls: dict[str, dict] = {}
+    continued_after_not_found = False
     has_live_inputs = (
         callable(getattr(request, "consume_user_envelopes", None))
         or getattr(request, "consume_user_inputs", None) is not None
@@ -183,6 +188,28 @@ def run_acp_turn(
             pending.extend(steer_queue)
             steer_queue.clear()
         pending.extend(_take_pending_inputs(request))
+        # agy reports this provider failure as a plain assistant chunk followed by end_turn.
+        if (target_id == "antigravity" and result.get("stopReason") == "end_turn"
+                and not parser.reply_parts and parser.reply_text.strip() == ANTIGRAVITY_NOT_FOUND_WARNING):
+            parser.record_usage(result)
+            raise_if_cancel_requested(getattr(request, "cancel_source", None))
+            if parser.has_unfinished_tools():
+                raise RuntimeError("Antigravity HTTP 404 occurred with unfinished tool calls. Review their state before continuing.")
+            if pending:
+                prompt, current_envelope = _combine_pending(pending)
+            elif continued_after_not_found:
+                raise RuntimeError("Antigravity HTTP 404 persisted after one continuation on the same session.")
+            elif not parser.completed_tool_in_prompt:
+                raise RuntimeError(f"Antigravity provider error: {ANTIGRAVITY_NOT_FOUND_WARNING.removeprefix('⚠ ')}")
+            else:
+                continued_after_not_found = True
+                prompt, current_envelope = ANTIGRAVITY_CONTINUE_PROMPT, None
+                events.emit({
+                    "type": "runtime_notice", "source": "acp_runtime", "stage": "provider_continue",
+                    "provider": events.provider_id, "message": "Continuing the Antigravity session after a provider HTTP 404.",
+                })
+            events.text_snapshot("")
+            continue
         if not pending:
             if (
                 result.get("stopReason") == "end_turn"

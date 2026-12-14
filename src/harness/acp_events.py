@@ -55,6 +55,7 @@ class AcpEvents:
         self.all_parts: list[dict] = []
         self.usage_info: dict = {}
         self.plan_entries: list[dict] = []
+        self.completed_tool_in_prompt = False
         self._message_dirty = False
         self._settled = False
         self._usage_recorded = False
@@ -248,6 +249,8 @@ class AcpEvents:
             self.events.tools[call_id]["arguments"] = update["rawInput"]
         status = tool.get("status")
         if status in TERMINAL_TOOL_STATUSES:
+            if status == "completed":
+                self.completed_tool_in_prompt = True
             self.events.tool(
                 call_id=call_id,
                 name=tool["name"],
@@ -255,6 +258,9 @@ class AcpEvents:
                 value=self._extract_tool_output(tool),
                 error=status == "failed",
             )
+
+    def has_unfinished_tools(self) -> bool:
+        return bool(self.events.started or self.resumed_active or self.resumable_tools)
 
     def has_suspendable_pending_tools(self) -> bool:
         if not self.events.started and not self.resumed_active:

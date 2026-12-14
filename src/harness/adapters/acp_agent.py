@@ -186,4 +186,5 @@ class Adapter(ResidentCliAdapter):
             on_state_update=self._handle_state_update,
             host=self.host,
             steering_supported=self.steering_supported,
+            target_id=self.session_state.target_id if self.session_state is not None else None,
         )
