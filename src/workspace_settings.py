@@ -4,6 +4,8 @@ import socket
 import sys
 import threading
 
+from src.file_transaction import atomic_write_text, run_with_interprocess_lock
+
 
 DEFAULT_SERVER_HOST = "0.0.0.0"
 DEFAULT_SERVER_PORT = 8766
@@ -56,6 +58,42 @@ def _clone_json_value(value):
     if isinstance(value, list):
         return [_clone_json_value(item) for item in value]
     return value
+
+
+def default_workspace_settings() -> dict:
+    return {
+        "server": {
+            "host": DEFAULT_SERVER_HOST,
+            "port": DEFAULT_SERVER_PORT,
+        }
+    }
+
+
+def load_or_create_workspace_settings(path: str | None = None) -> dict:
+    global _SETTINGS_CACHE
+    target = os.path.abspath(path) if path else get_workspace_config_path()
+    cache_key = os.path.normcase(target)
+
+    def load() -> dict:
+        if not os.path.isfile(target):
+            payload = default_workspace_settings()
+            atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            return payload
+        with open(target, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            raise ValueError("config/config.json must contain a top-level object.")
+        return payload
+
+    payload = run_with_interprocess_lock(target + ".lock", load)
+    stamp = _settings_stat(target)
+    with _SETTINGS_CACHE_LOCK:
+        if stamp is None:
+            if _SETTINGS_CACHE is not None and _SETTINGS_CACHE[0] == cache_key:
+                _SETTINGS_CACHE = None
+        else:
+            _SETTINGS_CACHE = (cache_key, stamp, _clone_json_value(payload))
+    return _clone_json_value(payload)
 
 
 def load_workspace_settings() -> dict:

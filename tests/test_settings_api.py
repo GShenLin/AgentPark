@@ -697,3 +697,38 @@ def test_settings_api_starts_automatic_provider_channel_tests():
 
     assert result["job"]["status"] == "running"
     assert calls == [12.0]
+
+
+def test_settings_api_auto_creates_missing_defaults_and_model_provider_files(monkeypatch, tmp_path):
+    from src import workspace_settings
+    from src.node_storage import runtime_paths
+
+    monkeypatch.delenv("AGENTPARK_CONFIG_PATH", raising=False)
+    monkeypatch.setattr(workspace_settings, "get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(tmp_path / "memories"))
+
+    domain = SettingsApiDomain(SimpleNamespace())
+
+    defaults_path = tmp_path / "config" / "config.json"
+    assert not defaults_path.exists()
+    loaded_defaults = domain.get_settings_section("defaults")
+    assert loaded_defaults["path"] == str(defaults_path)
+    assert loaded_defaults["data"]["server"] == {
+        "host": workspace_settings.DEFAULT_SERVER_HOST,
+        "port": workspace_settings.DEFAULT_SERVER_PORT,
+    }
+    assert defaults_path.is_file()
+    assert json.loads(defaults_path.read_text(encoding="utf-8")) == {
+        "server": {
+            "host": workspace_settings.DEFAULT_SERVER_HOST,
+            "port": workspace_settings.DEFAULT_SERVER_PORT,
+        }
+    }
+
+    provider_path = tmp_path / "config" / "modelProvider.json"
+    assert not provider_path.exists()
+    loaded_providers = domain.get_settings_section("model-provider")
+    assert loaded_providers["path"] == str(provider_path)
+    assert loaded_providers["data"] == {"providers": {}}
+    assert provider_path.is_file()
+    assert json.loads(provider_path.read_text(encoding="utf-8")) == {"providers": {}}

@@ -192,6 +192,35 @@ class SettingsApiDomain(DomainBase):
             if section == "theme":
                 payload = load_or_create_theme_config()
                 return json.dumps(payload, ensure_ascii=False, indent=2) + "\n", payload, []
+            if section == "defaults":
+                try:
+                    payload = workspace_settings.load_or_create_workspace_settings(path)
+                except json.JSONDecodeError as exc:
+                    raise HTTPException(status_code=500, detail=f"{section} settings JSON is invalid: {exc}") from exc
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(status_code=500, detail=f"failed to initialize {section} settings: {exc}") from exc
+                self._validate_payload(section, payload)
+                return json.dumps(payload, ensure_ascii=False, indent=2) + "\n", payload, []
+            if section == "model-provider":
+                from src.file_transaction import run_with_interprocess_lock
+
+                def load_or_create_providers() -> dict:
+                    if not os.path.isfile(path):
+                        initial = {"providers": {}}
+                        atomic_write_text(path, json.dumps(initial, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        return initial
+                    with open(path, "r", encoding="utf-8") as handle:
+                        return json.load(handle)
+
+                try:
+                    payload = run_with_interprocess_lock(path + ".lock", load_or_create_providers)
+                except json.JSONDecodeError as exc:
+                    raise HTTPException(status_code=500, detail=f"{section} settings JSON is invalid: {exc}") from exc
+                except OSError as exc:
+                    raise HTTPException(status_code=500, detail=f"failed to initialize {section} settings: {exc}") from exc
+                self._validate_model_provider_structure(payload)
+                warnings = self._model_provider_validation_warnings(payload)
+                return json.dumps(payload, ensure_ascii=False, indent=2) + "\n", payload, warnings
             raise HTTPException(status_code=404, detail=f"{section} settings file not found: {path}")
         try:
             with open(path, "r", encoding="utf-8") as handle:
