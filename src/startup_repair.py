@@ -11,10 +11,8 @@ from pathlib import Path
 import traceback
 import uuid
 
-from src.companion.companion_config import CompanionPresetError
-
-
 REPAIR_UNAVAILABLE_EXIT_CODE = 78
+REPAIR_MISSING_DEPENDENCY_EXIT_CODE = 79
 
 REPAIR_INSTRUCTION = """You are AgentPark Companion handling a failed project startup.
 The user authorizes diagnosis and localized fixes needed to restore this workspace.
@@ -101,11 +99,17 @@ def main() -> int:
     parser.add_argument("--failure-log", type=Path, required=True)
     args = parser.parse_args()
     try:
-        run_repair(args.workspace_root, args.failure_log)
+        from src.companion.companion_config import CompanionPresetError
+
+        try:
+            run_repair(args.workspace_root, args.failure_log)
+        except CompanionPresetError as exc:
+            print(f"[WARN] Standalone Companion repair skipped. {exc}", flush=True)
+            return REPAIR_UNAVAILABLE_EXIT_CODE
         return 0
-    except CompanionPresetError as exc:
-        print(f"[WARN] Standalone Companion repair skipped. {exc}", flush=True)
-        return REPAIR_UNAVAILABLE_EXIT_CODE
+    except ModuleNotFoundError as exc:
+        print(f"[ERROR] Companion repair unavailable. {exc}. Check the Python installation log.", flush=True)
+        return REPAIR_MISSING_DEPENDENCY_EXIT_CODE
     except Exception:
         traceback.print_exc()
         print("[ERROR] Standalone Companion could not complete startup repair. See traceback above.", flush=True)

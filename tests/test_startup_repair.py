@@ -105,10 +105,13 @@ def test_repair_turn_runs_without_web_server_and_persists_its_selected_model(mon
     source.parent.mkdir(parents=True)
     from src.node_storage import profile_storage
     monkeypatch.setattr(profile_storage, "get_workspace_root", lambda: str(tmp_path))
+    from src.local_model_bindings import save_expert_model
+    monkeypatch.delenv(ConfigLoader.CONFIG_PATH_ENV, raising=False)
+    save_expert_model("Companion", {"provider_id": "p", "model": "b"})
     preset = tmp_path / "agent" / "Companion.json"
     preset.parent.mkdir()
     preset.write_text(json.dumps({"id": "Companion", "node_type_id": "agent_node", "fields": {
-        "provider_id": "p", "model": "b", "remote_enabled": True,
+        "remote_enabled": True,
     }}), encoding="utf-8")
     source.write_text('{"profile_id":"Companion"}', encoding="utf-8")
     log = tmp_path / "failed.log"

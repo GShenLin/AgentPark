@@ -18,9 +18,6 @@ if /I "%~1"=="python-only" goto bootstrap_complete
 call :ensure_node_toolchain
 if errorlevel 1 exit /b 1
 
-call :ensure_setuptools
-if errorlevel 1 exit /b 1
-
 :bootstrap_complete
 set "AGENTPARK_BOOTSTRAP_CANDIDATE="
 set "AGENTPARK_NODE_TOOLCHAIN_READY="
@@ -113,18 +110,4 @@ if errorlevel 1 exit /b 0
 call npm --version >nul 2>nul
 if errorlevel 1 exit /b 0
 set "AGENTPARK_NODE_TOOLCHAIN_READY=1"
-exit /b 0
-
-:ensure_setuptools
-"%PYTHON_EXE%" -c "from importlib.metadata import version; raise SystemExit(0 if int(version('setuptools').split('.')[0]) >= 64 else 1)" >nul 2>nul
-if not errorlevel 1 (
-    echo [INFO] Python build dependency already available: setuptools^>=64
-    exit /b 0
-)
-echo [INFO] Installing Python build dependency: setuptools^>=64
-"%PYTHON_EXE%" -m pip install "setuptools>=64"
-if errorlevel 1 (
-    echo [ERROR] Failed to install setuptools^>=64.
-    exit /b 1
-)
 exit /b 0

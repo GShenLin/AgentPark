@@ -43,6 +43,11 @@ echo [INFO] Starting standalone Companion repair !AGENTPARK_REPAIR_COUNT!/3. See
 call "%AGENTPARK_WORKSPACE_ROOT%\scripts\repair_startup.bat" "%AGENTPARK_STARTUP_LOG%" >> "%AGENTPARK_STARTUP_LOG%" 2>&1
 set "AGENTPARK_REPAIR_EXIT=!errorlevel!"
 rem src.startup_repair returns 78 when the selected Companion Preset cannot be resolved.
+if "!AGENTPARK_REPAIR_EXIT!"=="79" (
+    echo [WARN] Companion dependencies missing. See %AGENTPARK_STARTUP_LOG%
+    >> "%AGENTPARK_STARTUP_LOG%" echo [WARN] Companion repair unavailable; retaining startup exit code !AGENTPARK_START_EXIT!.
+    goto startup_failed
+)
 if "!AGENTPARK_REPAIR_EXIT!"=="78" (
     echo [WARN] Automatic repair requires a valid Preset in Settings ^> Companion.
     >> "%AGENTPARK_STARTUP_LOG%" echo [WARN] Companion repair unavailable; retaining startup exit code !AGENTPARK_START_EXIT!.
@@ -140,6 +145,10 @@ rem Return to root directory
 cd ..
 
 echo [INFO] Installing/updating AgentPark Python dependencies...
+rem Use the same index for pyproject build isolation and runtime dependencies.
+setlocal
+set "PIP_INDEX_URL=https://pypi.org/simple"
+if defined AGENTPARK_PIP_INDEX_URL set "PIP_INDEX_URL=!AGENTPARK_PIP_INDEX_URL!"
 set "AGENTPARK_UPDATE_COMMAND="%PYTHON_EXE%" -m pip install -e ."
 call :run_optional_dependency_update "AgentPark Python dependency update"
 
@@ -147,6 +156,7 @@ if not defined AGENTPARK_DEPENDENCY_UPDATE_FAILED (
     "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" record
     if errorlevel 1 exit /b 1
 )
+endlocal
 
 :launch_prepared_server
 if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!" neq "1-0" (
