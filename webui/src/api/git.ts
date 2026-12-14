@@ -13,6 +13,11 @@ export type GitStatusEntry = {
   conflicted: boolean
 }
 
+export type GitRemoteInfo = {
+  name: string
+  url: string
+}
+
 export type GitStatusResponse = {
   is_repo: boolean
   workspace_path: string
@@ -25,6 +30,9 @@ export type GitStatusResponse = {
   has_commits: boolean
   merging: boolean
   rebasing: boolean
+  remote_name?: string
+  remote_url?: string
+  remotes?: GitRemoteInfo[]
   entries: GitStatusEntry[]
   remote_enabled?: boolean
   remote_worker_id?: string
@@ -59,12 +67,14 @@ export type GitCommandResponse = {
 }
 
 export type GitActionPayload = {
-  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push'
+  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url'
   path?: string
   paths?: string[]
   scope?: GitDiffScope
   all?: boolean
   message?: string
+  remote_name?: string
+  remote_url?: string
 }
 
 function gitEndpoint(nodeId: string, suffix: string, query: Record<string, string>) {

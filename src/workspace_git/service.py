@@ -11,6 +11,7 @@ from .contracts import (
     GitDiffScope,
     GitOperationRequest,
     GitRemoteEnvelope,
+    GitRemoteInfo,
     GitStatusResponse,
     GitWorkspaceError,
 )
@@ -47,6 +48,8 @@ def execute_git_operation(workspace_path: str | Path, request: GitOperationReque
         return pull_remote(root).model_dump()
     if action == "push":
         return push_remote(root).model_dump()
+    if action == "set_remote_url":
+        return set_remote_url(root, request.remote_name, request.remote_url).model_dump()
     if action == "read_file":
         return read_repo_file(root, request.path).model_dump()
     if action == "write_file":
@@ -110,6 +113,8 @@ def get_status(workspace_path: Path) -> GitStatusResponse:
     git_dir = resolve_git_dir(repo_root)
     merging = bool(git_dir and (git_dir / "MERGE_HEAD").exists())
     rebasing = bool(git_dir and ((git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()))
+    remotes = _list_remotes(repo_root)
+    remote_name, remote_url = _resolve_active_remote(remotes, parsed.upstream)
 
     return GitStatusResponse(
         is_repo=True,
@@ -123,8 +128,67 @@ def get_status(workspace_path: Path) -> GitStatusResponse:
         has_commits=parsed.has_commits,
         merging=merging,
         rebasing=rebasing,
+        remote_name=remote_name,
+        remote_url=remote_url,
+        remotes=remotes,
         entries=parsed.entries or [],
     )
+
+
+def _list_remotes(repo_root: Path) -> list[GitRemoteInfo]:
+    names_output = run_git(repo_root, ["remote"], timeout=10.0)
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in names_output.stdout.splitlines():
+        name = line.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    if not names:
+        return []
+
+    url_by_name: dict[str, str] = {}
+    rc, raw_stdout, _ = run_git_raw(
+        repo_root,
+        ["config", "--null", "--get-regexp", r"^remote\..+\.url$"],
+        timeout=10.0,
+    )
+    if rc == 0 and raw_stdout:
+        for entry in raw_stdout.split(b"\x00"):
+            if not entry:
+                continue
+            key_bytes, sep, val_bytes = entry.partition(b"\n")
+            if not sep:
+                continue
+            key = key_bytes.decode("utf-8", errors="replace")
+            if key.startswith("remote.") and key.endswith(".url"):
+                name = key[len("remote.") : -len(".url")]
+                if name and name not in url_by_name:
+                    url_by_name[name] = val_bytes.decode("utf-8", errors="replace").strip()
+
+    remotes: list[GitRemoteInfo] = []
+    for name in names:
+        url = url_by_name.get(name, "")
+        if not url and not name.startswith("-"):
+            fallback = run_git(repo_root, ["remote", "get-url", name], timeout=10.0, check=False)
+            if fallback.returncode == 0:
+                url = fallback.stdout.strip()
+        remotes.append(GitRemoteInfo(name=name, url=url))
+    return remotes
+
+
+def _resolve_active_remote(remotes: list[GitRemoteInfo], upstream: str) -> tuple[str, str]:
+    if not remotes:
+        return "", ""
+    if upstream:
+        matches = [item for item in remotes if upstream.startswith(f"{item.name}/")]
+        if matches:
+            best = max(matches, key=lambda item: len(item.name))
+            return best.name, best.url
+    for item in remotes:
+        if item.name == "origin":
+            return item.name, item.url
+    return remotes[0].name, remotes[0].url
 
 
 def stage_files(workspace_path: Path, paths: list[str], *, all_files: bool = False) -> GitCommandResponse:
@@ -268,4 +332,43 @@ def push_remote(workspace_path: Path) -> GitCommandResponse:
         status = get_status(workspace_path)
     return GitCommandResponse(
         ok=True, action="push", summary="Pushed commits to remote.", stdout=output.stdout, stderr=output.stderr, status=status
+    )
+
+
+def set_remote_url(workspace_path: Path, remote_name: str, remote_url: str) -> GitCommandResponse:
+    repo_root = require_repo_root(workspace_path)
+    cleaned_url = str(remote_url or "").strip()
+    if not cleaned_url:
+        raise GitWorkspaceError("Remote URL is required.")
+    if any(ch in cleaned_url for ch in ("\r", "\n", "\x00")):
+        raise GitWorkspaceError("Remote URL cannot contain line breaks.")
+    if cleaned_url.startswith("-"):
+        raise GitWorkspaceError("Remote URL cannot start with '-'.")
+
+    with repo_operation_lock(repo_root):
+        current = get_status(workspace_path)
+        remote_names = [item.name for item in current.remotes]
+        target_name = str(remote_name or "").strip()
+        if not target_name:
+            target_name = current.remote_name or (remote_names[0] if remote_names else "origin")
+        if not target_name or target_name.startswith("-") or any(ch.isspace() or ch == "\x00" for ch in target_name):
+            raise GitWorkspaceError("Invalid Git remote name.")
+
+        if target_name in remote_names:
+            output = run_git(repo_root, ["remote", "set-url", target_name, cleaned_url])
+            summary = f"Updated remote '{target_name}' URL."
+        elif not remote_names:
+            output = run_git(repo_root, ["remote", "add", target_name, cleaned_url])
+            summary = f"Added remote '{target_name}'."
+        else:
+            raise GitWorkspaceError(f"Git remote does not exist: {target_name}")
+
+        status = get_status(workspace_path)
+    return GitCommandResponse(
+        ok=True,
+        action="set_remote_url",
+        summary=summary,
+        stdout=output.stdout,
+        stderr=output.stderr,
+        status=status,
     )

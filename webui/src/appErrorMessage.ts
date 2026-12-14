@@ -33,7 +33,7 @@ const knownDetails = new Map([
   ['Load failed', '网络请求失败，请检查网络或设备连接后重试。'],
 ])
 
-const supportedTerms = /\b(?:AgentPark|Android|App|HTTP|HTTPS|IP|TLS|URL|API|OAuth|Codex|APK|SHA-256|WebRTC|Wi-Fi|LAN|QR|JSON|PDF|PNG|JPEG|MB|GB)\b/g
+const supportedTerms = /\b(?:AgentPark|Android|App|GitHub|Git|HTTP|HTTPS|IP|TLS|URL|API|OAuth|Codex|APK|SHA-256|WebRTC|Wi-Fi|LAN|QR|JSON|PDF|PNG|JPEG|MB|GB)\b/g
 const localizedDetail = /^(?=.*\p{Script=Han})[\p{Script=Han}\p{Script=Common}\p{Script=Inherited}]+$/su
 
 export function appErrorMessage(error: unknown, fallback = '操作失败，请稍后重试。'): string {

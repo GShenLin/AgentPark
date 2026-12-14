@@ -87,3 +87,24 @@ export async function deleteFilePath(path: string, recursive = true): Promise<vo
     body: JSON.stringify({ path, recursive }),
   })
 }
+
+export type ClonedGithubRepository = {
+  path: string
+  name: string
+  repository_url: string
+}
+
+export async function cloneGithubRepository(
+  repositoryUrl: string,
+  parentPath: string,
+  folderName: string,
+): Promise<ClonedGithubRepository> {
+  return apiFetch('/api/files/git-clone', {
+    method: 'POST',
+    body: JSON.stringify({
+      repository_url: repositoryUrl,
+      parent_path: parentPath,
+      folder_name: folderName,
+    }),
+  })
+}

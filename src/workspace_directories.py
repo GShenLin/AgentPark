@@ -6,6 +6,24 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, field_validator
 
 
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"COM{i}" for i in "123456789¹²³"), *(f"LPT{i}" for i in "123456789¹²³"),
+})
+
+
+def validate_single_directory_name(value: str) -> str:
+    if not value.strip() or value in {".", ".."}:
+        raise ValueError("请输入有效的文件夹名称")
+    if any(c in value for c in '/\\<>:"|?*') or any(ord(c) < 32 for c in value):
+        raise ValueError("文件夹名称不能包含路径分隔符或特殊字符")
+    if value.endswith((".", " ")):
+        raise ValueError("文件夹名称不能以句点或空格结尾")
+    if value.split(".")[0].upper() in _WINDOWS_RESERVED_NAMES:
+        raise ValueError("该文件夹名称是系统保留名称")
+    return value
+
+
 class CreateDirectoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     parent_path: str
@@ -21,18 +39,7 @@ class CreateDirectoryRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def single_directory_name(cls, value: str) -> str:
-        if not value.strip() or value in {".", ".."}:
-            raise ValueError("请输入有效的文件夹名称")
-        if any(c in value for c in '/\\<>:"|?*') or any(ord(c) < 32 for c in value):
-            raise ValueError("文件夹名称不能包含路径分隔符或特殊字符")
-        if value.endswith((".", " ")):
-            raise ValueError("文件夹名称不能以句点或空格结尾")
-        if value.split(".")[0].upper() in {
-            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
-            *(f"COM{i}" for i in "123456789¹²³"), *(f"LPT{i}" for i in "123456789¹²³"),
-        }:
-            raise ValueError("该文件夹名称是系统保留名称")
-        return value
+        return validate_single_directory_name(value)
 
 
 class CreatedDirectory(BaseModel):

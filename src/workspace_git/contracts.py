@@ -16,6 +16,7 @@ GitActionName = Literal[
     "fetch",
     "pull",
     "push",
+    "set_remote_url",
     "read_file",
     "write_file",
 ]
@@ -52,6 +53,13 @@ class GitStatusEntry(BaseModel):
     conflicted: bool
 
 
+class GitRemoteInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    url: str
+
+
 class GitStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -66,6 +74,9 @@ class GitStatusResponse(BaseModel):
     has_commits: bool = True
     merging: bool = False
     rebasing: bool = False
+    remote_name: str = ""
+    remote_url: str = ""
+    remotes: list[GitRemoteInfo] = Field(default_factory=list)
     entries: list[GitStatusEntry] = Field(default_factory=list)
 
 
@@ -111,6 +122,8 @@ class GitOperationRequest(BaseModel):
     scope: GitDiffScope = "unstaged"
     all: bool = False
     message: str = ""
+    remote_name: str = ""
+    remote_url: str = ""
     content: str = ""
     expected_sha256: str = ""
 

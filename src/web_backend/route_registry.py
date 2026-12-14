@@ -7,7 +7,7 @@ from src.windows_package_update import install_update, update_info
 from .channel_api import channel_http_endpoint
 from .android_model_login import android_model_login_status, cancel_android_model_login, start_android_model_login
 from .node_open_diagnostics import receive_browser_trace
-from .directory_api import create_folder
+from .directory_api import clone_github_repo, create_folder
 
 
 class ApiRouteRegistry:
@@ -170,6 +170,7 @@ class ApiRouteRegistry:
         ("delete", "/api/graphs/{graph_id}", lambda core: core.graph_api.delete_graph),
         ("get", "/api/files", lambda core: core.system_api.list_files),
         ("post", "/api/files/directories", lambda core: create_folder),
+        ("post", "/api/files/git-clone", lambda core: clone_github_repo),
         ("get", "/api/files/read", lambda core: core.system_api.read_file),
         ("get", "/api/files/preview", lambda core: core.system_api.preview_file),
         ("get", "/api/files/raw", lambda core: core.system_api.raw_file),
@@ -292,6 +293,9 @@ class ApiRouteRegistry:
         def require_registered_user(request: Request) -> None:
             core.access_api.require_registered_user(request)
 
+        def require_developer(request: Request) -> None:
+            core.access_api.require_developer(request)
+
         def protect_event_settings(request: Request, section: str) -> None:
             if section.strip() == "events":
                 require_owner(request)
@@ -303,6 +307,8 @@ class ApiRouteRegistry:
                 dependencies.append(Depends(require_node_visible))
             if path == "/api/gateway/access":
                 dependencies.append(Depends(require_registered_user))
+            if path == "/api/files/git-clone":
+                dependencies.append(Depends(require_developer))
             if path in {"/api/gateway/billing", "/api/gateway/billing/tasks", "/api/gateway/usage/{date_text}"}:
                 dependencies.append(Depends(require_owner))
             if path in {"/api/events/apply", "/api/events/delete", "/api/events/diagnostics"} or path.startswith("/api/profiles/"):

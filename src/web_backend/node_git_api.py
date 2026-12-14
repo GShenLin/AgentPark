@@ -49,6 +49,8 @@ class GitActionBody(BaseModel):
     scope: GitDiffScope = "unstaged"
     all: bool = False
     message: str = ""
+    remote_name: str = ""
+    remote_url: str = ""
 
 
 class NodeGitApi(HostBoundService):
@@ -197,7 +199,7 @@ class NodeGitApi(HostBoundService):
         graph_id: str = "",
         request: Request = None,
     ):
-        allowed = {"stage", "unstage", "discard", "commit", "fetch", "pull", "push"}
+        allowed = {"stage", "unstage", "discard", "commit", "fetch", "pull", "push", "set_remote_url"}
         if body.action not in allowed:
             raise HTTPException(422, f"Unsupported Git action: {body.action}")
         git_request = GitOperationRequest(
@@ -207,6 +209,8 @@ class NodeGitApi(HostBoundService):
             scope=body.scope,
             all=body.all,
             message=body.message,
+            remote_name=body.remote_name,
+            remote_url=body.remote_url,
         )
         data, config, is_remote = self._dispatch(node_id, graph_id, request, git_request)
         if isinstance(data.get("status"), dict):

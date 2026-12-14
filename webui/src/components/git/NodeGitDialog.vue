@@ -14,6 +14,7 @@ import DialogCloseButton from '../DialogCloseButton.vue'
 import GitConfirmOverlay, { type GitPendingConfirm } from './GitConfirmOverlay.vue'
 import GitDiffEditorPane from './GitDiffEditorPane.vue'
 import GitFileListPane from './GitFileListPane.vue'
+import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
 import type { GitFileSelection } from './types'
 
 const props = defineProps<{
@@ -43,6 +44,8 @@ const mobilePane = ref<'files' | 'diff'>('files')
 const fileListRef = ref<InstanceType<typeof GitFileListPane> | null>(null)
 const diffEditorRef = ref<InstanceType<typeof GitDiffEditorPane> | null>(null)
 const pendingConfirm = ref<GitPendingConfirm | null>(null)
+const remoteUrlDialogOpen = ref(false)
+const remoteUrlError = ref('')
 
 let diffRequestVersion = 0
 
@@ -53,6 +56,12 @@ const branchLabel = computed(() => {
   return status.value.branch || '(HEAD)'
 })
 const totalChangedCount = computed(() => status.value?.entries.length ?? 0)
+const currentRemoteTitle = computed(() => {
+  const name = status.value?.remote_name
+  const url = status.value?.remote_url
+  if (name && url) return `${name}: ${url}`
+  return t('git.changeRemoteUrl')
+})
 const selectedHasParallelUnstaged = computed(() => {
   const current = selectedFile.value
   if (!current || !status.value) return false
@@ -191,6 +200,48 @@ function requestPull() {
   void applyAction('pull')
 }
 
+function openRemoteUrlDialog() {
+  if (actionBusy.value) return
+  remoteUrlError.value = ''
+  remoteUrlDialogOpen.value = true
+}
+
+function closeRemoteUrlDialog() {
+  if (actionBusy.value) return
+  remoteUrlDialogOpen.value = false
+  remoteUrlError.value = ''
+}
+
+async function saveRemoteUrl(payload: { remoteName: string; remoteUrl: string }) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  activeAction.value = 'set_remote_url'
+  remoteUrlError.value = ''
+  errorMessage.value = ''
+  feedbackMessage.value = ''
+  feedbackOutput.value = ''
+  try {
+    const res = await runNodeGitAction(props.nodeId, props.graphId, {
+      action: 'set_remote_url',
+      remote_name: payload.remoteName,
+      remote_url: payload.remoteUrl,
+    })
+    remoteUrlDialogOpen.value = false
+    feedbackMessage.value = res.summary || t('git.remoteUrlSaved')
+    feedbackOutput.value = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim()
+    if (res.status) {
+      status.value = res.status
+    } else {
+      await loadStatus({ keepFeedback: true })
+    }
+  } catch (error) {
+    remoteUrlError.value = appErrorMessage(error, t('git.actionFailed'))
+  } finally {
+    actionBusy.value = false
+    activeAction.value = ''
+  }
+}
+
 async function confirmPendingAction() {
   const pending = pendingConfirm.value
   if (!pending) return
@@ -234,6 +285,11 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (remoteUrlDialogOpen.value) {
+      event.preventDefault()
+      closeRemoteUrlDialog()
+      return
+    }
     if (pendingConfirm.value) {
       event.preventDefault()
       pendingConfirm.value = null
@@ -253,7 +309,8 @@ function onKeydown(event: KeyboardEvent) {
     && !event.shiftKey
   ) {
     if (
-      pendingConfirm.value
+      remoteUrlDialogOpen.value
+      || pendingConfirm.value
       || fileListRef.value?.hasContextMenu()
       || diffEditorRef.value?.isEditingInline()
       || isEditableElement(event.target)
@@ -269,6 +326,8 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch(() => [props.nodeId, props.graphId], () => {
+  remoteUrlDialogOpen.value = false
+  remoteUrlError.value = ''
   void loadStatus()
 })
 
@@ -310,6 +369,9 @@ onBeforeUnmount(() => {
               {{ loadingStatus ? t('common.loading') : t('git.refresh') }}
             </ActionButton>
             <template v-if="status?.is_repo">
+              <ActionButton compact :disabled="actionBusy" :title="currentRemoteTitle" @click="openRemoteUrlDialog">
+                {{ t('git.changeRemoteUrl') }}
+              </ActionButton>
               <ActionButton compact :disabled="actionBusy" @click="applyAction('fetch')">
                 {{ activeAction === 'fetch' ? t('git.fetching') : t('git.fetch') }}
               </ActionButton>
@@ -412,6 +474,17 @@ onBeforeUnmount(() => {
           :is-working="isWorking"
           @cancel="pendingConfirm = null"
           @confirm="confirmPendingAction"
+        />
+
+        <GitRemoteUrlOverlay
+          v-if="remoteUrlDialogOpen"
+          :remotes="status?.remotes ?? []"
+          :active-remote-name="status?.remote_name ?? ''"
+          :active-remote-url="status?.remote_url ?? ''"
+          :saving="activeAction === 'set_remote_url'"
+          :error="remoteUrlError"
+          @cancel="closeRemoteUrlDialog"
+          @save="saveRemoteUrl"
         />
       </section>
     </div>

@@ -88,6 +88,9 @@ def test_full_local_git_workflow_and_inline_edit(queue_app, tmp_path):
     assert status_res.status_code == 200, status_res.text
     status = status_res.json()
     assert status["is_repo"] is True
+    assert status["remote_name"] == "origin"
+    assert status["remote_url"] == str(bare)
+    assert status["remotes"] == [{"name": "origin", "url": str(bare)}]
     by_path = {entry["path"]: entry for entry in status["entries"]}
     assert by_path["hello.txt"]["unstaged"] is True
     assert by_path["notes.md"]["untracked"] is True
@@ -262,6 +265,17 @@ def test_remote_git_capability_and_routing(queue_app, tmp_path, monkeypatch):
     )
     assert bad_write.status_code == 409
 
+    # Remote set_remote_url routes through workspace_git
+    updated_url = "https://example.com/remote/updated.git"
+    set_url_res = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "set_remote_url", "remote_name": "origin", "remote_url": updated_url},
+    )
+    assert set_url_res.status_code == 200, set_url_res.text
+    assert set_url_res.json()["status"]["remote_url"] == updated_url
+    assert _git(remote_repo, "remote", "get-url", "origin").strip() == updated_url
+
     # Missing capability on outdated remote worker returns clear 422
     service._wait_online = lambda *_: {"capabilities": ["read_file"]}
     outdated = client.get(f"{BASE_URL}/status", params={"graph_id": "work"})
@@ -270,3 +284,85 @@ def test_remote_git_capability_and_routing(queue_app, tmp_path, monkeypatch):
     # Direct envelope sanity check
     env_raw = execute_git_envelope(remote_repo, {"action": "status"})
     assert json.loads(env_raw)["ok"] is True
+
+
+def test_set_remote_url_local_multi_remote_and_initial_remote(queue_app, tmp_path):
+    client, _, path = queue_app
+    repo, bare = _init_repo_with_remote(tmp_path)
+    mirror = tmp_path / "mirror.git"
+    mirror.mkdir()
+    _git(mirror, "init", "--bare")
+    _git(repo, "remote", "add", "upstream", "https://example.com/upstream/original.git")
+    _configure(path, working_path=str(repo))
+
+    # Update origin URL
+    update_origin = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "set_remote_url", "remote_name": "origin", "remote_url": str(mirror)},
+    )
+    assert update_origin.status_code == 200, update_origin.text
+    origin_payload = update_origin.json()
+    assert origin_payload["status"]["remote_name"] == "origin"
+    assert origin_payload["status"]["remote_url"] == str(mirror)
+    assert _git(repo, "remote", "get-url", "origin").strip() == str(mirror)
+
+    # Update specific secondary remote
+    new_upstream = "https://example.com/upstream/renamed.git"
+    update_upstream = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "set_remote_url", "remote_name": "upstream", "remote_url": new_upstream},
+    )
+    assert update_upstream.status_code == 200, update_upstream.text
+    remotes_by_name = {item["name"]: item["url"] for item in update_upstream.json()["status"]["remotes"]}
+    assert remotes_by_name["origin"] == str(mirror)
+    assert remotes_by_name["upstream"] == new_upstream
+    assert _git(repo, "remote", "get-url", "upstream").strip() == new_upstream
+
+    # Validation failures return 422
+    assert (
+        client.post(
+            f"{BASE_URL}/action",
+            params={"graph_id": "work"},
+            json={"action": "set_remote_url", "remote_name": "origin", "remote_url": "   "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"{BASE_URL}/action",
+            params={"graph_id": "work"},
+            json={"action": "set_remote_url", "remote_name": "origin", "remote_url": "--upload-pack=bad"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"{BASE_URL}/action",
+            params={"graph_id": "work"},
+            json={"action": "set_remote_url", "remote_name": "missing", "remote_url": str(bare)},
+        ).status_code
+        == 422
+    )
+
+    # Repo with no remotes adds origin on save
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _git(fresh, "init")
+    _configure(path, working_path=str(fresh))
+    initial_status = client.get(f"{BASE_URL}/status", params={"graph_id": "work"}).json()
+    assert initial_status["remote_name"] == ""
+    assert initial_status["remote_url"] == ""
+    assert initial_status["remotes"] == []
+
+    add_origin = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "set_remote_url", "remote_url": str(bare)},
+    )
+    assert add_origin.status_code == 200, add_origin.text
+    added = add_origin.json()["status"]
+    assert added["remote_name"] == "origin"
+    assert added["remote_url"] == str(bare)
+    assert _git(fresh, "remote", "get-url", "origin").strip() == str(bare)
