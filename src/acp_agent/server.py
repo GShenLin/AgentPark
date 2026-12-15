@@ -7,7 +7,8 @@ from threading import Lock, Thread
 from typing import BinaryIO
 from uuid import uuid4
 
-from .configuration import Configuration, native_defaults
+from .auth import TERMINAL_AUTH_METHOD_ID, auth_required_error, terminal_auth_method
+from .configuration import Configuration, NoChatProvidersError, native_defaults
 from .execution import Attachment, COMMANDS, Prompt, local_command, prompt_journal
 from .rpc import Connection, RequestId, RpcError, required_text, unknown_session
 from .sessions import Sessions
@@ -87,7 +88,7 @@ class AgentServer:
             raise RpcError(-32600, "Already initialized.")
         self.client = caps
         return {
-            "protocolVersion": 1, "authMethods": [],
+            "protocolVersion": 1, "authMethods": [terminal_auth_method()],
             "agentInfo": {"name": "agentpark", "title": "AgentPark", "version": "0.1.0"},
             "agentCapabilities": {
                 "loadSession": True,
@@ -109,6 +110,14 @@ class AgentServer:
                 return self._initialize(params)
             if self.client is None:
                 raise RpcError(-32600, "Initialize the ACP connection first.")
+            if method == "authenticate":
+                method_id = required_text(params, "methodId")
+                if method_id == TERMINAL_AUTH_METHOD_ID:
+                    raise RpcError(
+                        -32602,
+                        "Terminal authentication must be executed interactively using '--setup'.",
+                    )
+                raise RpcError(-32602, f"Unsupported authentication method: {method_id}")
             if method == "session/list":
                 cwd = params.get("cwd")
                 return self.sessions.page(_directory(cwd, "cwd", existing=False) if cwd is not None else None,
@@ -177,7 +186,10 @@ class AgentServer:
         if "selections" in options and method not in {"session/new", "session/resume"}:
             raise ValueError("AgentPark selections require session/new or session/resume.")
         if method == "session/new":
-            config = Configuration(native_defaults())
+            try:
+                config = Configuration(native_defaults())
+            except (FileNotFoundError, NoChatProvidersError) as exc:
+                raise auth_required_error(str(exc)) from exc
             state = config.selected(options.get("selections", {}))
             description = config.describe(state)
             session = self.sessions.create(cwd, config.defaults, state, attachment.directories)
@@ -190,7 +202,10 @@ class AgentServer:
             with self.sessions.edit(sid) as session:
                 if Path(session.cwd) != Path(cwd):
                     raise ValueError("ACP cwd differs from the stored session.")
-                config = Configuration(session.defaults)
+                try:
+                    config = Configuration(session.defaults)
+                except (FileNotFoundError, NoChatProvidersError) as exc:
+                    raise auth_required_error(str(exc)) from exc
                 selected = config.selected(options["selections"]) if "selections" in options else None
                 description = config.describe(session.state if selected is None else selected)
                 if method == "session/fork":

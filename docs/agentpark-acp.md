@@ -35,8 +35,9 @@ python -m src.cli acp
 }
 ```
 
+- `--setup` 启动交互式终端向导，用于配置本机模型提供商与 API Key 别名（同时通过 ACP `authMethods` 声明为 `terminal` 认证）。
 - 可选参数 `--graph` 指定会话所属的项目，默认值为 `default`。每个项目的 ACP 历史独立保存。
-- 便携版构建使用 `AgentPark.exe` 作为命令，参数为 `["acp"]`。该入口不打开 WebUI 或监听端口。
+- 便携版构建使用 `AgentPark.exe` 作为命令，参数为 `["acp"]`；独立的 `agentpark-acp` 二进制可直接运行（默认使用 `~/.agentpark` 作为配置目录）。这些入口均不打开 WebUI 或监听端口。
 - `--workspace-root` 指定存放 AgentPark 配置、内置技能和运行数据的安装目录。它与客户端的项目目录 `cwd` 用途不同。已有的 `AGENTPARK_CONFIG_PATH` 可指定本机 Provider 配置文件。
 - 客户端与进程之间使用 UTF-8 JSON Lines。标准输出专供协议使用，诊断输出走标准错误。连接建立后先发送 `initialize`，再发送带有 `cwd` 和 `mcpServers` 的 `session/new`。
 
@@ -44,7 +45,7 @@ python -m src.cli acp
 
 | 功能 | 实现行为 |
 | --- | --- |
-| 初始化 | 协商 ACP v1。使用本机 Provider 授权，`authMethods` 为空。 |
+| 初始化 | 协商 ACP v1，在 `authMethods` 中声明 `terminal` 认证（`--setup`）；尚未配置可用聊天提供商时，打开会话返回 `-32000` 认证错误。 |
 | 会话 | 支持 `session/new`、`list`、`load`、`resume`、`set_title`、`close`、`delete`。列表支持按工作目录过滤和游标分页。 |
 | 工作区 | 支持 `additionalDirectories`。按顺序传入现有本机目录的绝对路径，模型能看到全部根目录。相对路径仍以 `cwd` 为基准。加载、恢复或分叉时按本次请求重新指定附加目录，省略或传空数组会清空附加目录。 |
 | 配置 | `session/set_config_option` 返回完整选项。提供 `session/set_mode` 和相应通知。已有执行使用启动时的配置，变更从下一轮生效。 |

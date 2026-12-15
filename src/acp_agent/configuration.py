@@ -83,6 +83,10 @@ def native_defaults() -> dict:
     return defaults
 
 
+class NoChatProvidersError(ValueError):
+    """Raised when no chat-capable provider with models is configured."""
+
+
 class Configuration:
     """Session defaults and one fresh view of the provider catalog per operation."""
 
@@ -112,7 +116,7 @@ class Configuration:
             if options:
                 self.groups.append({"group": f"provider:{pid}", "name": pid, "options": _options(options)})
         if not self.models:
-            raise ValueError("Configure a chat provider with at least one model in AgentPark.")
+            raise NoChatProvidersError("Configure a chat provider with at least one model in AgentPark.")
 
     def choices(self, model_id: str) -> dict[str, dict[str, str]]:
         if model_id == _UNBOUND:

@@ -39,6 +39,10 @@ dependencies = [
     "markdownify>=1.2,<2",
 ]
 
+[project.scripts]
+agentpark = "src.cli:main"
+agentpark-acp = "src.acp_agent.launch:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 namespaces = false

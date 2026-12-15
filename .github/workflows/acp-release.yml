@@ -1,0 +1,173 @@
+name: Build & Release AgentPark ACP Binary
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            archive_ext: tar.gz
+            binary_name: agentpark-acp
+          - platform: darwin-aarch64
+            os: macos-latest
+            archive_ext: tar.gz
+            binary_name: agentpark-acp
+          - platform: windows-x86_64
+            os: windows-latest
+            archive_ext: zip
+            binary_name: agentpark-acp.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . "pyinstaller>=6.10,<7"
+
+      - name: Build standalone agentpark-acp binary
+        run: |
+          python -m PyInstaller --noconfirm --clean --distpath dist-acp AgentParkAcp.spec
+
+      - name: Verify ACP initialize handshake and authMethods
+        shell: python
+        run: |
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+
+          exe = Path("dist-acp/agentpark-acp/${{ matrix.binary_name }}").resolve()
+          assert exe.is_file(), f"Missing binary: {exe}"
+
+          with tempfile.TemporaryDirectory(prefix="acp-smoke-") as tmp:
+              env = dict(os.environ)
+              env["HOME"] = tmp
+              env["USERPROFILE"] = tmp
+              env.pop("AGENTPARK_WORKSPACE_ROOT", None)
+              env.pop("AGENTPARK_CONFIG_PATH", None)
+              payload = (
+                  json.dumps({
+                      "jsonrpc": "2.0",
+                      "id": 1,
+                      "method": "initialize",
+                      "params": {
+                          "protocolVersion": 1,
+                          "clientInfo": {"name": "CI Smoke Test", "version": "1.0.0"},
+                          "clientCapabilities": {
+                              "terminal": True,
+                              "fs": {"readTextFile": True, "writeTextFile": True},
+                              "_meta": {"terminal_output": True, "terminal-auth": True},
+                          },
+                      },
+                  })
+                  + "\n"
+                  + json.dumps({
+                      "jsonrpc": "2.0",
+                      "id": 2,
+                      "method": "session/new",
+                      "params": {"cwd": tmp, "mcpServers": []},
+                  })
+                  + "\n"
+              )
+              proc = subprocess.run(
+                  [str(exe)],
+                  cwd=tmp,
+                  input=payload.encode("utf-8"),
+                  capture_output=True,
+                  env=env,
+                  timeout=60,
+              )
+              assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+              lines = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+              assert len(lines) == 2, f"Expected 2 responses, got {lines}"
+              init_res = lines[0]["result"]
+              assert init_res["protocolVersion"] == 1
+              methods = init_res["authMethods"]
+              assert methods and methods[0]["type"] == "terminal", f"Invalid authMethods: {methods}"
+              assert methods[0]["args"] == ["--setup"]
+              assert lines[1]["error"]["code"] == -32000, f"Expected AUTH_REQUIRED (-32000), got {lines[1]}"
+              print("ACP smoke test passed:", init_res["agentInfo"], methods[0]["id"])
+
+      - name: Package release archive
+        shell: python
+        run: |
+          import os, tarfile, zipfile
+          from pathlib import Path
+
+          out_dir = Path("release-artifacts")
+          out_dir.mkdir(exist_ok=True)
+          src_dir = Path("dist-acp/agentpark-acp")
+          platform = "${{ matrix.platform }}"
+          ext = "${{ matrix.archive_ext }}"
+          archive_path = out_dir / f"agentpark-acp-{platform}.{ext}"
+
+          if ext == "tar.gz":
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  for item in sorted(src_dir.rglob("*")):
+                      tf.add(item, arcname=item.relative_to(src_dir).as_posix())
+          else:
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for item in sorted(src_dir.rglob("*")):
+                      if item.is_file():
+                          zf.write(item, arcname=item.relative_to(src_dir).as_posix())
+          print(f"Created {archive_path} ({archive_path.stat().st_size} bytes)")
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentpark-acp-${{ matrix.platform }}
+          path: release-artifacts/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-artifacts
+        run: |
+          sha256sum agentpark-acp-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "AgentPark ACP $TAG" \
+              --notes "Standalone AgentPark ACP v1 binaries for Linux, macOS, and Windows."
+          fi

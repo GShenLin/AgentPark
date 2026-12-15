@@ -50,15 +50,16 @@ On Windows:
 
 ### CLI Options
 
+- `--setup`: Runs interactive terminal setup to configure a model provider and API key alias (also advertised as ACP v1 `terminal` authentication in `authMethods`).
 - `--graph <id>`: Scopes ACP session history to a specific AgentPark project (default: `default`).
-- `--workspace-root <dir>`: Points to the AgentPark installation/settings directory (distinct from the client project `cwd`).
+- `--workspace-root <dir>`: Points to the AgentPark installation/settings directory (distinct from the client project `cwd`). Standalone `agentpark-acp` binaries default to `~/.agentpark`.
 - `AGENTPARK_CONFIG_PATH`: Optional environment variable pointing to a custom local `modelProvider.json`.
 
 ### Protocol Capabilities
 
 | Capability | Behavior |
 | --- | --- |
-| Initialization | Negotiates ACP v1 over UTF-8 JSON Lines (`stdout` for protocol traffic, `stderr` for diagnostics). |
+| Initialization | Negotiates ACP v1 over UTF-8 JSON Lines (`stdout` for protocol traffic, `stderr` for diagnostics). Advertises `terminal` authentication (`--setup`) in `authMethods` and returns `-32000` (`AUTH_REQUIRED`) if no chat provider is configured yet. |
 | Sessions | Supports `session/new`, `session/list` (with `cwd` filtering and cursor pagination), `session/load` (history replay), `session/resume`, `session/set_title`, `session/close`, `session/delete`, and `session/fork`. |
 | Workspaces | Supports `cwd` and ordered `additionalDirectories` (absolute local paths). |
 | Configuration & Modes | Exposes dynamic `configOptions` (model, collaboration mode, thinking, reasoning effort/summary, web search) via `session/set_config_option` and `session/set_mode`. |
