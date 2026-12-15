@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from functools import cache
 import time
 
 from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
@@ -52,11 +53,18 @@ KEYS.update({f'kp_{i}': 0x60 + i for i in range(10)})
 BUTTONS = {'left': (2, 4), 'right': (8, 16), 'middle': (32, 64)}
 
 
-def send(item):
+@cache
+def _input_api():
     api = ctypes.WinDLL('user32', use_last_error=True)
     api.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     api.SendInput.restype = wintypes.UINT
-    if api.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) != 1:
+    api.GetSystemMetrics.argtypes = [ctypes.c_int]
+    api.GetSystemMetrics.restype = ctypes.c_int
+    return api
+
+
+def send(item):
+    if _input_api().SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) != 1:
         raise ComputerUseError('Windows rejected input (check target elevation and desktop access).')
 
 
@@ -68,11 +76,13 @@ def mouse_event(flags, data=0):
     send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
+def move_relative(dx: int, dy: int) -> None:
+    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, _MOUSEEVENTF_MOVE, 0, AGENTPARK_INPUT_SIGNATURE))))
+
+
 def move_cursor(point):
-    """Move cursor to physical screen (x, y) via signed SendInput so human-override hooks ignore it."""
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-    user32.GetSystemMetrics.restype = ctypes.c_int
+    """Move cursor to physical screen (x, y) via signed SendInput to distinguish it from physical input."""
+    user32 = _input_api()
     vx = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
     vy = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
     vw = max(1, user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
@@ -101,7 +111,7 @@ def literal_text(text, cancel, guard):
             key_event(scan=code, flags=6)
 
 
-def chord(key, cancel, guard):
+def chord(key, cancel, guard, *, is_down=None, sample_across_frames=False):
     if not isinstance(key, str) or not key:
         raise ComputerUseError('key must be a + separated keyboard chord')
     values = []
@@ -120,27 +130,87 @@ def chord(key, cancel, guard):
         for vk in values:
             raise_if_cancel_requested(cancel)
             guard()
+            if is_down:
+                # Physical modifiers must never turn an agent's UI key into
+                # a different shortcut (e.g. Shift+Escape in a play viewport).
+                modifiers = {0x10: (0x10, 0xA0, 0xA1), 0x11: (0x11, 0xA2, 0xA3),
+                             0x12: (0x12, 0xA4, 0xA5), 0x5B: (0x5B,), 0x5C: (0x5C,)}
+                if is_down(vk) or any(is_down(mod) and not set(pressed).intersection(group)
+                                      for mod, group in modifiers.items()):
+                    raise ComputerUseError('Shared key or modifier already held. Observe before retrying.')
+            raise_if_cancel_requested(cancel)
             key_event(vk=vk)
             pressed.append(vk)
+        # Some frame-sampled surfaces ignore a down/up pair arriving in the
+        # same frame. Keep a single tap observable without delaying shortcuts.
+        if sample_across_frames and len(values) == 1:
+            deadline = time.perf_counter() + .040
+            while (remaining := deadline - time.perf_counter()) > 0:
+                raise_if_cancel_requested(cancel)
+                time.sleep(min(.005, remaining))
     finally:
         for vk in reversed(pressed):
             key_event(vk=vk, flags=2)
 
 
-def move(point, cancel, guard):
+def _path(start, end, duration, cancel, guard, *, clock=time.perf_counter, sleep=time.sleep):
+    """Follow absolute 120 Hz deadlines. Skip missed samples, never the endpoint."""
+    began = clock()
+    frame = 1
+    previous = start
+    while True:
+        raise_if_cancel_requested(cancel)
+        remaining = began + min(frame / 120, duration) - clock()
+        if remaining > 0:
+            sleep(remaining)
+            raise_if_cancel_requested(cancel)
+        now = clock()
+        progress = 1. if now >= began + duration else (now - began) / duration
+        point = tuple(round(a + (b - a) * progress) for a, b in zip(start, end))
+        guard(point)
+        if point != previous or progress >= 1:
+            raise_if_cancel_requested(cancel)
+            move_cursor(point)
+            previous = point
+        if progress >= 1:
+            return
+        frame = max(frame + 1, int((clock() - began) * 120) + 1)
+
+
+def move(point, cancel, guard, *, duration_ms=None):
     raise_if_cancel_requested(cancel)
     guard(point)
-    move_cursor(point)
+    if duration_ms is None:
+        move_cursor(point)
+        return
+    import win32gui
+    duration = integer(duration_ms, 'duration_ms', 50) / 1000
+    start = win32gui.GetCursorPos()
+    guard(start)
+    if start != point:
+        _path(start, point, duration, cancel, guard)
+
+
+def verify_cursor(point, guard):
+    """Recheck the shared cursor before a button or wheel event, not just the intended hit."""
+    import win32gui
+    guard(point)
+    if win32gui.GetCursorPos() != point:
+        raise ComputerUseError('Pointer moved off target; observe again before clicking or scrolling.')
 
 
 def click(point, button, count, cancel, guard):
+    import win32gui
     if button not in BUTTONS:
         raise ComputerUseError('mouse_button must be left, right, or middle')
     integer(count, 'click_count', 1, 3)
     for i in range(count):
         raise_if_cancel_requested(cancel)
         guard(point)
-        move_cursor(point)
+        if win32gui.GetCursorPos() != point:
+            move_cursor(point)
+        verify_cursor(point, guard)
+        raise_if_cancel_requested(cancel)
         down, up = BUTTONS[button]
         mouse_event(down)
         try:
@@ -152,21 +222,15 @@ def click(point, button, count, cancel, guard):
 
 
 def drag(start, end, duration_ms, cancel, guard):
-    duration = integer(duration_ms, 'duration_ms', 50, 5000) / 1000
+    duration = integer(duration_ms, 'duration_ms', 50) / 1000
+    raise_if_cancel_requested(cancel)
     guard(start)
     guard(end)
     move_cursor(start)
+    verify_cursor(start, guard)
+    raise_if_cancel_requested(cancel)
     mouse_event(2)
     try:
-        began = time.monotonic()
-        while True:
-            raise_if_cancel_requested(cancel)
-            progress = min(1, (time.monotonic() - began) / duration)
-            point = tuple(round(a + (b - a) * progress) for a, b in zip(start, end))
-            guard(point)
-            move_cursor(point)
-            if progress >= 1:
-                break
-            sleep_with_cancel(0.015, cancel)
+        _path(start, end, duration, cancel, guard)
     finally:
         mouse_event(4)

@@ -58,6 +58,8 @@ class AutomationClient:
         self._closed = False
         self._uia = None
         self._condition = None
+        self._focus_request = None
+        self._surface = self._surface_owner = None
         self._previous_dpi: int | None = None
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         try:
@@ -87,6 +89,8 @@ class AutomationClient:
         if self._closed:
             return
         self._check_thread()
+        self._surface = self._surface_owner = None
+        self._focus_request = None
         self._condition = None
         self._uia = None
         # Release cyclic COM references before the apartment goes away.
@@ -109,6 +113,43 @@ class AutomationClient:
         self._check_thread()
         element = self._uia.GetFocusedElement()
         return element if element else None
+
+    def control_surface(self, hwnd, pid, root_id, surface_types, owner=None) -> bool:
+        """Keep one MTA element for this input session, refresh its properties on every probe."""
+        self._check_thread()
+        if self._focus_request is None:
+            request = self._uia.CreateCacheRequest()
+            # We only read the batched values. Do not create a live provider
+            # proxy or walk child elements on the realtime sampling path.
+            request.TreeScope = self._types.TreeScope_Element
+            request.AutomationElementMode = self._types.AutomationElementMode_None
+            names = ('IsPassword', 'HasKeyboardFocus', 'IsEnabled', 'ProcessId', 'NativeWindowHandle',
+                     'ControlType', 'RuntimeId', 'IsTextPatternAvailable', 'IsValuePatternAvailable',
+                     'IsTextEditPatternAvailable')
+            self._focus_properties = [getattr(self._types, f'UIA_{name}PropertyId') for name in names]
+            for prop in self._focus_properties:
+                request.AddProperty(prop)
+            self._focus_request = request
+        # Resolving the focused element can cost several application frames.
+        # Only an exact, already verified root may use BuildUpdatedCache. On
+        # failure drop the proxy and require a new full focus lookup.
+        element = self._surface if owner is not None and owner is self._surface_owner else None
+        self._surface = self._surface_owner = None
+        if element is None:
+            element = self.focused()
+        if element is None:
+            return False
+        focus = element.BuildUpdatedCache(self._focus_request)
+        if not focus:
+            return False
+        password, focused, enabled, process, handle, kind, identity, *patterns = (
+            focus.GetCachedPropertyValue(prop) for prop in self._focus_properties)
+        safe = (password is False and focused is True and enabled is True and process == pid
+                and handle == hwnd and kind in surface_types and identity == root_id
+                and all(value is False for value in patterns))
+        if safe and owner is not None:
+            self._surface, self._surface_owner = element, owner
+        return safe
 
     def children(self, element: Any) -> list[Any]:
         self._check_thread()

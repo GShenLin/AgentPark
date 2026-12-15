@@ -18,7 +18,14 @@ test('the whole tray icon flashes while messages are unread and each right-click
     popUpContextMenu(menu) { this.menu = menu }
     destroy() { this.destroyed = true }
   }
+  const channels = [], states = []
+  let disconnected = 0, authenticate
   class Channel {
+    constructor(target, disconnect) {
+      this.disconnect = () => { this.closed = true; disconnect() }
+      channels.push(this)
+      if (target.token === 'next') this.ready = new Promise(resolve => { authenticate = resolve })
+    }
     ready = Promise.resolve()
     request(action, fields) {
       requests.push({ action, fields })
@@ -27,7 +34,7 @@ test('the whole tray icon flashes while messages are unread and each right-click
     dispose() { this.closed = true }
   }
   vm.runInNewContext(fs.readFileSync(require.resolve('./tray-host.cjs'), 'utf8'), {
-    console, module: exports, Buffer,
+    console: { error() {} }, module: exports, Buffer,
     setTimeout: (fn, delay) => { const id = Symbol(); timeouts.set(id, { fn, delay }); return id },
     clearTimeout: id => timeouts.delete(id),
     setInterval: (fn, delay) => { const id = Symbol(); intervals.set(id, { fn, delay }); return id },
@@ -51,11 +58,11 @@ test('the whole tray icon flashes while messages are unread and each right-click
       if (id === './tray-channel.cjs') return { TrayChannel: Channel }
       if (id === './tray-menu.cjs') return require(id)
       if (id === './brand.cjs') return require(id)
-      if (id === './workspace-window.cjs') return { openWorkspace: async origin => { workspaces.push(origin) } }
+      if (id === './workspace-window.cjs') return { setWorkspaceRestarting: (_, state) => states.push(state), openWorkspace: async origin => { workspaces.push(origin) } }
       throw new Error(id)
     },
   })
-  const host = exports.exports.startTray({ origin: 'http://127.0.0.1:8788', token: 'test', openWorkspace: true }, () => {})
+  const host = exports.exports.startTray({ origin: 'http://127.0.0.1:8788', token: 'test', openWorkspace: true }, () => { disconnected++ })
   await tick()
   assert.deepEqual(workspaces, ['http://127.0.0.1:8788'])
   workspaces.length = 0
@@ -115,6 +122,33 @@ test('the whole tray icon flashes while messages are unread and each right-click
   await poll()
   assert.equal(intervals.size, 1)
   assert.equal(tray.destroyed, undefined) // Wait for backend shutdown, not just a menu click.
+  const restart = tray.menu.find(item => item.label === '重启 AgentPark')
+  restart.click()
+  restart.click()
+  await tick()
+  assert.equal(requests.filter(item => item.action === 'restart').length, 1)
+  assert.deepEqual(states, [true])
+  channels[0].disconnect()
+  assert.equal(disconnected, 0)
+  const handoff = host.takeOver({ origin: 'http://127.0.0.1:8788', token: 'next', openWorkspace: true })
+  assert.equal(host.token, 'test')
+  assert.match(tray.tooltip, /重启中/)
+  authenticate()
+  await handoff
+  assert.equal(host.token, 'next')
+  assert.deepEqual(states, [true, false])
+  assert.equal(workspaces.length, 2)
+  assert.equal(tray.destroyed, undefined)
+  restart.click()
+  await tick()
+  const timeout = [...timeouts.values()].find(entry => entry.delay === 300000)
+  timeout.fn()
+  assert.equal(host.restarting, false)
+  assert.equal(disconnected, 0)
+  assert.match(errors.pop()[1], /重启超时/)
+  assert.deepEqual(states, [true, false, true, false])
+  channels[1].disconnect()
+  assert.equal(disconnected, 1)
   host.dispose()
   assert.equal(tray.destroyed, true)
   assert.equal(timeouts.size + intervals.size, 0)

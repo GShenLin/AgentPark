@@ -1,13 +1,16 @@
 """Bounded multi-window snapshots, smart frame-diff settling, and exact input credentials."""
 from __future__ import annotations
 
+import base64
 import uuid
 
 from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
 from .action_overlay import annotate_action
-from .contracts import ComputerUseError, Observation, integer
+from .contracts import ComputerUseError, Observation, RegionOriginError, integer
 from .frame_diff import (
     IMAGE_PROFILES,
+    render_roi_crop,
+    scale_coordinate,
     SETTLE_MODES,
     downscale_luma,
     encode_prepared_image,
@@ -17,6 +20,7 @@ from .frame_diff import (
 
 
 MAX_SCREENSHOTS = 4
+MAX_REFERENCE_BYTES = 8 * 1024**2
 
 
 def observation_options(args):
@@ -122,12 +126,18 @@ def collect_observations(
         img_w = 0
         img_h = 0
         thumb = None
+        reference = None
         if raw_image is not None:
             if raw_image.size != (win_w, win_h):
                 raise ComputerUseError(f'Capture size {raw_image.size} does not match window bounds; observe again.')
             thumb = downscale_luma(raw_image)
             prepared, _ = prepare_display_image(raw_image, image_profile)
             img_w, img_h = prepared.size
+            if mode == 'window' and current.get('is_foreground') and 'pointer_screen' in state:
+                px, py = state['pointer_screen']
+                if rect[0] <= px < rect[2] and rect[1] <= py < rect[3]:
+                    view['pointer_image'] = dict(x=(px-rect[0])*img_w//win_w, y=(py-rect[1])*img_h//win_h,
+                                                 width=img_w, height=img_h)
             if (img_w, img_h) != (win_w, win_h):
                 view['coordinate_space'] = 'image_pixels'
             overlay = None
@@ -147,12 +157,22 @@ def collect_observations(
             })
             if overlay is not None:
                 screenshots[-1]['action_overlay'] = overlay
+            if mode == 'window' and pointer_feedback is None and current.get('is_foreground'):
+                # Count binary bytes, not base64 characters. Keep the exact
+                # pixels the caller inspected, including on dense native PNGs.
+                binary_size = len(encoded) // 4 * 3 - encoded[-2:].count('=')
+                if binary_size <= MAX_REFERENCE_BYTES:
+                    reference = base64.b64decode(encoded)
+                else:
+                    view['reference_error'] = 'Image exceeds 8 MiB. Use the fast profile for realtime input.'
         transient_ids = tuple(w['id'] for w in state.get('transient_windows', []))
         observations[token] = Observation(
             owner, current, rect, state.get('elements', []), state.get('focus'),
             clock(), generation, raw_image is not None, state.get('native_focus'),
             window, options.copy(), image_width=img_w, image_height=img_h,
             thumbnail=thumb, transient_ids=transient_ids,
+            root_id=tuple(state['root_id']) if state.get('root_id') else None,
+            reference_image=reference, reference_error=view.get('reference_error'),
         )
         return view, state
 
@@ -200,3 +220,61 @@ def collect_observations(
         ),
     }
     return result, observations
+
+
+def inspect_region(backend, window, observation, args, cancel):
+    rect = backend.rectangle(window)
+    if rect != observation.rect:
+        raise ComputerUseError('Window moved or resized; call get_window_state again.')
+    if not observation.has_image:
+        raise ComputerUseError('inspect_region requires a screenshot observation.')
+    coord_space = args.get('coordinate_space', 'image_pixels')
+    if coord_space not in ('image_pixels', 'window_pixels'):
+        raise ComputerUseError('coordinate_space must be image_pixels or window_pixels')
+
+    win_w = rect[2] - rect[0]
+    win_h = rect[3] - rect[1]
+    img_w = observation.image_width or win_w
+    img_h = observation.image_height or win_h
+
+    extent_w, extent_h = (win_w, win_h) if coord_space == 'window_pixels' else (img_w, img_h)
+    try:
+        raw_x = integer(args.get('x'), 'x', 0, extent_w - 1)
+        raw_y = integer(args.get('y'), 'y', 0, extent_h - 1)
+    except ComputerUseError as exc:
+        raise RegionOriginError(
+            f'{exc}. In {coord_space}, use x=0..{extent_w-1}, y=0..{extent_h-1}. '
+            f'Image {img_w}x{img_h}, native window {win_w}x{win_h}. '
+            'For native coordinates set coordinate_space="window_pixels". Reuse the same observation_id.'
+        ) from exc
+    raw_w = integer(args.get('width'), 'width', 16, 640)
+    raw_h = integer(args.get('height'), 'height', 16, 640)
+    grid_step = integer(args.get('grid_step', 20), 'grid_step', 10, 100)
+
+    if coord_space == 'image_pixels' and (img_w != win_w or img_h != win_h):
+        x = scale_coordinate(raw_x, image_extent=img_w, window_extent=win_w, name='x')
+        y = scale_coordinate(raw_y, image_extent=img_h, window_extent=win_h, name='y')
+        width = min(640, max(16, round(raw_w * win_w / img_w)))
+        height = min(640, max(16, round(raw_h * win_h / img_h)))
+    else:
+        x, y, width, height = raw_x, raw_y, raw_w, raw_h
+
+    mode = observation.options.get('capture_mode', 'window')
+    raw_image = backend.capture(window, cancel, mode)
+    raise_if_cancel_requested(cancel)
+    if raw_image.size != (win_w, win_h):
+        raise ComputerUseError(f'Capture size {raw_image.size} does not match window bounds; observe again.')
+    b64, meta = render_roi_crop(raw_image, x=x, y=y, width=width, height=height, grid_step=grid_step)
+    return {
+        'kind': 'computer_use_roi',
+        'window': window,
+        'observation_id': args.get('observation_id') or args.get('screenshotId'),
+        'window_width': win_w,
+        'window_height': win_h,
+        'roi': {**meta, 'base64_image': b64},
+        'observation_consumed': False,
+        'next': (
+            'Read exact window-pixel coordinates from the 1:1 grid and call click/drag/act_sequence '
+            'with coordinate_space="window_pixels" and the same observation_id.'
+        ),
+    }

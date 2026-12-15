@@ -40,8 +40,8 @@ class RestartRecoveryCoordinator:
         self._cache_dir_override = str(cache_dir or "").strip()
         self._graphs_dir_override = str(graphs_dir or "").strip()
 
-    def capture_running_nodes(self) -> dict[str, Any]:
-        return run_with_interprocess_lock(self._lock_path(), self._capture_running_nodes_locked)
+    def capture_running_nodes(self, *, validate_only: bool = False) -> dict[str, Any]:
+        return run_with_interprocess_lock(self._lock_path(), lambda: self._capture_running_nodes_locked(validate_only))
 
     def recover_pending_nodes(self) -> dict[str, Any]:
         return run_with_interprocess_lock(self._lock_path(), self._recover_pending_nodes_locked)
@@ -79,7 +79,7 @@ class RestartRecoveryCoordinator:
 
         return run_with_interprocess_lock(self._lock_path(), complete)
 
-    def _capture_running_nodes_locked(self) -> dict[str, Any]:
+    def _capture_running_nodes_locked(self, validate_only: bool) -> dict[str, Any]:
         restart_id = uuid.uuid4().hex
         prepared: list[dict[str, Any]] = []
         unsafe: list[str] = []
@@ -137,6 +137,9 @@ class RestartRecoveryCoordinator:
             raise RestartRecoveryError(
                 "working nodes have no recoverable inflight state: " + ", ".join(sorted(unsafe))
             )
+
+        if validate_only:
+            return {"ok": True, "validated": len(prepared)}
 
         written: list[dict[str, Any]] = []
         try:

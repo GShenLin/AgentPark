@@ -1,11 +1,33 @@
 """Shared desktop exclusion and observation epoch across AgentPark processes."""
 from contextlib import contextmanager
 import ctypes
+from ctypes import wintypes
+from functools import cache
 import mmap
 import struct
 
 from src.runtime_cancellation import raise_if_cancel_requested
 from .contracts import ComputerUseError
+
+
+@cache
+def _desktop_api():
+    api = ctypes.WinDLL('user32', use_last_error=True)
+    api.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    api.OpenInputDesktop.restype = wintypes.HANDLE
+    api.CloseDesktop.argtypes = [wintypes.HANDLE]
+    api.CloseDesktop.restype = wintypes.BOOL
+    return api
+
+
+def require_input_desktop():
+    """Probe desktop access at the operation, independently of session metadata."""
+    api = _desktop_api()
+    handle = api.OpenInputDesktop(0, False, 1)
+    if not handle:
+        raise ComputerUseError('Windows input desktop unavailable (OpenInputDesktop failed).')
+    if not api.CloseDesktop(handle):
+        raise ComputerUseError('Cannot close the Windows desktop check handle.')
 
 
 class WindowsDesktopSession:

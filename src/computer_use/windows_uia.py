@@ -50,7 +50,7 @@ def _observe(client, hwnd, include_text, limit, cancel):
     root = client.window(hwnd)
     focus = client.focused()
     focus_id = client.runtime_id(focus) if focus is not None else None
-    result = {'focus': focus_id, 'elements': [], 'accessibility': None}
+    result = {'focus': focus_id, 'root_id': client.runtime_id(root), 'elements': [], 'accessibility': None}
     if not include_text:
         return result
     pending = deque([(root, 0)])
@@ -149,7 +149,7 @@ def verify_focus(observation):
         current = client.focused()
         if current is None or observation.focus is None or client.runtime_id(current) != observation.focus:
             raise ComputerUseError('Keyboard focus changed or is unknown; observe again before typing.')
-        if client.record(current, 0)['password']:
+        if current.CurrentIsPassword:
             raise ComputerUseError('Password controls are not exposed by desktop tools.')
 
     _get_runtime().call(operation)

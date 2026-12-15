@@ -10,6 +10,7 @@ hiddenimports += collect_submodules('fastapi')
 hiddenimports += collect_submodules('uvicorn')
 computer_datas, computer_binaries = [], []
 if sys.platform == 'win32':
+    hiddenimports += ['cv2', 'windows_capture.windows_capture']
     package_datas, package_binaries, package_imports = collect_all('comtypes')
     computer_datas += package_datas
     computer_binaries += package_binaries
@@ -47,7 +48,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['flask', 'pywinauto', 'win32ui', 'cv2', 'claude_agent_sdk', 'jieba.lac_small', 'jieba.posseg', 'jieba.analyse'],
+    excludes=['flask', 'pywinauto', 'win32ui', 'claude_agent_sdk', 'jieba.lac_small', 'jieba.posseg', 'jieba.analyse'],
     noarchive=False,
     optimize=0,
 )

@@ -3,7 +3,7 @@ import threading
 import uuid
 
 from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent
-from .contracts import ComputerUseError
+from .contracts import ComputerUseError, RegionOriginError
 from .human_guard import GUARD_ERROR_REASONS, HumanInputGuard, HumanOverrideInterrupt
 from .service import ComputerUseService
 
@@ -41,6 +41,10 @@ def close_agent_desktop_tasks(agent):
     if owner and _service is not None:
         from .fast_actor.runtime import stop_active_run
         stop_active_run(owner, reason='skill_deactivated', detail='Desktop skill was deactivated.')
+        session = _service.realtime_for(owner)
+        if session:
+            session.token.trigger('skill_deactivated')
+        _service.cues.forget(owner)
         watch = _service.watch_for(owner)
         if watch:
             watch.token.trigger('skill_deactivated')
@@ -54,9 +58,9 @@ def dispatch(method, args, agent):
         service = get_service()
         upstream_cancel = cancel_source_from_agent(agent)
         if method in _MUTATING_METHODS:
-            with _guard.session(upstream_cancel) as (token, cancel):
+            with _guard.session(upstream_cancel) as (token, cancel, monitor):
                 try:
-                    result = service.call(method, owner, args, cancel)
+                    result = service.call(method, owner, args, cancel, monitor=monitor)
                 except CancellationRequested:
                     token.raise_if_triggered()
                     raise
@@ -76,6 +80,9 @@ def dispatch(method, args, agent):
         }, ensure_ascii=False)
     except CancellationRequested as exc:
         return json.dumps({'status': 'stopped', 'error': str(exc), 'next': 'Read current window state before retrying.'})
+    except RegionOriginError as exc:
+        return json.dumps({'status': 'error', 'error': str(exc), 'observation_consumed': False,
+                           'next': 'Correct the crop origin on the same observation.'})
     except ComputerUseError as exc:
         return json.dumps({'status': 'error', 'error': str(exc), 'next': 'Read current window state before retrying.'}, ensure_ascii=False)
     except Exception as exc:

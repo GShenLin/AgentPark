@@ -17,6 +17,7 @@ from .fast_actor.review import InvalidReviewEvidence, check_frame_ids
 from .fast_actor.turn_control import TurnCancellation
 from .human_guard import GUARD_ERROR_REASONS, HumanInterruptToken, HumanOverrideDetector, Win32LowLevelInputMonitor
 from .overlay_hud import DesktopOverlayHud
+from .player_controls import ControlTimeline
 from .timeline import Timeline, encode_frame, export_evidence, select_samples
 
 _REVIEW_JOIN_TIMEOUT_SEC = 5.0
@@ -30,20 +31,22 @@ class WatchOptions:
     question: str
     review_interval_sec: int
     max_reviews: int
+    control_windows: tuple[dict, ...] = ()
 
 
 @contextmanager
-def observation_guard(token, window, review):
-    monitor = Win32LowLevelInputMonitor(HumanOverrideDetector(token), keyboard_only=True)
+def observation_guard(token, window, review, player):
+    monitor = Win32LowLevelInputMonitor(HumanOverrideDetector(token), player_edge=player.on_control)
     hud = DesktopOverlayHud()
     try:
         if not monitor.start():
-            raise ComputerUseError('Cannot install double-Esc stop monitor.')
+            raise ComputerUseError('Cannot install observation input monitor.')
         mode = '只读 · GPT_GSL 分析' if review else '只读 · 本地采样'
+        mode += f' · 操作关联 ×{len(player.sources)}'
         title = window.get('title') or str(window['id'])
         if not hud.start(token, label=f'{mode} | {title[:28]}', required=True):
             raise ComputerUseError('Cannot display stop HUD.')
-        yield hud
+        yield hud, player
     finally:
         monitor.stop()
         hud.close()
@@ -85,13 +88,13 @@ class WindowWatch:
             return {'revision': self.revision, 'remaining_calls': self.options.max_reviews - self.calls}
 
     def _wait_for_review_slot(self, last_revision: int) -> None:
-        deadline = time.monotonic() + self.options.review_interval_sec
+        deadline = time.perf_counter() + self.options.review_interval_sec
         with self.condition:
             while True:
                 raise_if_cancel_requested(self.cancel)
                 if self.revision != last_revision:
                     return
-                remaining = deadline - time.monotonic()
+                remaining = deadline - time.perf_counter()
                 if remaining <= 0:
                     return
                 self.condition.wait(min(0.05, remaining))
@@ -116,11 +119,11 @@ class WindowWatch:
                     revision, question = self.revision, self.question
                     last_revision = revision
                     self.calls += 1
-                started = time.monotonic()
+                started = time.perf_counter()
                 review_cancel = TurnCancellation(self.cancel, self, revision)
                 try:
                     result = reviewer.review(prompt_text=question, cancel=review_cancel, images=[
-                        (f'+{x.at_ms} ms since observation began', 'image/jpeg', x.encoded()) for x in frames
+                        (f"Image window {self.window['id']}; {x.label()}", 'image/jpeg', x.encoded()) for x in frames
                     ])
                 except (CancellationRequested, InvalidReviewEvidence) as exc:
                     # The built-in client can reject malformed evidence before returning it.
@@ -140,8 +143,8 @@ class WindowWatch:
                     self.reviews.append(dict(
                         revision=revision, summary=result.summary, finding=result.finding,
                         evidence_seq=[frames[i-1].seq for i in result.frame_ids],
-                        samples=[dict(seq=x.seq, at_ms=x.at_ms) for x in frames],
-                        model_ms=round((time.monotonic()-started)*1000),
+                        samples=[x.metadata() for x in frames],
+                        model_ms=round((time.perf_counter()-started)*1000),
                     ))
                     self.condition.notify_all()
         except Exception as exc:
@@ -153,10 +156,11 @@ class WindowWatch:
         prev = None
         next_report = 0
         while True:
-            start = time.monotonic()
+            start = time.perf_counter()
+            controls = self.player.snapshot(self.started, start)
             image, bounds = service.sample(self.window, self.cancel)
-            captured = time.monotonic()
-            frame, prev = encode_frame(image, self.timeline.total+1, self.started, start, captured, prev, bounds)
+            captured = time.perf_counter()
+            frame, prev = encode_frame(image, self.timeline.total+1, self.started, start, captured, prev, bounds, controls)
             with self.condition:
                 raise_if_cancel_requested(self.cancel)
                 self.timeline.append(frame)
@@ -164,36 +168,52 @@ class WindowWatch:
             if captured >= next_report:
                 report_tool_progress(self.status(), request_report=frame.seq == 1)
                 next_report = captured + 1
-            sleep_with_cancel(start + 1/self.options.fps - time.monotonic(), self.cancel)
+            # A control edge can advance the next sample, never beyond the global 15 FPS cap.
+            sleep_with_cancel(start + 1/15 - time.perf_counter(), self.cancel)
+            deadline = start + 1/self.options.fps
+            while (remaining := deadline - time.perf_counter()) > 0:
+                raise_if_cancel_requested(self.cancel)
+                if self.player.changed.wait(min(.05, remaining)):
+                    break
 
     def run(self, service, owner):
+        with service.observing(owner, self, self.cancel):
+            targets = [self.window, *(service.backend.resolve(w) for w in self.options.control_windows)]
+            if len({w['id'] for w in targets}) != len(targets):
+                raise ComputerUseError('Control sources must be distinct from each other and the watched window.')
+            player = ControlTimeline(targets, service.backend)
+            with observation_guard(self.token, self.window, self.question, player) as session:
+                self.hud, self.player = session
+                return self._run_session(service)
+
+    def _run_session(self, service):
         worker_stuck = False
         capture_error = None
-        with service.observing(owner, self, self.cancel), observation_guard(self.token, self.window, self.question) as hud:
-            self.hud = hud
-            self.started = time.monotonic()
-            timer = threading.Timer(self.options.duration_sec, self.token.trigger, args=('duration',))
-            timer.daemon = True
-            worker = None
-            timer.start()
-            try:
-                if self.question:
-                    worker = threading.Thread(target=self._review, name='window-watch-review', daemon=True)
-                    worker.start()
-                self._capture(service)
-            except CancellationRequested as exc:
-                if not self.token.is_triggered:
-                    capture_error = exc
-            except Exception as exc:
+        self.started = time.perf_counter()
+        timer = threading.Timer(self.options.duration_sec, self.token.trigger, args=('duration',))
+        timer.daemon = True
+        worker = None
+        timer.start()
+        try:
+            self.player.arm()
+            if self.question:
+                worker = threading.Thread(target=self._review, name='window-watch-review', daemon=True)
+                worker.start()
+            self._capture(service)
+        except CancellationRequested as exc:
+            if not self.token.is_triggered:
                 capture_error = exc
-            finally:
-                timer.cancel()
-                self.token.trigger('closed')
-                with self.condition:
-                    self.condition.notify_all()
-                if worker is not None:
-                    worker.join(timeout=_REVIEW_JOIN_TIMEOUT_SEC)
-                    worker_stuck = worker.is_alive()
+        except Exception as exc:
+            capture_error = exc
+        finally:
+            timer.cancel()
+            self.token.trigger('closed')
+            self.player.close()
+            with self.condition:
+                self.condition.notify_all()
+            if worker is not None:
+                worker.join(timeout=_REVIEW_JOIN_TIMEOUT_SEC)
+                worker_stuck = worker.is_alive()
         reason = self.token.reason
         if reason in {'double_escape', 'hud_stop_button'} and capture_error is None:
             return dict(status='interrupted_by_user', interrupt_reason=reason,
@@ -226,7 +246,7 @@ class WindowWatch:
     def read(self, *, seconds, end_seq, limit, keyframes, wait_for, after, wait_seconds, directory: Path | None,
              upstream):
         cancel = combine_cancel_sources(self.cancel, upstream)
-        deadline = time.monotonic() + wait_seconds
+        deadline = time.perf_counter() + wait_seconds
         with self.condition:
             while True:
                 raise_if_cancel_requested(cancel)
@@ -234,7 +254,7 @@ class WindowWatch:
                          (wait_for == 'frame' and self.timeline.total > after) or
                          (wait_for == 'review' and len(self.reviews) > after) or
                          (wait_for == 'finding' and any(r['finding'] for r in self.reviews[after:])))
-                remaining = deadline - time.monotonic()
+                remaining = deadline - time.perf_counter()
                 if ready or remaining <= 0:
                     break
                 self.condition.wait(min(.1, remaining))

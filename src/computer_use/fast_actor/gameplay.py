@@ -1,0 +1,208 @@
+"""Verified game viewport. No window list, editor chrome, player journal or unrelated pixels go to the model."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ..contracts import ComputerUseError
+from ..realtime.cues import CueBank
+from ..realtime.policy import Box, Contract
+from ..timed_input import compile_timeline
+
+
+class Gameplay(Contract):
+    window: dict
+    observation_id: str = Field(min_length=1)
+    area: Box
+    anchor: Box
+    controls: list[Literal['w', 'a', 's', 'd', 'space', 'e', 'f', 'move_relative', 'mouse_left', 'mouse_right']] = Field(
+        min_length=1, max_length=10)
+    threshold: float = Field(default=.87, ge=.80, le=1)
+    max_ms: int | None = Field(default=None, ge=50)
+    cue_id: str | None = Field(default=None, min_length=32, max_length=32)
+
+    def exceeds_budget(self, duration_ms: int) -> bool:
+        return self.max_ms is not None and duration_ms > self.max_ms
+
+    @model_validator(mode='after')
+    def check_area(self):
+        a, box = self.area, self.anchor
+        if (not a.contains(box.x, box.y) or not a.contains(box.x+box.width-1, box.y+box.height-1)
+                or box.width * box.height > 1_200_000):
+            raise ValueError('Use a small fixed anchor inside the gameplay area.')
+        if len(set(self.controls)) != len(self.controls):
+            raise ValueError('Choose a distinct set of authorized gameplay controls.')
+        return self
+
+
+@dataclass(frozen=True)
+class GameplayChoices:
+    """Only crop-local, non-identifying constraints are supplied to the vision client."""
+    controls: tuple[str, ...]
+    cue_control: str | None = None
+    cue_target: Box | None = None
+
+    @property
+    def timed(self):
+        return tuple(k for k in self.controls if not self.cue_control or k not in ('e', 'f'))
+
+
+def _decode(observation):
+    import cv2
+    import numpy as np
+    pixels = cv2.imdecode(np.frombuffer(observation.reference_image, np.uint8), cv2.IMREAD_COLOR)
+    if pixels is None or pixels.shape[1::-1] != (observation.image_width, observation.image_height):
+        raise ComputerUseError('Invalid gameplay reference image.')
+    return pixels
+
+
+class GameplayView:
+    def __init__(self, scope: Gameplay, reference, *, cues: CueBank | None = None):
+        from ..realtime.vision import AnchorDetector
+        self.scope = scope
+        self.rect = reference.rect
+        self.window = reference.window
+        self.profile = reference.options['image_profile']
+        self.size = reference.image_width, reference.image_height
+        scope.area.check(*self.size)
+        self.template = AnchorDetector(reference, scope.anchor).template
+        self.cues = cues
+        self.choices = GameplayChoices(tuple(scope.controls))
+        if scope.cue_id:
+            if cues is None:
+                raise ComputerUseError('Gameplay calibration needs the owning cue bank.')
+            cue = cues.lookup(scope.cue_id, reference)
+            if (cue.control not in ('e', 'f') or cue.control not in scope.controls
+                    or cue.anchor_box != scope.anchor):
+                raise ComputerUseError('Use the calibrated gameplay anchor and authorize its interaction key.')
+            area, box = scope.area, cue.target_box
+            if not (area.contains(box.x, box.y) and area.contains(box.x+box.width-1, box.y+box.height-1)):
+                raise ComputerUseError('Calibrated target outside the authorized viewport.')
+            self.template = cue.anchor
+            target = box.model_copy(update=dict(x=box.x-area.x, y=box.y-area.y))
+            self.choices = GameplayChoices(tuple(scope.controls), cue.control, target)
+        self.options = dict(image_profile=self.profile, settle_ms=0, settle_mode='none',
+                            include_related=False, include_text=False, capture_mode='window')
+
+    def _image(self, pixels):
+        import cv2
+        if pixels.shape[1::-1] != self.size:
+            raise ComputerUseError('Gameplay image size changed.')
+        box = self.scope.anchor
+        anchor = cv2.cvtColor(box.crop(pixels), cv2.COLOR_BGR2GRAY)
+        score = float(cv2.matchTemplate(anchor, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
+        if not (self.scope.threshold <= score <= 1.):
+            raise ComputerUseError('Gameplay HUD changed. Stopped before sharing a frame or sending input.')
+        area = self.scope.area
+        crop = area.crop(pixels)
+        ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok:
+            raise ComputerUseError('Failed to encode the authorized viewport.')
+        label = f'Gameplay viewport {area.width}x{area.height} px, local origin (0,0)'
+        return label, 'image/jpeg', base64.b64encode(data).decode('ascii')
+
+    def image(self, reference):
+        if (reference.rect != self.rect or reference.options['image_profile'] != self.profile
+                or any(reference.window[k] != self.window[k] for k in ('id', 'pid', 'process_started', 'app'))):
+            raise ComputerUseError('Gameplay target or bounds changed. Select the viewport again.')
+        return self._image(_decode(reference))
+
+    def evidence(self, reference, state, seq, elapsed):
+        """Crop callbacks and the final tool result too. Crop coordinates confer no input authority."""
+        label, mime, data = self.image(reference)
+        window = {'id': self.window['id']}
+        shot = dict(id=f'gameplay-{seq}', image_order=0, historical=True, window=window,
+                    seq=seq, at_ms=elapsed, mime_type=mime, base64_image=data)
+        receipt = {k: state[k] for k in ('controls', 'input_events', 'input_events_truncated') if k in state}
+        return (label, mime, data), dict(screenshots=[shot], window=window, observation_id=None, **receipt)
+
+    def live_image(self, frame):
+        import cv2
+        pixels = frame.pixels
+        left, top, right, bottom = self.rect
+        if pixels.shape[1::-1] != (right-left, bottom-top):
+            raise ComputerUseError('Live gameplay bounds changed. Select the viewport again.')
+        if pixels.shape[1::-1] != self.size:
+            pixels = cv2.resize(pixels, self.size, interpolation=cv2.INTER_LINEAR)
+        return self._image(pixels)
+
+    def prompt(self, goal, steering, trace, turn, max_steps):
+        a, b = self.scope.area, self.scope.anchor
+        anchor = dict(x=b.x-a.x, y=b.y-a.y, width=b.width, height=b.height)
+        cue = f' Total per plan: {self.scope.max_ms} ms.' if self.scope.max_ms is not None else ''
+        if self.choices.cue_target:
+            cue += (f' A local template is calibrated for {self.choices.cue_control}. Use reflex for this '
+                   f'interaction with target={self.choices.cue_target.model_dump()} exactly, even before '
+                   'the prompt appears. Select search and zone inside this view. On a clearly authorized '
+                   'route add approach to move while checking for that prompt. A live match is required.')
+        if any(k.startswith('mouse_') for k in self.choices.timed):
+            cue += (' For an explicitly authorized game button use hold_mouse with mouse_button and '
+                    'duration_ms of at least 50, no area or coordinates. The local viewport is enforced. '
+                    'Overlap it with movement and steering using at_ms. Omit continuation in this batch.')
+        if 'move_relative' in self.choices.timed:
+            cue += (' For off-axis goals, steer while moving using move_relative with duration_ms. '
+                    'During a cue approach use approach.turn={dx,dy,duration_ms,area} instead; '
+                    f'area is the local viewport {{x:0,y:0,width:{a.width},height:{a.height}}}. '
+                    'Use small relative motion units, not destination coordinates.')
+        return (f'Goal: {goal}\nTurn: {turn}/{max_steps}\n'
+                f'User steering: {steering}\nRecent decisions: {trace}\n'
+                'Only the authorized game view is shown. Use coordinates inside this view. '
+                'No UI actions, app switching, text input or clicks. Only timed movement, '
+                'permitted interactions and cue-triggered reflexes. Use done only on visual proof. '
+                f'Allowed timed controls: {list(self.choices.timed)}. '
+                f'The fixed gameplay anchor is {anchor}. It will be checked locally.{cue}')
+
+    def bind(self, decision):
+        """Validate the model's crop-local plan and translate to the authorized screenshot once."""
+        scope = self.scope
+        if decision.kind in ('done', 'blocked', 'needs_confirmation'):
+            return decision
+        if decision.reflex:
+            p = decision.reflex
+            p.validate_image(scope.area.width, scope.area.height)
+            if self.choices.cue_target and (p.control != self.choices.cue_control
+                                            or p.target != self.choices.cue_target):
+                raise ComputerUseError('Reflex must use the calibrated interaction and target.')
+            if p.control.startswith('mouse_') or p.control not in scope.controls or (p.approach and
+                    (not set(p.approach.keys).issubset(scope.controls) or scope.exceeds_budget(p.approach.max_ms))):
+                raise ComputerUseError('Reflex exceeds authorized gameplay controls or movement budget.')
+            if (p.timeout_ms is not None and scope.exceeds_budget(p.timeout_ms)) or p.tuning.player_hold != 'none':
+                raise ComputerUseError('Limit gameplay reflex duration and do not require a player hold.')
+            def translate(box):
+                return box.model_copy(update=dict(x=box.x+scope.area.x, y=box.y+scope.area.y))
+            approach = p.approach
+            if approach and approach.turn:
+                if 'move_relative' not in scope.controls:
+                    raise ComputerUseError('Camera turn outside authorized gameplay controls.')
+                turn = approach.turn.model_copy(update=dict(area=translate(approach.turn.area)))
+                approach = approach.model_copy(update=dict(turn=turn))
+            updated = p.model_copy(update=dict(
+                timeout_ms=p.timeout_ms if p.timeout_ms is not None else scope.max_ms,
+                target=translate(p.target), search=translate(p.search), zone=translate(p.zone), approach=approach,
+                anchor=scope.anchor, tuning=p.tuning.model_copy(update=dict(
+                    threshold=max(scope.threshold, p.tuning.threshold)))))
+            return decision.model_copy(update=dict(reflex=updated))
+        if decision.kind != 'act_sequence' or not decision.steps:
+            raise ComputerUseError('Gameplay accepts timed game controls, reflex or a terminal decision.')
+        steps = []
+        for step in decision.steps:
+            if step.get('action') == 'hold_mouse':
+                if decision.continuation or 'area' in step:
+                    raise ComputerUseError('Gameplay mouse pulses use the fixed viewport without continuation.')
+                step = dict(step, area=scope.area.model_dump())
+            steps.append(step)
+        edges = compile_timeline(steps, image_size=self.size)
+        decision = decision.model_copy(update=dict(steps=steps))
+        if (any((e.key or 'move_relative') not in self.choices.timed for e in edges)
+                or scope.exceeds_budget(edges[-1].at_ms)):
+            raise ComputerUseError('Plan exceeds authorized gameplay controls or movement budget.')
+        if decision.continuation:
+            c = decision.continuation
+            if scope.exceeds_budget(c.max_ms) or not set(c.controls).issubset(scope.controls):
+                raise ComputerUseError('Continuation exceeds authorized gameplay controls or movement budget.')
+            return decision.model_copy(update=dict(continuation=c.model_copy(
+                update=dict(anchor=scope.anchor, threshold=max(scope.threshold, c.threshold)))))
+        return decision

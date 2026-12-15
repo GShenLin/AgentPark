@@ -31,6 +31,9 @@ def test_computer_use_skill_loads_full_tool_loop_only_when_selected():
         tools.addTool(module_name)
 
     expected = {
+        "start_realtime_session",
+        "read_realtime_session",
+        "update_realtime_policy",
         "start_window_watch",
         "read_window_watch",
         "annotate_window_watch",

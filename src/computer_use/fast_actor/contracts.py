@@ -6,7 +6,10 @@ from dataclasses import asdict, dataclass, field
 import threading
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ..realtime.navigation import Continuation
+from ..realtime.policy import Box, Policy
 
 
 DEFAULT_FAST_PROVIDER = 'GPT_GSL'
@@ -38,10 +41,24 @@ class RoiRequest(BaseModel):
     coordinate_space: Literal['image_pixels', 'window_pixels'] = 'image_pixels'
 
 
+class ReflexPlan(Policy):
+    """Short foreground policy. A fresh actor observation follows completion or expiry."""
+    anchor: Box
+    max_actions: int = Field(default=1, ge=1)
+    timeout_ms: int | None = Field(default=None, ge=100)
+
+    @model_validator(mode='after')
+    def active(self):
+        if self.tuning.paused:
+            raise ValueError('A fast actor reflex must be executable. Use a standalone session for calibration.')
+        return self
+
+
 class FastActorDecision(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal[
         'act_sequence',
+        'reflex',
         'inspect_region',
         'select_window',
         'launch_app',
@@ -51,10 +68,20 @@ class FastActorDecision(BaseModel):
     ]
     summary: str = Field(min_length=1, max_length=240)
     steps: list[dict[str, Any]] | None = None
+    continuation: Continuation | None = None
+    reflex: ReflexPlan | None = None
     roi: RoiRequest | None = None
     window_id: int | None = None
     app: str | None = None
     confirmation_reason: str | None = None
+
+    @model_validator(mode='after')
+    def validate_plan(self):
+        if (self.kind == 'reflex') != (self.reflex is not None):
+            raise ValueError('Only a reflex decision requires a reflex policy.')
+        if self.kind != 'act_sequence' and (self.continuation is not None or self.steps is not None):
+            raise ValueError('Only act_sequence accepts steps and continuation.')
+        return self
 
 
 class SteeringQueue:
@@ -109,7 +136,8 @@ class FastActorTurnTiming:
     observation_ms: int = 0
     elapsed_ms: int = 0
     decision_kind: str | None = None
-    outcome: Literal['accepted', 'invalidated', 'cancelled'] = 'cancelled'
+    reflex: dict[str, Any] | None = None
+    outcome: Literal['accepted', 'invalidated', 'cancelled', 'rejected', 'transport_error', 'blocked'] = 'cancelled'
 
 
 @dataclass
@@ -145,6 +173,9 @@ class FastActorResult:
             if self.final_observation.get('screenshots'):
                 payload['kind'] = 'computer_use_state'
                 payload['screenshots'] = self.final_observation['screenshots'][:1]
+            for key in ('input_window', 'input_events', 'controls', 'input_events_truncated'):
+                if key in self.final_observation:
+                    payload[key] = self.final_observation[key]
             payload['window'] = self.final_observation.get('window')
             payload['observation_id'] = self.final_observation.get('observation_id')
         return payload

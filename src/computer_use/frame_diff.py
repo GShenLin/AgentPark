@@ -46,7 +46,7 @@ def smart_settle_capture(
     poll_ms: int = 35,
     change_threshold: float = 0.25,
     stable_threshold: float = 0.12,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.perf_counter,
 ) -> tuple[object, str, int]:
     """Poll captures until the UI reacts and stabilizes, or until max_settle_ms expires."""
     raise_if_cancel_requested(cancel)

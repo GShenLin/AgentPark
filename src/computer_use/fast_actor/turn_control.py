@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from time import monotonic
+from time import perf_counter
 from typing import Any, Iterator, Literal, Protocol
 
 from src.runtime_cancellation import (
@@ -21,12 +21,12 @@ class RunCancellation:
         self.deadline = deadline
 
     def is_set(self) -> bool:
-        return self.token.is_triggered or is_cancel_requested(self.source) or monotonic() >= self.deadline
+        return self.token.is_triggered or is_cancel_requested(self.source) or perf_counter() >= self.deadline
 
     def check(self) -> None:
         self.token.raise_if_triggered()
         raise_if_cancel_requested(self.source)
-        if monotonic() >= self.deadline:
+        if perf_counter() >= self.deadline:
             raise CancellationRequested('Desktop task reached time budget before completion.')
 
 
@@ -61,7 +61,7 @@ class TurnCancellation:
 
 
 def elapsed_ms(started: float) -> int:
-    return round((monotonic() - started) * 1000)
+    return round((perf_counter() - started) * 1000)
 
 
 @contextmanager
@@ -69,7 +69,7 @@ def measure(
     timing: FastActorTurnTiming,
     phase: Literal['decision_ms', 'execute_ms', 'observation_ms'],
 ) -> Iterator[None]:
-    started = monotonic()
+    started = perf_counter()
     try:
         yield
     finally:

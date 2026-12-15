@@ -4,6 +4,7 @@ declare global {
   interface Window {
     agentParkWorkspaceWindow?: {
       close(): void
+      onRestartChanged?(listener: (active: boolean) => void): () => void
       setCaptionTone?(tone: 'light' | 'dark'): void
       onNodeRequested?(listener: (target: WorkspaceNodeTarget) => void): () => void
     }

@@ -271,7 +271,7 @@ def run_e2e() -> int:
 
             guard = HumanInputGuard(enable_os_hooks=True)
             try:
-                with guard.session(token=token) as (token, cancel):
+                with guard.session(token=token) as (token, cancel, monitor):
                     obs = service.call('get_window_state', owner, {
                         'window': win, 'image_profile': 'fast', 'settle_mode': 'smart', 'settle_ms': 300,
                     }, cancel)
@@ -297,7 +297,7 @@ def run_e2e() -> int:
                             {'action': 'type_text', 'text': 'Skydive测试123'},
                             {'action': 'press_key', 'key': 'Return'},
                         ],
-                    }, cancel)
+                    }, cancel, monitor=monitor)
 
                     app_state_1 = read_app_state(state_file)
                     assert not token.is_triggered, f'Signed AgentPark input falsely triggered guard: {token.reason}'
@@ -357,9 +357,7 @@ def run_e2e() -> int:
                 settle_mode='smart',
                 settle_ms=300,
                 enable_hud=True,
-                # Phase 1 & 2 already validated live Win32 HumanInputGuard OS hooks;
-                # disable mouse-override hook during unattended Phase 3 E2E so incidental desk movement does not abort GPT_GSL.
-                enable_human_guard=False,
+                enable_human_guard=True,
             )
             client = OpenAIResponsesFastVisionClient(cfg)
             actor = FastDesktopActor(service, client, config=cfg)

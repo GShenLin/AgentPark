@@ -57,26 +57,35 @@ export function subscribeAppEvents(listener: (payload: Record<string, unknown>) 
   return () => listeners.delete(listener)
 }
 
+export function reconnectAppEventStream() {
+  if (!consumers) return
+  source?.close()
+  resyncOnSnapshot = true
+  connectStream()
+}
+
+function connectStream() {
+  source = new EventSource(appEventsStreamUrl())
+  const activeSource = source
+  source.onmessage = (event) => {
+    if (source !== activeSource) return
+    try {
+      const raw = String(event.data || '{}')
+      const payload = measureNodeOpenWork('sse_parse', raw.length, () => JSON.parse(raw)) as Record<string, unknown>
+      measureNodeOpenWork('sse_dispatch', raw.length, () => processAppEvent(payload))
+    } catch (error) {
+      console.error('Failed to process app event stream payload.', error)
+    }
+  }
+  source.onerror = (event) => {
+    console.error('App event stream connection failed.', event)
+  }
+}
+
 export function startAppEventStream(options: { resync?: boolean } = {}) {
   resyncOnSnapshot = resyncOnSnapshot || !!options.resync
   consumers += 1
-  if (!source) {
-    source = new EventSource(appEventsStreamUrl())
-    const activeSource = source
-    source.onmessage = (event) => {
-      if (source !== activeSource) return
-      try {
-        const raw = String(event.data || '{}')
-        const payload = measureNodeOpenWork('sse_parse', raw.length, () => JSON.parse(raw)) as Record<string, unknown>
-        measureNodeOpenWork('sse_dispatch', raw.length, () => processAppEvent(payload))
-      } catch (error) {
-        console.error('Failed to process app event stream payload.', error)
-      }
-    }
-    source.onerror = (event) => {
-      console.error('App event stream connection failed.', event)
-    }
-  }
+  if (!source) connectStream()
   return () => {
     consumers = Math.max(0, consumers - 1)
     if (consumers || !source) return

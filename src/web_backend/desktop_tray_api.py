@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
 from pathlib import Path
 from typing import Annotated, Literal
@@ -81,7 +82,11 @@ class DesktopTrayApi:
         if command.action == "device-chat-unread":
             return {"unread": self.core.peer_api.service.chat.store.unread()}
         if command.action == "restart":
-            self.core.restart_recovery.capture_running_nodes()
+            # The Windows build may take minutes. Persist only at cutover so
+            # work completed during the build cannot be replayed on startup.
+            self.core.restart_recovery.capture_running_nodes(
+                validate_only=os.name == "nt" and not is_packaged_windows()
+            )
             return self.core.system_api.restart_server(websocket)
         if command.action == "console":
             if is_packaged_windows():

@@ -49,6 +49,18 @@ def click(service, state, owner='one'):
     return service.call('click', owner, {'window': WINDOW, 'observation_id': state['observation_id'], 'x': 20, 'y': 30})
 
 
+def test_nine_clicks_run_in_one_batch_and_invalid_tail_prevents_dispatch(desktop):
+    service, backend = desktop
+    steps = [dict(action='click', x=20, y=30)] * 9
+    args = dict(window=WINDOW, observation_id=observe(service)['observation_id'])
+    with pytest.raises(ComputerUseError):
+        service.call('act_sequence', 'one', dict(args, steps=steps + [dict(action='click')]))
+    assert backend.actions == []
+    result = service.call('act_sequence', 'one', dict(args, steps=steps))
+    assert result['completed_steps'] == 9
+    assert backend.actions == ['click'] * 9
+
+
 def test_observe_delivers_image_and_window_coordinate_origin(desktop):
     service, _ = desktop
     state = observe(service, include_text=True)

@@ -1,0 +1,141 @@
+"""Foreground-only timed input. Never activate, repair focus, or wait for UIA with keys held."""
+from __future__ import annotations
+
+from . import windows_input as inputs, windows_state as native, windows_uia as uia
+from .contracts import ComputerUseError, Observation, PointerAreaError
+
+
+def _vk(key: str) -> int:
+    if key in ('mouse_left', 'mouse_right'):
+        return 1 if key == 'mouse_left' else 2
+    return ord(key.upper()) if len(key) == 1 else inputs.KEYS[key]
+
+
+class WindowsTimedInput:
+    def __init__(self, backend, window: dict, observation: Observation, keys: set[str], *, reflex=False):
+        import win32api
+        self.backend = backend
+        self.window = window
+        self.observation = observation
+        self.hwnd = window['id']
+        if not observation.native_focus or observation.native_focus['foreground_id'] != self.hwnd:
+            raise ComputerUseError('Timed input requires a fresh foreground observation.')
+        if observation.native_focus['in_menu_mode'] or observation.native_focus['menu_owner_id']:
+            raise ComputerUseError('Cannot dispatch timed input to a menu.')
+        self.held_buttons = {}
+        self._agent_ctrl = False
+        self._verified_button = None
+        self.pointer_area = None
+        self.check()
+        uia.verify_focus(observation)
+        if reflex or any(k.startswith('mouse_') for k in keys):
+            root_id = uia._get_runtime().call(lambda client: client.runtime_id(client.window(self.hwnd)))
+            if not root_id or root_id != observation.focus:
+                raise ComputerUseError('Realtime input requires focus on the verified window surface.')
+            self.verified_root = tuple(root_id)
+        if reflex:
+            # Continuous sampling owns no physical keys. Check contention at each down edge instead.
+            return
+        for vk in {0x11, 0x12, 0x5B, 0x5C, *map(_vk, keys)}:
+            if win32api.GetAsyncKeyState(vk) & 0x8000:
+                raise ComputerUseError('Requested key already down or Ctrl/Alt/Win shortcut active; no input sent.')
+
+    def check(self) -> None:
+        import win32gui
+        self.backend._desktop_available()
+        foreground = win32gui.GetForegroundWindow()
+        if foreground != self.hwnd:
+            raise ComputerUseError(f'Foreground changed from {self.hwnd} to {foreground}; input stopped.')
+        if (not win32gui.IsWindowEnabled(self.hwnd)
+                or not win32gui.IsWindowVisible(self.hwnd) or win32gui.IsIconic(self.hwnd)
+                or self.backend.rectangle(self.window) != self.observation.rect):
+            raise ComputerUseError('Timed input lost its foreground window or bounds.')
+        import win32process
+        thread_id, pid = win32process.GetWindowThreadProcessId(self.hwnd)
+        if thread_id != self.window['thread_id'] or pid != self.window['pid']:
+            raise ComputerUseError('Target window identity changed.')
+        native.verify_keyboard(self.hwnd, self.observation.native_focus)
+        for area in self.held_buttons.values():
+            self._check_pointer(area)
+
+    def key(self, key: str, down: bool) -> None:
+        import win32api
+        vk = _vk(key)
+        if down:
+            if win32api.GetAsyncKeyState(vk) & 0x8000:
+                raise ComputerUseError('Requested key already held.')
+            # A player may press a modifier after preflight, between two movement edges.
+            modifiers = (0x12, 0x5B, 0x5C) if self._agent_ctrl else (0x11, 0x12, 0x5B, 0x5C)
+            if any(win32api.GetAsyncKeyState(mod) & 0x8000 for mod in modifiers):
+                raise ComputerUseError('Shared shortcut modifier became active.')
+        inputs.key_event(vk=vk, flags=0 if down else 2)
+        if key == 'ctrl':
+            self._agent_ctrl = down
+
+    def limit_pointer(self, area):
+        area.check(self.observation.image_width, self.observation.image_height)
+        self.pointer_area = area
+
+    def _check_pointer(self, area, point=None):
+        import win32gui
+        point = point if point is not None else win32gui.GetCursorPos()
+        left, top, right, bottom = self.observation.rect
+        x = (point[0]-left) * self.observation.image_width // (right-left)
+        y = (point[1]-top) * self.observation.image_height // (bottom-top)
+        if win32gui.WindowFromPoint(point) != self.hwnd:
+            raise PointerAreaError('Pointer is outside the target surface or obscured. Recheck foreground and overlays.')
+        if not area.contains(x, y):
+            raise PointerAreaError(f'Pointer ({x},{y}) outside authorized area in '
+                                   f'{self.observation.image_width}x{self.observation.image_height} image pixels. '
+                                   'Check pointer_image and the verified gameplay viewport, not the target box.')
+
+    def mouse(self, control, down, area):
+        if down and not self.verify_reflex(control, area, 'none'):
+            raise ComputerUseError('Mouse button already held or shortcut modifier active.')
+        self.reflex_edge(control, down)
+
+    def verify_reflex(self, control, area, player_hold):
+        import win32api
+        self._verified_button = None
+        self.check()
+        if any(win32api.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0x12, 0x5B, 0x5C)):
+            return False
+        if player_hold != 'none':
+            if not win32api.GetAsyncKeyState(_vk(player_hold)) & 0x8000:
+                return False  # Physical release can outrun the most recent verified UIA sample.
+        if win32api.GetAsyncKeyState(_vk(control)) & 0x8000:
+            return False
+        if control.startswith('mouse_'):
+            if area is None:
+                raise ComputerUseError('Mouse input requires a verified area.')
+            self._check_pointer(area)
+            self._verified_button = control, area
+        return True
+
+    def reflex_edge(self, control, down):
+        if control.startswith('mouse_'):
+            verified, self._verified_button = self._verified_button, None
+            if down:
+                if not verified or verified[0] != control:
+                    raise ComputerUseError('Mouse input requires a verified area.')
+                self._check_pointer(verified[1])
+            inputs.mouse_event(inputs.BUTTONS[control[6:]][0 if down else 1])
+            if down:
+                self.held_buttons[control] = verified[1]
+            else:
+                self.held_buttons.pop(control, None)
+        else:
+            self.key(control, down)
+
+    def relative(self, dx: int, dy: int) -> None:
+        import win32gui
+        point = win32gui.GetCursorPos()
+        if self.pointer_area is not None:
+            self._check_pointer(self.pointer_area, point)
+            self._check_pointer(self.pointer_area, (point[0]+dx, point[1]+dy))
+        if win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) != self.hwnd:
+            raise ComputerUseError('Relative input requires the cursor over the target.')
+        left, top, right, bottom = self.observation.rect
+        if not (left <= point[0] + dx < right and top <= point[1] + dy < bottom):
+            raise ComputerUseError('Requested relative displacement leaves the window.')
+        inputs.move_relative(dx, dy)

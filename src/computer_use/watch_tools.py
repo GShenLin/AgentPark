@@ -19,17 +19,22 @@ def _owner(agent):
 
 
 def start_window_watch(window, fps=5, duration_sec=60, retention_sec=30, question='',
-                       review_interval_sec=5, max_reviews=4, agent=None):
+                       review_interval_sec=5, max_reviews=4, control_windows=None, agent=None):
     task = current_tool_task()
     if task is None or task.tool_name != 'start_window_watch':
         raise ComputerUseError('Observation must run as an agent-owned tool task.')
     owner = _owner(agent)
     if not isinstance(window, dict) or not isinstance(question, str) or len(question) > 500:
         raise ComputerUseError('Expected a window object and a question of at most 500 characters.')
+    if control_windows is None:
+        control_windows = []
+    if (not isinstance(control_windows, list) or len(control_windows) > 7
+            or not all(isinstance(item, dict) for item in control_windows)):
+        raise ComputerUseError('control_windows must contain at most seven additional window identities.')
     options = WatchOptions(integer(fps, 'fps', 1, 15), integer(duration_sec, 'duration_sec', 5, 300),
                            integer(retention_sec, 'retention_sec', 1, 60), question.strip(),
                            integer(review_interval_sec, 'review_interval_sec', 2, 60),
-                           integer(max_reviews, 'max_reviews', 1, 12))
+                           integer(max_reviews, 'max_reviews', 1, 12), tuple(control_windows))
     watch = WindowWatch(task.task_id, window, options, cancel_source_from_agent(agent))
     return tool_json_payload(watch.run(get_service(), owner))
 
@@ -82,6 +87,11 @@ def steer_desktop_task(task_id, instruction, agent=None):
     owner = _owner(agent)
     if not isinstance(task_id, str) or not task_id or not isinstance(instruction, str) or not 1 <= len(instruction.strip()) <= 500:
         raise ComputerUseError('Expected a task_id and a 1–500 character user instruction.')
+    session = get_service().realtime_for(owner, task_id)
+    if session is not None:
+        return tool_json_payload({'status': 'success', 'instruction_applied': False,
+                                  'next': 'Paused. Translate instruction to validated changes or stop.',
+                                  **session.pause('steering')})
     watch = get_service().watch_for(owner, task_id)
     if watch is not None:
         return tool_json_payload({'status': 'success', **watch.steer(instruction.strip())})

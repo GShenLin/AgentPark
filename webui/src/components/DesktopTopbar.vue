@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import brandIcon from '../assets/agentpark.svg?no-inline'
 import DeviceChatInbox from './device-chat/DeviceChatInbox.vue'
+import { reconnectAppEventStream } from '../composables/useAppEventStream'
 import { t } from '../i18n'
 
 defineProps<{ canUseDeviceChat: boolean }>()
@@ -9,9 +10,15 @@ defineProps<{ canUseDeviceChat: boolean }>()
 const overlay = (typeof navigator === 'undefined' ? undefined
   : (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay)
 const setCaptionTone = overlay?.visible ? window.agentParkWorkspaceWindow?.setCaptionTone : undefined
+const restarting = ref(false)
+let stopRestart: (() => void) | undefined
 let themeObserver: MutationObserver | undefined
 
 onMounted(() => {
+  stopRestart = window.agentParkWorkspaceWindow?.onRestartChanged?.(active => {
+    if (restarting.value && !active) reconnectAppEventStream()
+    restarting.value = active
+  })
   if (!setCaptionTone) return
   const root = document.documentElement
   const syncTone = () => setCaptionTone(getComputedStyle(root).colorScheme === 'dark' ? 'dark' : 'light')
@@ -20,7 +27,10 @@ onMounted(() => {
   themeObserver.observe(root, { attributeFilter: ['data-theme-preset'] })
 })
 
-onUnmounted(() => themeObserver?.disconnect())
+onUnmounted(() => {
+  stopRestart?.()
+  themeObserver?.disconnect()
+})
 </script>
 
 <template>
@@ -28,6 +38,9 @@ onUnmounted(() => themeObserver?.disconnect())
     <div class="brand">
       <img class="brand-symbol" :src="brandIcon" width="28" height="28" alt="" />
       <span>{{ t('topbar.title') }}</span>
+      <Transition name="restart">
+        <span v-if="restarting" role="status" class="restart-status">{{ t('topbar.restarting') }}</span>
+      </Transition>
     </div>
     <div class="topbar-actions">
       <DeviceChatInbox v-if="canUseDeviceChat" />
@@ -70,6 +83,11 @@ onUnmounted(() => themeObserver?.disconnect())
 }
 
 .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; font-size: 18px; font-weight: var(--desktop-title-weight); letter-spacing: -.02em; }
+.restart-status { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
+@media (prefers-reduced-motion: no-preference) {
+  .restart-enter-active, .restart-leave-active { transition: opacity 160ms ease; }
+  .restart-enter-from, .restart-leave-to { opacity: 0; }
+}
 .brand .brand-symbol { display: block; width: 30px; height: 30px; flex: none; }
 .native-caption { -webkit-app-region: drag; }
 .native-caption .topbar-actions {

@@ -49,6 +49,18 @@ $powershellPath = Join-Path $PSHOME 'powershell.exe'
 $eventName = 'Local\AgentParkRestart-' + [guid]::NewGuid().ToString('N')
 $stopEvent = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
 $commandLine = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -WorkspaceRoot "{2}" -StopEventName "{3}" -InvokerPid {4}' -f $powershellPath, $workerPath, $root, $eventName, $PID
+# WMI starts a fresh environment. Forward only the listener of the live server.
+if ($env:AGENTPARK_RESTART_LISTENER -eq '1') {
+    if ($env:AGENTPARK_RESTART_REQUEST) {
+        if ($env:AGENTPARK_RESTART_REQUEST -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid restart request ID.' }
+        $commandLine += ' -RequestId ' + $env:AGENTPARK_RESTART_REQUEST
+    }
+    $listenerPort = [int]$env:AGENTPARK_SERVER_PORT
+    if ($listenerPort -lt 1 -or $listenerPort -gt 65535 -or $env:AGENTPARK_SERVER_HOST -notmatch '^[a-zA-Z0-9.:_-]+$') {
+        throw 'Invalid restart listener.'
+    }
+    $commandLine += ' -ListenerPort {0} -ListenerHost "{1}"' -f $listenerPort, $env:AGENTPARK_SERVER_HOST
+}
 $processStartup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
     ShowWindow = [uint16]0
 }

@@ -1,6 +1,7 @@
 """Native window activation and input-queue state, independent of UI Automation."""
 import ctypes
 from ctypes import wintypes
+from functools import cache
 import time
 
 from .contracts import ComputerUseError
@@ -28,15 +29,20 @@ def window_details(hwnd):
     }
 
 
+@cache
+def _queue_api():
+    api = ctypes.WinDLL('user32', use_last_error=True)
+    api.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    api.GetGUIThreadInfo.restype = wintypes.BOOL
+    return api
+
+
 def input_state(hwnd):
     import win32gui
     import win32process
     thread_id = win32process.GetWindowThreadProcessId(hwnd)[0]
-    api = ctypes.WinDLL('user32', use_last_error=True)
-    api.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
-    api.GetGUIThreadInfo.restype = wintypes.BOOL
     info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-    if not api.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
+    if not _queue_api().GetGUIThreadInfo(thread_id, ctypes.byref(info)):
         raise ComputerUseError(f'Cannot inspect target input queue: {ctypes.WinError(ctypes.get_last_error())}')
     return {'foreground_id': win32gui.GetForegroundWindow(),
             'active_id': info.hwndActive or 0, 'focus_id': info.hwndFocus or 0,

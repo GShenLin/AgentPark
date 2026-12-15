@@ -20,7 +20,14 @@ test('workspace preload buffers a conversation request until the renderer subscr
       }
     },
   })
-  assert.deepEqual(Object.keys(bridge), ['close', 'setCaptionTone', 'onNodeRequested'])
+  assert.deepEqual(Object.keys(bridge), ['close', 'setCaptionTone', 'onRestartChanged', 'onNodeRequested'])
+  const states = []
+  handlers.get('workspace-window:restarting')({}, true)
+  const stop = bridge.onRestartChanged(state => states.push(state))
+  handlers.get('workspace-window:restarting')({}, false)
+  stop()
+  handlers.get('workspace-window:restarting')({}, true)
+  assert.deepEqual(states, [true, false])
   bridge.close('ignored')
   bridge.setCaptionTone('dark')
   assert.deepEqual(calls, [['workspace-window:close'], ['workspace-window:caption-tone', 'dark']])

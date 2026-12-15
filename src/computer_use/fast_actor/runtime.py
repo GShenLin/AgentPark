@@ -17,6 +17,7 @@ from .contracts import (
     SteeringQueue,
 )
 from .loop import FastDesktopActor
+from .gameplay import Gameplay
 from .vision_client import OpenAIResponsesFastVisionClient
 
 
@@ -72,6 +73,7 @@ def dispatch_fast_task(
     provider_id: str = '',
     model: str = '',
     background: bool = False,
+    gameplay: dict | None = None,
     agent: Any = None,
 ) -> str:
     try:
@@ -81,11 +83,14 @@ def dispatch_fast_task(
             raise ComputerUseError('goal must be a non-empty string.')
         if not isinstance(background, bool) or (background and current_tool_task() is None):
             raise ComputerUseError('Background control requires an agent-owned tool task and a boolean flag.')
+        scope = Gameplay.model_validate(gameplay) if gameplay is not None else None
+        if scope and window_hint:
+            raise ComputerUseError('Use the exact gameplay window without window_hint.')
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
             max_steps=max(1, min(25, int(max_steps))),
-            timeout_sec=max(10, min(300, int(timeout_sec))),
+            timeout_sec=max(10, int(timeout_sec)),
         )
         owner = owner_for_agent(agent)
         service = get_service()
@@ -103,6 +108,7 @@ def dispatch_fast_task(
                 upstream_cancel=cancel_source_from_agent(agent),
                 interrupt_token=run.token,
                 steering_queue=run.steering,
+                **({'gameplay': scope} if scope else {}),
             )
         finally:
             unregister_active_run(owner, run)

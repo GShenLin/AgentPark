@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import threading
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -162,24 +163,36 @@ def test_batch_server_launch_preserves_workspace_paths_with_spaces(tmp_path):
     (root / "src").mkdir(parents=True)
     (root / "src" / "__init__.py").touch()
     (root / "src" / "fast_api.py").write_text(
-        "import json, pathlib, sys\npathlib.Path('arguments.json').write_text(json.dumps(sys.argv[1:]))\n",
+        "import json, pathlib, sys, time\npathlib.Path('arguments.json').write_text(json.dumps(sys.argv[1:]))\n"
+        "for _ in range(200):\n"
+        "    if pathlib.Path('finish').exists(): break\n"
+        "    time.sleep(.05)\n",
         encoding="utf-8")
     canonical = Path(__file__).resolve().parents[1] / "build_and_run.bat"
-    command = next(line for line in canonical.read_text().splitlines() if "$serverProcess=Start-Process" in line)
+    (root / "scripts").mkdir()
+    shutil.copy2(canonical.parent / "scripts" / "launch_windows_server.py", root / "scripts")
+    command = next(line for line in canonical.read_text().splitlines() if "launch_windows_server.py" in line)
     script = root / "launch.bat"
-    script.write_text("@echo off\n" + command + "\nexit /b %errorlevel%\n", encoding="utf-8")
+    script.write_text('@echo off\ncall :launch 9>"startup-launch.lock"\nexit /b %errorlevel%\n:launch\n'
+                      + command + "\nexit /b %errorlevel%\n", encoding="utf-8")
     env = {**os.environ, "AGENTPARK_PYTHON_EXE": sys.executable, "AGENTPARK_WORKSPACE_ROOT": str(root),
            "AGENTPARK_WEB_STDOUT": str(root / "out.log"), "AGENTPARK_WEB_STDERR": str(root / "err.log"),
            "AGENTPARK_STARTED_PROCESS_FILE": str(root / "started.pid")}
     result = subprocess.run(["cmd.exe", "/d", "/c", str(script)], env=env, cwd=root, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert int((root / "started.pid").read_text(encoding="utf-8-sig").strip()) > 0
-    # Start-Process has returned; wait for this tiny isolated child to write argv.
+    # The server must still be running when a second launcher takes the lock.
     import time
     deadline = time.monotonic() + 5
     while not (root / "arguments.json").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert json.loads((root / "arguments.json").read_text()) == ["--open-workspace", "--workspace-root", str(root)]
+    try:
+        assert json.loads((root / "arguments.json").read_text()) == ["--open-workspace", "--workspace-root", str(root)]
+        probe = subprocess.run(["cmd.exe", "/d", "/c", "echo acquired>startup-launch.lock"],
+                               cwd=root, capture_output=True, timeout=5)
+        assert probe.returncode == 0 and (root / "startup-launch.lock").read_text().strip() == "acquired"
+    finally:
+        (root / "finish").touch()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows canonical build failure integration")

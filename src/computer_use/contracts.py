@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from .realtime.scheduler import ReflexDevice
+    from .timed_input import InputDevice
 
 
 class ComputerUseError(ValueError):
     """An action cannot safely use the supplied desktop observation."""
+
+
+class RegionOriginError(ComputerUseError):
+    """The crop origin can be corrected without consuming the observation."""
+
+
+class PointerAreaError(ComputerUseError):
+    """The shared pointer cannot be used inside the authorized view."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +50,9 @@ class Observation:
     image_height: int = 0
     thumbnail: bytes | None = None
     transient_ids: tuple[int, ...] = ()
+    reference_image: bytes | None = None
+    root_id: tuple[int, ...] | None = None
+    reference_error: str | None = None
 
 
 class DesktopBackend(Protocol):
@@ -51,6 +66,8 @@ class DesktopBackend(Protocol):
     def capture(self, window: dict, cancel: Any, mode: str): ...
     def activate(self, window: dict) -> None: ...
     def launch(self, app: str) -> None: ...
+    def timed_device(self, window: dict, observation: Observation, keys: set[str]) -> InputDevice: ...
+    def reflex_device(self, window: dict, observation: Observation) -> ReflexDevice: ...
     def act(self, action: str, window: dict, observation: Observation, args: dict, cancel: Any) -> PointerFeedback | None: ...
 
 

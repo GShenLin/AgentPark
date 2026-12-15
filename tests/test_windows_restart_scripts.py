@@ -54,6 +54,65 @@ def _wait_until(predicate, *, timeout: float = 10.0) -> bool:
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows restart script integration")
+@pytest.mark.parametrize("dedicated", [True, False])
+def test_restart_bat_closes_only_dedicated_keep_open_shell(tmp_path: Path, dedicated: bool):
+    root = tmp_path / "fresh clone"
+    _stage_restart_workspace(root)
+    (root / "scripts" / "launch_restart_worker.ps1").write_text("exit 0\n", encoding="utf-8")
+    cmd = os.environ["ComSpec"]
+    command = f'"{cmd}"  /K "{root / "Restart.bat"}"' if dedicated else f'"{cmd}" /K'
+    with subprocess.Popen(
+        command, cwd=root, stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
+    ) as shell:
+        try:
+            if not dedicated:
+                shell.stdin.write(b"Restart.bat\r\nexit 17\r\n")
+                shell.stdin.flush()
+            assert shell.wait(timeout=10) == (0 if dedicated else 17)
+        finally:
+            if shell.poll() is None:
+                shell.kill()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows restart script integration")
+def test_server_restart_defers_stop_to_build_and_preserves_listener(tmp_path: Path):
+    root = tmp_path / "desktop restart"
+    _stage_restart_workspace(root)
+    (root / "scripts" / "restart_agentpark.ps1").write_text("exit 9\n", encoding="utf-8")
+    (root / "build_and_run.bat").write_text(
+        '@echo off\n>listener.txt echo %AGENTPARK_RESTART_LISTENER% %AGENTPARK_SERVER_HOST% %AGENTPARK_SERVER_PORT% [%AGENTPARK_RESTART_PREPARED%]\nexit /b 0\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["cmd.exe", "/d", "/c", "Restart.bat"], cwd=root, creationflags=subprocess.CREATE_NO_WINDOW,
+        env=dict(os.environ, AGENTPARK_RESTART_LISTENER="1", AGENTPARK_SERVER_HOST="127.0.0.1", AGENTPARK_SERVER_PORT="9134"),
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert _wait_until(lambda: (root / "listener.txt").exists() and (root / "listener.txt").read_text().strip() == "1 127.0.0.1 9134 []")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows restart script integration")
+def test_live_restart_reports_build_failure_to_its_request(tmp_path):
+    root = tmp_path / "failed restart"
+    _stage_restart_workspace(root)
+    (root / "build_and_run.bat").write_text("@exit /b 1\n", encoding="utf-8")
+    request = "a" * 32
+    result = subprocess.run(
+        ["cmd.exe", "/d", "/c", "Restart.bat"], cwd=root, creationflags=subprocess.CREATE_NO_WINDOW,
+        env=dict(os.environ, AGENTPARK_RESTART_REQUEST=request, AGENTPARK_RESTART_LISTENER="1",
+                 AGENTPARK_SERVER_HOST="127.0.0.1", AGENTPARK_SERVER_PORT="9134"),
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    marker = root / ".runtime" / f"restart-failed-{request}"
+    assert _wait_until(marker.exists)
+    worker = int(marker.read_text())
+    log = marker.parent / f"restart-worker-{worker}.log"
+    assert "failed with exit code 1" in log.read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows restart script integration")
 def test_restart_bat_preserves_invoker_and_tolerates_foreign_port_listener(tmp_path: Path):
     root = tmp_path / "fresh clone"
     sock, foreign_port = _bind_local_listener()

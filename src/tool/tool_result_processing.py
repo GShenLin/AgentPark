@@ -53,11 +53,21 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                     encoded = screenshot['base64_image']
                     if not isinstance(encoded, str) or not encoded:
                         raise ValueError('Computer Use screenshot must contain base64 image text')
+                    historical = result_data.get('read_only') is True or screenshot.get('historical') is True
                     images.append({'base64': encoded, 'path': '', 'mime_type': screenshot['mime_type'],
+                                   'desktop_frame': 'sample' if historical and not result_data.get('actor_status') else 'state',
                                    'label': f"Screenshot {screenshot['image_order']}: window {screenshot['window']['id']}, screenshotId={screenshot['id']}. Coordinates are relative to this image."})
-                    if result_data.get('read_only') is True:
+                    if screenshot.get('width') and screenshot.get('height'):
+                        images[-1]['label'] += f" image_pixels={screenshot['width']}x{screenshot['height']}."
+                    if historical:
                         images[-1]['label'] = (f"Historical sample {screenshot['seq']} at +{screenshot['at_ms']} ms, "
                                                f"window {screenshot['window']['id']}. Not valid for input.")
+                    if 'controls' in screenshot:
+                        when = 'at action end' if 'player_available' in screenshot['controls'] and not screenshot.get('historical') else 'at capture start'
+                        if 'probe_age_ms' in screenshot['controls']:
+                            when = 'from the latest verified control sample (search crop)'
+                        images[-1]['label'] += f' Input {when} (not proof of response): ' + json.dumps(
+                            screenshot['controls'], separators=(',', ':'))
                     if 'action_overlay' in screenshot:
                         images[-1]['label'] += (
                             ' X overlays mark dispatched pointer positions, NOT verified hits. '
@@ -72,6 +82,7 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                     raise ValueError('Computer Use ROI must contain base64 image text')
                 images.append({
                     'base64': roi['base64_image'],
+                    'desktop_frame': 'roi',
                     'path': '',
                     'mime_type': roi['mime_type'],
                     'label': (

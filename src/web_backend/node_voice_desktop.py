@@ -221,7 +221,7 @@ class VoiceDesktopControl:
             'accepted': True,
             'operation_id': op_id,
             'status': 'running',
-            'notice': '已开始在执行设备后台操控桌面；你可以继续说话，随时插话转向或喊停（也可双击 Esc 或移动鼠标接管）。',
+            'notice': '已开始在执行设备后台操控桌面；你可以继续说话，随时插话转向或喊停（鼠标键盘共享，双击 Esc 或点击停止按钮可中断）。',
         }
 
     def _snapshot(self, session_id: str) -> dict[str, Any]:

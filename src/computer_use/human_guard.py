@@ -1,14 +1,13 @@
-"""Hardware-level emergency stop (double-Esc) and human mouse-override detection."""
+"""Explicit emergency stop and physical controls for a shared desktop."""
 from __future__ import annotations
 
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
-import math
 import os
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from src.runtime_cancellation import (
     CancellationRequested,
@@ -16,6 +15,7 @@ from src.runtime_cancellation import (
     CombinedCancellationSource,
 )
 from .windows_input import AGENTPARK_INPUT_SIGNATURE
+from .player_controls import CONTROL_KEYS, POINTER_MOTION
 
 GUARD_ERROR_REASONS = frozenset({'guard_failed', 'hud_closed'})
 
@@ -23,10 +23,10 @@ _WH_KEYBOARD_LL = 13
 _WH_MOUSE_LL = 14
 _WM_KEYDOWN = 0x0100
 _WM_SYSKEYDOWN = 0x0104
+_KEY_EDGES = {_WM_KEYDOWN: True, _WM_SYSKEYDOWN: True, 0x0101: False, 0x0105: False}
+_BUTTON_EDGES = {0x0201: (1, True), 0x0202: (1, False), 0x0204: (2, True),
+                 0x0205: (2, False), 0x0207: (4, True), 0x0208: (4, False)}
 _WM_MOUSEMOVE = 0x0200
-_WM_LBUTTONDOWN = 0x0201
-_WM_RBUTTONDOWN = 0x0204
-_WM_MBUTTONDOWN = 0x0207
 _WM_QUIT = 0x0012
 _VK_ESCAPE = 0x1B
 _LLKHF_INJECTED = 0x10
@@ -118,15 +118,12 @@ class HumanOverrideDetector:
         token: HumanInterruptToken,
         *,
         double_escape_window_sec: float = 0.45,
-        mouse_distance_threshold_px: float = 64.0,
         input_signature: int = AGENTPARK_INPUT_SIGNATURE,
     ) -> None:
         self.token = token
         self.double_escape_window_sec = double_escape_window_sec
-        self.mouse_distance_threshold_px = mouse_distance_threshold_px
         self.input_signature = input_signature
         self._last_escape_at: float | None = None
-        self._mouse_anchor: tuple[int, int] | None = None
 
     def is_agent_input(self, extra_info: int, injected: bool) -> bool:
         return injected and (extra_info & 0xFFFFFFFF) == self.input_signature
@@ -142,34 +139,14 @@ class HumanOverrideDetector:
         self._last_escape_at = now
         return False
 
-    def on_mouse_move(self, x: int, y: int, extra_info: int, injected: bool) -> bool:
-        if self.is_agent_input(extra_info, injected):
-            # Re-anchor to AgentPark's legitimate cursor move so subsequent human movement is measured cleanly.
-            self._mouse_anchor = (x, y)
-            return False
-        if self._mouse_anchor is None:
-            self._mouse_anchor = (x, y)
-            return False
-        distance = math.hypot(x - self._mouse_anchor[0], y - self._mouse_anchor[1])
-        if distance >= self.mouse_distance_threshold_px:
-            return self.token.trigger(
-                'human_mouse_override',
-                f'User moved mouse {round(distance)}px to take back desktop control.',
-            )
-        return False
-
-    def on_mouse_button(self, extra_info: int, injected: bool) -> bool:
-        if self.is_agent_input(extra_info, injected):
-            return False
-        return self.token.trigger('human_mouse_override', 'User clicked mouse to take back desktop control.')
-
 
 class Win32LowLevelInputMonitor:
     """Short-lived Win32 WH_KEYBOARD_LL / WH_MOUSE_LL monitor active only during automation."""
 
-    def __init__(self, detector: HumanOverrideDetector, *, keyboard_only: bool = False) -> None:
+    def __init__(self, detector: HumanOverrideDetector, *,
+                 player_edge: Callable[[int, bool, float, tuple[int, int] | None], None] | None = None) -> None:
         self.detector = detector
-        self.keyboard_only = keyboard_only
+        self.player_edge = player_edge
         self._installed = False
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
@@ -203,6 +180,15 @@ class Win32LowLevelInputMonitor:
         self._thread = None
         self._thread_id = None
 
+    def _player_input(self, vk, down, injected, point=None):
+        receiver = self.player_edge
+        if injected or receiver is None or self.detector.token.is_triggered:
+            return
+        try:
+            receiver(vk, down, time.perf_counter(), point)
+        except Exception as exc:
+            self.detector.token.trigger('guard_failed', f'Control monitor failed: {exc}')
+
     def _run(self) -> None:
         user32 = ctypes.WinDLL('user32', use_last_error=True)
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -224,11 +210,13 @@ class Win32LowLevelInputMonitor:
 
         @hook_proc_type
         def on_keyboard(n_code, w_param, l_param):
-            if n_code == 0 and w_param in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
+            if n_code == 0 and w_param in _KEY_EDGES:
                 info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
-                self.detector.on_key_down(
-                    int(info.vkCode), int(info.dwExtraInfo), bool(info.flags & _LLKHF_INJECTED), time.monotonic(),
-                )
+                injected = bool(info.flags & _LLKHF_INJECTED)
+                if _KEY_EDGES[w_param]:
+                    self.detector.on_key_down(int(info.vkCode), int(info.dwExtraInfo), injected, time.perf_counter())
+                if info.vkCode in CONTROL_KEYS:
+                    self._player_input(info.vkCode, _KEY_EDGES[w_param], injected)
             return user32.CallNextHookEx(None, n_code, w_param, l_param)
 
         @hook_proc_type
@@ -236,10 +224,10 @@ class Win32LowLevelInputMonitor:
             if n_code == 0:
                 info = ctypes.cast(l_param, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
                 injected = bool(info.flags & _LLMHF_INJECTED)
-                if w_param == _WM_MOUSEMOVE:
-                    self.detector.on_mouse_move(int(info.pt.x), int(info.pt.y), int(info.dwExtraInfo), injected)
-                elif w_param in (_WM_LBUTTONDOWN, _WM_RBUTTONDOWN, _WM_MBUTTONDOWN):
-                    self.detector.on_mouse_button(int(info.dwExtraInfo), injected)
+                if w_param in _BUTTON_EDGES:
+                    self._player_input(*_BUTTON_EDGES[w_param], injected, (info.pt.x, info.pt.y))
+                elif w_param == _WM_MOUSEMOVE:
+                    self._player_input(POINTER_MOTION, True, injected, (info.pt.x, info.pt.y))
             return user32.CallNextHookEx(None, n_code, w_param, l_param)
 
         self._thread_id = int(kernel32.GetCurrentThreadId())
@@ -247,8 +235,8 @@ class Win32LowLevelInputMonitor:
         init_msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(init_msg), None, 0, 0, 0)
         kb_hook = user32.SetWindowsHookExW(_WH_KEYBOARD_LL, on_keyboard, None, 0)
-        ms_hook = None if self.keyboard_only else user32.SetWindowsHookExW(_WH_MOUSE_LL, on_mouse, None, 0)
-        self._installed = bool(kb_hook and (self.keyboard_only or ms_hook))
+        ms_hook = user32.SetWindowsHookExW(_WH_MOUSE_LL, on_mouse, None, 0)
+        self._installed = bool(kb_hook and ms_hook)
         self._ready.set()
         try:
             if not self._installed:
@@ -268,18 +256,16 @@ class Win32LowLevelInputMonitor:
 
 
 class HumanInputGuard:
-    """Scoped desktop protection: double-Esc stop and human mouse-override."""
+    """Ordinary physical input coexists with agent input. Double-Esc stops both action paths."""
 
     def __init__(
         self,
         *,
         enable_os_hooks: bool = True,
         double_escape_window_sec: float = 0.45,
-        mouse_distance_threshold_px: float = 64.0,
     ) -> None:
         self.enable_os_hooks = enable_os_hooks
         self.double_escape_window_sec = double_escape_window_sec
-        self.mouse_distance_threshold_px = mouse_distance_threshold_px
 
     @contextmanager
     def session(self, upstream_cancel: Any = None, *, token: HumanInterruptToken | None = None):
@@ -287,14 +273,13 @@ class HumanInputGuard:
         detector = HumanOverrideDetector(
             interrupt_token,
             double_escape_window_sec=self.double_escape_window_sec,
-            mouse_distance_threshold_px=self.mouse_distance_threshold_px,
         )
         monitor = Win32LowLevelInputMonitor(detector) if self.enable_os_hooks else None
         try:
             if monitor is not None and not monitor.start():
                 interrupt_token.trigger('guard_failed', 'Cannot install desktop input monitor.')
             interrupt_token.raise_if_triggered()
-            yield interrupt_token, interrupt_token.combine(upstream_cancel)
+            yield interrupt_token, interrupt_token.combine(upstream_cancel), monitor
         finally:
             if monitor is not None:
                 monitor.stop()

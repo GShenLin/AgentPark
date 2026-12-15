@@ -7,6 +7,18 @@ message starts inactive. `deactivate_skill` removes them early; shared tools rem
 active skill or explicit node configuration needs them. Reading files does not activate skills.
 Skill-owned MCP tools follow the same lifecycle; current runtime state takes precedence over history.
 
+## Realtime sessions (Windows)
+
+See [local reflex sessions and fast actor motion](computer-use-realtime.md) for calibration, WGC,
+overlapping movement, visual continuations, viewport privacy and the release and timing metrics.
+Use `start_realtime_session` for an authorized repeatable action and `run_desktop_task` with
+`gameplay` for an authorized visual plan inside a game. Both use one foreground desktop lease
+per local plan and recheck live controls. A separate read-only watch cannot run during control.
+The desktop lease coordinates ownership, not Windows session status. No WTS lock flag is
+queried. Operations check input desktop access directly. Foreground, target and focus checks
+still apply; Windows may prevent capture or input on a secure desktop. On failure the controller
+attempts to release held controls, never queues them for playback after unlock.
+
 ## Read-only collaboration (local Windows)
 
 Start a new backend process after updating the Python modules. Enable `computer-use` on the agent.
@@ -22,7 +34,7 @@ Example user request: “我自己操作游戏。只观察这个窗口 60 秒，
    than `after`. A read timeout (`ready=false`) does not stop sampling. `read_tool_task` reports progress.
 3. Read a retained interval while active: `read_window_watch(task_id, seconds=5, limit=4, keyframes=true)`.
    A positive limit transfers images to the main model. Up to four ordered samples are returned. Keyframe mode
-   keeps the endpoints and largest adjacent luma changes, not semantic events. With `end_seq` the interval ends
+   preserves endpoints, then prioritizes control transitions, source changes and luma peaks. With `end_seq` the interval ends
    at a particular retained sample. `export=true` writes **all retained samples in that interval** plus
    `timeline.json` as a new ZIP under the agent working directory. Only export when requested.
 4. With permission, `annotate_window_watch(task_id, seq, shapes)` accepts normalized window-relative ellipses,
@@ -37,11 +49,97 @@ Example user request: “我自己操作游戏。只观察这个窗口 60 秒，
    stop, expiry, skill removal or run cleanup. Explicit ZIP exports and data already returned to providers/tools
    have separate lifetimes. The watch cannot authorize input or issue an `observation_id`.
 
+Each watch automatically relates physical controls to frames, without an application filter or enable flag.
+The original window supplies images. Pass up to seven other authorized exact identities in `control_windows`
+to include their foreground controls on the same clock. A switch does not end the watch or move its camera.
+Compare `controls.window_id` with the image window: input in another window does not imply an effect here.
+Outside scope or when focus cannot be verified, the input context is unavailable, not an idle verdict.
+For eligible non-text surfaces the supported set is WASD, Space, arrows, left/right Shift and Ctrl, and
+left/right/middle mouse buttons and coalesced `mouse_move` activity (no coordinates or trajectory).
+Injected events are excluded from the player stream. Press/release transitions can advance the
+next capture up to 15 FPS. `held` is sampled at the start, `events` use monotonic offsets from watch start,
+and frame `at_ms` is capture completion. A frame contains at most 32 events (`truncated` signals overflow).
+The first input after a switch and keys held before observation can be missed. Native caret and UIA checks
+exclude ordinary text and password controls, but cannot identify every custom-drawn text field. Stop before
+sensitive input. Selected frames include control metadata in model labels, tool responses and explicit ZIPs.
+
 The observation task samples a single exact HWND with PrintWindow and revalidates process identity. No full-screen
 fallback or activation. A session lasts 5–300 s (default 60); target rate 1–15 FPS (default 5); retention 1–60 s
 (default 30), limited to 32 MiB of JPEG data, max edge 1280. Inspect `effective_fps`, `evicted`, `capture_ms`,
 `encode_ms` and timestamps. PrintWindow may miss hardware-rendered content. Check for frozen or black frames.
 `delta` is a thumbnail brightness difference, not a bug verdict. There is no fixed frame-rate guarantee.
+
+### Timed actions and simultaneous evidence
+
+`act_sequence` accepts a non-empty batch without a fixed action count or total duration limit.
+For timed input, use ascending absolute offsets from the start of playback. Actions with the same offset start together. For example,
+
+```json
+[
+  {"action":"hold_key", "key":"w", "duration_ms":1000},
+  {"action":"hold_key", "key":"space", "at_ms":300, "duration_ms":90},
+  {"action":"move_relative", "dx":48, "dy":-8, "at_ms":500, "duration_ms":400}
+]
+```
+
+Supported single-key holds: letters, digits, space, arrows, shift, ctrl. Holds last at least 50 ms.
+The last scheduled edge determines the end of the batch. The executor rejects overlapping holds of
+the same key and batches that mix timed input with UI actions before dispatch. Deltas use Windows
+relative movement units (±500 per axis). Actual pixel displacement can vary. Timed input never
+activates a window. Observe the foreground target first. Native focus, identity, bounds and cancellation
+are checked throughout playback. Cleanup attempts release of every outstanding key even after errors.
+This is cooperative, not hard real time. The desktop has one shared pointer, keyboard and focus.
+A relative delta of up to ten units per axis without a duration is a single correction.
+Larger turns default to the longest simultaneous WASD hold or two milliseconds per motion unit
+(minimum 50 ms), shortened if another turn starts sooner. Explicit durations set the pace.
+The scheduler targets 125 updates/s and preserves signed integer totals. Two turns cannot overlap. If a tick is late, the scheduler
+dispatches all due consecutive deltas of that turn together, stopping at the next key or button.
+Input reports group adjacent deltas of one step per sampling interval. `segments` counts actual
+dispatches (default 1), `coalesced` counts the extra points included (default 0), `dx,dy` give
+the sums, and `end_ms` and `planned_end_ms` give the actual and scheduled end of the span.
+Key/button transitions remain distinct. Windows acceleration and game sensitivity can change the
+camera angle even for identical totals.
+Sampling uses a private 8 MiB JPEG ring under the same desktop lease. The fresh post-action image comes
+first; up to three spare image slots carry historical samples, without observation IDs. `input_events`
+reports actual and planned offsets. A single instantaneous turn returns only the new observation
+and `action_sampling.reason="instantaneous"`. Check the visual result before continuing.
+
+For a verified game viewport only, `hold_mouse` takes `mouse_button` (`left` or `right`),
+`duration_ms` (at least 50 ms), optional `at_ms`, and `area` (`x,y,width,height` in screenshot pixels).
+For an unobscured foreground pointer, `pointer_image` provides its screenshot coordinates
+and image dimensions. Recheck the viewport when this field is absent. The shared cursor must stay on the selected window within that rectangle.
+Never combine with Ctrl. Use a single movement hold across turns and button presses; do not put
+timing fields on `click` or `press_key`. The fast actor and direct tool share disjoint batch schemas.
+The actor can replan once on a rejected batch **before** dispatch, not after partial input.
+Timed batches skip the implicit smart-settle poll. Explicit `settle_mode` or `settle_ms`
+overrides remain available when the next operation depends on a UI response.
+
+For a visible pointer path, use a `move` step with `duration_ms` (at least 50 ms) followed by the click
+in the same UI batch. Moves and drags sample absolute deadlines up to 120 Hz and skip missed
+intermediate samples. The endpoint is checked even after a delay. A same-point click rechecks
+the shared cursor. Initial HUD visibility must be acknowledged before input. Later status
+changes share a single pending slot while the Stop listener runs independently.
+
+### Shared keyboard and mouse
+
+Ordinary human movement, clicks and key presses do not cancel the agent. Double-Esc, HUD Stop,
+cancellation and focus/target checks still apply. Use different keys; this is not device isolation.
+Already held keys or modifiers can block a timed batch. If the pointer moves off the requested location
+before a click, drag start or wheel event, the action can fail rather than click a different target.
+
+Direct input and actor batches automatically bind the existing monitor to the verified target only for
+the action. `input_events` are ordered by `at_ms` relative to this action. `source=player` marks eligible
+physical events; `source=agent` marks successful timed dispatches or completed ordinary steps (operation
+name only, not typed text or chord contents). Injected echoes are not counted twice. Failed or interrupted
+actions can be partial and may lack a receipt. This is not a persistent audit log. No player recording
+between batches or during model deliberation. Fast actor returns its final observation's receipt, not a
+concatenation of unrelated clocks. The same physical control exclusions as in a watch apply.
+
+Timed samples have `controls.held.player` and `controls.held.agent` plus events since the previous sample.
+Fresh images of the same target carry the action-end snapshot, before post-action settling. Check
+`controls.player_available` and `player_reason` before interpreting empty lists; pre-existing physical
+holds can be missed. `input_events_truncated` indicates overflow in the per-frame queue or action journal.
+Events describe input sources, not which participant caused a particular application state change.
 
 One review worker sends up to four frames per request, never queues pending batches and never receives an action
 tool. It waits 2–60 s (default 5) before each request and makes at most 1–12 requests (default 4). The review
@@ -69,7 +167,7 @@ Add `--live` to send a single batch of **synthetic** window samples through the 
 
 1. `list_apps` / `list_windows`: discover applications and select an exact window.
 2. `get_window` reacquires its identity; `activate_window` restores/focuses it and returns a fresh state.
-3. `get_window_state`: inspect the PNG screenshot and, with `include_text=true`,
+3. `get_window_state`: inspect the screenshot and, with `include_text=true`,
    UI Automation controls, focus, supported control values and selected text.
 4. Call one of `click`, `drag`, `scroll`, `press_key`, `type_text`, `set_value`,
    or `perform_secondary_action`, passing the returned window and observation ID.
@@ -78,10 +176,10 @@ Add `--live` to send a single batch of **synthetic** window samples through the 
    is needed only when the returned snapshot is insufficient or has become stale.
 
 `get_window_state` options persist through automatic post-action refreshes.
-`settle_ms` defaults to 200 (range 0–3000), is cancellable, and applies before each
-snapshot. This delay allows ordinary UI updates but does not certify animation or
-background loading completion (`render_complete_verified=false`). It is an AgentPark
-policy, not a reproduced or verified Codex timing constant.
+`settle_ms` defaults to 200 (range 0–3000). Smart settling uses that budget for adaptive
+frame comparison after an action. Fixed settling waits the requested interval, and `none`
+captures immediately. None of these certify animation or background loading completion
+(`render_complete_verified=false`).
 
 If refresh fails after input, the result reports `phase=post_action_observation`,
 `input_dispatched=true`, `observation_available=false`, and the actual error.
@@ -180,6 +278,12 @@ owns observation traversal, identity/focus checks and guarded actions. COM point
 and original worker tracebacks must never escape that thread. The comtypes library
 is imported on the requesting thread before starting the explicitly initialized MTA.
 
+A verified custom surface can reuse one MTA element within the input session. Each probe calls
+`BuildUpdatedCache` for fresh identity, keyboard focus, enabled state, password and text properties.
+Native state is checked before and after the probe. Samples older than 100 ms invalidate live
+decisions. The 250 ms query timeout cancels queued work and leaves any in-flight COM operation
+on its original thread.
+
 This path does not import `pywinauto` or Pythonwin's `win32ui`. The latter's static
 type initialization raced with another thread's garbage collection in the
 2026-10-31 backend crash. Removing that import path addresses the observed cause;
@@ -220,6 +324,12 @@ The adopted interaction design is one action plus immediate observation in a sin
 model-facing call, bounded multi-image observations, and explicit recovery after failure.
 
 ## Validation
+
+`python -X utf8 scripts/bench_computer_use_continuity.py --repeats 6 --hud-ms 60` measures the
+timeline, move-to-click and key-up-to-return delays using synthetic I/O. It neither moves the
+mouse nor contacts a model. Compare distributions under the same load. These measurements
+exclude Windows event delivery and game rendering. Use actual control receipts and visible
+task progress for an end-to-end test.
 
 `python -m pytest tests/test_computer_use_service.py -q` checks stale observation
 rejection, process identity, application discovery and launch, image forwarding,

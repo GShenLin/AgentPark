@@ -9,6 +9,10 @@ function launch(target) {
   if (target.mode !== 'tray') { openNodeWindow(target); return }
   const previous = trays.get(target.origin)
   if (previous?.token === target.token) return
+  if (previous?.restarting) {
+    previous.takeOver(target)
+    return
+  }
   previous?.dispose()
   const host = startTray(target, () => {
     if (trays.get(target.origin) !== host) return

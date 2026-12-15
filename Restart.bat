@@ -18,4 +18,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%WORKSPACE_ROOT%\scripts\la
 set "EXIT_CODE=%errorlevel%"
 
 if not "%EXIT_CODE%"=="0" echo [ERROR] Failed to launch the independent AgentPark restart worker.
-endlocal & exit /b %EXIT_CODE%
+if not "%EXIT_CODE%"=="0" exit /b %EXIT_CODE%
+
+rem Only close a dedicated cmd /K running this script alone. A plain exit
+rem in an interactive shell or a calling batch file would close it too.
+set "RESTART_SCRIPT=%~f0"
+setlocal EnableDelayedExpansion
+set "launch=!cmdcmdline:"=!"
+set "launch=!launch:  = !"
+for %%C in ("!ComSpec!" cmd.exe cmd) do (
+    if /i "!launch!"=="%%~C /K !RESTART_SCRIPT!" exit 0
+)
+exit /b 0

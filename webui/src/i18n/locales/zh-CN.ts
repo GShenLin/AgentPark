@@ -407,6 +407,7 @@ const zhCN: LocaleDefinition = {
     'common.unknown': '未知',
     'common.update': '更新',
     'language.action': '切换语言',
+    'topbar.restarting': '重启中',
     'topbar.title': 'AgentPark',
     'settings.authorization': '账号管理',
     'settings.modelProvider': '模型提供商',

@@ -29,6 +29,7 @@ datas = _collect_tree("functions") + _collect_tree("nodes")
 binaries = []
 
 if sys.platform == "win32":
+    hiddenimports += ["cv2", "windows_capture.windows_capture"]
     pkg_datas, pkg_binaries, pkg_imports = collect_all("comtypes")
     datas += pkg_datas
     binaries += pkg_binaries
@@ -67,7 +68,6 @@ a = Analysis(
         "flask",
         "pywinauto",
         "win32ui",
-        "cv2",
         "claude_agent_sdk",
         "jieba.lac_small",
         "jieba.posseg",

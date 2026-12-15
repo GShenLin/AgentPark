@@ -6,7 +6,6 @@ import logging
 import os
 from pathlib import Path
 import threading
-import time
 
 from src.desktop_annotations.host import AnnotationHost
 from .human_guard import HumanInterruptToken
@@ -27,6 +26,12 @@ class DesktopOverlayHud:
         self.root = root
         self._host_factory = host_factory or (lambda: AnnotationHost(self.root))
         self._lock = threading.Lock()
+        self._updates = threading.Condition(self._lock)
+        self._pending: dict | None = None
+        self._writer: threading.Thread | None = None
+        self._writing = False
+        self._visible = False
+        self._required = False
         self._host = None
         self._watcher: threading.Thread | None = None
         self._stop_watcher = threading.Event()
@@ -52,22 +57,58 @@ class DesktopOverlayHud:
                     target=self._watch_stop_file, name='computer-use-hud-stop', daemon=True,
                 )
                 self._watcher.start()
-        self.update_status(label, required=required)
+        # Confirm the stop control synchronously before any input. Subsequent
+        # cosmetic updates must never put Electron's mailbox RTT between two edges.
+        self._send_status(self._host, self._status(label, ''), required)
+        with self._updates:
+            self._visible = True
+            self._required = required
+            if self._writer is None or not self._writer.is_alive():
+                self._writer = threading.Thread(
+                    target=self._write_status, name='computer-use-hud-status', daemon=True,
+                )
+                self._writer.start()
         return True
 
-    def update_status(self, text: str, *, step: str = '', required=False) -> None:
-        with self._lock:
-            host = self._host
-        if host is None:
-            return
+    @staticmethod
+    def _status(text, step):
+        return {'action': 'hud', 'visible': True, 'text': text[:80], 'step': step[:24]}
+
+    @staticmethod
+    def _send_status(host, payload, required):
         try:
-            reply = host.command({'action': 'hud', 'visible': True, 'text': text[:80], 'step': step[:24]})
+            reply = host.command(payload)
             if required and not reply.get('hud_visible'):
                 raise RuntimeError('Desktop stop HUD is not visible.')
         except Exception as exc:
             if required:
                 raise
             LOGGER.debug('Desktop HUD update skipped: %s', exc)
+
+    def update_status(self, text: str, *, step: str = '') -> None:
+        with self._updates:
+            if self._visible:
+                self._pending = self._status(text, step)
+                self._updates.notify()
+
+    def _write_status(self) -> None:
+        while True:
+            with self._updates:
+                self._updates.wait_for(lambda: self._pending is not None or self._stop_watcher.is_set())
+                if self._stop_watcher.is_set():
+                    return
+                payload, self._pending = self._pending, None
+                host, token, required = self._host, self._token, self._required
+                self._writing = True
+            try:
+                self._send_status(host, payload, required)
+            except Exception as exc:
+                token.trigger('guard_failed', f'Desktop stop HUD unavailable: {exc}')
+                return
+            finally:
+                with self._updates:
+                    self._writing = False
+                    self._updates.notify_all()
 
     def annotate(self, drawing, bounds, cancel) -> None:
         from src.runtime_cancellation import raise_if_cancel_requested
@@ -83,7 +124,10 @@ class DesktopOverlayHud:
             raise RuntimeError('Annotation host did not confirm visibility.')
 
     def hide(self) -> None:
-        with self._lock:
+        with self._updates:
+            self._visible = False
+            self._pending = None
+            self._updates.wait_for(lambda: not self._writing)
             host = self._host
         if host is None:
             return
@@ -94,7 +138,11 @@ class DesktopOverlayHud:
 
     def close(self) -> None:
         self._stop_watcher.set()
-        with self._lock:
+        with self._updates:
+            self._pending = None
+            self._visible = False
+            self._updates.notify_all()
+            writer, self._writer = self._writer, None
             host = self._host
             self._host = None
             self._token = None
@@ -102,11 +150,15 @@ class DesktopOverlayHud:
             self._watcher = None
         if watcher is not None and watcher.is_alive():
             watcher.join(timeout=0.5)
+        if writer is not None:
+            writer.join(timeout=5.5)  # AnnotationHost.command has a five-second deadline.
+            if writer.is_alive():
+                LOGGER.error('Desktop HUD writer did not stop after the command deadline.')
         if host is not None:
             try:
                 host.close()
             except Exception:
-                pass
+                LOGGER.warning('Desktop HUD host shutdown failed', exc_info=True)
 
     def _watch_stop_file(self) -> None:
         while not self._stop_watcher.is_set():
@@ -133,7 +185,7 @@ class DesktopOverlayHud:
                     if token is not None:
                         token.trigger('guard_failed', 'Desktop stop signal unreadable.')
                     return
-            time.sleep(0.04)
+            self._stop_watcher.wait(0.01)
 
     # ComputerUseService listener callbacks
     def on_action_start(self, payload: dict) -> None:

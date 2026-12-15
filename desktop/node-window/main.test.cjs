@@ -63,6 +63,19 @@ test('duplicate tray launches reuse the host and a new server capability replace
   assert.equal(f.hosts[1].disposed, true)
 })
 
+test('a planned restart hands the new capability to the existing host', async () => {
+  const f = fixture()
+  await Promise.resolve()
+  const next = { ...f.target, token: 'two' }
+  let received
+  Object.assign(f.hosts[0], { restarting: true, takeOver: value => { received = value } })
+  f.handlers.get('second-instance')(null, null, null, next)
+  await Promise.resolve()
+  assert.equal(received, next)
+  assert.equal(f.hosts.length, 1)
+  assert.equal(f.hosts[0].disposed, false)
+})
+
 test('a standalone node host still quits when its last window is closed', async () => {
   const f = fixture(false)
   assert.deepEqual(f.identity, { name: 'AgentPark', id: require('./brand.cjs').appUserModelId })

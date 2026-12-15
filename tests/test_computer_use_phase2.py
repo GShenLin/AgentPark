@@ -6,11 +6,12 @@ import pytest
 from PIL import Image
 
 from src.computer_use.human_guard import (
-    HumanInputGuard,
+    HumanInputGuard, Win32LowLevelInputMonitor,
     HumanInterruptToken,
     HumanOverrideDetector,
     HumanOverrideInterrupt,
 )
+from src.computer_use.player_controls import POINTER_MOTION
 from src.computer_use.overlay_hud import DesktopOverlayHud
 from src.computer_use.service import ComputerUseService
 from src.computer_use.windows_input import AGENTPARK_INPUT_SIGNATURE
@@ -19,14 +20,11 @@ from src.runtime_cancellation import CancellationRequested
 
 def test_detector_ignores_agent_signed_input_and_triggers_on_double_escape():
     token = HumanInterruptToken()
-    detector = HumanOverrideDetector(token, double_escape_window_sec=0.45, mouse_distance_threshold_px=24.0)
+    detector = HumanOverrideDetector(token, double_escape_window_sec=0.45)
 
-    # Signed AgentPark Escape keys and cursor moves must never trigger human override.
+    # Signed AgentPark Escape keys must never trigger human override.
     assert not detector.on_key_down(0x1B, AGENTPARK_INPUT_SIGNATURE, True, 1.0)
     assert not detector.on_key_down(0x1B, AGENTPARK_INPUT_SIGNATURE, True, 1.1)
-    assert not detector.on_mouse_move(100, 100, AGENTPARK_INPUT_SIGNATURE, True)
-    assert not detector.on_mouse_move(600, 600, AGENTPARK_INPUT_SIGNATURE, True)
-    assert not detector.on_mouse_button(AGENTPARK_INPUT_SIGNATURE, True)
     assert not token.is_triggered
 
     # Single human Escape does not trigger; slow second Escape outside window does not trigger.
@@ -40,24 +38,19 @@ def test_detector_ignores_agent_signed_input_and_triggers_on_double_escape():
     assert token.reason == 'double_escape'
 
 
-def test_detector_triggers_on_human_mouse_displacement_and_click():
+def test_shared_input_is_not_an_emergency_stop():
     token = HumanInterruptToken()
-    detector = HumanOverrideDetector(token, mouse_distance_threshold_px=24.0)
-
-    # Agent moves cursor to (500, 500) -> sets anchor.
-    assert not detector.on_mouse_move(500, 500, AGENTPARK_INPUT_SIGNATURE, True)
-    # Minor human jitter (10px) does not trigger.
-    assert not detector.on_mouse_move(508, 506, 0, False)
-    assert not token.is_triggered
-    # Deliberate human move (>= 24px from anchor) triggers immediately.
-    assert detector.on_mouse_move(530, 500, 0, False)
-    assert token.is_triggered
-    assert token.reason == 'human_mouse_override'
-
-    token2 = HumanInterruptToken()
-    detector2 = HumanOverrideDetector(token2)
-    assert detector2.on_mouse_button(0, False)
-    assert token2.reason == 'human_mouse_override'
+    detector = HumanOverrideDetector(token)
+    seen = []
+    monitor = Win32LowLevelInputMonitor(detector, player_edge=lambda *event: seen.append(event))
+    for vk, point in [(POINTER_MOTION, (500, 500)), (POINTER_MOTION, (10, 10)), (1, (10, 10)), (87, None)]:
+        monitor._player_input(vk, True, False, point)
+        monitor._player_input(vk, True, True, point)
+    assert len(seen) == 4 and not token.is_triggered
+    detector.on_key_down(27, 0, False, 1.0)
+    assert detector.on_key_down(27, 0, False, 1.2)
+    monitor._player_input(1, False, False, (10, 10))
+    assert token.reason == 'double_escape' and len(seen) == 4
 
 
 def test_hud_stop_mailbox_triggers_interrupt_token_quickly(tmp_path):
@@ -118,7 +111,7 @@ def test_human_guard_cancels_in_flight_act_sequence():
     state = service.call('get_window_state', 'a', {'window': root, 'settle_ms': 0})
 
     guard = HumanInputGuard(enable_os_hooks=False)
-    with guard.session() as (token, cancel):
+    with guard.session() as (token, cancel, _monitor):
         backend.token = token
         with pytest.raises(CancellationRequested):
             service.call('act_sequence', 'a', {

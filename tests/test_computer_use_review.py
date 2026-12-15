@@ -101,6 +101,7 @@ def test_decide_still_uses_the_desktop_step_function(client, monkeypatch):
     assert decision.kind == 'done'
     payload = json.loads(requests[0]['body'])
     assert [tool['name'] for tool in payload['tools']] == ['desktop_step']
+    assert payload['tools'][0]['strict'] is False  # Optional fields are mutually exclusive across actions.
     assert payload['tool_choice']['name'] == 'desktop_step'
     assert payload['input'][0]['content'][1]['text'] == 'At 0s'
 

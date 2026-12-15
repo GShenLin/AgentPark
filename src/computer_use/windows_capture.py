@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from functools import cache
 import os
 import threading
 import time
@@ -41,6 +42,7 @@ class _BitmapInfo(ctypes.Structure):
     ]
 
 
+@cache
 def _win32_apis():
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)

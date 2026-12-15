@@ -62,6 +62,9 @@ function Save-RestartCheckpoint {
     try {
         $response = Invoke-RestMethod -Method Post -Uri $endpoint -TimeoutSec 30
     } catch [System.Net.WebException] {
+        if ($env:AGENTPARK_RESTART_LISTENER -eq '1') {
+            throw "Live restart aborted before stopping the server: $($_.Exception.Message)"
+        }
         Write-Host "[WARN] AgentPark checkpoint endpoint is unavailable: $($_.Exception.Message)"
         Write-Host '[WARN] Continuing process cleanup because the verified server process is unhealthy.'
         return $false

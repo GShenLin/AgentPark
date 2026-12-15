@@ -28,17 +28,27 @@ class Sample:
     encode_ms: int
     jpeg: bytes
     bounds: tuple[int, int, int, int] | None = None
+    controls: dict | None = None
 
     def metadata(self) -> dict:
-        return dict(seq=self.seq, at_ms=self.at_ms, utc=self.utc, width=self.width, height=self.height,
+        data = dict(seq=self.seq, at_ms=self.at_ms, utc=self.utc, width=self.width, height=self.height,
                     delta=self.delta, capture_ms=self.capture_ms, encode_ms=self.encode_ms)
+        if self.controls is not None:
+            data['controls'] = self.controls
+        return data
+
+    def label(self) -> str:
+        label = f'+{self.at_ms} ms since observation began'
+        if self.controls is not None:
+            label += '; input at capture start (not proof of response): ' + json.dumps(self.controls, separators=(',', ':'))
+        return label
 
     def encoded(self) -> str:
         return base64.b64encode(self.jpeg).decode('ascii')
 
 
 def encode_frame(image, seq: int, origin: float, started: float, captured: float,
-                 previous: bytes | None, bounds) -> tuple[Sample, bytes]:
+                 previous: bytes | None, bounds, controls=None) -> tuple[Sample, bytes]:
     utc = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
     scaled, _ = prepare_display_image(image, 'fast')
     thumb = downscale_luma(scaled)
@@ -46,7 +56,8 @@ def encode_frame(image, seq: int, origin: float, started: float, captured: float
     buf = io.BytesIO()
     scaled.save(buf, format='JPEG', quality=80)
     return Sample(seq, round((captured-origin)*1000), utc, *scaled.size, delta,
-                  round((captured-started)*1000), round((time.monotonic()-captured)*1000), buf.getvalue(), bounds), thumb
+                  round((captured-started)*1000), round((time.perf_counter()-captured)*1000),
+                  buf.getvalue(), bounds, controls), thumb
 
 
 class Timeline:
@@ -93,8 +104,14 @@ def select_samples(frames: list[Sample], limit: int, keyframes: bool) -> list[Sa
     if limit == 1:
         return frames[-1:]
     if keyframes:
-        # Preserve both endpoints; choose largest inter-frame luma changes inside the interval.
-        peaks = sorted(frames[1:-1], key=lambda x: -1.0 if x.delta is None else x.delta, reverse=True)[:limit-2]
+        # A short click may not change luminance. Keep its first following frame ahead of visual peaks.
+        def priority(frame):
+            events = frame.controls['events'] if frame.controls else []
+            edges = [e for e in events if e['control'] not in ('mouse_move', 'move_relative')]
+            return (bool(edges), len(edges), bool(frame.controls and frame.controls.get('focus_changed')),
+                    bool(events),
+                    -1.0 if frame.delta is None else frame.delta)
+        peaks = sorted(frames[1:-1], key=priority, reverse=True)[:limit-2]
         return [frames[0], *sorted(peaks, key=lambda x: x.seq), frames[-1]]
     return [frames[round(i*(len(frames)-1)/(limit-1))] for i in range(limit)]
 

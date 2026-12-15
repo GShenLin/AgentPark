@@ -2,7 +2,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$WorkspaceRoot,
     [string]$StopEventName,
-    [int]$InvokerPid = 0
+    [int]$InvokerPid = 0,
+    [int]$ListenerPort = 0,
+    [string]$ListenerHost,
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$RequestId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,15 +65,25 @@ try {
     Set-Content -LiteralPath $logPath -Encoding UTF8 -Value "===== restart worker $(Get-Date -Format o) PID=$PID ====="
     $logInitialized = $true
 
-    Write-RestartLog '[INFO] Stopping previous workspace processes.'
-    $stopArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-WorkspaceRoot', $root)
-    if ($InvokerPid -gt 0) {
-        $stopArgs += @('-ProtectedProcessIds', [string]$InvokerPid)
+    if ($ListenerPort -gt 0) {
+        # The locked build entry point checkpoints and stops the old server
+        # at launch_prepared_server. Keep it serving during build and repair.
+        $env:AGENTPARK_RESTART_LISTENER = '1'
+        $env:AGENTPARK_SERVER_PORT = [string]$ListenerPort
+        $env:AGENTPARK_SERVER_HOST = $ListenerHost
+        $env:AGENTPARK_RESTART_PREPARED = $null
+        if ($stopEvent) { $stopEvent.Set() | Out-Null }
+    } else {
+        Write-RestartLog '[INFO] Stopping previous workspace processes.'
+        $stopArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-WorkspaceRoot', $root)
+        if ($InvokerPid -gt 0) {
+            $stopArgs += @('-ProtectedProcessIds', [string]$InvokerPid)
+        }
+        $stopExit = Invoke-LoggedCommand $powershellPath $stopArgs
+        if ($stopExit -ne 0) { throw "Stop phase failed with exit code $stopExit." }
+        if ($stopEvent) { $stopEvent.Set() | Out-Null }
+        $env:AGENTPARK_RESTART_PREPARED = '1'
     }
-    $stopExit = Invoke-LoggedCommand $powershellPath $stopArgs
-    if ($stopExit -ne 0) { throw "Stop phase failed with exit code $stopExit." }
-    if ($stopEvent) { $stopEvent.Set() | Out-Null }
-    $env:AGENTPARK_RESTART_PREPARED = '1'
     Write-RestartLog '[INFO] Starting build_and_run.bat, which owns startup repair and retries.'
     $env:AGENTPARK_STARTUP_LOG = Join-Path $runtimeDir ("restart-build-{0}.log" -f $PID)
     Write-RestartLog "Build transcript: $env:AGENTPARK_STARTUP_LOG"
@@ -99,6 +112,12 @@ try {
         $logInitialized = $true
     }
     Write-RestartLog "[ERROR] $($_.Exception.Message) Inspect $logPath"
+    if ($RequestId) {
+        # Publish only complete markers, including failures before the server can report them.
+        $marker = Join-Path $runtimeDir "restart-failed-$RequestId"
+        [IO.File]::WriteAllText("$marker.tmp", [string]$PID)
+        [IO.File]::Move("$marker.tmp", $marker)
+    }
     exit 1
 } finally {
     if ($stopEvent) { $stopEvent.Dispose() }

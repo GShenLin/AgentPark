@@ -51,7 +51,9 @@ def app(monkeypatch, tmp_path):
     tools = BaseTool(agent)
     tools.addTool('computer_use_tools')
     monkeypatch.setattr(runtime, '_service', service)
-    monkeypatch.setattr(watch, 'observation_guard', lambda *_: nullcontext(SimpleNamespace()))
+    player = SimpleNamespace(arm=lambda: None, close=lambda: None, changed=threading.Event(),
+                             snapshot=lambda *_: dict(source='player', held=['w'], events=[]))
+    monkeypatch.setattr(watch, 'observation_guard', lambda *_: nullcontext((SimpleNamespace(), player)))
     monkeypatch.setattr('src.computer_use.watch_tools.resolve_agent_working_directory', lambda _: str(tmp_path))
     with tool_task_scope(agent):
         yield tools, service, runtime.owner_for_agent(agent)
@@ -102,6 +104,7 @@ def test_watch_isolation_history_export_and_stop(app):
     assert 'observation_id' not in result and 'observation_id' not in result['screenshots'][0]
     processed = process_tool_result_outcome(result)
     assert len(processed.images) == 4 and 'Historical sample' in processed.images[0]['label']
+    assert all('"held":["w"]' in image['label'] for image in processed.images)
     assert processed.images[0]['base64'] not in processed.cleaned_result
     with zipfile.ZipFile(result['archive_path']) as archive:
         metadata = json.loads(archive.read('timeline.json'))
@@ -129,6 +132,7 @@ def test_model_does_not_block_capture_and_stale_reviews_are_dropped(app, monkeyp
 
     def review(self, *, prompt_text, images, cancel):
         questions.append(prompt_text)
+        assert all('"held":["w"]' in label and 'Image window 7' in label for label, _, _ in images)
         if len(questions) == 1:
             entered.set()
             assert release.wait(3)

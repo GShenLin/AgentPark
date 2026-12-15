@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,16 @@ from .contracts import ComputerUseError, PointerFeedback, PointerPoint, integer
 from . import windows_input as inputs
 from . import windows_uia as uia
 from . import windows_state as native
-from .windows_capture import capture_window
+from .windows_capture import capture_window, _win32_apis
+from .windows_session import require_input_desktop
+
+
+@cache
+def _query_process_image():
+    query = ctypes.WinDLL('kernel32', use_last_error=True).QueryFullProcessImageNameW
+    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    query.restype = wintypes.BOOL
+    return query
 
 
 def _process_started_instant(value, field):
@@ -49,12 +59,9 @@ class WindowsBackend:
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
         handle = win32api.OpenProcess(0x1000, False, pid)
         try:
-            query = ctypes.WinDLL('kernel32', use_last_error=True).QueryFullProcessImageNameW
-            query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-            query.restype = wintypes.BOOL
             size = wintypes.DWORD(32768)
             buffer = ctypes.create_unicode_buffer(size.value)
-            if not query(int(handle), 0, buffer, ctypes.byref(size)):
+            if not _query_process_image()(int(handle), 0, buffer, ctypes.byref(size)):
                 raise ctypes.WinError(ctypes.get_last_error())
             path = buffer.value
             created = win32process.GetProcessTimes(handle)['CreationTime'].isoformat()
@@ -119,27 +126,23 @@ class WindowsBackend:
 
     def rectangle(self, window):
         rect = wintypes.RECT()
-        result = ctypes.WinDLL('dwmapi').DwmGetWindowAttribute(
+        result = _win32_apis()[2].DwmGetWindowAttribute(
             wintypes.HWND(window['id']), 9, ctypes.byref(rect), ctypes.sizeof(rect))
         if result != 0:
             raise ComputerUseError(f'Cannot read window frame bounds: HRESULT {result}')
         return rect.left, rect.top, rect.right, rect.bottom
 
-    @staticmethod
-    def _desktop_available():
-        api = ctypes.WinDLL('user32', use_last_error=True)
-        api.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        api.OpenInputDesktop.restype = wintypes.HANDLE
-        api.CloseDesktop.argtypes = [wintypes.HANDLE]
-        handle = api.OpenInputDesktop(0, False, 1)
-        if not handle:
-            raise ComputerUseError('Interactive desktop is locked or unavailable.')
-        api.CloseDesktop(handle)
+    _desktop_available = staticmethod(require_input_desktop)
 
     def observe(self, window, include_text, max_elements, cancel):
         self._desktop_available()
         state = uia.observe(window['id'], include_text, max_elements, cancel)
         state['native_focus'] = native.input_state(window['id'])
+        if window.get('is_foreground'):
+            import win32gui
+            point = win32gui.GetCursorPos()
+            if win32gui.WindowFromPoint(point) == window['id']:
+                state['pointer_screen'] = point
         windows = self.list_windows()  # EnumWindows order is top to bottom.
         state['z_order'] = {w['id']: len(windows) - index for index, w in enumerate(windows)}
         state['related_windows'] = [w for w in windows
@@ -166,6 +169,14 @@ class WindowsBackend:
         self._desktop_available()
         native.activate(window['id'])
 
+    def timed_device(self, window, observation, keys):
+        from .windows_timed_input import WindowsTimedInput
+        return WindowsTimedInput(self, window, observation, keys)
+
+    def reflex_device(self, window, observation):
+        from .windows_timed_input import WindowsTimedInput
+        return WindowsTimedInput(self, window, observation, set(), reflex=True)
+
     def launch(self, app):
         self._desktop_available()
         if app.startswith('process:'):
@@ -184,6 +195,9 @@ class WindowsBackend:
         raise_if_cancel_requested(cancel)
         foreground = win32gui.GetForegroundWindow()
         if not native.accepts_pointer(window['id'], foreground):
+            if observation.window.get('is_foreground') or (
+                    observation.native_focus and foreground != observation.native_focus['foreground_id']):
+                raise ComputerUseError('Foreground changed since observation; do not reclaim focus.')
             self.activate(window)
         rect = self.rectangle(window)
         if rect != observation.rect:
@@ -225,7 +239,7 @@ class WindowsBackend:
             inputs.click(click_point, args.get('mouse_button', 'left'), args.get('click_count', 1), cancel, guard)
             return PointerFeedback((PointerPoint('click', *click_point),))
         elif action == 'move':
-            inputs.move(click_point, cancel, guard)
+            inputs.move(click_point, cancel, guard, duration_ms=args.get('duration_ms'))
             return PointerFeedback((PointerPoint('move', *click_point),))
         elif action == 'drag':
             start, end = point('from_x', 'from_y'), point('to_x', 'to_y')
@@ -237,7 +251,7 @@ class WindowsBackend:
             for key, flag, sign in [('scrollY', 0x800, -1), ('scrollX', 0x1000, 1)]:
                 value = integer(args.get(key, 0), key, -12000, 12000)
                 if value:
-                    guard(click_point)
+                    inputs.verify_cursor(click_point, guard)
                     inputs.mouse_event(flag, value * sign)
             return PointerFeedback((PointerPoint('scroll', *click_point),))
         elif action in ('type_text', 'press_key'):
@@ -246,16 +260,20 @@ class WindowsBackend:
                 native.verify_keyboard(window['id'], expected_native)
             else:
                 expected_native = native.verify_keyboard_within_window(window['id'])
-            if observation.focus is not None:
-                uia.verify_focus(observation)
             def keyboard_guard():
                 guard()
                 native.verify_keyboard(window['id'], expected_native)
                 if observation.focus is not None:
                     uia.verify_focus(observation)
+                    # COM may have yielded long enough for a focus change.
+                    native.verify_keyboard(window['id'], expected_native)
+                raise_if_cancel_requested(cancel)
             if action == 'type_text':
                 inputs.literal_text(args.get('text'), cancel, keyboard_guard)
             else:
-                inputs.chord(args.get('key'), cancel, keyboard_guard)
+                inputs.chord(args.get('key'), cancel, keyboard_guard,
+                             sample_across_frames=bool(observation.root_id and
+                                                       tuple(observation.focus or ()) == observation.root_id),
+                             is_down=lambda vk: bool(win32api.GetAsyncKeyState(vk) & 0x8000))
         else:
             raise ComputerUseError(f'Unsupported action or missing element_index: {action}')

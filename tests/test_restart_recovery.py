@@ -98,6 +98,8 @@ def test_restart_checkpoint_recovers_original_inflight_and_cleans_files(tmp_path
         cache_dir=str(cache_dir),
         graphs_dir=str(graphs_dir),
     )
+    assert coordinator.capture_running_nodes(validate_only=True) == {"ok": True, "validated": 1}
+    assert not (cache_dir / "restart" / "default_GPT13.json").exists()
     captured = coordinator.capture_running_nodes()
 
     tag_path = cache_dir / "restart" / "default_GPT13.json"

@@ -1,6 +1,13 @@
 """Desktop operations run in the main agent's normal tool/observation loop."""
 from src.computer_use.fast_actor.runtime import dispatch_fast_task
+from src.computer_use.fast_actor.gameplay import Gameplay
+from src.computer_use.realtime.policy import inline_schema
 from src.computer_use.runtime import dispatch
+from src.computer_use.realtime.tools import (
+    changes_schema, policy_schema, read_realtime_session, start_realtime_session, update_realtime_policy,
+)
+from src.computer_use.step_schema import batch_schema
+from src.computer_use.timed_input import TIMED_HELP
 from src.computer_use.watch_tools import start_window_watch, read_window_watch, steer_desktop_task, annotate_window_watch
 from src.desktop_annotations.contracts import annotation_tool
 
@@ -34,7 +41,7 @@ def get_window_state(window, include_screenshot=True, include_text=False, max_el
     }, agent)
 
 
-def inspect_region(window, observation_id, x, y, width=240, height=240, grid_step=20,
+def inspect_region(window=None, observation_id=None, x=None, y=None, width=240, height=240, grid_step=20,
                    coordinate_space='image_pixels', screenshotId=None, agent=None):
     return dispatch('inspect_region', {
         'window': window, 'observation_id': observation_id, 'x': x, 'y': y,
@@ -43,11 +50,12 @@ def inspect_region(window, observation_id, x, y, width=240, height=240, grid_ste
     }, agent)
 
 
-def act_sequence(window, observation_id, steps, stop_on_window_change=True,
+def act_sequence(window=None, observation_id=None, steps=None, stop_on_window_change=True,
                  image_profile=None, settle_mode=None, settle_ms=None, include_related=None,
-                 screenshotId=None, agent=None):
+                 screenshotId=None, agent=None, *, include_history=False):
     payload = {
         'window': window, 'observation_id': observation_id, 'steps': steps,
+        'include_history': include_history,
         'stop_on_window_change': stop_on_window_change, 'screenshotId': screenshotId,
     }
     if image_profile is not None:
@@ -106,10 +114,11 @@ def perform_secondary_action(window, observation_id, element_index, action, agen
                     'element_index': element_index, 'action': action}, agent)
 
 
-def run_desktop_task(goal, window_hint='', max_steps=12, timeout_sec=90, provider_id='', model='', background=False, agent=None):
+def run_desktop_task(goal, window_hint='', max_steps=12, timeout_sec=90, provider_id='', model='', background=False,
+                     gameplay=None, agent=None):
     return dispatch_fast_task(
         goal=goal, window_hint=window_hint, max_steps=max_steps,
-        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background, agent=agent,
+        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background, gameplay=gameplay, agent=agent,
     )
 
 
@@ -160,39 +169,25 @@ get_window_state_declaration = _declaration('get_window_state',
      'image_profile': _IMAGE_PROFILE,
      'include_text': {'type': 'boolean', 'default': False}, 'max_elements': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 200}}, ['window'])
 inspect_region_declaration = _declaration('inspect_region',
-    'Capture a 1:1 native-pixel lossless PNG crop of a sub-region (max 640x640) overlaid with an exact window-pixel coordinate grid. Does NOT consume observation_id. Ideal for small icons, timelines, games, and custom Canvas UI.',
+    'Capture a 1:1 native-pixel lossless PNG crop of a sub-region (max 640x640) with a window-pixel grid. Omit window when using observation_id. Does NOT consume observation_id. Use for small details.',
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE,
      'width': {'type': 'integer', 'minimum': 16, 'maximum': 640, 'default': 240},
      'height': {'type': 'integer', 'minimum': 16, 'maximum': 640, 'default': 240},
      'grid_step': {'type': 'integer', 'minimum': 10, 'maximum': 100, 'default': 20},
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
-    ['window', 'observation_id', 'x', 'y'])
+    ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Execute 1 to 8 short atomic UI steps in a single round-trip (e.g., click input box -> press_key Control_L+a -> type_text -> press_key Return) with per-step window/focus/human-override guards. Halts immediately on any guard failure and returns completed_steps + fresh observation.' + _VERIFY,
+    'Batch one or more steps with window/focus guards and double-Esc stop. Send only observation_id and steps by default. Overlap movement and turning in one timeline when safe. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
-     'steps': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'items': {
-         'type': 'object',
-         'properties': {
-             'action': {'type': 'string', 'enum': ['click', 'move', 'drag', 'scroll', 'type_text', 'press_key', 'wait']},
-             'x': _COORDINATE, 'y': _COORDINATE, 'element_index': _INDEX,
-             'from_x': _COORDINATE, 'from_y': _COORDINATE, 'to_x': _COORDINATE, 'to_y': _COORDINATE,
-             'mouse_button': {'type': 'string', 'enum': ['left', 'right', 'middle']},
-             'click_count': {'type': 'integer', 'minimum': 1, 'maximum': 3},
-             'duration_ms': {'type': 'integer', 'minimum': 50, 'maximum': 5000},
-             'scrollY': {'type': 'integer'}, 'scrollX': {'type': 'integer'},
-             'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
-             'key': {'type': 'string'},
-             'ms': {'type': 'integer', 'minimum': 10, 'maximum': 1500},
-             'coordinate_space': _COORD_SPACE,
-         },
-         'required': ['action'], 'additionalProperties': False,
-     }},
+     'steps': batch_schema(allow_elements=True),
+     'include_history': {'type': 'boolean', 'default': False,
+                         'description': 'Timed input returns the final frame and input events. Set true only for visual review of intermediate frames.'},
      'stop_on_window_change': {'type': 'boolean', 'default': True},
      'image_profile': _IMAGE_PROFILE, 'settle_mode': _SETTLE_MODE,
      'settle_ms': {'type': 'integer', 'minimum': 0, 'maximum': 3000},
      'include_related': {'oneOf': [{'type': 'boolean'}, {'type': 'string', 'enum': ['new_only']}]},
      'screenshotId': _IMAGE_ID},
-    ['window', 'observation_id', 'steps'])
+    ['observation_id', 'steps'])
 click_declaration = _declaration('click', 'Click one current control by element_index or an observed screenshot coordinate. Choose exactly one targeting form.' + _VERIFY,
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE, 'element_index': _INDEX,
      'mouse_button': {'type': 'string', 'enum': ['left', 'right', 'middle'], 'default': 'left'},
@@ -200,7 +195,7 @@ click_declaration = _declaration('click', 'Click one current control by element_
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID}, ['window', 'observation_id'])
 drag_declaration = _declaration('drag', 'Drag inside the selected window with the left button; cancellation releases the button.' + _VERIFY,
     {**_INPUT, 'from_x': _COORDINATE, 'from_y': _COORDINATE, 'to_x': _COORDINATE, 'to_y': _COORDINATE,
-     'duration_ms': {'type': 'integer', 'minimum': 50, 'maximum': 5000, 'default': 250},
+     'duration_ms': {'type': 'integer', 'minimum': 50, 'default': 250},
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['window', 'observation_id', 'from_x', 'from_y', 'to_x', 'to_y'])
 scroll_declaration = _declaration('scroll', 'Scroll at a point in the window. Deltas are Windows wheel units (120 = one notch); positive Y is down, positive X is right.' + _VERIFY,
@@ -216,13 +211,22 @@ set_value_declaration = _declaration('set_value', 'Replace an observed editable 
 perform_secondary_action_declaration = _declaration('perform_secondary_action', 'Invoke a supported UI Automation pattern on an observed control.' + _VERIFY,
     {**_INPUT, 'element_index': _INDEX, 'action': {'type': 'string', 'enum': ['invoke', 'expand', 'collapse', 'select', 'toggle']}},
     ['window', 'observation_id', 'element_index', 'action'])
+_GAMEPLAY = inline_schema(Gameplay)
+_GAMEPLAY['properties']['window'] = _WINDOW
+_GAMEPLAY['description'] = (
+    'With permission to share game pixels, constrain visual decisions to an exact foreground game. '
+    'Supply a fresh clean observation, area inside the game viewport, distinctive fixed HUD anchor '
+    'inside area (both in screenshot pixels), allowed controls and optionally max_ms per plan. Omit window_hint. '
+    'Optional cue_id binds an earlier calibrated E/F prompt to live confirmation. '
+    'Only the cropped view goes to the model. No UI, app selection, text or mouse button input.')
 run_desktop_task_declaration = _declaration('run_desktop_task',
-    'Delegate a multi-step desktop UI sub-goal to FastDesktopActor (fast-brain visual closed loop using batched actions, smart frame-diff settling, 1:1 ROI zoom, live HUD stop pill, and instant double-Esc/mouse human override). Returns concise summary, execution trace, and final verified screenshot without polluting main conversation context.',
+    'Delegate a multi-step goal to FastDesktopActor. For continuous gameplay with authorized visual sharing use gameplay and background=true, omit window_hint. For desktop UI use window_hint. Returns an execution trace and final observation. Double-Esc stops input.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
+     'gameplay': _GAMEPLAY,
      'background': {'type': 'boolean', 'default': False, 'description': 'Return a running task_id for steering and cancellation. Still controls the physical desktop. Wait for completion before any other desktop operation.'},
      'max_steps': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 12},
-     'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 90},
+     'timeout_sec': {'type': 'integer', 'minimum': 10, 'default': 90},
      'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
      'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (defaults to gpt-6.1-terra).'}},
     ['goal'])
@@ -245,11 +249,41 @@ annotate_window_watch_declaration = _declaration('annotate_window_watch',
      'shapes': annotation_tool()['parameters']['properties']['shapes'],
      'duration_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'default': 4}},
     ['task_id', 'seq', 'shapes'])
+start_realtime_session_declaration = _declaration('start_realtime_session',
+    'Bounded foreground shared control on a verified custom surface. Use only with permission for the exact action. '
+    'All boxes in original screenshot pixels: target=distinctive visible template, search=live tracking ROI, '
+    'zone=allowed target center inside search, anchor=optional fixed scene cue. Mouse presses at current cursor inside search. '
+    'For authorized movement on a clear path, approach={key,max_ms,overlap_ms} holds a direction until the cue. '
+    'Optional approach.diagonal={key,duration_ms} adds a perpendicular direction at the start. '
+    'For authorized camera steering during a keyboard approach use turn={area,dx,dy,duration_ms,at_ms} inside approach. '
+    'Default release before action. Optional overlap only while both remain valid. '
+    'Normally fires once per appearance. Use tuning.paused=true for calibration. Only with model permission: stop_if enables GPT_GSL veto.',
+    {**_INPUT, 'policy': policy_schema(), 'duration_sec': {'type': 'integer', 'minimum': 2, 'default': 15},
+     'remember_cue': {'type': 'boolean', 'default': False,
+                      'description': 'When paused, remember the visible target and anchor locally for 15 minutes.'},
+     'cue_id': {'type': 'string', 'minLength': 32, 'maxLength': 32,
+                'description': 'Reuse the calibrated target even before it appears. Still requires a fresh observation, '
+                               'same target and anchor boxes, foreground surface, image geometry and control.'},
+     'finish_on_cap': {'type': 'boolean', 'default': False,
+                       'description': 'Finish immediately after max_actions have been released.'},
+     'stop_if': {'type': 'string', 'maxLength': 500, 'default': ''}}, ['window','observation_id','policy'])
+read_realtime_session_declaration = _declaration('read_realtime_session',
+    'Read active reflex metrics, player and agent inputs. limit>0 shares historical search crops (not input credentials).',
+    {'task_id': {'type':'string'}, 'limit': {'type':'integer','minimum':0,'maximum':4,'default':0}}, ['task_id'])
+update_realtime_policy_declaration = _declaration('update_realtime_policy',
+    'Patch only specified tuning values on a live authorized session; invalidates previous decisions. Never silently resume a user stop.',
+    {'task_id': {'type':'string'}, 'expected_revision': {'type':'integer','minimum':0}, 'changes': changes_schema()},
+    ['task_id', 'expected_revision', 'changes'])
+
+
 start_window_watch_declaration = _declaration('start_window_watch',
     'Start a bounded read-only exact-window watch, without focus or input. Returns running task_id after first frame. '
     'Use read_window_watch while running, stop_tool_task to stop, wait_tool_task for final report. '
-    'Local buffer only by default. Only with user permission, set question to send sampled frames to GPT_GSL for asynchronous reviews.',
+    'Automatically correlates foreground control transitions with frames. Local buffer only by default. '
+    'Only with user permission, set question to send sampled frames and control context to GPT_GSL for asynchronous reviews.',
     {'window': _WINDOW,
+     'control_windows': {'type': 'array', 'maxItems': 7, 'items': _WINDOW,
+                         'description': 'Other authorized input sources when switching windows. Images always stay on the original target.'},
      'fps': {'type': 'integer', 'minimum': 1, 'maximum': 15, 'default': 5},
      'duration_sec': {'type': 'integer', 'minimum': 5, 'maximum': 300, 'default': 60},
      'retention_sec': {'type': 'integer', 'minimum': 1, 'maximum': 60, 'default': 30},
@@ -268,7 +302,7 @@ read_window_watch_declaration = _declaration('read_window_watch',
      'after': {'type': 'integer', 'minimum': 0, 'default': 0, 'description': 'Frame sequence for frame; number of prior reviews for review/finding.'},
      'wait_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 30, 'default': 10}}, ['task_id'])
 steer_desktop_task_declaration = _declaration('steer_desktop_task',
-    'Relay a new user instruction to a running run_desktop_task, or change an already-enabled watch review question. '
+    'Relay a user instruction to run_desktop_task, pause a realtime session for retuning, or change an enabled watch review question. '
     'Cannot enable review or grant control. For Stop use stop_tool_task instead.',
     {'task_id': _TASK_ID, 'instruction': {'type': 'string', 'minLength': 1, 'maxLength': 500}},
     ['task_id', 'instruction'])

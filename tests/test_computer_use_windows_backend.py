@@ -1,6 +1,11 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
+from src.computer_use import windows_session
 from src.computer_use.contracts import ComputerUseError
+from src.computer_use.timed_input import compile_timeline, play
 from src.computer_use.windows_backend import WindowsBackend
 
 
@@ -17,6 +22,47 @@ def backend_with_current_window():
     backend = object.__new__(WindowsBackend)
     backend._window = lambda _hwnd: CURRENT_WINDOW.copy()
     return backend
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    user = SimpleNamespace(OpenInputDesktop=Mock(return_value=9), CloseDesktop=Mock(return_value=True))
+    monkeypatch.setattr(windows_session, '_desktop_api', lambda: user)
+    return user
+
+
+def test_desktop_access_depends_on_windows_handle_not_session_metadata(desktop):
+    WindowsBackend._desktop_available()
+    desktop.OpenInputDesktop.assert_called_once_with(0, False, 1)
+    desktop.CloseDesktop.assert_called_once_with(9)
+
+
+def test_desktop_access_is_rechecked_after_error(desktop):
+    desktop.OpenInputDesktop.side_effect = [None, 17]
+    with pytest.raises(ComputerUseError, match='OpenInputDesktop'):
+        WindowsBackend._desktop_available()
+    desktop.CloseDesktop.assert_not_called()
+    WindowsBackend._desktop_available()
+    desktop.CloseDesktop.assert_called_once_with(17)
+
+
+def test_failed_close_is_reported(desktop):
+    desktop.CloseDesktop.return_value = False
+    with pytest.raises(ComputerUseError, match='close'):
+        WindowsBackend._desktop_available()
+
+
+def test_lost_desktop_access_during_playback_still_releases_movement(desktop):
+    desktop.OpenInputDesktop.side_effect = [9, None]
+    edges = []
+    device = SimpleNamespace(check=WindowsBackend._desktop_available,
+                             key=lambda *edge: edges.append(edge))
+    schedule = compile_timeline([dict(action='hold_key', key='w', duration_ms=800),
+                                 dict(action='hold_key', key='f', duration_ms=150, at_ms=600)])
+    with pytest.raises(ComputerUseError, match='unavailable'):
+        play(schedule, device, None, 0, lambda *_: None, clock=lambda: 0.)
+    assert edges == [('w', True), ('w', False)]
+    desktop.CloseDesktop.assert_called_once_with(9)
 
 
 @pytest.mark.parametrize('process_started', [
@@ -72,3 +118,53 @@ def test_window_discovery_includes_visible_untitled_popups(monkeypatch):
     assert windows[1]['title'] == ''
     for window in windows:
         validate(window, _WINDOW)
+
+
+def test_shared_cursor_displacement_does_not_click_another_target(monkeypatch):
+    from src.computer_use import windows_input as inputs
+    gui = pytest.importorskip('win32gui')
+    monkeypatch.setattr(gui, 'GetCursorPos', lambda: (80, 90))
+    monkeypatch.setattr(inputs, 'move_cursor', lambda _: None)
+    monkeypatch.setattr(inputs, 'mouse_event', lambda *_: pytest.fail('unexpected click'))
+    with pytest.raises(ComputerUseError, match='Pointer moved'):
+        inputs.click((50, 60), 'left', 1, None, lambda pos: None)
+
+
+def test_foreground_switch_does_not_steal_focus_back(monkeypatch):
+    from types import SimpleNamespace
+    from src.computer_use import windows_state
+    gui = pytest.importorskip('win32gui')
+    monkeypatch.setattr(gui, 'GetForegroundWindow', lambda: 10)
+    monkeypatch.setattr(windows_state, 'accepts_pointer', lambda *_: False)
+    backend = backend_with_current_window()
+    backend.activate = lambda *_: pytest.fail('unexpected activation')
+    obs = SimpleNamespace(window=dict(is_foreground=True))
+    with pytest.raises(ComputerUseError, match='Foreground changed'):
+        backend.act('click', CURRENT_WINDOW, obs, {}, None)
+
+
+@pytest.mark.parametrize('identity', [[123, 23024], (123, 23024)])
+def test_timed_input_checks_native_thread_and_process_values(monkeypatch, identity):
+    import sys
+    from types import SimpleNamespace
+    from src.computer_use import windows_timed_input as timed
+
+    window = {**CURRENT_WINDOW, 'thread_id': 123}
+    hwnd = window['id']
+    focus = dict(foreground_id=hwnd, in_menu_mode=False, menu_owner_id=0)
+    observation = SimpleNamespace(native_focus=focus, rect=(0, 0, 800, 600))
+    backend = SimpleNamespace(_desktop_available=lambda: None, rectangle=lambda _: observation.rect)
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
+        GetForegroundWindow=lambda: hwnd, IsWindowEnabled=lambda _: True,
+        IsWindowVisible=lambda _: True, IsIconic=lambda _: False))
+    monkeypatch.setitem(sys.modules, 'win32api', SimpleNamespace(GetAsyncKeyState=lambda _: 0))
+    process = SimpleNamespace(GetWindowThreadProcessId=lambda _: identity)
+    monkeypatch.setitem(sys.modules, 'win32process', process)
+    monkeypatch.setattr(timed.native, 'verify_keyboard', lambda *_: None)
+    monkeypatch.setattr(timed.uia, 'verify_focus', lambda _: None)
+
+    device = timed.WindowsTimedInput(backend, window, observation, {'space'})
+    for changed in ([124, 23024], [123, 23025]):
+        process.GetWindowThreadProcessId = lambda _, value=changed: value
+        with pytest.raises(ComputerUseError, match='Target window identity changed'):
+            device.check()

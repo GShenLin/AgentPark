@@ -74,6 +74,8 @@ class AutomationRuntime(Generic[Client]):
             raise self._startup_error
 
     def _execute(self, request: _Request) -> None:
+        if not request.future.set_running_or_notify_cancel():
+            return
         try:
             result = request.context.run(request.operation, self._client)
             _check_plain_data(result)
@@ -106,7 +108,7 @@ class AutomationRuntime(Generic[Client]):
             finally:
                 self._client = None
 
-    def call(self, operation: Callable[[Client], Result]) -> Result:
+    def call(self, operation: Callable[[Client], Result], *, timeout: float | None = None) -> Result:
         if threading.current_thread() is self._thread:
             result = operation(self._client)
             _check_plain_data(result)
@@ -116,7 +118,13 @@ class AutomationRuntime(Generic[Client]):
             if self._closed:
                 raise RuntimeError('UI Automation runtime is closed.')
             self._requests.put(_Request(operation, future, copy_context()))
-        return future.result()
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            # A COM call already in progress stays on its MTA. Never wait
+            # for it with keys held or run a queued, expired request later.
+            future.cancel()
+            raise
 
     def close(self) -> None:
         if threading.current_thread() is self._thread:

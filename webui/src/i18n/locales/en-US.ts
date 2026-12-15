@@ -407,6 +407,7 @@ const enUS: LocaleDefinition = {
     'common.unknown': 'Unknown',
     'common.update': 'Update',
     'language.action': 'Switch language',
+    'topbar.restarting': 'Restarting',
     'topbar.title': 'AgentPark',
     'settings.authorization': 'Account management',
     'settings.modelProvider': 'Model Provider',

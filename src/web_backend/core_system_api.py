@@ -58,13 +58,20 @@ class SystemApiDomain(FileSystemApiMixin, DomainBase):
             restart_path = resolve_restart_script(runtime_root)
             restart_env = dict(os.environ, AGENTPARK_RESTART_LISTENER="1")
             if os.name == "nt":
-                subprocess.Popen(
-                    ["cmd.exe", "/c", "start", "AgentPark Restart", restart_path],
-                    cwd=runtime_root,
-                    close_fds=True,
-                    env=restart_env,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-                )
+                # The launcher acknowledges the independent worker, not server readiness.
+                request_id = uuid.uuid4().hex
+                restart_env["AGENTPARK_RESTART_REQUEST"] = request_id
+                log_dir = os.path.join(runtime_root, ".runtime")
+                os.makedirs(log_dir, exist_ok=True)
+                with open(os.path.join(log_dir, "restart.log"), "ab", buffering=0) as log:
+                    subprocess.run(
+                        ["cmd.exe", "/d", "/c", "Restart.bat"], cwd=runtime_root,
+                        close_fds=True, env=restart_env, check=True,
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+                    )
+                return {"ok": True, "script": restart_path, "label": restart_script_label(restart_path),
+                        "instance_id": SERVER_INSTANCE_ID, "restart_request": request_id}
             else:
                 log_dir = os.path.join(runtime_root, ".runtime")
                 os.makedirs(log_dir, exist_ok=True)

@@ -2,11 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.providers.provider_message_policy import MESSAGE_KIND_FIELD
 from src.providers.responses_input_items import build_responses_message_input_item
 from src.tool.local_image import prepare_local_image
 
 
+_FRAME_KINDS = {key: f"computer_use_{key}" for key in ("state", "sample", "roi")}
+
+
 def append_chat_tool_images(runtime: Any, images) -> None:
+    # persist=False skips disk memory, but chat still resends the whole in-turn
+    # list. Replace only synthetic frames, once per batch (including transients).
+    pending = []
+    expired = set()
     for image in images:
         part = build_tool_image_content_item(image)
         if part is None:
@@ -14,10 +22,24 @@ def append_chat_tool_images(runtime: Any, images) -> None:
         image_url = {"url": part["image_url"]}
         if "detail" in part:
             image_url["detail"] = part["detail"]
-        runtime.Message("user", [
+        kind = _FRAME_KINDS.get(image.get("desktop_frame"))
+        if kind == _FRAME_KINDS["state"]:
+            expired.update(_FRAME_KINDS.values())
+        elif kind:
+            expired.add(kind)
+        pending.append((kind, [
             {"type": "text", "text": image.get("label") or f"Image from tool: {image.get('path', '')}"},
             {"type": "image_url", "image_url": image_url},
-        ], persist=False)
+        ]))
+
+    if expired:
+        runtime.messages[:] = [
+            msg for msg in runtime.messages
+            if msg.get("role") != "user" or msg.get(MESSAGE_KIND_FIELD) not in expired
+        ]
+    for kind, content in pending:
+        tags = {MESSAGE_KIND_FIELD: kind} if kind else {}
+        runtime.Message("user", content, persist=False, **tags)
 
 
 def build_tool_image_content_item(image_data: dict[str, Any] | None):

@@ -1,5 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+let restarting = false
+let restartListener
+ipcRenderer.on('workspace-window:restarting', (_event, active) => {
+  restarting = active
+  restartListener?.(active)
+})
+
 let pendingNode
 let nodeListener
 ipcRenderer.on('workspace-window:open-node', (_event, target) => {
@@ -12,6 +19,11 @@ contextBridge.exposeInMainWorld('agentParkWorkspaceWindow', {
   ...(process.platform === 'win32' ? {
     setCaptionTone: tone => ipcRenderer.send('workspace-window:caption-tone', tone),
   } : {}),
+  onRestartChanged(listener) {
+    restartListener = listener
+    listener(restarting)
+    return () => { if (restartListener === listener) restartListener = undefined }
+  },
   onNodeRequested(listener) {
     nodeListener = listener
     if (pendingNode) {

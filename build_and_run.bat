@@ -13,10 +13,11 @@ rem This entry point owns recovery for both direct launches and Restart.bat.
 if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_ROOT%\.runtime"
 rem cmd holds this exclusive handle only through readiness, never during interactive chat.
 set "AGENTPARK_LOCKED="
-call :startup_locked 9>".runtime\startup.lock"
+call :startup_locked 9>".runtime\startup-launch.lock"
 set "AGENTPARK_RESULT=!errorlevel!"
 if not defined AGENTPARK_LOCKED (
-    echo [WARN] Cannot acquire .runtime\startup.lock. Check for a startup already in progress.
+    if defined AGENTPARK_STARTUP_LOG >>"!AGENTPARK_STARTUP_LOG!" echo [ERROR] Another launcher holds .runtime\startup-launch.lock.
+    echo [WARN] Cannot acquire .runtime\startup-launch.lock. Check for a startup already in progress.
     exit /b 1
 )
 if not "!AGENTPARK_RESULT!"=="0" (
@@ -199,7 +200,7 @@ if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!" neq "1-0" (
 )
 set "AGENTPARK_RESTART_PREPARED="
 call :progress "Starting AgentPark and waiting for health check..."
-call :start_background_server 9>nul
+call :start_background_server
 if errorlevel 1 (
     set "AGENTPARK_START_EXIT=!errorlevel!"
     call :maybe_pause
@@ -268,7 +269,7 @@ echo [INFO]   %AGENTPARK_WEB_STDOUT%
 echo [INFO]   %AGENTPARK_WEB_STDERR%
 rem The background server outlives this temporary build/restart launcher.
 rem Clear inherited parent ownership; explicit restart/checkpoint owns shutdown.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $python=$env:AGENTPARK_PYTHON_EXE; $root=$env:AGENTPARK_WORKSPACE_ROOT; $stdout=$env:AGENTPARK_WEB_STDOUT; $stderr=$env:AGENTPARK_WEB_STDERR; Remove-Item Env:AGENTPARK_EXIT_WHEN_PID_EXITS -ErrorAction SilentlyContinue; $arguments=@('-m','src.fast_api','--open-workspace','--workspace-root',('\"' + $root + '\"')); $serverProcess=Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru; Set-Content -LiteralPath $env:AGENTPARK_STARTED_PROCESS_FILE -Value $serverProcess.Id -Encoding UTF8"
+"%AGENTPARK_PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\launch_windows_server.py"
 if errorlevel 1 (
     echo [ERROR] Failed to start AgentPark web server in background.
     exit /b %errorlevel%

@@ -192,6 +192,7 @@ def test_windows_backend_reports_coordinates_actually_passed_to_input(monkeypatc
     monkeypatch.setattr(mod.inputs, 'click', lambda point, *args: sent.append(point))
     monkeypatch.setattr(mod.inputs, 'drag', lambda start, end, *args: sent.extend([start, end]))
     monkeypatch.setattr(mod.inputs, 'move_cursor', sent.append)
+    monkeypatch.setattr(gui, 'GetCursorPos', lambda: sent[-1])
     monkeypatch.setattr(mod.inputs, 'mouse_event', lambda *args: None)
     monkeypatch.setattr(mod.uia, 'element_action', lambda *args: (-400, 150))
     args = {'x': 30, 'y': 40, 'from_x': 20, 'from_y': 30, 'to_x': 80, 'to_y': 90, 'scrollY': 120}

@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested, sleep_with_cancel
 from .contracts import ComputerUseError, Observation, PointerFeedback, PointerPoint, integer
 from .frame_diff import scale_coordinate
+from .timed_input import TIMED_ACTIONS
 
-MAX_SEQUENCE_STEPS = 8
 SUPPORTED_STEP_ACTIONS = frozenset({
     'click', 'move', 'drag', 'scroll', 'type_text', 'press_key', 'wait',
 })
@@ -61,19 +61,28 @@ def normalize_step_coordinates(action: str, step: dict, observation: Observation
 
 def validate_sequence_steps(steps, observation: Observation) -> list[dict]:
     """Strictly validate every step before dispatching any input."""
-    if not isinstance(steps, list) or not (1 <= len(steps) <= MAX_SEQUENCE_STEPS):
-        raise ComputerUseError(f'steps must be a list of 1 to {MAX_SEQUENCE_STEPS} actions.')
+    if not isinstance(steps, list) or not steps:
+        raise ComputerUseError('steps must be a non-empty list of actions.')
     validated = []
     for idx, raw in enumerate(steps):
         if not isinstance(raw, dict):
             raise ComputerUseError(f'step[{idx}] must be an object.')
         action = raw.get('action')
+        if action in TIMED_ACTIONS:
+            if not observation.has_image or observation.options.get('capture_mode') != 'window':
+                raise ComputerUseError('Timed actions require an exact-window screenshot.')
+            validated.append(dict(raw))
+            continue
+        if any(k in raw for k in ('at_ms', 'dx', 'dy')) or ('duration_ms' in raw and action not in ('drag', 'move')):
+            raise ComputerUseError('Timing/relative fields require timed actions; use hold_key for duration.')
+        if 'duration_ms' in raw:
+            integer(raw['duration_ms'], f'step[{idx}].duration_ms', 50)
         if action not in SUPPORTED_STEP_ACTIONS:
             raise ComputerUseError(
                 f'step[{idx}].action must be one of {sorted(SUPPORTED_STEP_ACTIONS)}'
             )
         if action == 'wait':
-            integer(raw.get('ms'), f'step[{idx}].ms', 10, 1500)
+            integer(raw.get('ms'), f'step[{idx}].ms', 10)
             validated.append({'action': 'wait', 'ms': raw['ms']})
             continue
         if action in ('click', 'move', 'drag', 'scroll'):
