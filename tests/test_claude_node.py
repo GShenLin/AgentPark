@@ -12,7 +12,8 @@ from nodes.claude_node.runtime.session_state import session_runtime_key
 def test_claude_node_exposes_provider_and_native_permission_contract(monkeypatch):
     captured = {}
 
-    def fake_provider_options(supported_modes, *, include_private=True):
+    def fake_provider_options(supported_modes, providers, *, include_private=True):
+        assert providers == {}
         captured["supported_modes"] = set(supported_modes)
         captured["include_private"] = include_private
         return [{"value": "provider-a", "label": "provider-a"}]
