@@ -151,7 +151,7 @@ AgentPark separates **Model Providers** from **Agent Runtimes**, letting you mix
 | **10 Provider-Bound Harnesses** | **Codex**, **Claude Code**, **OpenClaw**, **DeepSeek Harness**, **MiniMax Code**, **OpenCode CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi**, **Hermes Agent** — routed through AgentPark's short-lived local gateway leases so upstream keys never leak into CLI configs |
 | **10 Native ACP Targets (`acp_agent_node`)** | **Antigravity**, **OpenCode**, **Qwen Code**, **Kimi Code CLI**, **Codex ACP**, **Claude Agent ACP**, **DeepSeek Harness**, **MiniMax Code**, **Gemini CLI**, **WorkBuddy Code CLI** — using native accounts with **multi-session (`new` / `resume` / `load` / `fork`)**, live config/mode controls, slash commands, interactive or YOLO approvals, and **mid-turn steering** |
 
-[Use the built-in AgentPark Agent over ACP](docs/agentpark-acp.md) from the board or an editor. Open the model menu to refresh available models.
+[Use the built-in AgentPark Agent over ACP](docs/agentpark-acp.en.md) ([简体中文](docs/agentpark-acp.md)) from the board or an editor. Open the model menu to refresh available models.
 
 Deep dive: [Model Providers &amp; Harness Settings](docs/settings/models.md) · [Harness &amp; ACP Technical Guide](docs/harness.md) · [Provider Feature Matrix](docs/provider-feature-matrix.md).
 

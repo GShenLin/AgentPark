@@ -1,5 +1,7 @@
 # 通过 ACP 使用 AgentPark 原生 Agent
 
+[English](agentpark-acp.en.md) · **简体中文**
+
 **AgentPark Agent** 是 AgentPark 自带的 [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) 智能体。可以在画布里直接使用，也可以由支持 stdio 的外部客户端启动。它使用原生 Agent 的执行引擎，即使项目里没有其他节点也能独立运行。
 
 ## 在画布里使用
