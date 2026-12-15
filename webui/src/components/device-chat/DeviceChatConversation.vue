@@ -354,41 +354,4 @@ onScopeDispose(() => {
   </section>
 </template>
 
-<style scoped>
-.device-chat-conversation { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
-.device-chat-feed {
-  display: flex; flex-direction: column; gap: 18px; flex: 1; overflow: auto;
-  padding: 20px max(24px, calc((100% - 1080px) / 2)); background: var(--bg-primary);
-}
-.device-chat-feed > p { align-self: center; margin: 6px 0; color: var(--text-secondary); }
-.device-chat-feed > button { align-self: center; }
-.device-chat-transfer { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
-.device-chat-transfer progress { max-width: 100%; }
-.device-chat-compose { display: flex; align-items: flex-end; gap: 8px; }
-.device-chat-draft-files { margin: 0 0 6px; padding-inline-start: 20px; overflow-wrap: anywhere; }
-.device-chat-compose textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  max-height: min(224px, 28dvh);
-  box-sizing: border-box;
-  field-sizing: content;
-  resize: none;
-  overflow-y: auto;
-  padding: 9px 10px;
-  font: inherit;
-  line-height: 1.5;
-  color: var(--text-primary);
-  background: var(--bg-primary);
-  border: 1px solid var(--border-light);
-  border-radius: 8px;
-}
-.device-chat-compose textarea:focus-visible { outline: 2px solid var(--ui-control-focus); outline-offset: -2px; }
-#app .device-chat-conversation.is-compact .device-chat-feed { padding: 12px 12px 20px; gap: 12px; }
-#app .device-chat-conversation.is-compact .conversation-composer-dock { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
-.is-compact :deep(.device-chat-message) { max-width: 94%; --device-avatar-size: 30px; }
-.is-compact .device-chat-compose { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
-.is-compact .device-chat-compose textarea { grid-area: 1 / 1 / 2 / -1; max-height: min(168px, 24dvh); font-size: 16px; }
-.is-compact .device-chat-compose button { min-height: 36px; }
-.is-compact .device-chat-compose button[type='submit'] { grid-column: 3; }
-</style>
+<style scoped src="./deviceChatConversation.css"></style>
