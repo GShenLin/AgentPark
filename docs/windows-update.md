@@ -19,7 +19,7 @@
 
 ## 2. 发布新版 Windows 便携包
 
-更新 `src/windows_package_update.py` 中的 `WINDOWS_BUILD`（递增版本号，例如当前主干基线 `2026120603`）。发布构建会自动通过 `stage_distribution_defaults()` 从**已验签的公开 Windows 发行基线**提取公开根证书（`AgentPark-Root-CA.crt`）与默认 `config/config.json`，**绝不**将开发机本机配置或敏感数据混入发行包。
+手动构建时，递增 `src/windows_package_update.py` 中的 `WINDOWS_BUILD`。自动发布会在构建副本中分配版本号，并通过 `stage_distribution_defaults()` 从已验签的 Windows 发行包提取默认 `config/config.json`。便携版和独立的 AgentParkRemote 均不捆绑部署证书。使用私有证书的部署请参阅[协调服务器信任配置](remote-portable-trust.md)。
 
 发布机需安装项目依赖与 `.[windows-package]` 以及 WebUI 所需的 Node.js/npm，在仓库根目录执行：
 

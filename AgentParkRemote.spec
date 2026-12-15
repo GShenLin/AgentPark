@@ -5,7 +5,7 @@ a = Analysis(
     ['AgentParkRemote.py'],
     pathex=[],
     binaries=[],
-    datas=[('deploy/peer-network/client-trust/AgentPark-Root-CA.crt', 'deploy/peer-network/client-trust')],
+    datas=[],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
