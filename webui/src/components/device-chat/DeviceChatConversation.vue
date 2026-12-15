@@ -2,12 +2,14 @@
 import { appErrorMessage } from '../../appErrorMessage'
 import { computed, nextTick, onMounted, onScopeDispose, ref, toRef } from 'vue'
 import { ApiHttpError } from '../../api'
+import { useAutosizeTextarea } from '../../composables/useAutosizeTextarea'
 import { chatTitle, deviceChatApi, type ChatDirectory, type ChatDraft, type ChatHistory, type ChatMessage } from '../../deviceChatApi'
 import ActionButton from '../ActionButton.vue'
 import ConversationHeader from '../ConversationHeader.vue'
 import ConversationComposerDock from '../ConversationComposerDock.vue'
 import DeviceChatRoomSettings from './DeviceChatRoomSettings.vue'
 import DeviceChatMessage from './DeviceChatMessage.vue'
+import { useDeviceChatDraft, type DeviceChatDraftSnapshot } from './deviceChatDraft'
 import { refreshOlderMessages, type LocalMessage } from './deviceChatHistory'
 import { appendChatFiles, chatFileSize, uploadChatFiles } from './deviceChatFiles'
 
@@ -22,15 +24,19 @@ const feed = ref<HTMLElement | null>(null)
 const older = ref<ChatMessage[]>([])
 const olderCursor = ref<number | null>(null)
 const paging = ref(false)
-const text = ref('')
+const { text, problem: draftProblem, clearSentDraft, snapshot: captureDraft } = useDeviceChatDraft(
+  () => directory.value?.me, () => props.roomId,
+)
 const composer = ref<HTMLTextAreaElement | null>(null)
+useAutosizeTextarea(composer, text)
 const files = ref<File[]>([])
 const picker = ref<HTMLInputElement | null>(null)
 const fileError = ref('')
 const sending = ref(false)
 const error = ref('')
 const sendError = ref('')
-const pendingSend = ref<{ room: string; revision: number; draft: ChatDraft; files: File[]; preview: LocalMessage } | null>(null)
+const pendingSend = ref<{ room: string; revision: number; draft: ChatDraft; files: File[]; preview: LocalMessage;
+  textDraft: DeviceChatDraftSnapshot } | null>(null)
 const awaitingHistory = ref<LocalMessage[]>([])
 const uploaded = ref(0)
 const cancelling = ref(false)
@@ -151,7 +157,7 @@ async function loadOlder() {
 }
 
 function finishSend() {
-  text.value = ''
+  if (pendingSend.value) clearSentDraft(pendingSend.value.textDraft)
   files.value = []
   pendingSend.value = null
   sendError.value = ''
@@ -165,7 +171,8 @@ async function send() {
     if (!pendingSend.value) {
       const room = history.value?.room
       const sender = directory.value?.me
-      const body = text.value.trim()
+      const textDraft = captureDraft()
+      const body = textDraft.text.trim()
       if (!room || !sender || (!body && !files.value.length) || !canSend.value) return
       fileError.value = ''
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -174,7 +181,7 @@ async function send() {
       const draft = { id, text: body || null, attachments }
       uploaded.value = 0
       pendingSend.value = {
-        room: room.id, revision: room.revision, draft, files: selected,
+        room: room.id, revision: room.revision, draft, files: selected, textDraft,
         preview: { ...draft, seq: null, sender, received: Date.now(), state: 'sending' },
       }
       void nextTick(scrollToLatest)
@@ -317,6 +324,7 @@ onScopeDispose(() => {
         <p v-else-if="!canSend">本机已不在群聊中，可以查看历史但不能发送。</p>
         <small v-else-if="!directory?.ready">设备互联未连接，消息将留在本机队列。</small>
       </template>
+      <p v-if="draftProblem" role="alert">{{ draftProblem }}</p>
       <p v-if="fileError" role="alert">{{ appErrorMessage(fileError) }}</p>
       <form @submit.prevent="send">
         <div v-if="pendingSend?.files.length" class="device-chat-transfer">
@@ -334,7 +342,7 @@ onScopeDispose(() => {
           <input ref="picker" type="file" multiple hidden @change="chooseFiles" />
           <ActionButton compact :disabled="!canEdit" title="每条最多 5 个附件" @click="picker?.click()">附件</ActionButton>
           <!-- 暂时锁定待发送的草稿时仍保留输入焦点。 -->
-          <textarea ref="composer" v-model="text" rows="2" maxlength="8000" aria-label="设备消息" placeholder="输入设备消息…"
+          <textarea ref="composer" v-model="text" rows="1" maxlength="8000" aria-label="设备消息" placeholder="输入设备消息…"
             :disabled="!canSend" :readonly="!canEdit" @keydown.enter="enter" @paste="paste"></textarea>
           <ActionButton variant="primary" type="submit" :disabled="sending || cancelling || (!pendingSend && (!canSend || (!text.trim() && !files.length)))">
             {{ sending ? '发送中…' : pendingSend ? '重试' : '发送' }}
@@ -358,13 +366,29 @@ onScopeDispose(() => {
 .device-chat-transfer progress { max-width: 100%; }
 .device-chat-compose { display: flex; align-items: flex-end; gap: 8px; }
 .device-chat-draft-files { margin: 0 0 6px; padding-inline-start: 20px; overflow-wrap: anywhere; }
-.device-chat-compose textarea { flex: 1; min-width: 0; resize: vertical; padding: 8px; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-light); border-radius: 8px; }
+.device-chat-compose textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: min(224px, 28dvh);
+  box-sizing: border-box;
+  field-sizing: content;
+  resize: none;
+  overflow-y: auto;
+  padding: 9px 10px;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+}
 .device-chat-compose textarea:focus-visible { outline: 2px solid var(--ui-control-focus); outline-offset: -2px; }
 #app .device-chat-conversation.is-compact .device-chat-feed { padding: 12px 12px 20px; gap: 12px; }
 #app .device-chat-conversation.is-compact .conversation-composer-dock { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
 .is-compact :deep(.device-chat-message) { max-width: 94%; --device-avatar-size: 30px; }
 .is-compact .device-chat-compose { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
-.is-compact .device-chat-compose textarea { grid-area: 1 / 1 / 2 / -1; font-size: 16px; }
+.is-compact .device-chat-compose textarea { grid-area: 1 / 1 / 2 / -1; max-height: min(168px, 24dvh); font-size: 16px; }
 .is-compact .device-chat-compose button { min-height: 36px; }
 .is-compact .device-chat-compose button[type='submit'] { grid-column: 3; }
 </style>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, ref } from 'vue'
+import { useAutosizeTextarea } from '../composables/useAutosizeTextarea'
 import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 import DialogCloseButton from './DialogCloseButton.vue'
 import MentionTextInput from './MentionTextInput.vue'
@@ -87,40 +88,7 @@ async function closeEditor() {
   if (selection) inputTextarea.value?.setSelectionRange(...selection)
 }
 
-if (typeof CSS !== 'undefined' && !CSS.supports('field-sizing', 'content')) {
-  let observer: ResizeObserver | undefined
-  let frame: number | undefined
-  let observedWidth = 0
-
-  function scheduleResize() {
-    if (frame !== undefined) return
-    frame = requestAnimationFrame(() => {
-      frame = undefined
-      const textarea = inputTextarea.value
-      if (!textarea) return
-      textarea.style.height = '0px'
-      const borderHeight = textarea.offsetHeight - textarea.clientHeight
-      textarea.style.height = `${textarea.scrollHeight + borderHeight}px`
-    })
-  }
-
-  watch(() => props.modelValue, scheduleResize, { flush: 'post' })
-  onMounted(() => {
-    scheduleResize()
-    const textarea = inputTextarea.value
-    if (!textarea || typeof ResizeObserver === 'undefined') return
-    observer = new ResizeObserver(([entry]) => {
-      if (!entry || entry.contentRect.width === observedWidth) return
-      observedWidth = entry.contentRect.width
-      scheduleResize()
-    })
-    observer.observe(textarea)
-  })
-  onBeforeUnmount(() => {
-    observer?.disconnect()
-    if (frame !== undefined) cancelAnimationFrame(frame)
-  })
-}
+useAutosizeTextarea(inputTextarea, () => props.modelValue)
 </script>
 
 <template>
