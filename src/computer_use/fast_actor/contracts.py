@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import threading
 from typing import Any, Literal
 
@@ -63,6 +63,7 @@ class SteeringQueue:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: deque[str] = deque(maxlen=16)
+        self._revision = 0
 
     def push(self, instruction: str) -> None:
         cleaned = str(instruction or '').strip()
@@ -70,26 +71,50 @@ class SteeringQueue:
             return
         with self._lock:
             self._items.append(cleaned)
+            self._revision += 1
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._revision
 
     def drain(self) -> list[str]:
+        return self.drain_with_revision()[1]
+
+    def drain_with_revision(self) -> tuple[int, list[str]]:
+        """Atomically associate drained instructions with their revision."""
         with self._lock:
             items = list(self._items)
             self._items.clear()
-            return items
+            return self._revision, items
+
+
+FastActorStatus = Literal[
+    'completed', 'stalled', 'blocked', 'needs_confirmation',
+    'interrupted_by_user', 'stopped', 'max_steps', 'error',
+]
+
+
+@dataclass
+class FastActorTurnTiming:
+    """Wall-clock times per model attempt, in milliseconds.
+
+    Execution includes any observation returned by the action service;
+    observation_ms measures separate preparation/refresh before inference.
+    """
+
+    turn: int
+    decision_ms: int = 0
+    execute_ms: int = 0
+    observation_ms: int = 0
+    elapsed_ms: int = 0
+    decision_kind: str | None = None
+    outcome: Literal['accepted', 'invalidated', 'cancelled'] = 'cancelled'
 
 
 @dataclass
 class FastActorResult:
-    status: Literal[
-        'completed',
-        'stalled',
-        'blocked',
-        'needs_confirmation',
-        'interrupted_by_user',
-        'stopped',
-        'max_steps',
-        'error',
-    ]
+    status: FastActorStatus
     summary: str
     steps_executed: int
     llm_turns: int
@@ -98,6 +123,7 @@ class FastActorResult:
     confirmation_reason: str | None = None
     trace: list[str] = field(default_factory=list)
     final_observation: dict[str, Any] | None = None
+    turn_timings: list[FastActorTurnTiming] = field(default_factory=list)
 
     def to_tool_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -108,6 +134,7 @@ class FastActorResult:
             'llm_turns': self.llm_turns,
             'elapsed_ms': self.elapsed_ms,
             'trace': self.trace,
+            'turn_timings': [asdict(timing) for timing in self.turn_timings],
         }
         if self.interrupt_reason:
             payload['interrupt_reason'] = self.interrupt_reason

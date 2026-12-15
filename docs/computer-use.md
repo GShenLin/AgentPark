@@ -7,6 +7,64 @@ message starts inactive. `deactivate_skill` removes them early; shared tools rem
 active skill or explicit node configuration needs them. Reading files does not activate skills.
 Skill-owned MCP tools follow the same lifecycle; current runtime state takes precedence over history.
 
+## Read-only collaboration (local Windows)
+
+Start a new backend process after updating the Python modules. Enable `computer-use` on the agent.
+Example user request: “我自己操作游戏。只观察这个窗口 60 秒，允许用 GPT_GSL 分析，看看菜单有没有闪烁，不要接管鼠标，也不要存盘。”
+
+1. Discover the exact target via `list_windows`. Pass its identity to `start_window_watch`.
+   With no `question`, samples stay in the in-memory ring unless read or exported. A nonempty
+   question explicitly enables `GPT_GSL` / `gpt-6.1-terra` via the existing fast actor configuration.
+   The required Electron HUD indicates the mode. If unavailable, install the existing desktop dependencies
+   (`npm ci --prefix desktop/node-window`). The watch fails closed without its HUD or Escape monitor.
+2. On the `running` result, keep the `task_id`. `read_window_watch(task_id, wait_for="review", after=0)`
+   waits for a review; `finding` waits for positive evidence. `frame` waits for a sequence number greater
+   than `after`. A read timeout (`ready=false`) does not stop sampling. `read_tool_task` reports progress.
+3. Read a retained interval while active: `read_window_watch(task_id, seconds=5, limit=4, keyframes=true)`.
+   A positive limit transfers images to the main model. Up to four ordered samples are returned. Keyframe mode
+   keeps the endpoints and largest adjacent luma changes, not semantic events. With `end_seq` the interval ends
+   at a particular retained sample. `export=true` writes **all retained samples in that interval** plus
+   `timeline.json` as a new ZIP under the agent working directory. Only export when requested.
+4. With permission, `annotate_window_watch(task_id, seq, shapes)` accepts normalized window-relative ellipses,
+   arrows and text; `shapes=[]` clears. A static marker lasts 1–10 seconds; it does not track motion. Drawing
+   requires unchanged bounds, foreground ownership and one containing display. Capture-excluded overlay content
+   is not part of the model's screenshot. Do not present an overlay acknowledgement as verified placement.
+5. `stop_tool_task(task_id)` cancels; `wait_tool_task` confirms completion. User Stop on the HUD or double-Esc
+   returns `interrupted_by_user`. Check `cleanup_status`: `incomplete` means capture stopped but the review
+   worker did not exit within five seconds (`review_worker_stopped=false`). Other stop paths report this as
+   `cancellation_failed`. Do not assume an in-flight model request was withdrawn or start a replacement task.
+   Normal expiry reports statistics and completed reviews. Buffer access ends on
+   stop, expiry, skill removal or run cleanup. Explicit ZIP exports and data already returned to providers/tools
+   have separate lifetimes. The watch cannot authorize input or issue an `observation_id`.
+
+The observation task samples a single exact HWND with PrintWindow and revalidates process identity. No full-screen
+fallback or activation. A session lasts 5–300 s (default 60); target rate 1–15 FPS (default 5); retention 1–60 s
+(default 30), limited to 32 MiB of JPEG data, max edge 1280. Inspect `effective_fps`, `evicted`, `capture_ms`,
+`encode_ms` and timestamps. PrintWindow may miss hardware-rendered content. Check for frozen or black frames.
+`delta` is a thumbnail brightness difference, not a bug verdict. There is no fixed frame-rate guarantee.
+
+One review worker sends up to four frames per request, never queues pending batches and never receives an action
+tool. It waits 2–60 s (default 5) before each request and makes at most 1–12 requests (default 4). The review
+reports session sequence numbers, sample times and `model_ms`. A steering revision supersedes older pending
+results and wakes the reviewer immediately without resetting the call budget. A reviewer cancellation without
+session cancellation or a new revision is a failure, not a retry. This is sampled image inference, not a continuous video/audio model.
+
+### Interruptible control
+
+The input monitor must start before the control HUD. `run_desktop_task` refuses to proceed if either cannot
+start or the HUD cannot confirm visibility. A failed monitor also blocks direct input, launch and activation.
+
+`run_desktop_task(background=true)` reports its task ID before completion. Use `steer_desktop_task(task_id,
+instruction)` for a user correction, or `stop_tool_task` to cancel. A steering change invalidates the old decision,
+interrupts remaining steps cooperatively and requests fresh state. Already dispatched input cannot be undone.
+`turn_timings` measures observation, decision and execution (including post-input refresh). Voice steering uses
+the same revision mechanism. Chat corrections need to reach the agent and be relayed; they are not a hardware
+emergency stop. Background mode is **not** a virtual input device. The service excludes control while watching;
+this is a process-local policy, not a lock against unrelated applications or other AgentPark processes.
+
+`python -X utf8 scripts/check_window_watch.py` exercises a disposable non-activating counter window and history.
+Add `--live` to send a single batch of **synthetic** window samples through the configured GPT_GSL provider.
+
 ## Observe and act
 
 1. `list_apps` / `list_windows`: discover applications and select an exact window.
@@ -44,11 +102,11 @@ observed with its parent refreshes the original parent, including when the popup
 Uncaptured related windows remain discovery hints, not implicit input targets.
 Omitted window IDs and per-popup observation errors are explicitly returned.
 
-For a primary tool window unsupported by WGC, explicitly request
+For a primary tool window unsupported by PrintWindow, explicitly request
 `capture_mode="visible_region"`. This captures the selected window's on-screen
 rectangle, including anything covering it. It does not activate the window or
-automatically replace a failed WGC capture. With `include_related=true`, related tool
-windows use this visible-region mode by contract, without first attempting WGC.
+automatically replace a failed PrintWindow capture. With `include_related=true`, related tool
+windows use this visible-region mode by contract, without first attempting PrintWindow.
 Other related windows use the selected capture mode. Coordinate hit checks still reject
 clicks covered by another window. Non-activating popups may receive pointer input
 while their own GUI thread is foreground; keyboard input must still belong to the
@@ -77,7 +135,7 @@ by input attempts. Refreshing replaces the owner's previous snapshot group even 
 the refresh fails. Window movement, process replacement, changed keyboard focus,
 and controls that moved or disappeared require another observation. Coordinate
 actions require a screenshot. UIA actions resolve runtime identities, not a fresh
-enumeration with potentially changed indices. Screenshots use WGC with the exact
+enumeration with potentially changed indices. Screenshots use PrintWindow with the exact
 HWND for ordinary windows; capture errors are surfaced without automatically switching
 capture modes. Image results are extracted into an ordered `images` tuple in the tool
 execution protocol. All provider paths forward every image in order, and base64 payloads
@@ -109,7 +167,7 @@ and checking both drag endpoints. Image labels identify overlays as tool feedbac
 ## Configuration and runtime
 
 Requires an interactive Windows desktop and the dependencies in `pyproject.toml`:
-`comtypes`, `pywin32` (Win32 window/input APIs only), `windows-capture`, and their
+`comtypes`, `pywin32`, `Pillow`, and their
 native dependencies. Install with
 `python -m pip install -e .`. The backend imports lazily, allowing other AgentPark
 features to run on other platforms. Computer Use itself reports unsupported there.
@@ -141,10 +199,9 @@ automation program from using the desktop. Foreground, bounds, and hit-target
 checks run during native input. Unicode input uses UTF-16 SendInput, including
 Chinese and surrogate pairs. Keyboard and mouse buttons are released in cleanup.
 
-These tools use cooperative cancellation. A configured tool deadline requests
-cancellation and waits for cleanup before returning a timeout; it never detaches
-native input. A Windows/UIA call blocked inside another application can delay that
-return. WGC frame acquisition has an eight-second deadline; UIA traversal has
+These tools use cooperative cancellation. Tool reporting intervals do not cancel a task.
+A Windows/UIA call blocked inside another application can delay completion.
+PrintWindow acquisition requests a progress report after eight seconds; UIA traversal has
 element, depth, text and time budgets, reported with `truncated` when reached.
 Individual external COM calls cannot be forcibly interrupted by those budgets.
 Password controls are excluded from text and semantic input operations. Elevated,
@@ -169,7 +226,7 @@ rejection, process identity, application discovery and launch, image forwarding,
 cancellation, configured timeout cleanup and cross-service observation invalidation.
 
 `python -X utf8 scripts/check_computer_use_windows.py` creates a disposable native
-window and exercises actual WGC, UIA and SendInput through registered tools. It
+window and exercises actual PrintWindow, UIA and SendInput through registered tools. It
 closes only its own fixture window. This is opt-in because it moves focus/cursor.
 It does not claim coverage of every external application or multiple-monitor DPI.
 It additionally checks UIA document/selection text, password masking, toggle,

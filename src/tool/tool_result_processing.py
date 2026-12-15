@@ -55,6 +55,9 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                         raise ValueError('Computer Use screenshot must contain base64 image text')
                     images.append({'base64': encoded, 'path': '', 'mime_type': screenshot['mime_type'],
                                    'label': f"Screenshot {screenshot['image_order']}: window {screenshot['window']['id']}, screenshotId={screenshot['id']}. Coordinates are relative to this image."})
+                    if result_data.get('read_only') is True:
+                        images[-1]['label'] = (f"Historical sample {screenshot['seq']} at +{screenshot['at_ms']} ms, "
+                                               f"window {screenshot['window']['id']}. Not valid for input.")
                     if 'action_overlay' in screenshot:
                         images[-1]['label'] += (
                             ' X overlays mark dispatched pointer positions, NOT verified hits. '

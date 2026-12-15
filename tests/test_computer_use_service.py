@@ -170,6 +170,7 @@ def test_tool_registration_and_agent_observation_ownership(monkeypatch, desktop)
     from src.tool.base_tool import BaseTool
     from src.computer_use import runtime
     monkeypatch.setattr(runtime, '_service', desktop[0])
+    monkeypatch.setattr(runtime, '_guard', runtime.HumanInputGuard(enable_os_hooks=False))
     first, second = SimpleNamespace(config={}), SimpleNamespace(config={})
     tools = BaseTool(first)
     tools.addTool('computer_use_tools')
@@ -243,6 +244,7 @@ def test_native_tool_reports_then_explicit_stop_waits_for_cleanup(monkeypatch, d
     cleaned = threading.Event()
     service, backend = desktop
     monkeypatch.setattr(runtime, '_service', service)
+    monkeypatch.setattr(runtime, '_guard', runtime.HumanInputGuard(enable_os_hooks=False))
     def act(method, window, observation, args, cancel):
         try:
             while True:

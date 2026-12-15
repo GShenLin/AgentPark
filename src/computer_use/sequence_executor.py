@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
+from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested, sleep_with_cancel
 from .contracts import ComputerUseError, Observation, PointerFeedback, PointerPoint, integer
 from .frame_diff import scale_coordinate
 
@@ -20,6 +20,14 @@ class SequenceExecutionResult:
     stopped_at_step: int | None
     stop_reason: str | None
     pointer_feedback: PointerFeedback | None
+
+
+class SequenceInterrupted(CancellationRequested):
+    """Completed steps are known; a step interrupted during dispatch may be partial."""
+
+    def __init__(self, completed_steps):
+        super().__init__('Sequence cancelled; inspect the window before replanning.')
+        self.completed_steps = completed_steps
 
 
 def normalize_step_coordinates(action: str, step: dict, observation: Observation) -> dict:
@@ -103,6 +111,7 @@ def execute_sequence(
     *,
     stop_on_window_change: bool = True,
     on_step_start=None,
+    on_step_complete=None,
 ) -> SequenceExecutionResult:
     """Execute a validated sequence of short actions, halting cleanly on any guard failure."""
     points: list[PointerPoint] = []
@@ -136,10 +145,13 @@ def execute_sequence(
 
         if on_step_start is not None:
             on_step_start(idx, total, step)
+        raise_if_cancel_requested(cancel)
 
         if action == 'wait':
             sleep_with_cancel(step['ms'] / 1000.0, cancel)
             completed += 1
+            if on_step_complete is not None:
+                on_step_complete(completed)
             continue
 
         # After step 0 (e.g. a click that moved keyboard focus to a text box),
@@ -180,6 +192,8 @@ def execute_sequence(
         if feedback is not None:
             points.extend(feedback.points)
         completed += 1
+        if on_step_complete is not None:
+            on_step_complete(completed)
 
     return SequenceExecutionResult(
         completed_steps=completed,

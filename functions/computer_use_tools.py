@@ -1,6 +1,8 @@
 """Desktop operations run in the main agent's normal tool/observation loop."""
 from src.computer_use.fast_actor.runtime import dispatch_fast_task
 from src.computer_use.runtime import dispatch
+from src.computer_use.watch_tools import start_window_watch, read_window_watch, steer_desktop_task, annotate_window_watch
+from src.desktop_annotations.contracts import annotation_tool
 
 
 def list_windows(agent=None):
@@ -104,10 +106,10 @@ def perform_secondary_action(window, observation_id, element_index, action, agen
                     'element_index': element_index, 'action': action}, agent)
 
 
-def run_desktop_task(goal, window_hint='', max_steps=12, timeout_sec=90, provider_id='', model='', agent=None):
+def run_desktop_task(goal, window_hint='', max_steps=12, timeout_sec=90, provider_id='', model='', background=False, agent=None):
     return dispatch_fast_task(
         goal=goal, window_hint=window_hint, max_steps=max_steps,
-        timeout_sec=timeout_sec, provider_id=provider_id, model=model, agent=agent,
+        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background, agent=agent,
     )
 
 
@@ -218,6 +220,7 @@ run_desktop_task_declaration = _declaration('run_desktop_task',
     'Delegate a multi-step desktop UI sub-goal to FastDesktopActor (fast-brain visual closed loop using batched actions, smart frame-diff settling, 1:1 ROI zoom, live HUD stop pill, and instant double-Esc/mouse human override). Returns concise summary, execution trace, and final verified screenshot without polluting main conversation context.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
+     'background': {'type': 'boolean', 'default': False, 'description': 'Return a running task_id for steering and cancellation. Still controls the physical desktop. Wait for completion before any other desktop operation.'},
      'max_steps': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 12},
      'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 90},
      'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
@@ -233,3 +236,39 @@ act_sequence.tool_timeout_seconds = 15
 act_sequence.tool_cooperative_cancellation = True
 run_desktop_task.tool_timeout_seconds = 120
 run_desktop_task.tool_cooperative_cancellation = True
+
+_TASK_ID = {'type': 'string', 'minLength': 1, 'description': 'Exact task_id from this Agent run.'}
+annotate_window_watch_declaration = _declaration('annotate_window_watch',
+    'With permission, draw click-through hints on the foreground watched window. Use a recent retained seq; '
+    'coordinates normalized 0..1 relative to that window. Ellipse x,y is top left. Empty shapes clears. Static, not tracking.',
+    {'task_id': _TASK_ID, 'seq': {'type': 'integer', 'minimum': 1},
+     'shapes': annotation_tool()['parameters']['properties']['shapes'],
+     'duration_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'default': 4}},
+    ['task_id', 'seq', 'shapes'])
+start_window_watch_declaration = _declaration('start_window_watch',
+    'Start a bounded read-only exact-window watch, without focus or input. Returns running task_id after first frame. '
+    'Use read_window_watch while running, stop_tool_task to stop, wait_tool_task for final report. '
+    'Local buffer only by default. Only with user permission, set question to send sampled frames to GPT_GSL for asynchronous reviews.',
+    {'window': _WINDOW,
+     'fps': {'type': 'integer', 'minimum': 1, 'maximum': 15, 'default': 5},
+     'duration_sec': {'type': 'integer', 'minimum': 5, 'maximum': 300, 'default': 60},
+     'retention_sec': {'type': 'integer', 'minimum': 1, 'maximum': 60, 'default': 30},
+     'question': {'type': 'string', 'maxLength': 500, 'default': ''},
+     'review_interval_sec': {'type': 'integer', 'minimum': 2, 'maximum': 60, 'default': 5},
+     'max_reviews': {'type': 'integer', 'minimum': 1, 'maximum': 12, 'default': 4}}, ['window'])
+read_window_watch_declaration = _declaration('read_window_watch',
+    'Read live metrics/reviews; optionally wait for a frame/review/finding past cursor after. '
+    'limit > 0 sends historical images to the main model (never input credentials); limit=1 latest, end_seq=0 latest. '
+    'Only with explicit permission, export=true saves the interval as a local JPEG/JSON ZIP. Buffer expires on stop.',
+    {'task_id': _TASK_ID, 'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 60, 'default': 5},
+     'end_seq': {'type': 'integer', 'minimum': 0, 'default': 0},
+     'limit': {'type': 'integer', 'minimum': 0, 'maximum': 4, 'default': 0},
+     'keyframes': {'type': 'boolean', 'default': False}, 'export': {'type': 'boolean', 'default': False},
+     'wait_for': {'type': 'string', 'enum': ['none', 'frame', 'review', 'finding'], 'default': 'none'},
+     'after': {'type': 'integer', 'minimum': 0, 'default': 0, 'description': 'Frame sequence for frame; number of prior reviews for review/finding.'},
+     'wait_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 30, 'default': 10}}, ['task_id'])
+steer_desktop_task_declaration = _declaration('steer_desktop_task',
+    'Relay a new user instruction to a running run_desktop_task, or change an already-enabled watch review question. '
+    'Cannot enable review or grant control. For Stop use stop_tool_task instead.',
+    {'task_id': _TASK_ID, 'instruction': {'type': 'string', 'minLength': 1, 'maxLength': 500}},
+    ['task_id', 'instruction'])

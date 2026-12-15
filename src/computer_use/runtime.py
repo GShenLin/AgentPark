@@ -4,7 +4,7 @@ import uuid
 
 from src.runtime_cancellation import CancellationRequested, cancel_source_from_agent
 from .contracts import ComputerUseError
-from .human_guard import HumanInputGuard, HumanOverrideInterrupt
+from .human_guard import GUARD_ERROR_REASONS, HumanInputGuard, HumanOverrideInterrupt
 from .service import ComputerUseService
 
 
@@ -14,7 +14,7 @@ _guard = HumanInputGuard()
 
 _MUTATING_METHODS = frozenset({
     'click', 'drag', 'scroll', 'move', 'press_key', 'type_text',
-    'set_value', 'perform_secondary_action', 'act_sequence',
+    'set_value', 'perform_secondary_action', 'act_sequence', 'launch_app', 'activate_window',
 })
 
 
@@ -36,6 +36,16 @@ def owner_for_agent(agent) -> str:
         return owner
 
 
+def close_agent_desktop_tasks(agent):
+    owner = getattr(agent, '_computer_use_owner', None)
+    if owner and _service is not None:
+        from .fast_actor.runtime import stop_active_run
+        stop_active_run(owner, reason='skill_deactivated', detail='Desktop skill was deactivated.')
+        watch = _service.watch_for(owner)
+        if watch:
+            watch.token.trigger('skill_deactivated')
+
+
 def dispatch(method, args, agent):
     try:
         if agent is None:
@@ -48,13 +58,16 @@ def dispatch(method, args, agent):
                 try:
                     result = service.call(method, owner, args, cancel)
                 except CancellationRequested:
-                    if token.is_triggered:
-                        raise HumanOverrideInterrupt(token.reason or 'user_interrupt', token.detail)
+                    token.raise_if_triggered()
                     raise
+                token.raise_if_triggered()
         else:
             result = service.call(method, owner, args, upstream_cancel)
         return json.dumps({'status': 'success', **result}, ensure_ascii=False)
     except HumanOverrideInterrupt as exc:
+        if exc.reason in GUARD_ERROR_REASONS:
+            return json.dumps({'status': 'error', 'interrupt_reason': exc.reason, 'error': str(exc)},
+                              ensure_ascii=False)
         return json.dumps({
             'status': 'interrupted_by_user',
             'interrupt_reason': exc.reason,

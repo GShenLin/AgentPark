@@ -6,6 +6,7 @@ import threading
 from typing import Any
 
 from src.runtime_cancellation import cancel_source_from_agent
+from src.tool_contracts import current_tool_task, report_tool_progress
 from ..contracts import ComputerUseError
 from ..human_guard import HumanInterruptToken
 from ..runtime import get_service, owner_for_agent
@@ -24,6 +25,7 @@ class ActiveDesktopRun:
         self.goal = goal
         self.token = HumanInterruptToken()
         self.steering = SteeringQueue()
+        self.task_id = getattr(current_tool_task(), 'task_id', None)
 
 
 _registry_lock = threading.Lock()
@@ -44,13 +46,13 @@ def unregister_active_run(key: str, run: ActiveDesktopRun) -> None:
             del _active_runs[key]
 
 
-def steer_active_run(key: str, instruction: str) -> bool:
+def steer_active_run(key: str, instruction: str, *, task_id: str | None = None) -> bool:
     with _registry_lock:
         run = _active_runs.get(key)
-    if run is None:
-        return False
-    run.steering.push(instruction)
-    return True
+        if run is None or run.token.is_triggered or (task_id is not None and task_id != run.task_id):
+            return False
+        run.steering.push(instruction)
+        return True
 
 
 def stop_active_run(key: str, reason: str = 'voice_stop', detail: str = 'Stopped by user command.') -> bool:
@@ -69,6 +71,7 @@ def dispatch_fast_task(
     timeout_sec: int = 90,
     provider_id: str = '',
     model: str = '',
+    background: bool = False,
     agent: Any = None,
 ) -> str:
     try:
@@ -76,6 +79,8 @@ def dispatch_fast_task(
             raise ComputerUseError('run_desktop_task requires an owning agent session.')
         if not isinstance(goal, str) or not goal.strip():
             raise ComputerUseError('goal must be a non-empty string.')
+        if not isinstance(background, bool) or (background and current_tool_task() is None):
+            raise ComputerUseError('Background control requires an agent-owned tool task and a boolean flag.')
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
@@ -89,6 +94,8 @@ def dispatch_fast_task(
         run = ActiveDesktopRun(goal.strip())
         register_active_run(owner, run)
         try:
+            if background:
+                report_tool_progress({'state': 'controlling', 'steerable': True}, request_report=True)
             result = actor.run(
                 owner=owner,
                 goal=goal.strip(),

@@ -1,7 +1,8 @@
-"""Constant-size visual decision client backed by AgentPark's CurlHttpTransport + OpenAI Responses API."""
+"""Visual decisions and read-only reviews using CurlHttpTransport and OpenAI Responses."""
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 from src.config_loader import ConfigLoader
@@ -9,6 +10,7 @@ from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.curl_transport import CurlHttpTransport
 from src.runtime_cancellation import raise_if_cancel_requested
 from .contracts import FastActorConfig, FastActorDecision
+from .review import TEMPORAL_REVIEW_INSTRUCTIONS, TemporalReviewResult, check_frame_ids, temporal_review_tool_schema
 
 
 FAST_ACTOR_INSTRUCTIONS = (
@@ -103,6 +105,47 @@ class FastVisionClient(Protocol):
         """Return the next structured decision from (label, mime_type, base64) images."""
 
 
+def _completed_function_arguments(body: str, function_name: str) -> str:
+    completed_output: list[dict[str, Any]] | None = None
+    for raw_line in body.split('\n'):
+        line = raw_line.strip()
+        if not line.startswith('data:'):
+            continue
+        data = line[5:].strip()
+        if not data or data == '[DONE]':
+            continue
+        event = json.loads(data)
+        if not isinstance(event, dict):
+            raise RuntimeError('Expected a Responses SSE event object.')
+        event_type = event.get('type')
+        if event_type in ('response.failed', 'response.incomplete', 'response.error', 'error'):
+            raise RuntimeError(f'Responses {function_name} request did not complete ({event_type}).')
+        if event_type != 'response.completed':
+            continue
+        if completed_output is not None:
+            raise RuntimeError('Expected a single response.completed event.')
+        response = event.get('response')
+        if not isinstance(response, dict) or response.get('status', 'completed') != 'completed':
+            raise RuntimeError('Expected a completed Responses object.')
+        output = response.get('output')
+        if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
+            raise RuntimeError('Expected a Responses output item list.')
+        completed_output = output
+
+    if completed_output is None:
+        raise RuntimeError('Responses stream ended without response.completed.')
+    calls = [item for item in completed_output if item.get('type') == 'function_call']
+    if len(calls) != 1 or calls[0].get('name') != function_name:
+        raise RuntimeError(f'Expected exactly one {function_name} function call in the completed response.')
+    call = calls[0]
+    if call.get('status', 'completed') != 'completed':
+        raise RuntimeError(f'Expected a completed {function_name} function call.')
+    arguments = call.get('arguments')
+    if not isinstance(arguments, str) or not arguments.strip():
+        raise RuntimeError(f'Expected non-empty {function_name} function arguments as a JSON string.')
+    return arguments
+
+
 class OpenAIResponsesFastVisionClient:
     """Stateless single-turn Responses API client using CurlHttpTransport."""
 
@@ -127,7 +170,51 @@ class OpenAIResponsesFastVisionClient:
         images: list[tuple[str, str, str]],
         cancel: Any = None,
     ) -> FastActorDecision:
+        arguments = self._request_function(
+            instructions=FAST_ACTOR_INSTRUCTIONS,
+            tool=_desktop_step_tool_schema(),
+            prompt_text=prompt_text,
+            images=images,
+            cancel=cancel,
+        )
+        return FastActorDecision.model_validate_json(arguments)
+
+    def review(
+        self,
+        *,
+        prompt_text: str,
+        images: list[tuple[str, str, str]],
+        cancel: Any = None,
+    ) -> TemporalReviewResult:
+        """Review ordered (label, MIME type, base64) frames. Evidence IDs are 1-based positions."""
         raise_if_cancel_requested(cancel)
+        if not images:
+            raise ValueError('Temporal review requires at least one screenshot.')
+        arguments = self._request_function(
+            instructions=TEMPORAL_REVIEW_INSTRUCTIONS,
+            tool=temporal_review_tool_schema(),
+            prompt_text=prompt_text,
+            images=[
+                (f'Frame ID {frame_id}: {label}', mime_type, b64)
+                for frame_id, (label, mime_type, b64) in enumerate(images, start=1)
+            ],
+            cancel=cancel,
+        )
+        result = TemporalReviewResult.model_validate_json(arguments)
+        check_frame_ids(result.frame_ids, len(images))
+        return result
+
+    def _request_function(
+        self,
+        *,
+        instructions: str,
+        tool: dict[str, Any],
+        prompt_text: str,
+        images: list[tuple[str, str, str]],
+        cancel: Any,
+    ) -> str:
+        raise_if_cancel_requested(cancel)
+        function_name = tool['name']
         provider_cfg = self._load_provider_config()
         credentials = resolve_provider_request_credentials(provider_cfg)
         base_url = credentials.base_url.rstrip('/')
@@ -140,10 +227,10 @@ class OpenAIResponsesFastVisionClient:
 
         payload: dict[str, Any] = {
             'model': self.config.model,
-            'instructions': FAST_ACTOR_INSTRUCTIONS,
+            'instructions': instructions,
             'input': [{'type': 'message', 'role': 'user', 'content': content}],
-            'tools': [_desktop_step_tool_schema()],
-            'tool_choice': {'type': 'function', 'name': 'desktop_step'},
+            'tools': [tool],
+            'tool_choice': {'type': 'function', 'name': function_name},
             'parallel_tool_calls': False,
             'stream': True,
         }
@@ -166,40 +253,33 @@ class OpenAIResponsesFastVisionClient:
         )
         raise_if_cancel_requested(cancel)
         if resp.status_code != 200:
+            detail = _structured_error_message(resp.body, credentials.headers.values())
+            suffix = f': {detail}' if detail else '.'
             raise RuntimeError(
-                f'FastDesktopActor model request failed (HTTP {resp.status_code}): {resp.body[:400]}'
+                f'Responses {function_name} request failed (HTTP {resp.status_code}){suffix}'
             )
+        return _completed_function_arguments(resp.body, function_name)
 
-        arg_chunks: list[str] = []
-        completed_args: str | None = None
-        response_error: str | None = None
 
-        for raw_line in resp.body.splitlines():
-            line = raw_line.strip()
-            if not line.startswith('data:'):
-                continue
-            data_str = line[5:].strip()
-            if not data_str or data_str == '[DONE]':
-                continue
-            event = json.loads(data_str)
-            etype = event.get('type')
-            if etype == 'response.function_call_arguments.delta':
-                arg_chunks.append(str(event.get('delta') or ''))
-            elif etype == 'response.function_call_arguments.done':
-                completed_args = str(event.get('arguments') or '')
-            elif etype == 'response.completed':
-                for item in (event.get('response') or {}).get('output') or []:
-                    if item.get('type') == 'function_call' and item.get('name') == 'desktop_step':
-                        if item.get('arguments'):
-                            completed_args = str(item['arguments'])
-            elif etype in ('response.failed', 'error'):
-                err = event.get('error') or (event.get('response') or {}).get('error') or event
-                response_error = str(err)[:500]
-
-        if response_error:
-            raise RuntimeError(f'FastDesktopActor response failed: {response_error}')
-        raw_args = completed_args if completed_args is not None else ''.join(arg_chunks)
-        if not raw_args.strip():
-            raise RuntimeError('FastDesktopActor model returned empty desktop_step arguments.')
-        parsed = json.loads(raw_args)
-        return FastActorDecision.model_validate(parsed)
+def _structured_error_message(body: str, secrets: Iterable[str]) -> str:
+    try:
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
+        return ''
+    err = parsed.get('error') if isinstance(parsed, dict) else None
+    message = err.get('message') if isinstance(err, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return ''
+    # Strip credentials before applying the display limit, including bare bearer tokens.
+    sensitive = set()
+    for secret in secrets:
+        value = secret.strip()
+        if value:
+            sensitive.add(value)
+            scheme, _, token = value.partition(' ')
+            if scheme.lower() == 'bearer' and token.strip():
+                sensitive.add(token.strip())
+    text = message
+    for value in sorted(sensitive, key=len, reverse=True):
+        text = text.replace(value, '[redacted]')
+    return text.strip()[:240]

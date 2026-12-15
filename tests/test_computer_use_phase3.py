@@ -1,4 +1,8 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 from PIL import Image, ImageDraw
 
 from src.computer_use.contracts import PointerFeedback, PointerPoint
@@ -8,6 +12,7 @@ from src.computer_use.fast_actor import (
     FastDesktopActor,
     SteeringQueue,
 )
+from src.computer_use import human_guard, runtime
 from src.computer_use.human_guard import HumanInputGuard, HumanInterruptToken
 from src.computer_use.service import ComputerUseService
 from src.tool.tool_result_processing import process_tool_result_outcome
@@ -127,8 +132,37 @@ def test_fast_actor_honors_live_steering_and_human_override():
     )
     result = actor.run(owner='test', goal='Open settings', interrupt_token=token, steering_queue=steering)
     assert 'Switch to dark mode instead' in seen_prompts[1]
+    assert backend.actions == []
+    assert [t.outcome for t in result.turn_timings] == ['invalidated', 'cancelled']
     assert result.status == 'interrupted_by_user'
     assert result.interrupt_reason == 'double_escape'
+
+
+def test_live_steering_mid_batch_drops_remaining_inputs_and_reobserves():
+    backend = MockDesktopBackend()
+    service = ComputerUseService(backend)
+    steering = SteeringQueue()
+    seen = []
+
+    class ChangeGoal:
+        def on_sequence_step(self, payload):
+            if payload['step_index'] == 1:
+                steering.push('Do not type')
+
+    service.add_listener(ChangeGoal())
+    client = ScriptedVisionClient([
+        FastActorDecision(kind='act_sequence', summary='click then type', steps=[
+            {'action': 'click', 'x': 1, 'y': 2}, {'action': 'type_text', 'text': 'old goal'}]),
+        FastActorDecision(kind='done', summary='verified'),
+    ])
+    cfg = FastActorConfig(settle_ms=0, enable_hud=False, enable_human_guard=False)
+    result = FastDesktopActor(service, client, config=cfg).run(
+        owner='test', goal='enter', steering_queue=steering, on_frame_event=seen.append)
+    assert result.status == 'completed' and 'Do not type' in client.calls[1][0]
+    assert [a for a, _ in backend.actions] == ['click']
+    assert result.steps_executed == 1
+    assert len(seen) == 2 and seen[0]['observation_id'] != seen[1]['observation_id']
+    assert result.to_tool_payload()['turn_timings'][0]['outcome'] == 'invalidated'
 
 
 def test_fast_actor_detects_visual_stall_and_confirmation_gate():
@@ -164,3 +198,87 @@ def test_fast_actor_detects_visual_stall_and_confirmation_gate():
     confirm = confirm_actor.run(owner='test', goal='Send email')
     assert confirm.status == 'needs_confirmation'
     assert 'external email' in (confirm.confirmation_reason or '')
+
+
+def test_double_escape_during_hud_start_prevents_desktop_access(monkeypatch):
+    backend = MockDesktopBackend()
+    service = ComputerUseService(backend)
+    monitor = Mock(start=Mock(return_value=True))
+    install = Mock(return_value=monitor)
+    monkeypatch.setattr(human_guard, 'Win32LowLevelInputMonitor', install)
+    monkeypatch.setattr(service, 'call', Mock(wraps=service.call))
+    hud = Mock()
+
+    def start_hud(token, **kwargs):
+        if monitor.start.called:
+            detector = install.call_args.args[0]
+            detector.on_key_down(0x1B, 0, False, 1.0)
+            detector.on_key_down(0x1B, 0, False, 1.2)
+        return True
+
+    hud.start.side_effect = start_hud
+    client = ScriptedVisionClient([FastActorDecision(kind='done', summary='ok')])
+    actor = FastDesktopActor(service, client, hud=hud)
+    result = actor.run(owner='test', goal='Verify stop')
+    assert (result.status, result.interrupt_reason) == ('interrupted_by_user', 'double_escape')
+    service.call.assert_not_called()
+    assert not client.calls and not backend.actions
+    monitor.stop.assert_called_once()
+    hud.hide.assert_called_once()
+
+
+def test_monitor_install_failure_blocks_actor_and_direct_input(monkeypatch):
+    monitor = Mock(start=Mock(return_value=False))
+    monkeypatch.setattr(human_guard, 'Win32LowLevelInputMonitor', lambda detector: monitor)
+    service = ComputerUseService(MockDesktopBackend())
+    monkeypatch.setattr(service, 'call', Mock(wraps=service.call))
+    monkeypatch.setattr(runtime, '_service', service)
+    hud = Mock()
+    actor = FastDesktopActor(service, ScriptedVisionClient([]), hud=hud)
+    result = actor.run(owner='test', goal='Fail closed')
+    assert (result.status, result.interrupt_reason) == ('error', 'guard_failed')
+    for method in ('click', 'activate_window', 'launch_app'):
+        direct = json.loads(runtime.dispatch(method, {}, SimpleNamespace()))
+        assert direct['status'] == 'error' and direct['interrupt_reason'] == 'guard_failed'
+    hud.start.assert_not_called()
+    service.call.assert_not_called()
+    assert monitor.stop.call_count == 4
+
+
+@pytest.mark.parametrize('failure', [False, RuntimeError('HUD not visible')])
+def test_failed_stop_hud_is_closed_without_control(monkeypatch, failure):
+    hud = Mock()
+    hud.start.side_effect = [failure]
+    monkeypatch.setattr('src.computer_use.fast_actor.loop.DesktopOverlayHud', lambda: hud)
+    service = ComputerUseService(MockDesktopBackend())
+    monkeypatch.setattr(service, 'call', Mock(wraps=service.call))
+    actor = FastDesktopActor(service, ScriptedVisionClient([]), human_guard=HumanInputGuard(enable_os_hooks=False))
+    result = actor.run(owner='test', goal='Check HUD')
+    assert (result.status, result.interrupt_reason) == ('error', 'guard_failed')
+    assert hud.start.call_args.kwargs['required'] is True
+    hud.close.assert_called_once()
+    service.call.assert_not_called()
+
+
+def test_fast_actor_classifies_interrupts_before_hud_start():
+    service = ComputerUseService(MockDesktopBackend())
+    hud = Mock()
+
+    for reason, expected_status in (
+        ('hud_closed', 'error'),
+        ('guard_failed', 'error'),
+        ('skill_deactivated', 'stopped'),
+        ('replaced_by_new_task', 'stopped'),
+        ('double_escape', 'interrupted_by_user'),
+    ):
+        token = HumanInterruptToken()
+        token.trigger(reason, f'triggered {reason}')
+        out = FastDesktopActor(
+            service,
+            ScriptedVisionClient([]),
+            hud=hud,
+            human_guard=HumanInputGuard(enable_os_hooks=False),
+        ).run(owner='test', goal='Check status', interrupt_token=token)
+        assert out.status == expected_status
+        assert out.interrupt_reason == reason
+    hud.start.assert_not_called()

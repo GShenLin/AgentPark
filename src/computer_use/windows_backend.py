@@ -181,6 +181,7 @@ class WindowsBackend:
     def act(self, action, window, observation, args, cancel):
         import win32api
         import win32gui
+        raise_if_cancel_requested(cancel)
         foreground = win32gui.GetForegroundWindow()
         if not native.accepts_pointer(window['id'], foreground):
             self.activate(window)

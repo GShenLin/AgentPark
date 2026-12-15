@@ -10,7 +10,7 @@ from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requ
 from .contracts import ComputerUseError, integer
 from .frame_diff import render_roi_crop, scale_coordinate
 from .observations import collect_observations, observation_options
-from .sequence_executor import execute_sequence, normalize_step_coordinates, validate_sequence_steps
+from .sequence_executor import SequenceInterrupted, execute_sequence, normalize_step_coordinates, validate_sequence_steps
 
 
 class ComputerUseService:
@@ -26,6 +26,65 @@ class ComputerUseService:
         self.generation = 0
         self.shared = getattr(backend, 'desktop_session', None)
         self._listeners = []
+        self._watch = None
+        self._watch_lock = threading.Lock()
+        self._controllers = 0
+
+    @contextmanager
+    def controlling(self):
+        with self._watch_lock:
+            if self._watch is not None:
+                raise ComputerUseError('Stop the read-only watch before requesting desktop control.')
+            self._controllers += 1
+        try:
+            yield
+        finally:
+            with self._watch_lock:
+                self._controllers -= 1
+
+    @contextmanager
+    def observing(self, owner, watch, cancel):
+        """While mouse control belongs to the human, this service cannot send input."""
+        with self.access(cancel), self._watch_lock:
+            if self._watch is not None or self._controllers:
+                raise ComputerUseError('Another desktop control or observation task is active.')
+            watch.window = self.backend.resolve(watch.window)
+            self._invalidate()
+            self._watch = (owner, watch)
+        try:
+            yield
+        finally:
+            with self.lock, self._watch_lock:
+                self.observations.clear()
+                self._watch = None
+
+    def watch_for(self, owner, task_id=None):
+        with self._watch_lock:
+            if self._watch is not None and self._watch[0] == owner:
+                watch = self._watch[1]
+                if task_id is None or task_id == watch.task_id:
+                    return watch
+            return None
+
+    def sample(self, window, cancel):
+        # No UIA, activation, popup discovery, visible-region fallback or input credentials.
+        with self.access(cancel):
+            target = self.backend.resolve(window)
+            bounds = self.backend.rectangle(target)
+            image = self.backend.capture(target, cancel, 'window')
+            current = self.backend.resolve(window)
+            if self.backend.rectangle(current) != bounds:
+                bounds = None  # Still a valid sample, but not a stable desktop annotation target.
+            return image, bounds
+
+    def annotation_target(self, owner, watch, bounds, cancel):
+        with self.access(cancel):
+            target = self.backend.resolve(watch.window)
+            if self._watch != (owner, watch) or not target.get('is_foreground'):
+                raise ComputerUseError('Annotations require the watched window in the foreground.')
+            if bounds is None or self.backend.rectangle(target) != bounds:
+                raise ComputerUseError('Window moved or resized; read a fresh sample.')
+            return bounds
 
     def add_listener(self, listener):
         self._listeners.append(listener)
@@ -55,6 +114,10 @@ class ComputerUseService:
 
     def call(self, method, owner, args, cancel=None):
         with self.access(cancel):
+            if self._watch is not None and method not in {
+                'list_windows', 'list_apps', 'get_window', 'get_window_state', 'inspect_region',
+            }:
+                raise ComputerUseError('Read-only observation active. Stop it and obtain fresh authorization before control.')
             if method == 'list_windows':
                 return {'windows': self.backend.list_windows()}
             if method == 'list_apps':
@@ -158,6 +221,18 @@ class ComputerUseService:
         }
 
     def _execute_sequence(self, owner, window, observation, args, cancel):
+        completed = 0
+
+        def record(count):
+            nonlocal completed
+            completed = count
+
+        try:
+            return self._dispatch_sequence(owner, window, observation, args, cancel, record)
+        except CancellationRequested as exc:
+            raise SequenceInterrupted(completed) from exc
+
+    def _dispatch_sequence(self, owner, window, observation, args, cancel, record):
         steps = validate_sequence_steps(args.get('steps'), observation)
         stop_on_window_change = args.get('stop_on_window_change', True)
         if not isinstance(stop_on_window_change, bool):
@@ -175,6 +250,7 @@ class ComputerUseService:
             seq = execute_sequence(
                 self.backend, window, observation, steps, cancel,
                 stop_on_window_change=stop_on_window_change,
+                on_step_complete=record,
                 on_step_start=lambda idx, total, step: self._emit(
                     'on_sequence_step', {'step_index': idx, 'total_steps': total, 'step': step, 'window': window}
                 ),

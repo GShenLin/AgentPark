@@ -17,6 +17,8 @@ from src.runtime_cancellation import (
 )
 from .windows_input import AGENTPARK_INPUT_SIGNATURE
 
+GUARD_ERROR_REASONS = frozenset({'guard_failed', 'hud_closed'})
+
 _WH_KEYBOARD_LL = 13
 _WH_MOUSE_LL = 14
 _WM_KEYDOWN = 0x0100
@@ -165,8 +167,10 @@ class HumanOverrideDetector:
 class Win32LowLevelInputMonitor:
     """Short-lived Win32 WH_KEYBOARD_LL / WH_MOUSE_LL monitor active only during automation."""
 
-    def __init__(self, detector: HumanOverrideDetector) -> None:
+    def __init__(self, detector: HumanOverrideDetector, *, keyboard_only: bool = False) -> None:
         self.detector = detector
+        self.keyboard_only = keyboard_only
+        self._installed = False
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
         self._ready = threading.Event()
@@ -181,8 +185,7 @@ class Win32LowLevelInputMonitor:
             target=self._run, name='computer-use-human-guard', daemon=True,
         )
         self._thread.start()
-        self._ready.wait(timeout=1.0)
-        return self._thread_id is not None
+        return self._ready.wait(timeout=1.0) and self._installed
 
     def stop(self) -> None:
         self._stop_requested.set()
@@ -244,10 +247,11 @@ class Win32LowLevelInputMonitor:
         init_msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(init_msg), None, 0, 0, 0)
         kb_hook = user32.SetWindowsHookExW(_WH_KEYBOARD_LL, on_keyboard, None, 0)
-        ms_hook = user32.SetWindowsHookExW(_WH_MOUSE_LL, on_mouse, None, 0)
+        ms_hook = None if self.keyboard_only else user32.SetWindowsHookExW(_WH_MOUSE_LL, on_mouse, None, 0)
+        self._installed = bool(kb_hook and (self.keyboard_only or ms_hook))
         self._ready.set()
         try:
-            if not kb_hook and not ms_hook:
+            if not self._installed:
                 return
             msg = wintypes.MSG()
             while not self._stop_requested.is_set():
@@ -255,6 +259,8 @@ class Win32LowLevelInputMonitor:
                 if res <= 0:
                     break
         finally:
+            if not self._stop_requested.is_set():
+                self.detector.token.trigger('guard_failed', 'Desktop input monitor unavailable.')
             if kb_hook:
                 user32.UnhookWindowsHookEx(kb_hook)
             if ms_hook:
@@ -284,9 +290,10 @@ class HumanInputGuard:
             mouse_distance_threshold_px=self.mouse_distance_threshold_px,
         )
         monitor = Win32LowLevelInputMonitor(detector) if self.enable_os_hooks else None
-        if monitor is not None:
-            monitor.start()
         try:
+            if monitor is not None and not monitor.start():
+                interrupt_token.trigger('guard_failed', 'Cannot install desktop input monitor.')
+            interrupt_token.raise_if_triggered()
             yield interrupt_token, interrupt_token.combine(upstream_cancel)
         finally:
             if monitor is not None:

@@ -33,7 +33,7 @@ class DesktopOverlayHud:
         self._token: HumanInterruptToken | None = None
         self._last_stop_id = ''
 
-    def start(self, token: HumanInterruptToken, *, label: str = 'AgentPark 正在控制桌面') -> bool:
+    def start(self, token: HumanInterruptToken, *, label: str = 'AgentPark 正在控制桌面', required=False) -> bool:
         if os.name != 'nt' and self._host_factory is None:
             return False
         with self._lock:
@@ -42,6 +42,8 @@ class DesktopOverlayHud:
                 try:
                     self._host = self._host_factory()
                 except Exception as exc:
+                    if required:
+                        raise
                     LOGGER.debug('Desktop HUD unavailable: %s', exc)
                     return False
             self._stop_watcher.clear()
@@ -50,18 +52,35 @@ class DesktopOverlayHud:
                     target=self._watch_stop_file, name='computer-use-hud-stop', daemon=True,
                 )
                 self._watcher.start()
-        self.update_status(label)
+        self.update_status(label, required=required)
         return True
 
-    def update_status(self, text: str, *, step: str = '') -> None:
+    def update_status(self, text: str, *, step: str = '', required=False) -> None:
         with self._lock:
             host = self._host
         if host is None:
             return
         try:
-            host.command({'action': 'hud', 'visible': True, 'text': text[:80], 'step': step[:24]})
+            reply = host.command({'action': 'hud', 'visible': True, 'text': text[:80], 'step': step[:24]})
+            if required and not reply.get('hud_visible'):
+                raise RuntimeError('Desktop stop HUD is not visible.')
         except Exception as exc:
+            if required:
+                raise
             LOGGER.debug('Desktop HUD update skipped: %s', exc)
+
+    def annotate(self, drawing, bounds, cancel) -> None:
+        from src.runtime_cancellation import raise_if_cancel_requested
+        from .watch_annotations import project_drawing
+        with self._lock:
+            host = self._host
+        if host is None:
+            raise RuntimeError('Observation HUD is no longer active.')
+        command = project_drawing(drawing, bounds, host.displays)
+        raise_if_cancel_requested(cancel)
+        result = host.command(command)
+        if drawing.action == 'replace' and not result.get('visible'):
+            raise RuntimeError('Annotation host did not confirm visibility.')
 
     def hide(self) -> None:
         with self._lock:
@@ -96,6 +115,10 @@ class DesktopOverlayHud:
                 token = self._token
             if host is None:
                 return
+            if getattr(host, 'process', None) is not None and host.process.poll() is not None:
+                if token is not None:
+                    token.trigger('hud_closed', 'Desktop HUD process exited.')
+                return
             stop_file = host.mailbox / 'stop.json'
             if stop_file.exists():
                 try:
@@ -105,8 +128,11 @@ class DesktopOverlayHud:
                         self._last_stop_id = stop_id
                         if token is not None:
                             token.trigger('hud_stop_button', 'User clicked the desktop HUD Stop button.')
-                except Exception:
-                    pass
+                except (OSError, ValueError, AttributeError) as exc:
+                    LOGGER.error('Desktop stop signal unreadable: %s', exc)
+                    if token is not None:
+                        token.trigger('guard_failed', 'Desktop stop signal unreadable.')
+                    return
             time.sleep(0.04)
 
     # ComputerUseService listener callbacks
