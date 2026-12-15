@@ -10,9 +10,12 @@ metadata:
 Call `activate_skill("computer-use")` to activate desktop tools for the current user turn.
 Call `deactivate_skill("computer-use")` when desktop work is done. Reading this file does not activate it.
 
-1. `list_windows` → select an exact window → `get_window_state`.
-2. Use a fresh `observation_id` for one action. The action returns updated screenshots/state and new IDs in the same call; inspect them before deciding the next action. Do not request an identical screenshot just because an action finished.
-3. Prefer accessibility element indexes; otherwise use coordinates from the current window screenshot.
+1. For multi-step desktop UI goals, prefer `run_desktop_task(goal, window_hint)` so the fast visual executor handles high-speed batched steps without bloating main context.
+2. For direct control: `list_windows` → select an exact window → `get_window_state` (defaults to `image_profile="fast"` max 1280px JPEG and `settle_mode="smart"` adaptive frame-diff settling; use `image_profile="crisp"` when pixel-exact PNG is needed).
+3. Batch deterministic short steps with `act_sequence` (1–8 steps, e.g. click input → `type_text` → `press_key Return`) in one round-trip instead of separate tool calls.
+4. For small icons, timelines, games, or custom Canvas UI, call `inspect_region` to get a 1:1 native-pixel PNG crop with exact `window_pixels` grid labels (does not consume `observation_id`), then act with `coordinate_space="window_pixels"`.
+5. Use a fresh `observation_id` for one action or `act_sequence`. The call returns updated screenshots/state and new IDs; inspect them before deciding the next action. Prefer accessibility element indexes when reliable; otherwise use coordinates from the current image.
+6. If a tool returns `status="interrupted_by_user"`, the human pressed Escape twice, moved the mouse, or clicked the desktop Stop pill — stop immediately and wait for new instructions.
 
 After click/scroll/drag, returned screenshots overlay X at the dispatched screen positions.
 Drag start is cyan; end is orange. Labels give coordinates in that particular image;

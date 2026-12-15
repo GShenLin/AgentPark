@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import threading
-import time
-from dataclasses import asdict
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
+from dataclasses import asdict
+import threading
+import time
 
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 from .contracts import ComputerUseError, integer
+from .frame_diff import render_roi_crop, scale_coordinate
 from .observations import collect_observations, observation_options
+from .sequence_executor import execute_sequence, normalize_step_coordinates, validate_sequence_steps
 
 
 class ComputerUseService:
@@ -23,6 +25,22 @@ class ComputerUseService:
         self.observations = OrderedDict()
         self.generation = 0
         self.shared = getattr(backend, 'desktop_session', None)
+        self._listeners = []
+
+    def add_listener(self, listener):
+        self._listeners.append(listener)
+
+    def remove_listener(self, listener):
+        try:
+            self._listeners.remove(listener)
+        except ValueError:
+            pass
+
+    def _emit(self, event_name: str, payload: dict):
+        for listener in list(self._listeners):
+            callback = getattr(listener, event_name, None)
+            if callback is not None:
+                callback(payload)
 
     @contextmanager
     def access(self, cancel):
@@ -63,41 +81,190 @@ class ComputerUseService:
                 self._invalidate()
                 self.backend.activate(window)
                 return self._refresh_after_action(owner, window, window, method, {}, cancel)
+            if method == 'inspect_region':
+                return self._inspect_region(owner, window, args, cancel)
+
             observation = self._observation(owner, window, args)
             if self.backend.rectangle(window) != observation.rect:
                 raise ComputerUseError('Window moved or resized; call get_window_state again.')
+
+            if method == 'act_sequence':
+                return self._execute_sequence(owner, window, observation, args, cancel)
+
+            normalized_args = normalize_step_coordinates(method, args, observation)
             # Invalidate before input: a failed/partially cancelled action is never replayable.
             self._invalidate()
-            pointer_feedback = self.backend.act(method, window, observation, args, cancel)
+            self._emit('on_action_start', {'method': method, 'window': window, 'args': normalized_args})
+            try:
+                pointer_feedback = self.backend.act(method, window, observation, normalized_args, cancel)
+            finally:
+                self._emit('on_action_end', {'method': method, 'window': window})
             raise_if_cancel_requested(cancel)
-            return self._refresh_after_action(owner, window, observation.refresh_window,
-                                              method, observation.options, cancel, pointer_feedback)
+            return self._refresh_after_action(
+                owner, window, observation.refresh_window, method, observation.options, cancel,
+                pointer_feedback=pointer_feedback,
+                pre_thumbnail=observation.thumbnail,
+                previous_transient_ids=observation.transient_ids,
+            )
 
-    def _refresh_after_action(self, owner, target, refresh_window, method, options, cancel, pointer_feedback=None):
-        receipt = {'input_window': target, 'action': method, 'input_dispatched': True,
-                   'result_verified': False, 'previous_observation_consumed': True}
+    def _inspect_region(self, owner, window, args, cancel):
+        observation = self._observation(owner, window, args)
+        rect = self.backend.rectangle(window)
+        if rect != observation.rect:
+            raise ComputerUseError('Window moved or resized; call get_window_state again.')
+        if not observation.has_image:
+            raise ComputerUseError('inspect_region requires a screenshot observation.')
+        coord_space = args.get('coordinate_space', 'image_pixels')
+        if coord_space not in ('image_pixels', 'window_pixels'):
+            raise ComputerUseError('coordinate_space must be image_pixels or window_pixels')
+
+        win_w = rect[2] - rect[0]
+        win_h = rect[3] - rect[1]
+        img_w = observation.image_width or win_w
+        img_h = observation.image_height or win_h
+
+        raw_x = integer(args.get('x'), 'x', 0, max(0, (win_w if coord_space == 'window_pixels' else img_w) - 1))
+        raw_y = integer(args.get('y'), 'y', 0, max(0, (win_h if coord_space == 'window_pixels' else img_h) - 1))
+        raw_w = integer(args.get('width'), 'width', 16, 640)
+        raw_h = integer(args.get('height'), 'height', 16, 640)
+        grid_step = integer(args.get('grid_step', 20), 'grid_step', 10, 100)
+
+        if coord_space == 'image_pixels' and (img_w != win_w or img_h != win_h):
+            x = scale_coordinate(raw_x, image_extent=img_w, window_extent=win_w, name='x')
+            y = scale_coordinate(raw_y, image_extent=img_h, window_extent=win_h, name='y')
+            width = min(640, max(16, round(raw_w * win_w / img_w)))
+            height = min(640, max(16, round(raw_h * win_h / img_h)))
+        else:
+            x, y, width, height = raw_x, raw_y, raw_w, raw_h
+
+        mode = observation.options.get('capture_mode', 'window')
+        raw_image = self.backend.capture(window, cancel, mode)
+        raise_if_cancel_requested(cancel)
+        if raw_image.size != (win_w, win_h):
+            raise ComputerUseError(f'Capture size {raw_image.size} does not match window bounds; observe again.')
+        b64, meta = render_roi_crop(raw_image, x=x, y=y, width=width, height=height, grid_step=grid_step)
+        return {
+            'kind': 'computer_use_roi',
+            'window': window,
+            'observation_id': args.get('observation_id') or args.get('screenshotId'),
+            'window_width': win_w,
+            'window_height': win_h,
+            'roi': {**meta, 'base64_image': b64},
+            'observation_consumed': False,
+            'next': (
+                'Read exact window-pixel coordinates from the 1:1 grid and call click/drag/act_sequence '
+                'with coordinate_space="window_pixels" and the same observation_id.'
+            ),
+        }
+
+    def _execute_sequence(self, owner, window, observation, args, cancel):
+        steps = validate_sequence_steps(args.get('steps'), observation)
+        stop_on_window_change = args.get('stop_on_window_change', True)
+        if not isinstance(stop_on_window_change, bool):
+            raise ComputerUseError('stop_on_window_change must be a boolean')
+        refresh_options = dict(observation.options)
+        for override_key in ('image_profile', 'settle_mode', 'settle_ms', 'include_related'):
+            if override_key in args and args[override_key] is not None:
+                refresh_options[override_key] = args[override_key]
+        # Validate any overridden observation options before dispatching input.
+        observation_options(refresh_options)
+
+        self._invalidate()
+        self._emit('on_action_start', {'method': 'act_sequence', 'window': window, 'total_steps': len(steps)})
+        try:
+            seq = execute_sequence(
+                self.backend, window, observation, steps, cancel,
+                stop_on_window_change=stop_on_window_change,
+                on_step_start=lambda idx, total, step: self._emit(
+                    'on_sequence_step', {'step_index': idx, 'total_steps': total, 'step': step, 'window': window}
+                ),
+            )
+        finally:
+            self._emit('on_action_end', {'method': 'act_sequence', 'window': window})
+
+        raise_if_cancel_requested(cancel)
+        extra = {
+            'completed_steps': seq.completed_steps,
+            'total_steps': seq.total_steps,
+            'stopped_at_step': seq.stopped_at_step,
+            'stop_reason': seq.stop_reason,
+        }
+        return self._refresh_after_action(
+            owner, window, observation.refresh_window, 'act_sequence', refresh_options, cancel,
+            pointer_feedback=seq.pointer_feedback,
+            pre_thumbnail=observation.thumbnail,
+            previous_transient_ids=observation.transient_ids,
+            extra_receipt=extra,
+        )
+
+    def _refresh_after_action(
+        self,
+        owner,
+        target,
+        refresh_window,
+        method,
+        options,
+        cancel,
+        pointer_feedback=None,
+        pre_thumbnail=None,
+        previous_transient_ids=(),
+        extra_receipt=None,
+    ):
+        receipt = {
+            'input_window': target,
+            'action': method,
+            'input_dispatched': True,
+            'result_verified': False,
+            'previous_observation_consumed': True,
+        }
+        if extra_receipt:
+            receipt.update(extra_receipt)
         if pointer_feedback is not None:
             receipt['dispatched_pointer_points'] = [asdict(point) for point in pointer_feedback.points]
         try:
             window = self.backend.resolve(refresh_window)
-            state = self._observe(owner, window, options, cancel, pointer_feedback)
+            state = self._observe(
+                owner, window, options, cancel, pointer_feedback,
+                pre_thumbnail=pre_thumbnail,
+                previous_transient_ids=previous_transient_ids,
+            )
         except CancellationRequested:
             raise
         except Exception as exc:
-            return {**receipt, 'status': 'error', 'phase': 'post_action_observation',
-                    'error': f'{type(exc).__name__}: {exc}', 'observation_available': False,
-                    'next': 'Input was already sent. Do not repeat it blindly. Reacquire the remaining window and observe to determine the outcome.'}
+            return {
+                **receipt,
+                'status': 'error',
+                'phase': 'post_action_observation',
+                'error': f'{type(exc).__name__}: {exc}',
+                'observation_available': False,
+                'next': 'Input was already sent. Do not repeat it blindly. Reacquire the remaining window and observe to determine the outcome.',
+            }
         return {**state, **receipt, 'observation_available': True}
 
-    def _observe(self, owner, window, args, cancel, pointer_feedback=None):
-        # A failed refresh must not leave a previous view usable for later input.
+    def _observe(
+        self,
+        owner,
+        window,
+        args,
+        cancel,
+        pointer_feedback=None,
+        *,
+        pre_thumbnail=None,
+        previous_transient_ids=(),
+    ):
         for token, item in list(self.observations.items()):
             if item.owner == owner:
                 del self.observations[token]
         options = observation_options(args)
         result, observations = collect_observations(
-            self.backend, owner, window, options, cancel, clock=self.clock,
-            generation=self._generation(), ttl=self.ttl, pointer_feedback=pointer_feedback)
+            self.backend, owner, window, options, cancel,
+            clock=self.clock,
+            generation=self._generation(),
+            ttl=self.ttl,
+            pointer_feedback=pointer_feedback,
+            pre_thumbnail=pre_thumbnail,
+            previous_transient_ids=previous_transient_ids,
+        )
         now = self.clock()
         for token, item in list(self.observations.items()):
             if item.owner == owner or now - item.created > self.ttl:

@@ -21,6 +21,8 @@ class ApiRouteRegistry:
         ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/annotations", lambda core: core.node_voice.annotations.apply),
         ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/tools/{call_id}/result", lambda core: core.node_voice.tools.deliver),
         ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/screenshot", lambda core: core.node_voice.screenshot.apply),
+        ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/desktop", lambda core: core.node_voice.desktop.apply),
+        ("get", "/api/nodes/instances/{node_id}/voice/{session_id}/desktop", lambda core: core.node_voice.desktop.status),
         ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/events", lambda core: core.node_voice.diagnostic),
         ("get", "/api/nodes/instances/{node_id}/voice/{session_id}/tasks/{request_id}", lambda core: core.node_voice.task),
         ("post", "/api/nodes/instances/{node_id}/voice/{session_id}/tasks/{request_id}/updates", lambda core: core.node_voice.deliver_update),

@@ -100,3 +100,15 @@ def verify_keyboard(hwnd, observed):
         raise ComputerUseError(
             f'Keyboard focus is outside the selected window (focus_id={focus}); '
             'select and observe the focused window before typing.')
+
+
+def verify_keyboard_within_window(hwnd):
+    """Verify current keyboard focus belongs to hwnd (used after an earlier step in act_sequence)."""
+    import win32gui
+    current = input_state(hwnd)
+    focus = current['focus_id']
+    if current['foreground_id'] != hwnd or not focus or win32gui.GetAncestor(focus, 2) != hwnd:
+        raise ComputerUseError(
+            f'Keyboard focus is outside the selected window (focus_id={focus}); '
+            'observe the window before typing.')
+    return current

@@ -1,0 +1,106 @@
+"""Active FastDesktopActor session registry and tool entrypoint."""
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any
+
+from src.runtime_cancellation import cancel_source_from_agent
+from ..contracts import ComputerUseError
+from ..human_guard import HumanInterruptToken
+from ..runtime import get_service, owner_for_agent
+from .contracts import (
+    DEFAULT_FAST_MODEL,
+    DEFAULT_FAST_PROVIDER,
+    FastActorConfig,
+    SteeringQueue,
+)
+from .loop import FastDesktopActor
+from .vision_client import OpenAIResponsesFastVisionClient
+
+
+class ActiveDesktopRun:
+    def __init__(self, goal: str) -> None:
+        self.goal = goal
+        self.token = HumanInterruptToken()
+        self.steering = SteeringQueue()
+
+
+_registry_lock = threading.Lock()
+_active_runs: dict[str, ActiveDesktopRun] = {}
+
+
+def register_active_run(key: str, run: ActiveDesktopRun) -> None:
+    with _registry_lock:
+        previous = _active_runs.get(key)
+        if previous is not None:
+            previous.token.trigger('replaced_by_new_task', 'Replaced by a newer desktop operation.')
+        _active_runs[key] = run
+
+
+def unregister_active_run(key: str, run: ActiveDesktopRun) -> None:
+    with _registry_lock:
+        if _active_runs.get(key) is run:
+            del _active_runs[key]
+
+
+def steer_active_run(key: str, instruction: str) -> bool:
+    with _registry_lock:
+        run = _active_runs.get(key)
+    if run is None:
+        return False
+    run.steering.push(instruction)
+    return True
+
+
+def stop_active_run(key: str, reason: str = 'voice_stop', detail: str = 'Stopped by user command.') -> bool:
+    with _registry_lock:
+        run = _active_runs.get(key)
+    if run is None:
+        return False
+    return run.token.trigger(reason, detail)
+
+
+def dispatch_fast_task(
+    *,
+    goal: str,
+    window_hint: str = '',
+    max_steps: int = 12,
+    timeout_sec: int = 90,
+    provider_id: str = '',
+    model: str = '',
+    agent: Any = None,
+) -> str:
+    try:
+        if agent is None:
+            raise ComputerUseError('run_desktop_task requires an owning agent session.')
+        if not isinstance(goal, str) or not goal.strip():
+            raise ComputerUseError('goal must be a non-empty string.')
+        cfg = FastActorConfig(
+            provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
+            model=(model or DEFAULT_FAST_MODEL).strip(),
+            max_steps=max(1, min(25, int(max_steps))),
+            timeout_sec=max(10, min(300, int(timeout_sec))),
+        )
+        owner = owner_for_agent(agent)
+        service = get_service()
+        client = OpenAIResponsesFastVisionClient(cfg)
+        actor = FastDesktopActor(service, client, config=cfg)
+        run = ActiveDesktopRun(goal.strip())
+        register_active_run(owner, run)
+        try:
+            result = actor.run(
+                owner=owner,
+                goal=goal.strip(),
+                window_hint=window_hint,
+                upstream_cancel=cancel_source_from_agent(agent),
+                interrupt_token=run.token,
+                steering_queue=run.steering,
+            )
+        finally:
+            unregister_active_run(owner, run)
+        return json.dumps(result.to_tool_payload(), ensure_ascii=False)
+    except ComputerUseError as exc:
+        return json.dumps({'status': 'error', 'error': str(exc)}, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({'status': 'exception', 'error': f'{type(exc).__name__}: {exc}'}, ensure_ascii=False)

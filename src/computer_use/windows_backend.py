@@ -219,17 +219,20 @@ class WindowsBackend:
             if action in ('set_value', 'perform_secondary_action'):
                 return
         else:
-            click_point = point() if action in ('click', 'scroll') else None
+            click_point = point() if action in ('click', 'move', 'scroll') else None
         if action == 'click':
             inputs.click(click_point, args.get('mouse_button', 'left'), args.get('click_count', 1), cancel, guard)
             return PointerFeedback((PointerPoint('click', *click_point),))
+        elif action == 'move':
+            inputs.move(click_point, cancel, guard)
+            return PointerFeedback((PointerPoint('move', *click_point),))
         elif action == 'drag':
             start, end = point('from_x', 'from_y'), point('to_x', 'to_y')
             inputs.drag(start, end, args.get('duration_ms', 250), cancel, guard)
             return PointerFeedback((PointerPoint('start', *start), PointerPoint('end', *end)))
         elif action == 'scroll':
             guard(click_point)
-            win32api.SetCursorPos(click_point)
+            inputs.move_cursor(click_point)
             for key, flag, sign in [('scrollY', 0x800, -1), ('scrollX', 0x1000, 1)]:
                 value = integer(args.get(key, 0), key, -12000, 12000)
                 if value:
@@ -237,12 +240,18 @@ class WindowsBackend:
                     inputs.mouse_event(flag, value * sign)
             return PointerFeedback((PointerPoint('scroll', *click_point),))
         elif action in ('type_text', 'press_key'):
-            native.verify_keyboard(window['id'], observation.native_focus)
-            uia.verify_focus(observation)
+            if observation.native_focus is not None:
+                expected_native = observation.native_focus
+                native.verify_keyboard(window['id'], expected_native)
+            else:
+                expected_native = native.verify_keyboard_within_window(window['id'])
+            if observation.focus is not None:
+                uia.verify_focus(observation)
             def keyboard_guard():
                 guard()
-                native.verify_keyboard(window['id'], observation.native_focus)
-                uia.verify_focus(observation)
+                native.verify_keyboard(window['id'], expected_native)
+                if observation.focus is not None:
+                    uia.verify_focus(observation)
             if action == 'type_text':
                 inputs.literal_text(args.get('text'), cancel, keyboard_guard)
             else:

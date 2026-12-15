@@ -11,6 +11,7 @@ import MemoryFilePreview from '../components/MemoryFilePreview.vue'
 import GroupEventAttachments from './GroupEventAttachments.vue'
 import type { MessageResource } from '../composables/messageAttachments'
 import { groupApi, type AgentGroup, type AgentGroupChat, type GroupDelivery, type GroupEvent, type GroupTask, type TaskStatus } from './groupApi'
+import { memberDisplayName, type GroupNodeConfig } from './groupMentions'
 import GroupMemberRole from './GroupMemberRole.vue'
 import GroupPlanEditor from './GroupPlanEditor.vue'
 import { useGroupScroll } from './useGroupScroll'
@@ -20,7 +21,7 @@ import KnowledgeScopeEditor from '../components/KnowledgeScopeEditor.vue'
 import { t } from '../i18n'
 
 const props = withDefaults(defineProps<{ group: AgentGroup | AgentGroupChat | null; graphId: string; projectName?: string;
-  nodeConfigs?: Record<string, { state?: string }>; chatOnly?: boolean; ready?: boolean }>(), { nodeConfigs: () => ({}), chatOnly: false, ready: true })
+  nodeConfigs?: Record<string, GroupNodeConfig>; chatOnly?: boolean; ready?: boolean }>(), { nodeConfigs: () => ({}), chatOnly: false, ready: true })
 const emit = defineEmits<{ close: []; updated: [] }>()
 const filePreview = useMemoryFilePreview(() => null)
 const refreshedChat = ref<AgentGroupChat | null>(null)
@@ -136,6 +137,17 @@ watch(() => props.group, () => { void refreshActivity() })
 watch(() => props.ready, ready => { generation++; dissolving.value = false; settingLeader.value = false; if (ready) void refreshActivity() })
 onBeforeUnmount(() => { generation += 1; pollTimer.stop() })
 
+function memberLabel(nodeId: string) {
+  return memberDisplayName(nodeId, props.nodeConfigs)
+}
+
+function eventRecipients(event: GroupEvent): string[] {
+  const list = event.payload.recipient_ids
+  if (Array.isArray(list) && list.length) return list.map(String)
+  if (typeof event.payload.recipient_id === 'string' && event.payload.recipient_id) return [event.payload.recipient_id]
+  return []
+}
+
 function memberStateLabel(state?: string) {
   const labels: Record<string, string> = { working: '正在处理', idle: '空闲', stop: '已暂停', pending: '等待处理' }
   return state ? labels[state] || state : '状态加载中'
@@ -198,7 +210,7 @@ function eventText(event: GroupEvent) {
           <button v-if="hasOlder && groupChat" :disabled="loadingOlder" @click="loadOlder">{{ loadingOlder ? '加载中…' : '加载更早记录' }}</button>
           <p v-if="!displayEvents.length" class="group-muted">{{ groupChat ? t('groupChat.empty') : '暂无动态' }}</p>
           <article v-for="event in displayEvents" :key="event.seq" :data-event-seq="event.seq" class="group-event">
-            <div>{{ event.actor_id || '用户' }} <span>{{ event.created_at }}<template v-if="event.kind === 'reply' && (event.payload.task_ids as string[] | undefined)?.length"> · 任务答复</template><template v-if="event.kind === 'update'"> · 共享动态（不唤醒）</template><template v-if="event.payload.recipient_id"> → {{ event.payload.recipient_id }}</template></span></div>
+            <div>{{ event.actor_id ? memberLabel(event.actor_id) : '用户' }} <span>{{ event.created_at }}<template v-if="event.kind === 'reply' && (event.payload.task_ids as string[] | undefined)?.length"> · 任务答复</template><template v-if="event.kind === 'update'"> · 共享动态（不唤醒）</template><template v-if="eventRecipients(event).length"> → {{ eventRecipients(event).map(memberLabel).join('、') }}</template></span></div>
             <p>{{ eventText(event) }}</p><GroupEventAttachments :resources="(event.payload.attachments || []) as MessageResource[]" :node-id="event.actor_id || undefined" :graph-id="graphId" />
             <GroupMessageStatus v-if="!event.actor_id && ['message', 'task_created', 'task_updated', 'task_ready'].includes(event.kind)" :deliveries="deliveries.filter(item => item.event_seq === event.seq)" />
           </article>
@@ -208,7 +220,7 @@ function eventText(event: GroupEvent) {
         <button v-if="!following && groupChat" class="group-latest" @click="latest">{{ t('groupChat.latest') }}</button>
       </section>
     </div>
-    <ConversationComposerDock><template #status><p v-if="error" class="group-error" role="alert">{{ appErrorMessage(error) }}</p></template><GroupComposer :key="`${graphId}:${group.id}`" :graph-id="graphId" :group-id="group.id" :members="group.members" :leader-id="group.leader_id" :group-chat="groupChat" :ready="ready && !settingLeader && !dissolving" @sent="onSent" /></ConversationComposerDock>
+    <ConversationComposerDock><template #status><p v-if="error" class="group-error" role="alert">{{ appErrorMessage(error) }}</p></template><GroupComposer :key="`${graphId}:${group.id}`" :graph-id="graphId" :group-id="group.id" :members="group.members" :leader-id="group.leader_id" :node-configs="nodeConfigs" :group-chat="groupChat" :ready="ready && !settingLeader && !dissolving" @sent="onSent" /></ConversationComposerDock>
   </ConversationWindow>
   <MemoryFilePreview :preview="filePreview" />
 </template>

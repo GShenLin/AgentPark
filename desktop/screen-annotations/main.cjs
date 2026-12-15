@@ -10,14 +10,20 @@ const mailbox = path.resolve(__dirname, '../../.runtime/annotations', identity)
 
 app.setPath('userData', path.resolve(__dirname, '../../.runtime/annotation-profile'))
 app.setName('AgentPark Screen Annotations')
-let win, expiry, drawingDisplay
+let win, hudWin, expiry, drawingDisplay
 const pending = new Map()
 const reply = value => {
   fs.writeFileSync(path.join(mailbox, 'response.tmp'), JSON.stringify(value), 'utf8')
   fs.renameSync(path.join(mailbox, 'response.tmp'), path.join(mailbox, 'response.json'))
 }
+const emitStop = () => {
+  const payload = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, reason: 'hud_stop_button' }
+  fs.writeFileSync(path.join(mailbox, 'stop.tmp'), JSON.stringify(payload), 'utf8')
+  fs.renameSync(path.join(mailbox, 'stop.tmp'), path.join(mailbox, 'stop.json'))
+}
 function clear() { clearTimeout(expiry); if (win && !win.isDestroyed()) win.hide(); drawingDisplay = null }
-function quit() { clear(); app.quit() }
+function hideHud() { if (hudWin && !hudWin.isDestroyed()) hudWin.hide() }
+function quit() { clear(); hideHud(); app.quit() }
 
 async function render(id, drawing, viewport) {
   return new Promise((resolve, reject) => {
@@ -28,10 +34,43 @@ async function render(id, drawing, viewport) {
   })
 }
 
+async function ensureHudWindow() {
+  if (hudWin && !hudWin.isDestroyed()) return hudWin
+  const primary = screen.getPrimaryDisplay()
+  const pillW = 360, pillH = 44
+  const x = Math.round(primary.bounds.x + (primary.bounds.width - pillW) / 2)
+  const y = primary.bounds.y + 14
+  hudWin = new BrowserWindow({
+    x, y, width: pillW, height: pillH, show: false, frame: false, transparent: true,
+    backgroundColor: '#00000000', focusable: false, skipTaskbar: true, resizable: false,
+    hasShadow: false, alwaysOnTop: true, title: 'AgentPark · 桌面控制状态',
+    webPreferences: { preload: path.join(__dirname, 'hud-preload.cjs'), sandbox: true,
+      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  })
+  // WDA_EXCLUDEFROMCAPTURE on Windows 10 2004+: visible to the human, invisible to screenshots.
+  hudWin.setContentProtection(true)
+  hudWin.setAlwaysOnTop(true, 'screen-saver')
+  hudWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  hudWin.webContents.on('will-navigate', event => event.preventDefault())
+  await hudWin.loadFile(path.join(__dirname, 'hud.html'))
+  return hudWin
+}
+
 async function command(input) {
   if (!input || typeof input.id !== 'string') throw new Error('Invalid annotation command identity.')
-  if (!['ping', 'clear', 'draw'].includes(input.action)) throw new Error('Unknown annotation command.')
+  if (!['ping', 'clear', 'draw', 'hud'].includes(input.action)) throw new Error('Unknown annotation command.')
   if (input.action === 'clear') clear()
+  if (input.action === 'hud') {
+    if (input.visible) {
+      const pill = await ensureHudWindow()
+      pill.webContents.send('hud:update', { text: String(input.text || 'AgentPark 正在控制桌面'), step: String(input.step || '') })
+      pill.showInactive()
+    } else {
+      hideHud()
+    }
+    reply({ id: input.id, ok: true, hud_visible: Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) })
+    return
+  }
   if (input.action === 'draw') {
     const display = screen.getAllDisplays().find(item => String(item.id) === input.display_id)
     if (!display) throw new Error('Selected display is no longer connected.')
@@ -45,8 +84,6 @@ async function command(input) {
       if (['x', 'y', 'width', 'height'].some(key => actual[key] !== display.bounds[key])) {
         throw new Error('标注窗口未覆盖所选完整显示器，请重新选择显示器。')
       }
-      // Normalized image coordinates map to this exact display's DIP bounds;
-      // Chromium handles its physical pixel scale, including mixed-DPI layouts.
       await render(input.id, drawing, { width: display.bounds.width, height: display.bounds.height })
       drawingDisplay = String(display.id)
       win.showInactive()
@@ -64,6 +101,8 @@ app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
+  // Exclude overlay from Windows screen capture so screenshots never see AI annotations.
+  win.setContentProtection(true)
   win.setIgnoreMouseEvents(true)
   win.setAlwaysOnTop(true, 'screen-saver')
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -78,9 +117,13 @@ app.whenReady().then(async () => {
       if (message.error) waiting.reject(new Error(message.error)); else waiting.resolve()
     }
   })
+  ipcMain.on('hud:stop', (event) => {
+    if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return
+    emitStop()
+    hideHud()
+  })
   await win.loadFile(path.join(__dirname, 'overlay.html'))
   win.webContents.setZoomFactor(1)
-  // A geometry change invalidates the user's explicit screen binding.
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, () => {
     reply({ id: 'fatal', ok: false, error: '显示器布局发生变化，请重新选择标注显示器。' }); quit()
   })
@@ -106,8 +149,6 @@ app.whenReady().then(async () => {
     } catch (error) { clear(); reply({ id: input?.id || 'fatal', ok: false, error: error.message }) }
     finally { busy = false }
   }, 50)
-  // The executing Python process owns this host, not a mobile timer. Signal 0
-  // only checks process existence; it sends no signal and changes no process.
   setInterval(() => {
     try { process.kill(ownerPid, 0) }
     catch (error) {

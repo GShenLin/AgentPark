@@ -25,7 +25,10 @@ def inputs(root):
              root / "build_and_run.bat", *web.glob("*"), *web.glob(".env*")]
     for folder in ("public", "src"):
         paths.extend((web / folder).rglob("*"))
-    return {"source": file_set(root, set(paths)), "environment": {
+    manifests = [root / "pyproject.toml", web / "package.json", web / "package-lock.json",
+                 web / ".npmrc", root / ".npmrc"]
+    return {"source": file_set(root, set(paths)), "dependencies": file_set(root, manifests),
+            "environment": {
         k: v for k, v in os.environ.items() if k.startswith("VITE_") or k in ("NODE_OPTIONS", "NODE_ENV")
     }}
 
@@ -33,7 +36,7 @@ def inputs(root):
 def artifacts(root):
     web = root / "webui"
     lock = web / "node_modules/.package-lock.json"
-    if not lock.is_file() or not (web / "dist/index.html").is_file():
+    if not lock.is_file():
         return None
     node = Path(shutil.which("node")).resolve()
     try:
@@ -44,11 +47,12 @@ def artifacts(root):
     for distribution in metadata.distributions():
         info = distribution.metadata
         if info["Name"]:
-            packages.append((info["Name"], info["Version"]))
+            packages.append([info["Name"], info["Version"]])
     return {"python": [sys.executable, sys.version], "packages": sorted(packages),
             "editable": editable,
             "node": [str(node), node.stat().st_mtime_ns],
-            "outputs": file_set(root, [lock, *(web / "dist").rglob("*")])}
+            "installed_lock": file_set(root, [lock]),
+            "outputs": file_set(root, (web / "dist").rglob("*"))}
 
 
 def main(action):
@@ -59,7 +63,7 @@ def main(action):
         stamp.unlink(missing_ok=True)
         pending.write_text(json.dumps(inputs(root)), encoding="utf-8")
         return 0
-    if action == "check":
+    if action in ("check", "plan"):
         try:
             recorded = stamp.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -72,12 +76,29 @@ def main(action):
             print("[INFO] Build inputs changed during compilation. Next restart will rebuild.")
             return 0
     outputs = artifacts(root)
+    has_build = (root / "webui/dist/index.html").is_file()
     payload = json.dumps([current, outputs], sort_keys=True)
-    if action == "check":
-        return 0 if outputs and recorded == payload and stamp.is_file() else 10
+    if action in ("check", "plan"):
+        if not outputs or not stamp.is_file():
+            return 10
+        if has_build and recorded == payload:
+            return 0
+        if action == "plan":
+            try:
+                previous, installed = json.loads(recorded)
+            except (ValueError, TypeError):
+                return 10
+            if not isinstance(previous, dict) or not isinstance(installed, dict):
+                return 10
+            # A source or dist change alone needs Vite, but neither installer.
+            if (previous.get("dependencies") == current["dependencies"]
+                    and previous.get("environment") == current["environment"]
+                    and all(installed.get(k) == v for k, v in outputs.items() if k != "outputs")):
+                return 11
+        return 10
     if action != "record":
         raise ValueError(action)
-    if outputs:
+    if outputs and has_build:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=stamp.parent, delete=False) as f:
             f.write(payload)
         os.replace(f.name, stamp)

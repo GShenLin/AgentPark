@@ -85,3 +85,35 @@ def test_launcher_pip_index_is_scoped_to_install(tmp_path, override):
         env["AGENTPARK_PIP_INDEX_URL"] = override
     subprocess.run(["cmd.exe", "/d", "/c", str(script)], cwd=tmp_path, env=env, check=True, timeout=15)
     assert (tmp_path / "index.txt").read_text() == (override or "https://pypi.org/simple")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows launcher handle lifetime")
+def test_concurrent_launch_is_blocked_only_until_ready(tmp_path):
+    source = (Path(__file__).resolve().parents[1] / "build_and_run.bat").read_text(encoding="utf-8")
+    assert "sync_before_restart" not in source
+    script = tmp_path / "build_and_run.bat"
+    script.write_text(source[:source.index("\n:prepare_startup")] + """
+:prepare_startup
+call :progress "Preparing"
+set /p "reply="
+exit /b 0
+:run_companion
+echo interactive
+set /p "reply="
+exit /b 0
+""", encoding="utf-8")
+    cmd = ["cmd.exe", "/d", "/c", str(script)]
+    with subprocess.Popen(cmd, cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as first:
+        try:
+            assert b"Startup transcript" in first.stdout.readline()
+            assert b"s] Preparing" in first.stdout.readline()
+            duplicate = subprocess.run(cmd, cwd=tmp_path, input=b"", capture_output=True, timeout=5)
+            assert duplicate.returncode and b"already in progress" in duplicate.stdout
+            first.stdin.write(b"continue\r\n")
+            first.stdin.flush()
+            assert b"interactive" in first.stdout.readline()
+            later = subprocess.run(cmd, cwd=tmp_path, input=b"", capture_output=True, timeout=5)
+            assert later.returncode == 0 and b"interactive" in later.stdout
+        finally:
+            first.communicate(b"done\r\n", timeout=5)

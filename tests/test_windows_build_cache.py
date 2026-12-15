@@ -32,7 +32,14 @@ def test_restart_reuses_only_matching_build_inputs_and_outputs(tmp_path, monkeyp
         path = tmp_path / name
         path.write_bytes(b"changed")
         assert cache.main("check") == 10
+        assert cache.main("plan") == (11 if name in paths[:2] else 10)
         path.write_bytes(b"initial")
+    assert cache.main("plan") == 0
+    (tmp_path / paths[1]).unlink()
+    assert cache.main("plan") == 11
+    (tmp_path / paths[1]).write_bytes(b"initial")
+    (tmp_path / ".runtime/windows-build.json").write_text("{", encoding="utf-8")
+    assert cache.main("plan") == 10
     assert cache.main("begin") == 0
     (tmp_path / "webui/src/added.ts").touch()
     assert cache.main("record") == 0

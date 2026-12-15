@@ -154,14 +154,23 @@ class MessageContent(Contract):
 
 class PublishMessage(MessageContent):
     recipient_id: Identifier | None = None
+    recipient_ids: list[Identifier] | None = None
     intent: Literal["action", "update"] = "action"
     broadcast_reason: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
     def validate_routing(self):
-        if self.intent == "update" and (self.recipient_id is not None or self.broadcast_reason):
+        if self.recipient_ids is not None:
+            if not self.recipient_ids:
+                raise ValueError("recipient_ids must not be empty")
+            if len(self.recipient_ids) != len(set(self.recipient_ids)):
+                raise ValueError("recipient_ids must be unique")
+            if self.recipient_id is not None:
+                raise ValueError("specify either recipient_id or recipient_ids, not both")
+        has_recipient = self.recipient_id is not None or self.recipient_ids is not None
+        if self.intent == "update" and (has_recipient or self.broadcast_reason):
             raise ValueError("shared updates have no recipient or broadcast reason")
-        if self.recipient_id is not None and self.broadcast_reason:
+        if has_recipient and self.broadcast_reason:
             raise ValueError("direct messages have no broadcast reason")
         return self
 

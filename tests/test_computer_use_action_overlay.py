@@ -84,7 +84,7 @@ def observe(service, **args):
 def test_popup_click_maps_to_parent_and_annotation_reaches_provider_image():
     scene = Scene()
     service = ComputerUseService(scene)
-    before = observe(service)
+    before = observe(service, image_profile='crisp')
     assert all('action_overlay' not in s for s in before['screenshots'])
     popup = before['related_states'][0]
     after = service.call('click', 'a', {'window': POPUP, 'observation_id': popup['observation_id'],
@@ -191,7 +191,7 @@ def test_windows_backend_reports_coordinates_actually_passed_to_input(monkeypatc
     sent = []
     monkeypatch.setattr(mod.inputs, 'click', lambda point, *args: sent.append(point))
     monkeypatch.setattr(mod.inputs, 'drag', lambda start, end, *args: sent.extend([start, end]))
-    monkeypatch.setattr(api, 'SetCursorPos', sent.append)
+    monkeypatch.setattr(mod.inputs, 'move_cursor', sent.append)
     monkeypatch.setattr(mod.inputs, 'mouse_event', lambda *args: None)
     monkeypatch.setattr(mod.uia, 'element_action', lambda *args: (-400, 150))
     args = {'x': 30, 'y': 40, 'from_x': 20, 'from_y': 30, 'to_x': 80, 'to_y': 90, 'scrollY': 120}

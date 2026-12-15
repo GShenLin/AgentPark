@@ -10,7 +10,7 @@ class ComputerUseError(ValueError):
 
 @dataclass(frozen=True)
 class PointerPoint:
-    role: Literal['click', 'scroll', 'start', 'end']
+    role: Literal['click', 'scroll', 'start', 'end', 'move']
     screen_x: int
     screen_y: int
 
@@ -34,6 +34,10 @@ class Observation:
     native_focus: dict | None
     refresh_window: dict
     options: dict
+    image_width: int = 0
+    image_height: int = 0
+    thumbnail: bytes | None = None
+    transient_ids: tuple[int, ...] = ()
 
 
 class DesktopBackend(Protocol):

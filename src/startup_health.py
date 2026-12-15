@@ -30,7 +30,7 @@ def probe_server(root: Path, expected_pid: int) -> dict:
         raise ValueError("HTTP status does not identify the newly launched server.")
     if not isinstance(status.get("instance_id"), str) or not status["instance_id"]:
         raise ValueError("HTTP status has no server instance ID.")
-    return status
+    return {**status, "base_url": f"http://{authority}:{int(identity['port'])}/"}
 
 
 def wait_for_server(root: Path, expected_pid: int, timeout: float = 90) -> dict:
@@ -53,7 +53,7 @@ def main() -> int:
     try:
         pid = int(args.process_file.read_text(encoding="utf-8-sig").strip())
         status = wait_for_server(args.workspace_root, pid)
-        print(f"[INFO] AgentPark server ready: PID={status['pid']}, instance={status['instance_id']}", flush=True)
+        print(f"[INFO] AgentPark server ready: {status['base_url']} PID={status['pid']}, instance={status['instance_id']}", flush=True)
         return 0
     except Exception as exc:
         print(f"[ERROR] Startup readiness failed: {exc}", flush=True)

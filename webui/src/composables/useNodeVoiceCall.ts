@@ -9,6 +9,8 @@ import { runVoiceTask } from '../voice/voiceTaskRunner'
 import { syncVoiceContext } from '../voice/voiceContextSync'
 import type { VoiceComposerEdit, VoiceComposerSnapshot } from '../voice/voiceComposer'
 import type { AnnotationDrawing } from '../voice/screenAnnotations'
+import type { VoiceDesktopController } from '../voice/useVoiceDesktopTools'
+import type { VoiceToolEvent } from '../voice/voiceTools'
 import { captureVoiceMicrophone, microphoneDiagnostic } from '../voice/voiceMicrophone'
 
 type Line = { role: 'user' | 'assistant'; text: string }
@@ -32,6 +34,7 @@ type Call = {
 export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (target: VoiceTarget) => VoiceComposerSnapshot;
   annotateScreen?: (drawing: AnnotationDrawing) => Promise<string>;
   captureScreen?: (id: string, displayId: string) => Promise<string>;
+  desktopControl?: VoiceDesktopController;
   editComposer?: (target: VoiceTarget, edit: VoiceComposerEdit) => VoiceComposerSnapshot } = {}) {
   const active = ref(false), connected = ref(false), muted = ref(false)
   const playbackMuted = ref(false)
@@ -128,7 +131,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     if (isCurrent(candidate)) error.value = text
   }
 
-  async function delegate(candidate: Call, event: Extract<VoiceEvent, { kind: 'delegation' | 'composer' | 'composer-edit' | 'annotation' | 'screenshot' | 'tool-error' }>) {
+  async function delegate(candidate: Call, event: VoiceToolEvent) {
     const identity = JSON.stringify(event)
     const previous = candidate.seen.get(event.id)
     if (previous !== undefined) {
@@ -141,7 +144,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     try {
       await runVoiceTask({ target: candidate.target, session: candidate.session, protocol: candidate.protocol!,
         signal: candidate.controller.signal, event, readComposer: options.readComposer, editComposer: options.editComposer,
-        annotateScreen: options.annotateScreen, captureScreen: options.captureScreen,
+        annotateScreen: options.annotateScreen, captureScreen: options.captureScreen, desktopControl: options.desktopControl,
         status: text => { if (isCurrent(candidate)) taskStatus.value = text },
         feedback: text => { if (isCurrent(candidate)) feedbackStatus.value = text },
       })
@@ -204,7 +207,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
           candidate.partial[event.role] = (event.replace ? '' : candidate.partial[event.role] || '') + event.text
           caption.value = candidate.partial[event.role] || ''
         }
-      } else if (event.kind === 'delegation' || event.kind === 'composer' || event.kind === 'composer-edit' || event.kind === 'annotation' || event.kind === 'screenshot' || event.kind === 'tool-error') {
+      } else if (event.kind === 'delegation' || event.kind === 'composer' || event.kind === 'composer-edit' || event.kind === 'annotation' || event.kind === 'screenshot' || event.kind === 'desktop-operate' || event.kind === 'desktop-steer' || event.kind === 'desktop-stop' || event.kind === 'tool-error') {
         void delegate(candidate, event).catch(e => operationFailed(candidate, `工具反馈失败，通话继续：${e instanceof Error ? e.message : String(e)}`))
       }
     } catch (e) { operationFailed(candidate, `本次语音事件处理失败，通话继续：${e instanceof Error ? e.message : String(e)}`) }

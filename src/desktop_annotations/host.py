@@ -72,7 +72,7 @@ class AnnotationHost:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=3)
-        for name in ('command.tmp', 'command.json', 'response.tmp', 'response.json'):
+        for name in ('command.tmp', 'command.json', 'response.tmp', 'response.json', 'stop.tmp', 'stop.json'):
             (self.mailbox / name).unlink(missing_ok=True)
         if self.mailbox.exists():
             self.mailbox.rmdir()

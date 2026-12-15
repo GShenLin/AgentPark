@@ -54,7 +54,9 @@ def test_observe_delivers_image_and_window_coordinate_origin(desktop):
     state = observe(service, include_text=True)
     assert state['bounds'] == {'left': -800, 'top': 100, 'right': 0, 'bottom': 700}
     assert state['screenshotId'] == state['observation_id']
-    assert (state['width'], state['height'], state['mime_type']) == (800, 600, 'image/png')
+    assert (state['width'], state['height'], state['mime_type']) == (800, 600, 'image/jpeg')
+    crisp = observe(service, include_text=True, image_profile='crisp')
+    assert (crisp['width'], crisp['height'], crisp['mime_type']) == (800, 600, 'image/png')
     from src.tool.tool_result_processing import process_tool_result_outcome
     result = process_tool_result_outcome(json.dumps({'status': 'success', **state}))
     assert result.images[0]['base64'] == state['screenshots'][0]['base64_image']

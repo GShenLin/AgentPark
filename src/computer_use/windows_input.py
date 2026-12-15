@@ -10,6 +10,14 @@ from .contracts import ComputerUseError, integer
 
 
 ULONG_PTR = ctypes.c_size_t
+AGENTPARK_INPUT_SIGNATURE = 0x41504355  # "APCU" — marks AgentPark-injected input
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -53,11 +61,29 @@ def send(item):
 
 
 def key_event(vk=0, scan=0, flags=0):
-    send(INPUT(1, INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
+    send(INPUT(1, INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
 def mouse_event(flags, data=0):
-    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0))))
+    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
+
+
+def move_cursor(point):
+    """Move cursor to physical screen (x, y) via signed SendInput so human-override hooks ignore it."""
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    vx = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
+    vw = max(1, user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
+    vh = max(1, user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN))
+    # Map physical pixel center to [0, 65535] virtual desktop space.
+    dx = round((point[0] - vx + 0.5) * 65535 / vw)
+    dy = round((point[1] - vy + 0.5) * 65535 / vh)
+    dx = max(0, min(65535, dx))
+    dy = max(0, min(65535, dy))
+    flags = _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
+    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
 def literal_text(text, cancel, guard):
@@ -101,15 +127,20 @@ def chord(key, cancel, guard):
             key_event(vk=vk, flags=2)
 
 
+def move(point, cancel, guard):
+    raise_if_cancel_requested(cancel)
+    guard(point)
+    move_cursor(point)
+
+
 def click(point, button, count, cancel, guard):
-    import win32api
     if button not in BUTTONS:
         raise ComputerUseError('mouse_button must be left, right, or middle')
     integer(count, 'click_count', 1, 3)
     for i in range(count):
         raise_if_cancel_requested(cancel)
         guard(point)
-        win32api.SetCursorPos(point)
+        move_cursor(point)
         down, up = BUTTONS[button]
         mouse_event(down)
         try:
@@ -121,11 +152,10 @@ def click(point, button, count, cancel, guard):
 
 
 def drag(start, end, duration_ms, cancel, guard):
-    import win32api
     duration = integer(duration_ms, 'duration_ms', 50, 5000) / 1000
     guard(start)
     guard(end)
-    win32api.SetCursorPos(start)
+    move_cursor(start)
     mouse_event(2)
     try:
         began = time.monotonic()
@@ -134,7 +164,7 @@ def drag(start, end, duration_ms, cancel, guard):
             progress = min(1, (time.monotonic() - began) / duration)
             point = tuple(round(a + (b - a) * progress) for a, b in zip(start, end))
             guard(point)
-            win32api.SetCursorPos(point)
+            move_cursor(point)
             if progress >= 1:
                 break
             sleep_with_cancel(0.015, cancel)

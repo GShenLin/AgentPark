@@ -197,11 +197,34 @@ class GroupApi:
         with group_errors():
             return repo.events(group_id, after=after, limit=limit, latest=latest, before=before)
 
+    def _member_display_labels(self, graph_id: str, group) -> dict[str, str]:
+        graph_dir = Path(self.core.graph_runtime._graph_dir(graph_id))
+        labels: dict[str, str] = {}
+        for member in group.members:
+            config_path = graph_dir / member.node_id / "config.json"
+            if not config_path.is_file():
+                continue
+            try:
+                config = node_config_service.read_persistent_strict(config_path)
+            except NodeConfigNotFoundError:
+                continue
+            except NodeConfigReadError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            display_name = str(config.get("DisplayName") or "").strip()
+            if display_name:
+                labels[member.node_id] = display_name
+        return labels
+
     def send_message(self, graph_id: str, group_id: str, payload: PublishMessage, request: Request):
         repo = self.repository(graph_id, request, write=True)
-        self.require_group(repo, graph_id, group_id, request)
+        group = self.require_group(repo, graph_id, group_id, request)
+        member_labels = None
+        if (payload.intent == "action" and payload.recipient_id is None
+                and payload.recipient_ids is None and not payload.broadcast_reason.strip()
+                and ("@" in payload.text or "＠" in payload.text)):
+            member_labels = self._member_display_labels(graph_id, group)
         with group_errors():
-            return GroupMessages(repo).publish(group_id, payload, None)
+            return GroupMessages(repo).publish(group_id, payload, None, member_labels=member_labels)
 
     def delivery_status(self, graph_id: str, group_id: str, request: Request):
         repo = self.repository(graph_id, request)

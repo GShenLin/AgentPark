@@ -2,21 +2,30 @@
 from .contracts import PointerFeedback
 
 
-COLORS = {'click': '#ffca28', 'scroll': '#ffca28', 'start': '#00e5ff', 'end': '#ff8a65'}
+COLORS = {'click': '#ffca28', 'scroll': '#ffca28', 'start': '#00e5ff', 'end': '#ff8a65', 'move': '#80cbc4'}
 RULER_STEP = 10
 RULER_LENGTH = 50
 
 
 def annotate_action(image, rect, feedback: PointerFeedback):
     from PIL import ImageDraw, ImageFont
-    # Never mutate the backend's frame; annotations exist only in the returned PNG.
+    # Never mutate the backend's frame; annotations exist only in the returned image.
     marked = image.copy()
     draw = ImageDraw.Draw(marked)
     font = ImageFont.load_default()
+    window_w = max(1, rect[2] - rect[0])
+    window_h = max(1, rect[3] - rect[1])
+    scale_x = image.width / window_w
+    scale_y = image.height / window_h
     ruler = _draw_ruler(draw, font, image.width, image.height)
     points = []
     for point in feedback.points:
-        x, y = point.screen_x - rect[0], point.screen_y - rect[1]
+        wx, wy = point.screen_x - rect[0], point.screen_y - rect[1]
+        if image.width == window_w and image.height == window_h:
+            x, y = wx, wy
+        else:
+            x = round(wx * scale_x) if 0 <= wx < window_w else (-1 if wx < 0 else image.width)
+            y = round(wy * scale_y) if 0 <= wy < window_h else (-1 if wy < 0 else image.height)
         visible = 0 <= x < image.width and 0 <= y < image.height
         points.append({'role': point.role, 'screen_x': point.screen_x,
                        'screen_y': point.screen_y, 'x': x, 'y': y, 'visible': visible})
@@ -38,10 +47,12 @@ def annotate_action(image, rect, feedback: PointerFeedback):
             for width, ink in ((3, 'black'), (1, COLORS[point['role']])):
                 draw.line((x - 4, y - 4, x + 4, y + 4), fill=ink, width=width)
                 draw.line((x - 4, y + 4, x + 4, y - 4), fill=ink, width=width)
+    scale = 1 if (image.width == window_w and image.height == window_h) else round(scale_x, 4)
     return marked, {'kind': 'dispatched_pointer', 'points': points, 'ruler': ruler,
-                    'coordinate_space': 'window_pixels', 'image_scale': 1,
+                    'coordinate_space': 'window_pixels' if scale == 1 else 'image_pixels',
+                    'image_scale': scale,
                     'meaning': 'X marks historical screen positions sent to input, not verified hits. '
-                               'Content may move after input. Ruler ticks are 10 original image pixels. '
+                               'Content may move after input. Ruler ticks are 10 image pixels. '
                                'Labels/ruler are tool overlays, not application content.'}
 
 

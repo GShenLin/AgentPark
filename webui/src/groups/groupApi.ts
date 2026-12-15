@@ -20,7 +20,7 @@ export type GroupEvent = {
   payload: Record<string, unknown>; created_at: string
 }
 export type GroupDelivery = { event_seq: number; node_id: string; state: 'pending' | 'delivered' | 'cancelled'; attempts: number; last_error: string | null; started_at?: string | null }
-export type GroupMessage = { text: string; attachments?: MessageResource[]; request_id: string; recipient_id?: string; intent?: 'action' | 'update'; broadcast_reason?: string }
+export type GroupMessage = { text: string; attachments?: MessageResource[]; request_id: string; recipient_id?: string; recipient_ids?: string[]; intent?: 'action' | 'update'; broadcast_reason?: string }
 
 function path(graph: string, suffix: string) { return `/api/graphs/${encodeURIComponent(graph)}${suffix}` }
 function groupPath(graph: string, group: string, suffix = '') { return path(graph, `/groups/${encodeURIComponent(group)}${suffix}`) }

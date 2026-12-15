@@ -16,6 +16,9 @@ export type VoiceEvent =
   | { kind: 'composer-edit'; id: string; text: string; expected_text: string }
   | { kind: 'screenshot'; id: string; display_id: string }
   | { kind: 'annotation'; id: string; drawing: AnnotationDrawing }
+  | { kind: 'desktop-operate'; id: string; goal: string; window_hint: string }
+  | { kind: 'desktop-steer'; id: string; instruction: string }
+  | { kind: 'desktop-stop'; id: string }
   | { kind: 'interrupted'; role?: 'user' | 'assistant' }
   | { kind: 'task-status'; text: string }
   | { kind: 'other' }

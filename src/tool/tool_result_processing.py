@@ -63,6 +63,24 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                             'Overlay coordinates are local to THIS image; see action_overlay metadata.')
                     sanitized.append({**screenshot, 'base64_image': '<base64_image_data_truncated>'})
                 cleaned_result = json.dumps({**result_data, 'screenshots': sanitized}, ensure_ascii=False)
+            elif result_data.get('kind') == 'computer_use_roi':
+                roi = result_data.get('roi')
+                if not isinstance(roi, dict) or not isinstance(roi.get('base64_image'), str) or not roi['base64_image']:
+                    raise ValueError('Computer Use ROI must contain base64 image text')
+                images.append({
+                    'base64': roi['base64_image'],
+                    'path': '',
+                    'mime_type': roi['mime_type'],
+                    'label': (
+                        f"1:1 native ROI crop for window {result_data['window']['id']} "
+                        f"at ({roi['origin_x']},{roi['origin_y']}) {roi['width']}x{roi['height']}. "
+                        "Grid labels are exact window_pixels; pass coordinate_space='window_pixels'."
+                    ),
+                })
+                cleaned_result = json.dumps(
+                    {**result_data, 'roi': {**roi, 'base64_image': '<base64_image_data_truncated>'}},
+                    ensure_ascii=False,
+                )
             elif "base64_image" in result_data:
                 original_base64 = result_data["base64_image"]
                 mime_type = str(result_data.get("mime_type") or "image/png").strip() or "image/png"
@@ -97,7 +115,7 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
     except Exception as e:
         if isinstance(result_data, dict) and result_data.get('kind') == 'local_image':
             raise ValueError(f'Invalid local image result: {e}') from e
-        if isinstance(result_data, dict) and result_data.get('kind') == 'computer_use_state':
+        if isinstance(result_data, dict) and result_data.get('kind') in {'computer_use_state', 'computer_use_roi'}:
             raise ValueError(f'Invalid Computer Use image result: {e}') from e
         diagnostics.append(f"Error processing tool result: {type(e).__name__}: {e}")
 

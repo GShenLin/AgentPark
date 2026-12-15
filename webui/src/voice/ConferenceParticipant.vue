@@ -11,6 +11,12 @@ const workspace = useWorkspaceVoice()
 const voice = useNodeVoiceCall({ readComposer: target => workspace.composers.read(target),
   annotateScreen: drawing => desktop.draw(drawing),
   captureScreen: (id, display) => desktop.capture(id, display),
+  desktopControl: {
+    operate: (goal, hint) => desktop.desktopControl.operate(goal, hint),
+    steer: instruction => desktop.desktopControl.steer(instruction),
+    stop: () => desktop.desktopControl.stop(),
+    pollStatus: () => desktop.desktopControl.pollStatus(),
+  },
   editComposer: (target, edit) => workspace.composers.edit(target, edit), media: {
   acquire: async () => props.audio.input(props.nodeId),
   receive: stream => props.audio.receive(props.nodeId, stream),
@@ -43,6 +49,8 @@ onMounted(async () => {
     <small v-if="voice.taskStatus.value">{{ voice.taskStatus.value }}</small>
     <p v-if="desktop.error.value" role="alert">{{ desktop.error.value }}</p>
     <button v-if="voice.connected.value && desktop.drawn.value" type="button" @click="desktop.clear">清除标注</button>
+    <button v-if="voice.connected.value" type="button" :aria-pressed="desktop.watching.value" @click="desktop.toggleWatch">{{ desktop.watching.value ? '关闭实时看屏' : '开启实时看屏' }}</button>
+    <button v-if="voice.connected.value && desktop.operating.value" type="button" @click="desktop.stopNow">停止控屏</button>
     <div v-if="voice.active.value" class="actions">
       <button type="button" :aria-pressed="voice.playbackMuted.value" @click="voice.togglePlayback">{{ voice.playbackMuted.value ? '恢复收听' : '不收听此智能体' }}</button>
       <button type="button" @click="voice.hangup">挂断 {{ nodeId }}</button>

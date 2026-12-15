@@ -29,6 +29,7 @@ from .node_voice_annotations import VoiceAnnotations
 from .execution_annotations import ExecutionAnnotationHost
 from .execution_capture import ExecutionCapture
 from .node_voice_screenshot import VoiceScreenshots, VoiceScreenshot
+from .node_voice_desktop import VoiceDesktopControl
 from .node_voice_tools import VoiceToolFeedback
 from .shared import now_text
 
@@ -98,6 +99,7 @@ class NodeVoiceApi:
         self.annotations = VoiceAnnotations(self)
         self.capture = ExecutionCapture(self)
         self.screenshot = VoiceScreenshots(self)
+        self.desktop = VoiceDesktopControl(self)
         self.tools = VoiceToolFeedback(self)
 
     def _owner(self, request):
@@ -109,6 +111,7 @@ class NodeVoiceApi:
         now = time.monotonic()
         for key in list(self._leases):
             if self._leases[key].expires <= now:
+                self.desktop.close_session(key)
                 self._leases[key].close()
                 del self._leases[key]
         lease = self._leases.get(session_id)
@@ -354,6 +357,7 @@ class NodeVoiceApi:
             if lease is not None:
                 lease.finished = payload
                 lease.expires = time.monotonic() + 3600
+                self.desktop.close_session(session_id)
                 lease.close()
             self.core.graph_runtime._log_graph_event(
                 graph_id, "node_voice_recorded", node_id=node_id, record_id=record_id,
@@ -365,6 +369,7 @@ class NodeVoiceApi:
         with self._lock:
             lease = self._lease(session_id, node_id, graph_id, request)
             self._receipts.abandon(node_id, graph_id, session_id, lease.owner)
+            self.desktop.close_session(session_id)
             lease.close()
             del self._leases[session_id]
         return {"ok": True}

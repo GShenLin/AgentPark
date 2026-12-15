@@ -68,8 +68,15 @@ def _rename_references(value, old: str, new: str):
     if isinstance(value, list):
         return [_rename_references(item, old, new) for item in value]
     if isinstance(value, dict):
-        return {key: new if key in {"node_id", "owner_id", "actor_id", "recipient_id", "leader_id"} and item == old
-                else _rename_references(item, old, new) for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            if key in {"node_id", "owner_id", "actor_id", "recipient_id", "leader_id"} and item == old:
+                result[key] = new
+            elif key == "recipient_ids" and isinstance(item, list):
+                result[key] = [new if entry == old else entry for entry in item]
+            else:
+                result[key] = _rename_references(item, old, new)
+        return result
     return value
 
 
@@ -120,10 +127,14 @@ def node_rename(graph_directory: str, old: str, new: str):
             updated = _rename_references(command, old, new)
             if command != updated or row["actor_key"] == "node:" + old:
                 from .contracts import PublishMessage
+                excluded = set()
+                if not updated.get("attachments"):
+                    excluded.add("attachments")
+                if updated.get("recipient_ids") is None:
+                    excluded.add("recipient_ids")
                 db.execute("UPDATE message_requests SET actor_key=?,command=? WHERE rowid=?",
                            ("node:" + new if row["actor_key"] == "node:" + old else row["actor_key"],
-                            PublishMessage.model_validate(updated).model_dump_json(
-                                exclude={"attachments"} if not updated.get("attachments") else set()), row["rowid"]))
+                            PublishMessage.model_validate(updated).model_dump_json(exclude=excluded), row["rowid"]))
         for group in changed_current:
             repo.event(db, group, "member_renamed", None, {"old_node_id": old, "node_id": new}, recipients=[])
         yield

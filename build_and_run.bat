@@ -11,6 +11,24 @@ if not "%~1"=="" (
 )
 rem This entry point owns recovery for both direct launches and Restart.bat.
 if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_ROOT%\.runtime"
+rem cmd holds this exclusive handle only through readiness, never during interactive chat.
+set "AGENTPARK_LOCKED="
+call :startup_locked 9>".runtime\startup.lock"
+set "AGENTPARK_RESULT=!errorlevel!"
+if not defined AGENTPARK_LOCKED (
+    echo [WARN] Cannot acquire .runtime\startup.lock. Check for a startup already in progress.
+    exit /b 1
+)
+if not "!AGENTPARK_RESULT!"=="0" (
+    call :maybe_pause
+    exit /b !AGENTPARK_RESULT!
+)
+goto run_companion
+
+:startup_locked
+set "AGENTPARK_LOCKED=1"
+call :clock
+set "START_TICKS=!NOW_TICKS!"
 if not defined AGENTPARK_STARTUP_LOG set "AGENTPARK_STARTUP_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\startup-%RANDOM%-%RANDOM%.log"
 set "AGENTPARK_STARTING=1"
 set "AGENTPARK_REPAIR_COUNT=0"
@@ -23,11 +41,12 @@ set "AGENTPARK_SERVER_LAUNCHED="
 set "AGENTPARK_DEPENDENCY_UPDATE_FAILED="
 >> "%AGENTPARK_STARTUP_LOG%" echo [INFO] Starting build and readiness check; completed repairs: !AGENTPARK_REPAIR_COUNT!
 rem Only startup/repair output is captured; interactive Companion retains its console.
-call :prepare_startup >> "%AGENTPARK_STARTUP_LOG%" 2>&1
+call :prepare_startup 3>&1 >> "%AGENTPARK_STARTUP_LOG%" 2>&1
 set "AGENTPARK_START_EXIT=!errorlevel!"
 if "!AGENTPARK_START_EXIT!"=="0" goto startup_ready
 cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 echo [ERROR] Startup failed with exit code !AGENTPARK_START_EXIT!. See %AGENTPARK_STARTUP_LOG%
+powershell -NoProfile -Command "Get-Content -LiteralPath $env:AGENTPARK_STARTUP_LOG -Encoding UTF8 -Tail 24"
 >> "%AGENTPARK_STARTUP_LOG%" echo [ERROR] Startup failed with exit code !AGENTPARK_START_EXIT!.
 if defined AGENTPARK_SERVER_LAUNCHED (
     echo [ERROR] Server readiness failed. Inspect "!AGENTPARK_WEB_STDERR!"
@@ -66,24 +85,28 @@ goto startup_attempt
 :startup_failed
 set "AGENTPARK_STARTING="
 echo [ERROR] Startup recovery stopped. Inspect %AGENTPARK_STARTUP_LOG%
-call :maybe_pause
 exit /b !AGENTPARK_START_EXIT!
 
 :startup_ready
 set "AGENTPARK_STARTING="
 if defined AGENTPARK_STARTUP_READY_FILE >"%AGENTPARK_STARTUP_READY_FILE%" echo ready
-goto run_companion
+exit /b 0
+
+:clock
+for /f "tokens=1-4 delims=:., " %%a in ("%time%") do set /a "NOW_TICKS=((100%%a %% 100)*3600+(100%%b %% 100)*60+100%%c %% 100)*100+100%%d %% 100" >nul
+exit /b 0
+
+:progress
+call :clock
+set /a "ELAPSED=(NOW_TICKS-START_TICKS+8640000) %% 8640000 / 100" >nul
+echo [+!ELAPSED!s] %~1
+echo [+!ELAPSED!s] %~1 >&3
+exit /b 0
 
 :prepare_startup
 for %%I in ("%AGENTPARK_WORKSPACE_ROOT%") do set "AGENTPARK_WORKSPACE_NAME=%%~nxI"
 title AgentPark Launcher - %AGENTPARK_WORKSPACE_NAME%
-echo [INFO] Checking repository before startup...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\sync_before_restart.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%"
-if errorlevel 1 (
-    echo [WARN] Repository update did not complete. Continuing startup.
-)
-
-if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_ROOT%\.runtime"
+call :progress "Checking local tools and runtime..."
 set "AGENTPARK_DEPENDENCY_UPDATE_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\dependency-update.log"
 >>"%AGENTPARK_DEPENDENCY_UPDATE_LOG%" echo.
 >>"%AGENTPARK_DEPENDENCY_UPDATE_LOG%" echo ===== AgentPark dependency update session %date% %time% =====
@@ -109,15 +132,21 @@ if errorlevel 1 (
 )
 
 call :ensure_rg
-if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!"=="1-0" (
-    "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" check
-    if !errorlevel! equ 0 (
-        echo [INFO] Reusing verified WebUI build and installed dependencies.
+call :register_folder_context_menu
+set "REUSE_DEPS="
+if "!AGENTPARK_REPAIR_COUNT!"=="0" (
+    call :progress "Checking WebUI and installed dependencies..."
+    "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" plan
+    set "PLAN=!errorlevel!"
+    if "!PLAN!"=="0" (
+        call :progress "Reusing verified WebUI build and installed dependencies."
         goto launch_prepared_server
     )
-    if !errorlevel! neq 10 exit /b 1
+    if "!PLAN!"=="11" (
+        set "REUSE_DEPS=1"
+        call :progress "Dependencies unchanged. Rebuilding WebUI only."
+    ) else if not "!PLAN!"=="10" exit /b 1
 )
-call :register_folder_context_menu
 
 echo [INFO] Starting WebUI Build Process...
 
@@ -125,13 +154,15 @@ rem Navigate to webui directory
 cd webui
 echo [INFO] Current working directory: %cd%
 
-echo [INFO] Installing/updating WebUI dependencies...
+if defined REUSE_DEPS goto compile_webui
+call :progress "Installing WebUI dependencies..."
 set "AGENTPARK_UPDATE_COMMAND=npm install --no-audit"
 call :run_optional_dependency_update "WebUI dependency update"
 
+:compile_webui
 "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" begin
 if errorlevel 1 exit /b 1
-echo [INFO] Compiling WebUI...
+call :progress "Compiling WebUI..."
 call npm run build
 
 if %errorlevel% neq 0 (
@@ -146,13 +177,13 @@ echo [INFO] WebUI build successful.
 rem Return to root directory
 cd ..
 
-echo [INFO] Installing/updating AgentPark Python dependencies...
+if not defined REUSE_DEPS call :progress "Installing Python dependencies..."
 rem Use the same index for pyproject build isolation and runtime dependencies.
 setlocal
 set "PIP_INDEX_URL=https://pypi.org/simple"
 if defined AGENTPARK_PIP_INDEX_URL set "PIP_INDEX_URL=!AGENTPARK_PIP_INDEX_URL!"
 set "AGENTPARK_UPDATE_COMMAND="%PYTHON_EXE%" -m pip install -e ."
-call :run_optional_dependency_update "AgentPark Python dependency update"
+if not defined REUSE_DEPS call :run_optional_dependency_update "AgentPark Python dependency update"
 
 if not defined AGENTPARK_DEPENDENCY_UPDATE_FAILED (
     "%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_build_cache.py" record
@@ -162,11 +193,13 @@ endlocal
 
 :launch_prepared_server
 if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!" neq "1-0" (
+    call :progress "Stopping previous workspace processes..."
     call :stop_existing_workspace_processes
     if errorlevel 1 exit /b !errorlevel!
 )
 set "AGENTPARK_RESTART_PREPARED="
-call :start_background_server
+call :progress "Starting AgentPark and waiting for health check..."
+call :start_background_server 9>nul
 if errorlevel 1 (
     set "AGENTPARK_START_EXIT=!errorlevel!"
     call :maybe_pause
@@ -208,6 +241,7 @@ if exist "!AGENTPARK_UPDATE_TEMP!" (
 )
 if not "!AGENTPARK_UPDATE_EXIT!"=="0" (
     set "AGENTPARK_DEPENDENCY_UPDATE_FAILED=1"
+    if defined AGENTPARK_STARTING call :progress "Warning: !AGENTPARK_UPDATE_LABEL! failed. Trying installed packages."
     echo [WARN] !AGENTPARK_UPDATE_LABEL! failed with error code !AGENTPARK_UPDATE_EXIT!.
     echo [WARN] Dependency update output was printed above and saved to:
     echo [WARN]   %AGENTPARK_DEPENDENCY_UPDATE_LOG%
@@ -241,8 +275,13 @@ if errorlevel 1 (
 )
 set "AGENTPARK_SERVER_LAUNCHED=1"
 echo [INFO] Waiting for the new web server to become ready...
-"%PYTHON_EXE%" -m src.startup_health --workspace-root "%cd%" --process-file "%AGENTPARK_STARTED_PROCESS_FILE%"
-exit /b %errorlevel%
+"%PYTHON_EXE%" -m src.startup_health --workspace-root "%cd%" --process-file "%AGENTPARK_STARTED_PROCESS_FILE%" >"!AGENTPARK_STARTUP_LOG!.health" 2>&1
+set "HEALTH_EXIT=!errorlevel!"
+type "!AGENTPARK_STARTUP_LOG!.health"
+type "!AGENTPARK_STARTUP_LOG!.health" >&3
+del /q "!AGENTPARK_STARTUP_LOG!.health"
+if "!HEALTH_EXIT!"=="0" call :progress "Startup complete."
+exit /b !HEALTH_EXIT!
 
 :stop_existing_workspace_processes
 if not exist "scripts\restart_agentpark.ps1" exit /b 0

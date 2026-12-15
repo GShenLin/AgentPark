@@ -193,7 +193,9 @@ class GroupRepository:
                 item = dict(row)
                 item["payload"] = json.loads(item["payload"])
                 recipient = item["payload"].get("recipient_id")
-                if actor_id is None or not recipient or actor_id in (recipient, item["actor_id"]):
+                recipient_ids = item["payload"].get("recipient_ids") or ([recipient] if recipient else [])
+                if (actor_id is None or item["actor_id"] is None or not recipient_ids
+                        or actor_id in recipient_ids or actor_id == item["actor_id"]):
                     result.append(item)
             oldest = rows[0]["seq"] if rows else 0
             has_older = bool(oldest and db.execute("SELECT 1 FROM events WHERE group_id=? AND seq<? LIMIT 1",

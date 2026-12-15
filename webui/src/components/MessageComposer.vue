@@ -11,7 +11,10 @@ import DangerButton from './DangerButton.vue'
 import ExpandableTextarea from './ExpandableTextarea.vue'
 import MentionPicker from './MentionPicker.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
+import GroupMemberMentionPicker from '../groups/GroupMemberMentionPicker.vue'
+import { composerTextInput } from '../composables/composerTextInput'
 import type { AcpSlashCommand } from '../acpSessionApi'
+import type { GroupMentionOption } from '../groups/groupMentions'
 import type { SkillTarget } from '../skillMentions'
 
 const props = withDefaults(defineProps<{
@@ -35,6 +38,7 @@ const props = withDefaults(defineProps<{
   sending?: boolean
   selectedSkills?: string[]
   skillTarget?: SkillTarget | null
+  groupMentions?: readonly GroupMentionOption[]
   slashCommands?: readonly AcpSlashCommand[]
 }>(), { title: '', placeholder: '', sendLabel: '' })
 const mobile = inject(mobileWorkspaceKey, false)
@@ -42,7 +46,22 @@ const fileContext = inject(memoryFileContextKey, () => null)
 const sendLocked = computed(() => props.disabled || props.sending)
 const fileInput = ref<HTMLInputElement | null>(null)
 const textarea = ref<InstanceType<typeof ExpandableTextarea> | null>(null)
-defineExpose({ focusInput: () => textarea.value?.focusInput() })
+
+function insertAtCaret(snippet: string) {
+  const el = textarea.value?.getTextarea()
+  if (!el || sendLocked.value) return
+  const editor = composerTextInput(el)
+  if (!editor) return
+  editor.focus()
+  const start = editor.selectionStart
+  const end = editor.selectionEnd
+  const needsSpace = start > 0 && /[A-Za-z0-9_./%+@＠\\-]/.test(editor.value[start - 1] ?? '')
+  const insertion = (needsSpace ? ' ' : '') + snippet
+  editor.replaceRange(insertion, start, end)
+  editor.setSelectionRange(start + insertion.length, start + insertion.length)
+}
+
+defineExpose({ focusInput: () => textarea.value?.focusInput(), insertAtCaret })
 
 function pickFiles(event: Event) {
   const input = event.target as HTMLInputElement
@@ -124,29 +143,32 @@ function onInputDrop(event: DragEvent) {
     <template #default>
       <MentionPicker v-slot="inputAttrs" :text="inputText" :skills="selectedSkills ?? []" :target="skillTarget"
         :disabled="sendLocked" @update:text="emit('update:inputText', $event)" @update:skills="emit('update:selectedSkills', $event)">
-        <SlashCommandPicker v-slot="slashAttrs" :text="inputText" :commands="slashCommands" :disabled="sendLocked"
+        <GroupMemberMentionPicker v-slot="groupMentionAttrs" :text="inputText" :options="groupMentions" :disabled="sendLocked"
           @update:text="emit('update:inputText', $event)">
-          <ExpandableTextarea
-            ref="textarea"
-            :aria-controls="slashAttrs.ariaControls ?? inputAttrs.ariaControls"
-            :aria-activedescendant="slashAttrs.ariaActivedescendant ?? inputAttrs.ariaActivedescendant"
-            :model-value="inputText"
-            :file-mentions="!!skillTarget"
-            :title="title || t('nodeUi.nodeInput')"
-            :aria-label="title || t('nodeUi.nodeInput')"
-            :disabled="disabled"
-            :rows="mobile ? 1 : 2"
-            :min-height="mobile ? '44px' : '52px'"
-            max-height="min(240px, 36dvh)"
-            inline-only
-            :placeholder="placeholder || t(mobile ? 'mobile.messagePlaceholder' : 'nodeUi.inputPlaceholder')"
-            @update:model-value="emit('update:inputText', $event)"
-            @keydown="onInputKeyDown"
-            @paste="!disabled && emit('paste-input', $event)"
-            @dragover="onInputDragOver"
-            @drop="onInputDrop"
-          />
-        </SlashCommandPicker>
+          <SlashCommandPicker v-slot="slashAttrs" :text="inputText" :commands="slashCommands" :disabled="sendLocked"
+            @update:text="emit('update:inputText', $event)">
+            <ExpandableTextarea
+              ref="textarea"
+              :aria-controls="slashAttrs.ariaControls ?? groupMentionAttrs.ariaControls ?? inputAttrs.ariaControls"
+              :aria-activedescendant="slashAttrs.ariaActivedescendant ?? groupMentionAttrs.ariaActivedescendant ?? inputAttrs.ariaActivedescendant"
+              :model-value="inputText"
+              :file-mentions="!!skillTarget"
+              :title="title || t('nodeUi.nodeInput')"
+              :aria-label="title || t('nodeUi.nodeInput')"
+              :disabled="disabled"
+              :rows="mobile ? 1 : 2"
+              :min-height="mobile ? '44px' : '52px'"
+              max-height="min(240px, 36dvh)"
+              inline-only
+              :placeholder="placeholder || t(mobile ? 'mobile.messagePlaceholder' : 'nodeUi.inputPlaceholder')"
+              @update:model-value="emit('update:inputText', $event)"
+              @keydown="onInputKeyDown"
+              @paste="!disabled && emit('paste-input', $event)"
+              @dragover="onInputDragOver"
+              @drop="onInputDrop"
+            />
+          </SlashCommandPicker>
+        </GroupMemberMentionPicker>
       </MentionPicker>
     </template>
     <template #tools>

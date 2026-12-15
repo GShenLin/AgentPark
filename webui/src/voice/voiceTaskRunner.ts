@@ -1,17 +1,20 @@
 import { deliverVoiceToolResult } from './voiceToolFeedback'
 import { getVoiceTask, publishVoiceTaskUpdate, submitVoiceTask, type VoiceTarget } from '../voiceApi'
 import type { VoiceComposerEdit, VoiceComposerSnapshot } from './voiceComposer'
-import type { VoiceEvent, VoiceProtocolAdapter } from './voiceProtocol'
+import type { VoiceProtocolAdapter } from './voiceProtocol'
 import { voiceDelay, voiceRetry } from './voiceRetry'
 import type { AnnotationDrawing } from './screenAnnotations'
+import type { VoiceDesktopController } from './useVoiceDesktopTools'
+import type { VoiceToolEvent } from './voiceTools'
 
 export async function runVoiceTask(options: {
   target: VoiceTarget; session: string; protocol: VoiceProtocolAdapter; signal: AbortSignal
-  event: Extract<VoiceEvent, { kind: 'delegation' | 'composer' | 'composer-edit' | 'annotation' | 'screenshot' | 'tool-error' }>
+  event: VoiceToolEvent
   readComposer?: (target: VoiceTarget) => VoiceComposerSnapshot
   editComposer?: (target: VoiceTarget, edit: VoiceComposerEdit) => VoiceComposerSnapshot
   captureScreen?: (id: string, displayId: string) => Promise<string>
   annotateScreen?: (drawing: AnnotationDrawing) => Promise<string>
+  desktopControl?: VoiceDesktopController
   status: (text: string) => void; feedback: (text: string) => void
 }) {
   const { target, session, protocol, signal, event, status, feedback } = options
@@ -38,6 +41,60 @@ export async function runVoiceTask(options: {
     if (signal.aborted) return
     await deliverVoiceToolResult(options, event.id, { status: 'completed', text })
     status(text)
+    return
+  }
+  if (event.kind === 'desktop-stop') {
+    if (!options.desktopControl) throw new Error('当前通话不支持桌面操控。')
+    const text = await options.desktopControl.stop()
+    if (signal.aborted) return
+    await deliverVoiceToolResult(options, event.id, { status: 'completed', text })
+    status('已停止桌面操控')
+    return
+  }
+  if (event.kind === 'desktop-steer') {
+    if (!options.desktopControl) throw new Error('当前通话不支持桌面操控。')
+    const text = await options.desktopControl.steer(event.instruction)
+    if (signal.aborted) return
+    await deliverVoiceToolResult(options, event.id, { status: 'completed', text })
+    status('已将新方向发给桌面执行器')
+    return
+  }
+  if (event.kind === 'desktop-operate') {
+    if (!options.desktopControl) throw new Error('当前通话不支持桌面操控。')
+    status('正在启动桌面操控…')
+    const acceptedText = await options.desktopControl.operate(event.goal, event.window_hint)
+    if (signal.aborted) return
+    const accepted = JSON.parse(acceptedText)
+    if (protocol.resultDelivery === 'data-channel') {
+      protocol.dialogue.taskUpdate(event.id, { status: 'running', text: acceptedText })
+    } else {
+      await deliverVoiceToolResult(options, event.id, { status: 'completed', text: acceptedText })
+    }
+    status('正在操控桌面（可随时插话转向或双击 Esc 急停）')
+    const opId = String(accepted.operation_id || '')
+    while (!signal.aborted) {
+      await voiceDelay(signal, 600)
+      if (signal.aborted) return
+      const snap = await options.desktopControl.pollStatus()
+      const op = snap.operation
+      if (!op || (opId && op.operation_id !== opId)) return
+      if (op.status === 'running') {
+        status(`正在操控桌面（已完成 ${op.steps_executed} 步）`)
+        continue
+      }
+      const mappedStatus = op.status === 'completed' ? 'completed'
+        : op.status === 'interrupted_by_user' || op.status === 'stopped' ? 'cancelled' : 'failed'
+      const summary = JSON.stringify({
+        operation_id: op.operation_id, status: op.status, summary: op.summary,
+        steps_executed: op.steps_executed, interrupt_reason: op.interrupt_reason,
+        confirmation_reason: op.confirmation_reason,
+      })
+      if (protocol.resultDelivery === 'data-channel') {
+        protocol.dialogue.taskUpdate(event.id, { status: mappedStatus, text: summary })
+      }
+      status(op.status === 'completed' ? `桌面操控已完成：${op.summary}` : `桌面操控已结束（${op.status}）：${op.summary}`)
+      return
+    }
     return
   }
   if (event.kind === 'composer-edit') {

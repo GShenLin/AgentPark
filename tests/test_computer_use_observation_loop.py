@@ -136,9 +136,9 @@ def test_settling_delay_is_explicit_inherited_and_cancellable(monkeypatch):
     delays = []
     monkeypatch.setattr(observations, 'sleep_with_cancel', lambda duration, cancel: delays.append(duration))
     service = ComputerUseService(Scene())
-    result = click(service, observe(service, settle_ms=350))
+    result = click(service, observe(service, settle_ms=350, settle_mode='fixed'))
     assert delays == [0.35, 0.35]
-    assert result['settle_ms'] == 350 and not result['render_complete_verified']
+    assert result['settle_ms'] == 350 and result['settle_mode'] == 'fixed' and not result['render_complete_verified']
     with pytest.raises(ComputerUseError, match='settle_ms'):
         observe(service, settle_ms=4000)
 
