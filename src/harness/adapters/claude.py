@@ -32,16 +32,10 @@ def _require_runtime():
     global ClaudeLiveBridge, ClaudeSessionManager
     if ClaudeLiveBridge is not None and ClaudeSessionManager is not None:
         return ClaudeLiveBridge, ClaudeSessionManager
-    ensure_sdk_on_path()
-    try:
-        from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge as bridge_cls
-        from nodes.claude_node.runtime.session_manager import ClaudeSessionManager as manager_cls
-    except ModuleNotFoundError as exc:
-        if exc.name == "claude_agent_sdk" or (exc.name or "").startswith("claude_agent_sdk."):
-            raise RuntimeError(
-                "Claude Agent SDK is not installed. Install Claude Code in Settings -> Harness."
-            ) from exc
-        raise
+    if not ensure_sdk_on_path():
+        raise RuntimeError("Claude Agent SDK is not installed. Install Claude Code in Settings -> Harness.")
+    from nodes.claude_node.runtime.live_bridge import ClaudeLiveBridge as bridge_cls
+    from nodes.claude_node.runtime.session_manager import ClaudeSessionManager as manager_cls
     ClaudeLiveBridge = bridge_cls
     ClaudeSessionManager = manager_cls
     return ClaudeLiveBridge, ClaudeSessionManager

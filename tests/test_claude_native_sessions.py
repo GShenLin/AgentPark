@@ -118,8 +118,8 @@ def _runtime(node_dir: Path, manager: _FakeClaudeManager, monkeypatch) -> CliSes
         core=SimpleNamespace(node_live_outputs=SimpleNamespace(clear=lambda *_args: None)),
     )
     monkeypatch.setattr(
-        "src.web_backend.cli_session_runtime.ClaudeSessionManager.instance",
-        lambda: manager,
+        "src.web_backend.cli_session_runtime.ClaudeSessionManager",
+        SimpleNamespace(instance=lambda: manager),
     )
     return CliSessionRuntime(host)
 

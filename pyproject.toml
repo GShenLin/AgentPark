@@ -7,6 +7,7 @@ name = "agentpark"
 version = "0.1.0"
 dependencies = [
     "pydantic>=2.9.0,<3",
+    "typing-extensions>=4.12.2",
     "fastapi>=0.110.0",
     "uvicorn>=0.27.0",
     "python-multipart>=0.0.9",

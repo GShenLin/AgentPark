@@ -285,13 +285,12 @@ def _mutate_installation(harness_id: str, action: str) -> str:
         if CodexSessionManager._instance is not None:
             CodexSessionManager._instance.close_all()
     if harness_id == "claude":
-        try:
+        from .claude_sdk import ensure_sdk_on_path
+        if ensure_sdk_on_path():
             from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
-        except ModuleNotFoundError:
-            ClaudeSessionManager = None
-        if ClaudeSessionManager is not None and ClaudeSessionManager._instance is not None:
-            ClaudeSessionManager._instance.close_all()
-            ClaudeSessionManager._instance = None
+            if ClaudeSessionManager._instance is not None:
+                ClaudeSessionManager._instance.close_all()
+                ClaudeSessionManager._instance = None
     if action == "uninstall" and not (root / "node_modules" / spec.package / "package.json").exists():
         raise ValueError("Only installations owned by AgentPark can be uninstalled here.")
     output = _run_npm_mutation(harness_id, installation, action, target)

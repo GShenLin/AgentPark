@@ -16,6 +16,14 @@ from src.harness import install_manager as manager
 from src.harness.registry import descriptor
 
 
+def test_legacy_empty_sdk_directory_does_not_count_as_installed(tmp_path, monkeypatch):
+    deploy = tmp_path / "deploy"
+    (deploy / "claude_agent_sdk" / "_bundled").mkdir(parents=True)
+    monkeypatch.setattr(sys, "path", [str(deploy)])
+    monkeypatch.delitem(sys.modules, "claude_agent_sdk", raising=False)
+    assert not claude_sdk.is_sdk_available(tmp_path / "harness")
+
+
 def _make_sdist_tarball(files: dict[str, bytes], *, extra_members: list[tarfile.TarInfo] | None = None) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as archive:

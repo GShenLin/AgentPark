@@ -86,7 +86,10 @@ def ensure_sdk_on_path(harness_root: Path | None = None) -> bool:
             sys.path.insert(0, resolved)
             importlib.invalidate_caches()
         return True
-    return importlib.util.find_spec(IMPORT_NAME) is not None
+    # An upgrade from the bundled SDK can leave an empty directory on
+    # sys.path. Its namespace package has no __init__ or SDK exports.
+    spec = importlib.util.find_spec(IMPORT_NAME)
+    return spec is not None and spec.origin is not None
 
 
 def is_sdk_available(harness_root: Path | None = None) -> bool:

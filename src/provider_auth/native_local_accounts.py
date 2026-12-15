@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import time
 import tomllib
-from typing import TypedDict
+from typing_extensions import TypedDict
 
 from src.harness.install_manager import managed_argv
 from .ark_cli import read_ark_local_account

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from threading import Lock, Thread
-from typing import TypedDict
+from typing_extensions import TypedDict
 
 from .antigravity_environment import configure_native_environment
 from .antigravity_vault import NATIVE_TARGET, NativeVault

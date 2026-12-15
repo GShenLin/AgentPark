@@ -21,6 +21,7 @@ def test_claude_node_exposes_provider_and_native_permission_contract(monkeypatch
         "src.harness.node.build_provider_options_for_support_modes",
         fake_provider_options,
     )
+    monkeypatch.setattr("src.harness.node.ConfigLoader.get_provider_catalog", lambda self: {})
     node = Node()
     schema = node.get_config_schema({"_include_private_providers": False})
     defaults = node.get_config_defaults({})

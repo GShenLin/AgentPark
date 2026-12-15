@@ -88,13 +88,11 @@ def _clear_managed_session(node: Path, config: dict) -> list[str]:
     elif node_type == "claude_node":
         from src.harness.claude_sdk import ensure_sdk_on_path
         from nodes.claude_node.runtime.session_state import SESSION_STATE_FILENAME, session_runtime_key
-        ensure_sdk_on_path()
-        try:
+        if ensure_sdk_on_path():
             from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
-        except ModuleNotFoundError:
-            manager = None
-        else:
             manager = ClaudeSessionManager.instance()
+        else:
+            manager = None
         filename = SESSION_STATE_FILENAME
     else:
         return []
