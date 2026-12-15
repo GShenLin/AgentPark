@@ -164,10 +164,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" release-artifacts/* \
+              --repo "$GITHUB_REPOSITORY" \
               --title "AgentPark ACP $TAG" \
               --notes "Standalone AgentPark ACP v1 binaries for Linux, macOS, and Windows."
           fi
