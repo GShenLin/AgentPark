@@ -19,6 +19,7 @@ def test_provider_registry_loads_only_selected_provider(monkeypatch):
 
     class DemoAgent:
         def __init__(self, **kwargs):
+            self.config = {"type": "demo"}
             captured.append(kwargs)
 
     from src.providers.parameter_mapping import PROVIDER_PARAMETER_MAPPINGS
@@ -27,6 +28,7 @@ def test_provider_registry_loads_only_selected_provider(monkeypatch):
     registration = registry.ProviderRegistration("demo", "demo.provider", "DemoAgent")
     monkeypatch.setitem(registry.PROVIDER_REGISTRATIONS, "demo", registration)
     monkeypatch.setattr(registry.ConfigLoader, "get_provider_config", lambda _self, _id: {"type": "demo"})
+    monkeypatch.setattr(registry.ConfigLoader, "get_workspace_config", lambda _self: {})
     monkeypatch.setattr(registry, "import_module", lambda _module: SimpleNamespace(DemoAgent=DemoAgent))
 
     agent = registry.create_agent(

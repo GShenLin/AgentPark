@@ -89,14 +89,16 @@ class NodeCatalog(HostBoundService):
             context_overrides["_edit_agent_preset"] = True
         requested_provider = bool(str(provider_id or "").strip())
         safe_provider_id = str(provider_id or cfg.get("provider_id") or "").strip()
-        if requested_provider:
+        # The canvas may pass its preferred provider when opening any template.
+        # ACP agents negotiate models with the target via configOptions.
+        if requested_provider and (safe_type_id in MODEL_NODE_TYPES or "provider_id" in getattr(node, "config_schema", {})):
             cfg["provider_id"] = safe_provider_id
         if node_id and safe_type_id == "agent_node":
             node_context = self._agent_template_context(node_id, graph_id, working_path, remote_enabled, request)
             saved_provider_id = node_context.pop("provider_id")
             context_overrides.update(node_context)
             safe_provider_id = safe_provider_id or saved_provider_id
-        if safe_type_id in ({"agent_node"} | PROVIDER_HARNESS_NODE_TYPES) and safe_provider_id:
+        if safe_type_id in MODEL_NODE_TYPES and safe_provider_id:
             provider_metadata = ConfigLoader().get_provider_catalog().get(safe_provider_id)
             if provider_metadata is None and requested_provider:
                 raise HTTPException(

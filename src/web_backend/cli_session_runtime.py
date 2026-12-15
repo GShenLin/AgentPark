@@ -5,6 +5,7 @@ import os
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from fastapi import Request
 
 from src.harness.claude_sdk import ensure_sdk_on_path
 
@@ -36,6 +37,7 @@ from src.node_storage.node_session_turns import inflight_sessions
 from src.node_storage.node_state_machine import parse_node_state
 from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
+from .acp_access import require_acp_selection_access
 from .shared import HTTPException
 from .shared import _read_json_dict
 
@@ -54,8 +56,9 @@ def _claude_session_manager():
 
 
 class CliSessionRuntime(HostBoundService):
-    def list_cli_sessions(self, node_id: str, graph_id: str = "", session_id: str = "") -> dict[str, Any]:
-        target = self._target(node_id, graph_id, session_id=session_id, require_supported=False)
+    def list_cli_sessions(self, node_id: str, graph_id: str = "", session_id: str = "",
+                          request: Request = None) -> dict[str, Any]:
+        target = self._target(node_id, graph_id, session_id=session_id, require_supported=False, request=request)
         if not target["supported"]:
             return self._response(target, active_session_id="", sessions=[])
         try:
@@ -86,8 +89,9 @@ class CliSessionRuntime(HostBoundService):
         payload: dict,
         graph_id: str = "",
         node_session_id: str = "",
+        request: Request = None,
     ) -> dict[str, Any]:
-        target = self._target(node_id, graph_id, session_id=node_session_id, require_supported=True)
+        target = self._target(node_id, graph_id, session_id=node_session_id, require_supported=True, request=request)
         config = _read_json_dict(target["config_path"])
         if target["session_kind"] == "acp":
             state = runtime_state_memory_store.snapshot(target["config_path"])
@@ -108,11 +112,12 @@ class CliSessionRuntime(HostBoundService):
         session_id = str(raw_session_id or "").strip()
         records: list[dict[str, Any]] = []
         selected_cwd = target["cwd"]
+        acp_state = None
         if session_id:
             try:
                 if target["session_kind"] == "acp":
                     from src.harness.acp_sessions import AcpSessionUnsupportedError, load_acp_session_history
-                    records, selected_cwd = load_acp_session_history(
+                    records, selected_cwd, acp_state = load_acp_session_history(
                         target["config_path"], target["config"], target["session_dir"], session_id,
                     )
                 else:
@@ -135,7 +140,7 @@ class CliSessionRuntime(HostBoundService):
             if target["session_kind"] == "acp":
                 from src.harness.acp_sessions import write_acp_selected_session
                 write_acp_selected_session(
-                    target["config_path"], target["config"], target["session_dir"], session_id, selected_cwd,
+                    target["config_path"], target["config"], target["session_dir"], session_id, selected_cwd, acp_state,
                 )
             else:
                 self._write_selected(target, session_id)
@@ -151,7 +156,7 @@ class CliSessionRuntime(HostBoundService):
             self.core.node_live_outputs.clear(target["graph_id"], target["node_id"])
         return {
             "ok": True,
-            **self.list_cli_sessions(target["node_id"], target["graph_id"], target["node_session_id"]),
+            **self.list_cli_sessions(target["node_id"], target["graph_id"], target["node_session_id"], request),
         }
 
     def _list(self, target: dict[str, Any]) -> list[dict[str, Any]]:
@@ -232,12 +237,15 @@ class CliSessionRuntime(HostBoundService):
         *,
         session_id: str = "",
         require_supported: bool,
+        request: Request | None,
     ) -> dict[str, Any]:
         safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
         safe_node_id = self.graph_runtime._resolve_existing_node_id(safe_graph_id, node_id)
         config_path = self.graph_runtime._node_config_path(safe_node_id, safe_graph_id)
         config = _read_json_dict(config_path)
         type_id = str(config.get("type_id") or "").strip()
+        if type_id == "acp_agent_node":
+            require_acp_selection_access(config, request)
         session_kind = {"codex_node": "codex", "claude_node": "claude", "acp_agent_node": "acp"}.get(type_id, "")
         supported = bool(session_kind)
         if require_supported and not supported:

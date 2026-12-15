@@ -57,6 +57,13 @@ def migrate_node_config(payload: dict[str, Any], config_path: str) -> dict[str, 
             f"unsupported node config schemaVersion {version}; runtime supports {NODE_CONFIG_SCHEMA_VERSION}: {config_path}"
         )
     payload = dict(payload)
+    # The original built-in ACP picker stored its default as a redundant
+    # selection. Retire just this marker without resetting any model controls.
+    acp = payload.get("acp_config")
+    if payload.get("type_id") == "acp_agent_node" and isinstance(acp, dict) and acp.get("target") == "agentpark":
+        selections = acp.get("selections")
+        if isinstance(selections, dict) and selections.get("agent") == "new":
+            payload["acp_config"] = {**acp, "selections": {k: v for k, v in selections.items() if k != "agent"}}
     try:
         migrate_node_display_name(payload)
     except ValueError as exc:

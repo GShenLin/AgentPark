@@ -1,5 +1,6 @@
 import { onScopeDispose, ref } from 'vue'
-import { getProviderLimitTestJob, startProviderModelDiscovery, type ProviderLimitDocument } from '../../settingsApi'
+import type { ProviderLimitDocument } from '../../settingsApi'
+import { runProviderJob } from './providerTestJobs'
 import { t } from '../../i18n'
 
 type Provider = Record<string, unknown>
@@ -50,25 +51,14 @@ export function useAccountModelDiscovery() {
         pending.clear()
         for (const id of batch) delete errors.value[id]
         try {
-          let reused: boolean
-          do {
-            let response = await startProviderModelDiscovery(30, batch)
-            reused = response.job.reused === true
-            while (!disposed && response.job.status === 'running') {
-              await new Promise(resolve => setTimeout(resolve, 500))
-              if (!disposed) response = await getProviderLimitTestJob(response.job.job_id)
-            }
-            if (disposed) return
-            if (!reused) {
-              if (response.job.status !== 'finished') {
-                throw new Error(response.job.error || t('provider.modelDiscoveryFailed'))
-              }
-              limits.value = response.result
-              for (const id of batch) {
-                if (!response.result.providers[id]?.model_discovery) errors.value[id] = t('provider.modelDiscoveryNoResult')
-              }
-            }
-          } while (reused)
+          const result = await runProviderJob({ kind: 'model_refresh', providerIds: batch }, {
+            interval: 500, disposed: () => disposed,
+          })
+          if (!result) return
+          limits.value = result
+          for (const id of batch) {
+            if (!result.providers[id]?.model_discovery) errors.value[id] = t('provider.modelDiscoveryNoResult')
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           for (const id of batch) errors.value[id] = message

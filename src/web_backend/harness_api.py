@@ -11,7 +11,8 @@ import os
 from src.harness.acp_targets import TARGETS
 from src.harness.install_manager import check_installation
 from src.harness.jobs import HarnessJobs
-from src.harness.registry import DESCRIPTORS, INSTALLATIONS, descriptor
+from src.harness.registry import AGENTPARK_ACP, DESCRIPTORS, INSTALLATIONS, descriptor
+from .acp_access import require_acp_catalog_access
 from .domain_base import DomainBase
 from .request_access import has_owner_access
 from .shared import _read_json_dict
@@ -63,12 +64,13 @@ class HarnessApiDomain(DomainBase):
         return AcpTargetList(targets=[
             AcpTargetOption(value=key, label=target.label, status=info["status"], error=info["error"])
             for (key, target), info in zip(TARGETS.items(), installations, strict=True)
-            if info["status"] != "missing"
+            if info["status"] != "missing" and (key != AGENTPARK_ACP.id or has_owner_access(request))
         ])
 
     def acp_controls(self, payload: AcpDiscovery, request: Request):
         self.core.access_api.require_developer(request)
         from src.harness.acp_controls import discover
+        require_acp_catalog_access(payload.config.get("target"), request)
         try:
             return {"fields": discover(payload.config, payload.change)}
         except ValueError as exc:

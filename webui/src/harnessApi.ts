@@ -9,9 +9,9 @@ export type HarnessInfo = {
   transport: string
   homepage: string
   session_support: string
-  installation: 'npm' | 'hermes-python' | 'antigravity-native'
+  installation: 'npm' | 'hermes-python' | 'antigravity-native' | 'builtin'
   status: 'missing' | 'ready' | 'busy' | 'error'
-  source: 'managed' | 'external' | 'none'
+  source: 'managed' | 'external' | 'none' | 'builtin'
   version: string
   installed_version: string
   latest_version: string

@@ -10,6 +10,7 @@ from src.workspace_settings import get_workspace_root
 from .acp_client import AcpClient
 from .acp_targets import TARGETS, parse_config
 from .install_manager import command_argv, runtime_lease
+from .registry import AGENTPARK_ACP
 
 
 def _string(obj, key):
@@ -223,11 +224,15 @@ def discover(config, change=None):
     with runtime_lease(target.installation):
         env = os.environ.copy()
         target.configure_env(env)
-        client = AcpClient([*command_argv(target.installation), *target.args], cwd=cwd, env=env,
+        args = target.launch_args("interactive", discovery=True)
+        client = AcpClient([*command_argv(target.installation), *args], cwd=cwd, env=env,
                            on_update=lambda _: None, cancel_source=check_timeout)
         try:
             initialize(client)
-            response = client.request('session/new', {'cwd': cwd, 'mcpServers': []})
+            params = {'cwd': cwd, 'mcpServers': []}
+            if target_id == AGENTPARK_ACP.id:
+                params['_meta'] = {'agentpark': {'selections': selections}}
+            response = client.request('session/new', params)
             session_id = _string(response, 'sessionId')
             fields = configure(client, session_id, response, selections)
             if change:

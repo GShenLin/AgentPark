@@ -23,7 +23,15 @@ def _workspace_text(value):
 def refresh_execution_messages(agent, messages, *, responses=False):
     context = get_agent_runtime_context(agent)
     if not context.execution_workspace:
-        return list(messages)
+        # Responses supplies the initial environment in its own request builder.
+        # Hosted chat models also need the client's cwd and ordered roots.
+        if responses or getattr(agent, "_agentpark_host", None) is None:
+            return list(messages)
+        environment = format_agent_environment_context(build_agent_environment_context(agent))
+        current = [m for m in messages if not (
+            isinstance(m, dict) and m.get("role") == "system" and is_agent_environment_context_text(m.get("content"))
+        )]
+        return [{"role": "system", "content": environment}, *current]
     environment = format_agent_environment_context(build_agent_environment_context(agent))
     instructions = build_agent_project_instructions_context(agent)
     notice = (PROJECT_INSTRUCTIONS_REPLACEMENT_NOTICE if instructions.get("text")

@@ -53,7 +53,14 @@ PROVIDER_CLI_INSTALLATIONS = tuple(
                       "https://www.workbuddy.ai/docs/zh/cli/README", "persistent", acp_args=("--acp",)),
 )
 INSTALLATIONS = DESCRIPTORS + ACP_INSTALLATIONS + PROVIDER_CLI_INSTALLATIONS
-_DESCRIPTORS = {item.id: item for item in INSTALLATIONS}
+# A runtime supplied by AgentPark participates in process management, but
+# has no independently installable package in Settings.
+AGENTPARK_ACP = HarnessDescriptor(
+    "agentpark", "AgentPark Agent", "acp_agent_node", "", "agentpark", "acp", "", "persistent",
+    installation="builtin", acp_args=(),
+)
+RUNTIMES = (AGENTPARK_ACP, *INSTALLATIONS)
+_DESCRIPTORS = {item.id: item for item in RUNTIMES}
 
 
 def descriptor(harness_id: str) -> HarnessDescriptor:
@@ -61,6 +68,12 @@ def descriptor(harness_id: str) -> HarnessDescriptor:
         return _DESCRIPTORS[harness_id]
     except KeyError as exc:
         raise ValueError(f"Unknown Harness: {harness_id}") from exc
+
+
+def require_installable(harness_id: str) -> None:
+    spec = descriptor(harness_id)
+    if spec.installation == "builtin":
+        raise ValueError(f"{spec.name} is built into AgentPark and cannot be installed, upgraded or uninstalled separately.")
 
 
 def create_adapter(harness_id: str) -> HarnessAdapter:

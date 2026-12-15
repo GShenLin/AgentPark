@@ -151,6 +151,8 @@ AgentPark 将**模型连接**与**执行运行时**清晰解耦，支持在一�
 | **10 个 Provider 绑定 Harness** | **Codex**、**Claude Code**、**OpenClaw**、**DeepSeek Harness**、**MiniMax Code**、**OpenCode CLI**、**Antigravity CLI**、**Gemini CLI**、**Pi**、**Hermes Agent** —— 经由 AgentPark 本地短期租约网关路由请求，上游密钥不会写入外部 CLI 配置 |
 | **10 个原生 ACP 目标（`acp_agent_node`）** | **Antigravity**、**OpenCode**、**Qwen Code**、**Kimi Code CLI**、**Codex ACP**、**Claude Agent ACP**、**DeepSeek Harness**、**MiniMax Code**、**Gemini CLI**、**WorkBuddy Code CLI** —— 使用各自原生账号与模型目录，完整支持**多会话（新建/恢复/加载/分叉）**、实时配置与模式切换、斜杠命令、交互审批/YOLO 以及**中途打断与引导（Steering）** |
 
+在画板或编辑器中[通过 ACP 使用内置的 AgentPark Agent](docs/agentpark-acp.md)。展开模型菜单即可刷新可用模型。
+
 深入了解：[模型提供商与 Harness 设置](docs/settings/models.md) · [Harness 与 ACP 合同](docs/harness.md) · [提供商功能矩阵](docs/provider-feature-matrix.md)。
 
 ---

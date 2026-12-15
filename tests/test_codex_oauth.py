@@ -157,7 +157,7 @@ def test_codex_401_reloads_newer_credentials_before_forcing_refresh(monkeypatch)
         )
 
     monkeypatch.setattr(
-        "src.provider_auth.resolve_provider_request_credentials",
+        "src.provider_auth_contracts.resolve_provider_request_credentials",
         resolve,
     )
     headers = {
@@ -191,7 +191,7 @@ def test_codex_401_forces_refresh_when_reloaded_credentials_are_unchanged(
         )
 
     monkeypatch.setattr(
-        "src.provider_auth.resolve_provider_request_credentials",
+        "src.provider_auth_contracts.resolve_provider_request_credentials",
         resolve,
     )
     headers = {

@@ -10,9 +10,11 @@ from src.harness.acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
 from src.harness.config import load_cli_request
 from src.harness.contracts import HarnessContext
 from src.harness.process_manager import HarnessProcesses
+from src.harness.registry import AGENTPARK_ACP
 from src.node_storage.node_session_store import SessionNotFound, read_session, session_directory
 from src.node_storage.node_session_turns import inflight_sessions
 from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
+from .acp_access import require_acp_catalog_access, require_acp_selection_access
 from .domain_base import DomainBase
 from .request_access import has_owner_access
 from .shared import _read_json_dict
@@ -45,6 +47,7 @@ class AcpSessionApiDomain(DomainBase):
         config = _read_json_dict(config_path)
         if config.get("type_id") != "acp_agent_node":
             raise HTTPException(422, "Only ACP nodes support ACP session controls.")
+        require_acp_selection_access(config, request)
         if config.get("_delete_requested"):
             raise HTTPException(409, "Node is being deleted.")
         try:
@@ -65,23 +68,31 @@ class AcpSessionApiDomain(DomainBase):
         graph, node, config_path, config, sess_dir = self._resolve_acp_session(
             node_id, session_id, graph_id, request,
         )
+        raw_acp_config = config.get("acp_config")
+        target_id, selections = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
         manager = HarnessProcesses.instance()
         adapter = manager.peek_adapter(sess_dir)
         if adapter is not None and getattr(adapter, "session_state", None) is not None:
-            return {**adapter.session_state.to_dict(), "live": True}
+            state = adapter.session_state
+            require_acp_catalog_access(state.target_id, request)
+            if state.target_id == target_id and (state.node_selections is None or state.node_selections == selections):
+                return {**state.to_dict(), "live": True}
 
-        raw_acp_config = config.get("acp_config")
-        target_id, selections = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
         ctx = HarnessContext(
             config_path,
             sess_dir,
             {"graph_id": graph, "node_instance_id": node, "access_role": "developer"},
         )
-        req = load_cli_request("acp_agent", ctx)
+        req = load_cli_request("acp_agent", ctx, config_override=config)
         meta = load_session_meta(req.state_dir)
         controls_list = list(meta.get("controls") or [])
         saved_selections = meta.get("selections") if isinstance(meta.get("selections"), dict) else {}
-        effective_selections = {**selections, **saved_selections}
+        if target_id == AGENTPARK_ACP.id:
+            if meta.get("node_selections") != selections:
+                controls_list = []
+            effective_selections = saved_selections if controls_list else selections
+        else:
+            effective_selections = {**selections, **saved_selections}
         if refresh and not controls_list:
             try:
                 controls_list = discover({"target": target_id, "selections": effective_selections})

@@ -92,8 +92,11 @@ export type ProviderLimitEntry = {
   manual_model_ids?: string[]
   model_discovery?: ProviderLimitFeature & {
     tested_at?: string
+    last_success_at?: string
     endpoint?: string
-    source?: 'api' | 'codex' | 'ark_cli'
+    source?: 'api' | 'codex' | 'ark_cli' | 'chatgpt_plan'
+    client_version?: string
+    client_version_source?: 'local_cli' | 'npm'
     model_count?: number
   }
   features: Record<string, ProviderLimitFeature>

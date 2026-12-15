@@ -62,6 +62,7 @@ from src.providers import create_agent
 from src.providers.agent_config import AgentSendContext
 from src.provider_models import resolve_provider_model
 from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.tool.agent_host import AgentHost
 from src.providers.provider_request_usage import ProviderRequestTracker
 from src.runtime_events.context_injection import runtime_event_context_from_context
 from src.runtime_cancellation import raise_if_cancel_requested
@@ -149,11 +150,15 @@ class Node(BaseNode):
             else ()
         )
         interaction_tools = ("user_interaction_tools", "ask_user", "tips")
+        host = ctx.get("agent_host")
+        if host is not None and not isinstance(host, AgentHost):
+            raise TypeError("agent_host must be a live AgentHost.")
         capability_plan = (
             resolve_agent_capabilities(
                 run_request.setting,
                 node_id=run_request.agent_id,
                 node_directory=Path(run_request.config_path).parent,
+                host_servers=host.mcp_servers if host is not None else None,
                 requested_references=selected_skills if callable(attach_skills) else (),
                 include_default_interaction=filter_configured_tool_modules(
                     interaction_tools, filtered_tool_names,
@@ -182,6 +187,8 @@ class Node(BaseNode):
             model_id=selected_model_id,
             agent_config=node_agent_config(run_request, run_mode, provider_config, self.config_defaults),
         )
+        if host is not None:
+            agent._agentpark_host = host
         resolved_public_base_url = resolve_public_base_url(run_request.public_base_url, run_request.provider_id)
         cancel_source = ctx.get("cancel_event") or ctx.get("cancel_check")
         if cancel_source is not None:
@@ -276,6 +283,8 @@ class Node(BaseNode):
                 report_mcp_load_failure(agent, exc, phase="list_tools", server=server_name)
         if filtered_tool_names:
             filter_registered_agent_tools(agent, filtered_tool_names)
+        if host is not None:
+            host.register_tools(agent.tools)
         finish_phase("tools_and_mcp")
 
         if effective_system_prompt:

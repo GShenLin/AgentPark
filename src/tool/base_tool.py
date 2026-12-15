@@ -170,7 +170,13 @@ class BaseTool:
                 checkpoint(call)
             emit_tool_event(event_callback, build_tool_call_start(call))
             with tool_call_cancellation_scope(combined_cancel_source):
-                tool_result = self.execute_tool_result(call.name, call.arguments)
+                host = getattr(self.agent, "_agentpark_host", None)
+                if host is not None and host.authorize_tool_call(call, self.function_map.get(call.name)) is not True:
+                    tool_result = build_error_result(
+                        "permission_denied", tool_name=call.name, error="Tool call denied by the client.",
+                    )
+                else:
+                    tool_result = self.execute_tool_result(call.name, call.arguments)
             if (
                 tool_result.status == "stopped"
                 and is_cancel_requested(call_cancel_event)

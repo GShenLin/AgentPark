@@ -12,6 +12,7 @@ from .node_metadata_reader import NodeMetadataError
 from src.node_storage.node_diagnostics_projection import node_diagnostics_projection_store
 from src.node_storage.node_state_machine import parse_node_state
 from .request_access import has_owner_access
+from .acp_access import visible_acp_config
 from .service_host import HostBoundService
 from .shared import HTTPException, _write_json_dict
 
@@ -102,7 +103,7 @@ class NodeInstanceConfigQuery(HostBoundService):
             if safe_view == "board":
                 cfg = build_node_board_view(cfg)
             max_version = max(max_version, config_version)
-            items.append(cfg)
+            items.append(visible_acp_config(cfg, request))
 
         return {
             "nodes": items,
@@ -146,7 +147,7 @@ class NodeInstanceConfigQuery(HostBoundService):
             config_version=_config_file_version(config_path),
             diagnostics_fields=None if safe_view == "full" else set(),
         )
-        return {"node": cfg, "version": config_version, "view": safe_view}
+        return {"node": visible_acp_config(cfg, request), "version": config_version, "view": safe_view}
 
     @staticmethod
     def _read_persistent_config(config_path: str) -> dict:

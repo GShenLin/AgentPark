@@ -1,4 +1,4 @@
-"""Resolve Codex CLI installations for both the app-server node and the ACP adapter."""
+"""Resolve Codex CLI installations for the app-server, ACP and provider model catalog."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.harness.installation import external_npm_installation
+from src.harness.install_manager import resolve_command, runtime_lease
+from src.harness.process import run_process
+from src.harness.updates import parse_cli_version
+from src.workspace_settings import get_workspace_root
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,20 @@ def resolve_executable(command: str) -> CodexExecutable:
     if executable is None:
         raise ValueError("Cannot find a launchable Codex command; configure a standalone executable or install the Codex CLI.")
     return executable
+
+
+def local_client_version(*, timeout_seconds: float) -> str | None:
+    """Query only the installed binary's version. Never use its account or model cache."""
+    with runtime_lease("codex"):
+        override = os.environ.get("CODEX_PATH", "").strip()
+        executable = resolve_executable(override) if override else find_executable(resolve_command("codex"))
+        if executable is None:
+            return None
+        version = run_process(
+            [executable.path, "--version"], cwd=get_workspace_root(), env=executable.environment(),
+            timeout=timeout_seconds,
+        )
+        return parse_cli_version("codex", version)
 
 
 def find_executable(command: str) -> CodexExecutable | None:

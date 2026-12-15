@@ -49,7 +49,11 @@ flowchart LR
 
 ---
 
-## 2. 通用 ACP Agent 智能体（10 个原生账号目标）
+## 2. 通用 ACP Agent 智能体
+
+在画板的 **ACP Agent** 节点选择内置的 [AgentPark Agent](agentpark-acp.md)，即可使用本机提供商和模型。展开模型菜单时会刷新可用模型。外部编辑器可通过 `python -m src.cli acp` 或 `AgentPark.exe acp` 启动同一个智能体。
+
+### 使用外部 CLI 的原生账号
 
 如果希望直接使用外部编程 CLI **自带的原生账号、订阅套餐与模型目录**，可在画板创建 **ACP Agent（`acp_agent_node`）**，选择以下 10 个由 `src/harness/acp_targets.py` 动态注册的 ACP v1 目标：
 

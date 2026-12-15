@@ -98,14 +98,18 @@ def ask_user(
             )
             if isinstance(cancel_label, str) and cancel_label.strip():
                 schema["cancel_label"] = cancel_label.strip()[:80]
-        request = create_interaction_request(schema=schema, timeout_sec=timeout_sec, agent=agent)
-        _emit_interaction_notice(agent, request, stage="user_interaction_created")
-        completed = wait_for_interaction_response(request["id"], timeout_sec=request["timeout_sec"], agent=agent)
-        _emit_interaction_notice(
-            agent,
-            {**request, **completed},
-            stage=f"user_interaction_{str(completed.get('status') or 'closed').strip().lower()}",
-        )
+        host = getattr(agent, "_agentpark_host", None)
+        if host is not None:
+            completed = host.interact(schema)
+        else:
+            request = create_interaction_request(schema=schema, timeout_sec=timeout_sec, agent=agent)
+            _emit_interaction_notice(agent, request, stage="user_interaction_created")
+            completed = wait_for_interaction_response(request["id"], timeout_sec=request["timeout_sec"], agent=agent)
+            _emit_interaction_notice(
+                agent,
+                {**request, **completed},
+                stage=f"user_interaction_{str(completed.get('status') or 'closed').strip().lower()}",
+            )
     except Exception as exc:
         if request is not None:
             close_pending_interaction(request["id"], f"交互请求执行失败：{exc}")

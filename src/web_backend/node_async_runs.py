@@ -7,6 +7,7 @@ from fastapi import Request
 from src.node_storage import runtime_paths
 from src.node_storage.node_execution_context import bind_node_storage_context
 from src.node_storage.node_state_machine import parse_node_state
+from .acp_access import require_acp_selection_access
 from .service_host import HostBoundService
 from .shared import (
     HTTPException,
@@ -35,6 +36,7 @@ class NodeAsyncRuns(HostBoundService):
         if context is not None and not isinstance(context, dict):
             raise HTTPException(status_code=400, detail="context must be object")
         context = dict(context or {})
+        require_acp_selection_access(context, request)
         context.update(
             {
                 key.removeprefix("_"): value
@@ -62,6 +64,7 @@ class NodeAsyncRuns(HostBoundService):
                 node_config_path = self.graph_runtime._node_config_path(safe_node_instance_id, safe_graph_id)
                 if node_config_path and os.path.exists(node_config_path):
                     current = _read_json_dict(node_config_path)
+                    require_acp_selection_access(current, request)
                     if bool((current or {}).get("_delete_requested")):
                         raise HTTPException(status_code=409, detail="node is being deleted")
                     if parse_node_state(current.get("state")) == "stop":

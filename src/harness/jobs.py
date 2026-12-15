@@ -6,7 +6,7 @@ import threading
 import uuid
 
 from .install_manager import mutate_installation
-from .registry import descriptor
+from .registry import require_installable
 
 
 class HarnessJobs:
@@ -23,7 +23,7 @@ class HarnessJobs:
             return deepcopy(self._jobs[job_id])
 
     def start(self, harness_id: str, action: str) -> dict:
-        descriptor(harness_id)
+        require_installable(harness_id)
         if action not in {"install", "upgrade", "uninstall"}:
             raise ValueError("Harness action must be install, upgrade or uninstall.")
         with self._lock:

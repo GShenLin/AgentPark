@@ -31,6 +31,29 @@ def initialize_server_console() -> None:
     _open_console_streams(replace=True)
 
 
+def attach_redirected_pipes() -> None:
+    # Windowed PyInstaller leaves sys.std* unset even for inherited pipes.
+    # CONOUT$ would break JSON-RPC redirection and start a separate console.
+    import msvcrt
+    import os
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    for name, number, mode in (("stdin", -10, "r"), ("stdout", -11, "w"), ("stderr", -12, "w")):
+        if getattr(sys, name) is not None:
+            continue
+        handle = kernel.GetStdHandle(number)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            if name != "stderr":
+                raise RuntimeError("JSON-RPC requires redirected standard input and output.")
+            stream = open(os.devnull, "w", encoding="utf-8")
+        else:
+            flags = os.O_BINARY | (os.O_RDONLY if mode == "r" else os.O_WRONLY)
+            stream = os.fdopen(msvcrt.open_osfhandle(handle, flags), mode, encoding="utf-8", buffering=1)
+        setattr(sys, name, stream)
+        setattr(sys, "__" + name + "__", stream)
+
+
 def attach_cli_streams() -> None:
     # Keep redirected handles in pipes/batch jobs. A GUI subsystem image needs
     # to attach explicitly when invoked interactively in an existing terminal.

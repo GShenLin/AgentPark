@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from src.runtime_cancellation import raise_if_cancel_requested
+from src.user_interaction_schema import normalize_interaction_schema
 from src.user_interaction_notice import interaction_notice
 from src.user_interaction_questions import (
     MAX_QUESTION_FIELDS,
@@ -78,6 +79,22 @@ class NodeQuestion:
             target_label=target_label,
             cwd=str(getattr(req, "cwd", "") or ""),
         )
+        item = self._wait(schema, interrupted)
+        if item is None or item["status"] != "submitted":
+            return None
+        answer = format_acp_question_answer(questions, item["response"])
+        return answer or None
+
+    def elicit(self, params: dict, interrupted) -> dict:
+        item = self._wait(_agentpark_form(params), interrupted)
+        if item is None or item["status"] == "expired":
+            return {"action": "cancel"}
+        if item["status"] != "submitted":
+            return {"action": "decline"}
+        return {"action": "accept", "content": item["response"]["values"]}
+
+    def _wait(self, schema: dict, interrupted) -> dict | None:
+        req = self.request
         item = create_node_interaction(
             schema=schema,
             timeout_sec=self.timeout,
@@ -103,15 +120,54 @@ class NodeQuestion:
                     )
                     return None
                 if item["status"] != "pending":
-                    if item["status"] != "submitted":
-                        return None
-                    answer = format_acp_question_answer(questions, item.get("response") or {})
-                    return answer or None
+                    return item
                 time.sleep(0.15)
         finally:
             if item["status"] == "pending":
                 item = close_pending_interaction(item["id"], "ACP question dialog is no longer pending.")
             self.events.emit(interaction_notice(item, "user_interaction_" + item["status"]))
+
+
+def _agentpark_form(params: dict) -> dict:
+    """Recover the native Agent's form subset without formatting answers as chat."""
+    schema = params.get("requestedSchema")
+    if params.get("mode") != "form" or not isinstance(schema, dict) or schema.get("type") != "object":
+        raise ValueError("Expected an ACP form with an object schema.")
+    properties = schema.get("properties")
+    required = schema.get("required", [])
+    if not isinstance(properties, dict) or not properties or not isinstance(required, list) or not all(
+        isinstance(key, str) and key in properties for key in required
+    ):
+        raise ValueError("Invalid ACP form properties or required field names.")
+    fields = []
+    for key, prop in properties.items():
+        if not isinstance(prop, dict):
+            raise ValueError("Expected an ACP form property.")
+        field = {"id": key, "label": prop.get("title", key), "description": prop.get("description", ""),
+                 "required": key in required}
+        if "default" in prop:
+            field["default"] = prop["default"]
+        kind = prop.get("type")
+        if kind == "string" and "oneOf" not in prop:
+            field["type"] = "textarea"
+        elif kind == "boolean":
+            field["type"] = "checkbox"
+        elif kind in ("array", "string"):
+            multiple = kind == "array"
+            items = prop.get("items")
+            if multiple and not isinstance(items, dict):
+                raise ValueError("Missing ACP form array items.")
+            options = items.get("anyOf") if multiple else prop.get("oneOf")
+            if not isinstance(options, list) or not all(isinstance(item, dict) for item in options):
+                raise ValueError("Expected an ACP form choice list.")
+            field["type"] = "multiselect" if multiple else "select"
+            field["options"] = [{"value": item.get("const"), "label": item.get("title")} for item in options]
+        else:
+            raise ValueError("Unsupported ACP form property type.")
+        fields.append(field)
+    form = normalize_interaction_schema(title="AgentPark Agent", description=params.get("message"),
+                                        fields=fields, confirm_label="提交回答")
+    return {**form, "kind": "acp_question", "cancel_label": "拒绝"}
 
 
 __all__ = [

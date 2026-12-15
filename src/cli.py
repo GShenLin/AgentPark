@@ -15,10 +15,13 @@ from src.project_process_environment import apply_project_process_environment
 
 
 def main(argv: list[str] | None = None) -> int:
-    apply_project_process_environment()
     _configure_stdio()
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "acp":
+        from src.acp_agent.launch import run
+        return run(args)
+    apply_project_process_environment()
     try:
         payload = args.handler(args)
         _print_payload(payload, json_output=bool(getattr(args, "json", False)))
@@ -34,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m src.cli")
     subcommands = parser.add_subparsers(dest="command", required=True)
+
+    from src.acp_agent.launch import add_arguments
+    add_arguments(subcommands.add_parser("acp", help="Serve native Agent nodes over ACP v1 stdio."))
 
     doctor = subcommands.add_parser("doctor")
     doctor.add_argument("--json", action="store_true")

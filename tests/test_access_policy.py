@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from src.access_policy import load_access_policy
 from src.access_policy import nondeveloper_filtered_tools
@@ -17,7 +17,11 @@ def _request(host: str, *, client_id: str = "", username: str = ""):
         headers["x-agentpark-client-id"] = client_id
     if username:
         headers["x-agentpark-username"] = username
-    return SimpleNamespace(client=SimpleNamespace(host=host), headers=headers)
+    return Request({
+        "type": "http", "scheme": "http", "path": "/", "query_string": b"",
+        "client": (host, 12345), "server": ("127.0.0.1", 8000),
+        "headers": [(key.encode("ascii"), value.encode("latin-1")) for key, value in headers.items()],
+    })
 
 
 def test_remote_user_registration_records_username_ip_and_defaults_to_nondeveloper(monkeypatch, tmp_path):

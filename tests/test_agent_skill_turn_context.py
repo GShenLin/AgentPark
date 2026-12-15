@@ -4,6 +4,7 @@ import pytest
 
 from nodes import agent_node
 from src.providers.openai_agent import OpenAIAgent
+from src.providers.openai_chat_runtime import OpenAIChatRuntime
 from src.skills.activation_state import load_active_skills
 from src.skills.turn_context import is_selected_skill_context_text
 from src.node_storage.node_memory_store import append_node_memory_entry
@@ -25,6 +26,7 @@ def test_explicit_workspace_skill_invocations_reach_provider_even_after_restorin
         "baseUrl": "https://provider.test/v1", "apiKey": "test", "responsesApi": responses_api,
     }
     monkeypatch.setattr(agent_node.ConfigLoader, "get_provider_config", lambda *_: dict(config))
+    monkeypatch.setattr(agent_node.ConfigLoader, "get_workspace_config", lambda self: {})
 
     payloads = []
 
@@ -36,7 +38,7 @@ def test_explicit_workspace_skill_invocations_reach_provider_even_after_restorin
 
     monkeypatch.setattr(OpenAIAgent, "_post_json_with_retry", fake_provider, raising=False)
     monkeypatch.setattr(OpenAIAgent, "_stream_responses_with_retry", fake_provider, raising=False)
-    monkeypatch.setattr(OpenAIAgent, "_stream_chat_completions_with_retry", fake_provider, raising=False)
+    monkeypatch.setattr(OpenAIChatRuntime, "_stream_chat_completions_with_retry", fake_provider)
 
     memory_path = tmp_path / "memory.md"
     messages_path = tmp_path / "messages.jsonl"

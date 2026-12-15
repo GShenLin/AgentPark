@@ -21,6 +21,7 @@ from src.node_storage.graph_grid_layout import (
     resolve_available_node_ui,
 )
 from .request_access import has_owner_access
+from .acp_access import require_acp_selection_access, visible_acp_config
 from .node_instance_cloning import NodeInstanceCloning
 from .shared import (
     HTTPException,
@@ -246,6 +247,7 @@ class NodeInstanceRegistry(NodeInstanceCloning, NodeInstanceRename):
             raise HTTPException(status_code=404, detail="node instance not found")
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="payload must be object")
+        require_acp_selection_access(payload.get("fields"), request)
         try:
             normalized_payload = dict(payload)
             with graph_layout_lock(self.graph_runtime._graph_dir(safe_graph_id)):
@@ -276,4 +278,7 @@ class NodeInstanceRegistry(NodeInstanceCloning, NodeInstanceRename):
         except NodeConfigWriteError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
         self.graph_runtime._refresh_scheduled_node(safe_graph_id, safe_node_id)
-        return {"ok": True, **result.to_payload()}
+        response = result.to_payload()
+        for key in ("before", "after"):
+            response[key] = visible_acp_config(response[key], request)
+        return {"ok": True, **response}

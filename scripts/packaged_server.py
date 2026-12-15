@@ -12,6 +12,20 @@ def main():
     os.environ["GOOGLE_CLOUD_LOCATION"] = PROJECT_GOOGLE_CLOUD_LOCATION
     multiprocessing.freeze_support()
     args = sys.argv[1:]
+    if args[:1] == ["acp"]:
+        from src.acp_agent.launch import main as run_acp
+        return run_acp()
+    # ACP launches these two stdio bridges through sys.executable, which
+    # points at this GUI executable in the portable distribution.
+    if args in (["-m", "src.mcp.stdio_bridge"], ["-m", "src.remote_workspace.mcp_stdio_server"]):
+        if sys.platform == "win32":
+            from src.windows_console import attach_redirected_pipes
+            attach_redirected_pipes()
+        if args[1] == "src.mcp.stdio_bridge":
+            from src.mcp.stdio_bridge import main as run_bridge
+        else:
+            from src.remote_workspace.mcp_stdio_server import main as run_bridge
+        return run_bridge()
     if sys.platform != "win32":
         from src.fast_api import main as run
         return run(args)

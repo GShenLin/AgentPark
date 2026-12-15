@@ -5,6 +5,7 @@ import { t } from '../../i18n'
 import type { ProviderLimitEntry } from '../../settingsApi'
 import ActionButton from '../ActionButton.vue'
 import FormSelect from '../FormSelect.vue'
+import ProviderDiscoveryNote from './ProviderDiscoveryNote.vue'
 
 const props = defineProps<{
   needsSave: boolean
@@ -16,13 +17,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ refresh: []; add: [id: string] }>()
 const discovery = computed(() => props.limit?.model_discovery)
-const candidates = computed(() => discovery.value?.supported
+const candidates = computed(() => discovery.value?.supported || discovery.value?.last_success_at
   ? (props.limit?.available_model_ids || []).filter(id => !props.allowedModelIds.includes(id))
   : [])
 const selected = ref('')
 watch(candidates, ids => { if (!ids.includes(selected.value)) selected.value = '' })
 const source = computed(() => discovery.value?.source === 'ark_cli' ? 'Ark CLI'
-  : discovery.value?.source === 'codex' ? 'OpenAI Codex' : 'API')
+  : discovery.value?.source === 'codex' ? 'OpenAI Codex'
+  : discovery.value?.source === 'chatgpt_plan' ? 'ChatGPT' : 'API')
 </script>
 
 <template>
@@ -37,17 +39,20 @@ const source = computed(() => discovery.value?.source === 'ark_cli' ? 'Ark CLI'
         {{ t('provider.modelDiscoveryCount', { source, count: discovery.model_count ?? 0 }) }}
       </small>
       <small v-else-if="!busy && discovery" role="status">
-        {{ t('provider.modelDiscoveryFailed') }} {{ appErrorMessage(discovery.reason || '') }}
+        {{ t('provider.modelDiscoveryFailed') }} {{ discovery.tested_at }} {{ appErrorMessage(discovery.reason || '') }}
       </small>
       <small v-else-if="!busy">{{ t('provider.modelDiscoveryHelp') }}</small>
     </div>
-    <div v-if="!needsSave && !busy && !error && candidates.length" class="account-model-actions">
-      <FormSelect v-model="selected" compact :aria-label="t('provider.modelDiscoveryChoose')">
-        <option value="">{{ t('provider.modelDiscoveryChoose') }}</option>
-        <option v-for="id in candidates" :key="id" :value="id">{{ id }}</option>
-      </FormSelect>
-      <ActionButton compact :disabled="!selected || saving" @click="emit('add', selected)">{{ t('common.add') }}</ActionButton>
-    </div>
+    <template v-if="!needsSave && !busy && !error && discovery">
+      <ProviderDiscoveryNote :discovery="discovery" />
+      <div v-if="candidates.length" class="account-model-actions">
+        <FormSelect v-model="selected" compact :disabled="saving" :aria-label="t('provider.modelDiscoveryChoose')">
+          <option value="">{{ t('provider.modelDiscoveryChoose') }}</option>
+          <option v-for="id in candidates" :key="id" :value="id">{{ id }}</option>
+        </FormSelect>
+        <ActionButton compact :disabled="!selected || saving" @click="emit('add', selected)">{{ t('common.add') }}</ActionButton>
+      </div>
+    </template>
   </div>
 </template>
 

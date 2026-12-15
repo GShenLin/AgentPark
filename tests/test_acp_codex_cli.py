@@ -55,7 +55,7 @@ def test_discovery_history_and_resident_use_same_path_cli(workspace, monkeypatch
     config = {"target": "codex_acp", "selections": {}}
     fields = acp_controls.discover(config)
     assert fields[0]["options"] == [{"value": "new", "label": "New from CLI"}]
-    req = SimpleNamespace(acp_config=("codex_acp", {}), cwd=str(workspace), approval_mode="interactive")
+    req = SimpleNamespace(acp_config=("codex_acp", {}), cwd=str(workspace), approval_mode="interactive", graph_id="g")
     acp_sessions._open_short_lived_client(req, on_update=lambda _: None).close()
     context = HarnessContext(str(workspace / "config.json"), str(workspace), {"acp_config": config})
     manager = HarnessProcesses()

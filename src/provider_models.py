@@ -2,7 +2,35 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class DiscoveredModel:
+    """A single model from a verified account catalog, scoped to one turn."""
+    provider_id: str
+    model_id: str
+    binding: tuple[str, ...]
+
+    def matches(self, provider: dict, model: str) -> bool:
+        return (provider.get("id") == self.provider_id and model == self.model_id
+                and bool(self.binding) and tuple(account_discovery_binding(provider)) == self.binding)
+
+
+_active_model: ContextVar[DiscoveredModel | None] = ContextVar("active_discovered_model", default=None)
+
+
+@contextmanager
+def use_discovered_model(selection: DiscoveredModel | None):
+    """Carry the validated choice through node setup, provider creation and config rereads."""
+    token = _active_model.set(selection)
+    try:
+        yield
+    finally:
+        _active_model.reset(token)
 
 
 def provider_model_ids(provider: dict[str, Any]) -> list[str]:
@@ -23,6 +51,9 @@ def resolve_provider_model(provider: dict[str, Any], requested_model: object = N
     requested = str(requested_model or "").strip()
     if requested:
         if requested not in model_ids:
+            selected = _active_model.get()
+            if selected is not None and selected.matches(provider, requested):
+                return requested
             provider_id = str(provider.get("id") or "").strip()
             scope = f" for provider '{provider_id}'" if provider_id else ""
             raise ValueError(f"Model '{requested}' is not allowed{scope}.")

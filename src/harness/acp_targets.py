@@ -5,7 +5,7 @@ from typing import Callable
 from .antigravity_environment import configure_native_environment
 from .codex_executable import find_executable
 from .install_manager import resolve_command
-from .registry import INSTALLATIONS
+from .registry import AGENTPARK_ACP, RUNTIMES
 
 
 def _codex_env(env: dict[str, str]) -> None:
@@ -36,16 +36,19 @@ class Target:
     configure_env: Callable[[dict], None] = lambda env: None
     yolo_args: tuple[str, ...] = ()
 
-    def launch_args(self, approval_mode: str) -> tuple[str, ...]:
+    def launch_args(self, approval_mode: str, *, graph_id: str = "default", discovery: bool = False) -> tuple[str, ...]:
+        args = self.args
+        if self.installation == AGENTPARK_ACP.id:
+            args += ("--discovery",) if discovery else ("--graph", graph_id)
         if approval_mode == 'interactive':
-            return self.args
+            return args
         if approval_mode == 'yolo':
-            return self.args + self.yolo_args
+            return args + self.yolo_args
         raise ValueError(f'Unsupported approval mode for {self.label}: {approval_mode!r}')
 
 
 TARGETS = {spec.id: Target(spec.id, spec.name, spec.acp_args)
-           for spec in INSTALLATIONS if spec.acp_args is not None}
+           for spec in RUNTIMES if spec.acp_args is not None}
 TARGETS['codex_acp'] = replace(TARGETS['codex_acp'], configure_env=_codex_env)
 TARGETS['antigravity'] = replace(TARGETS['antigravity'], configure_env=_antigravity_env,
                                   yolo_args=('--dangerously-skip-permissions',))

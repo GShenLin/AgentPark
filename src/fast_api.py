@@ -144,7 +144,7 @@ def main(argv=None):
         sys.path.append(get_workspace_root())
     apply_project_process_environment()
     argv = list(argv or [])
-    if argv and argv[0] in {"doctor", "capabilities", "config", "chat"}:
+    if argv and argv[0] in {"doctor", "capabilities", "config", "chat", "acp"}:
         from src.cli import main as cli_main
 
         raise SystemExit(cli_main(argv))

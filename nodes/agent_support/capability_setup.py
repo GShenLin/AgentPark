@@ -60,6 +60,7 @@ def resolve_agent_capabilities(
     *,
     node_id: str,
     node_directory: Path | None = None,
+    host_servers: dict[str, dict] | None = None,
     requested_references: tuple[str, ...] = (),
     include_default_interaction: bool = True,
     load_skills: Callable[..., list[SkillDefinition]] = load_node_skills,
@@ -100,9 +101,12 @@ def resolve_agent_capabilities(
         [
             *mcp_server_names,
             *plugin_capabilities.mcp_servers,
+            *(host_servers or {}),
         ]
     )
     mcp_settings = merge_mcp_server_settings(plugin_capabilities.mcp_server_configs)
+    if host_servers:
+        mcp_settings = merge_mcp_server_settings(host_servers, settings=mcp_settings)
     mcp_settings = merge_mcp_server_settings(selected_skill_dependencies.mcp_server_configs, settings=mcp_settings)
     mcp_settings = merge_mcp_server_settings(plugin_skill_dependencies.mcp_server_configs, settings=mcp_settings)
 

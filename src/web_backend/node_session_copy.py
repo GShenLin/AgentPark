@@ -1,13 +1,10 @@
 """Fork durable conversation state without copying the node or its live work."""
 from pathlib import Path
-from shutil import copyfile, rmtree
-from stat import S_ISREG
+from shutil import rmtree
 from uuid import uuid4
 
-from src.conversation_context.checkpoint import FILENAME as CHECKPOINT_FILENAME
-
 from src.node_storage.node_execution_context import resolve_node_storage_paths
-from src.node_storage.node_memory_paths import MEMORY_FILENAME, MESSAGES_FILENAME, iter_archive_date_dirs
+from src.node_storage.session_snapshot import copy_history
 from src.node_storage.node_memory_transaction import run_memory_transaction
 from src.node_storage.node_session_store import create_session, session_directory, title_session_from_history
 
@@ -26,13 +23,7 @@ def copy_session(config_path: str, source: dict, config: dict) -> dict:
         title = title_session_from_history(config_path, source)["title"]
         destination.mkdir(parents=True)
         try:
-            directories = [source_dir, *map(Path, iter_archive_date_dirs(str(source_dir), reverse=False))]
-            message_bytes = 0
-            for directory in directories:
-                relative = directory.relative_to(source_dir)
-                message_bytes += _copy_history_file(source_dir, destination, relative / MESSAGES_FILENAME)
-                _copy_history_file(source_dir, destination, relative / MEMORY_FILENAME)
-            _copy_history_file(source_dir, destination, Path(CHECKPOINT_FILENAME))
+            message_bytes = copy_history(source_dir, destination)
             # An unused Codex session can have a selected thread ID but no persisted rollout.
             if config["type_id"] == "codex_node" and message_bytes:
                 _fork_codex_history(config, source_dir, destination)
@@ -47,20 +38,6 @@ def copy_session(config_path: str, source: dict, config: dict) -> dict:
             raise
 
     return run_memory_transaction(**paths, operation=snapshot)
-
-
-def _copy_history_file(source: Path, destination: Path, relative: Path) -> int:
-    path = source / relative
-    try:
-        info = path.stat()
-    except FileNotFoundError:
-        return 0
-    if not S_ISREG(info.st_mode) or path.resolve() != path:
-        raise ValueError(f"Invalid session history file: {path}")
-    target = destination / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copyfile(path, target)
-    return info.st_size
 
 
 def _fork_codex_history(config: dict, source: Path, destination: Path) -> None:

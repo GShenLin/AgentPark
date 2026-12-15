@@ -147,6 +147,9 @@ class SkillRuntime:
             tools, skill_roots = self._bundle(name)
             self._merge(staged, tools)
             roots.update(skill_roots)
+        host = getattr(self.agent, "_agentpark_host", None)
+        if host is not None:
+            host.register_tools(staged)
         if persist:
             save_active_skills(self.directory, {
                 name for name in names if self.definitions[name].activation_scope == "conversation"

@@ -30,13 +30,18 @@ WINDOWS_TIMEZONE_TO_IANA = {
 }
 
 
-def build_agent_environment_context(agent: object, *, current_input: object | None = None) -> dict[str, str]:
+def build_agent_environment_context(
+    agent: object, *, current_input: object | None = None,
+) -> dict[str, str | tuple[str, ...]]:
     _ = current_input
-    context: dict[str, str] = {}
+    context: dict[str, str | tuple[str, ...]] = {}
 
     workspace_path = resolve_agent_model_workspace_path(agent)
     if workspace_path:
         context["workspace_path"] = workspace_path
+        host = getattr(agent, "_agentpark_host", None)
+        if host is not None and host.additional_directories and not get_agent_runtime_context(agent).remote_enabled:
+            context["additional_directories"] = host.additional_directories
 
     shell = _resolve_shell(agent)
     if shell:
@@ -149,10 +154,12 @@ def format_agent_environment_context(context: dict[str, Any]) -> str:
     if safe_context.get("timezone"):
         lines.append(f"  <timezone>{_xml_escape(safe_context['timezone'])}</timezone>")
     if workspace_path:
+        roots = (workspace_path, *context.get("additional_directories", ()))
+        root_elements = "".join(f"<root>{_xml_escape(path)}</root>" for path in roots)
         lines.append(
             "  <filesystem>"
             "<workspace_roots>"
-            f"<root>{_xml_escape(workspace_path)}</root>"
+            f"{root_elements}"
             "</workspace_roots>"
             '<permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile>'
             "</filesystem>"

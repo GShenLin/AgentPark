@@ -11,13 +11,15 @@ from src.message_protocol import normalize_envelope
 from src.remote_workspace.routing import remote_workspace_enabled
 from .acp_client import AcpClient
 from .acp_content import acp_content_to_output
-from .acp_controls import initialize
-from .acp_session_state import SESSION_META_FILENAME, load_session_meta
+from .acp_controls import controls, initialize, supports_steering
+from .acp_events import AcpEvents
+from .acp_session_state import AcpSessionState, SESSION_META_FILENAME, load_session_meta
 from .acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
 from .adapters.cli_session import string_field, write_json
 from .config import load_cli_request
 from .contracts import HarnessContext
 from .install_manager import command_argv, runtime_lease
+from .registry import AGENTPARK_ACP
 
 
 class AcpSessionUnsupportedError(ValueError):
@@ -63,7 +65,7 @@ def _open_short_lived_client(req: Any, *, on_update) -> AcpClient:
     env = os.environ.copy()
     target.configure_env(env)
     return AcpClient(
-        [*command_argv(target.installation), *target.launch_args(req.approval_mode)],
+        [*command_argv(target.installation), *target.launch_args(req.approval_mode, graph_id=req.graph_id)],
         cwd=req.cwd,
         env=env,
         on_update=on_update,
@@ -230,15 +232,23 @@ def load_acp_session_history(
     config: dict,
     session_dir: Path,
     native_session_id: str,
-) -> tuple[list[dict[str, Any]], str]:
+) -> tuple[list[dict[str, Any]], str, AcpSessionState | None]:
     """Attach to a native ACP session via session/load (replaying history) or session/resume."""
     req = _build_acp_request(config_path, config, session_dir)
-    target_id, _ = req.acp_config
+    target_id, selections = req.acp_config
     target = TARGETS[target_id]
     recorder = _ReplayRecorder(req.state_dir / "artifacts")
+    state_updates = []
+
+    def on_update(params: dict) -> None:
+        recorder.handle(params)
+        update = params.get("update")
+        if (target_id == AGENTPARK_ACP.id and params.get("sessionId") == native_session_id
+                and isinstance(update, dict) and update.get("sessionUpdate") in AcpEvents.STATE_UPDATES):
+            state_updates.append(update)
 
     with runtime_lease(target.installation):
-        client = _open_short_lived_client(req, on_update=recorder.handle)
+        client = _open_short_lived_client(req, on_update=on_update)
         try:
             info = initialize(client)
             caps = info.get("agentCapabilities") or {}
@@ -249,11 +259,20 @@ def load_acp_session_history(
                 "mcpServers": _mcp_servers_for(req),
             }
             if caps.get("loadSession") is True:
-                client.request("session/load", params)
-                return recorder.finalize(), req.cwd
+                response = client.request("session/load", params)
+                state = None
+                if target_id == AGENTPARK_ACP.id:
+                    state = AcpSessionState(
+                        target_id, native_session_id, capabilities=caps,
+                        steering_supported=supports_steering(info),
+                        controls=list(controls(response).values()), node_selections=selections,
+                    )
+                    for update in state_updates:
+                        state.apply_update(update["sessionUpdate"], update)
+                return recorder.finalize(), req.cwd, state
             if isinstance(session_caps, dict) and "resume" in session_caps:
                 client.request("session/resume", params)
-                return [], req.cwd
+                return [], req.cwd, None
             raise AcpSessionUnsupportedError(f"当前 ACP 目标（{target.label}）不支持恢复历史会话")
         finally:
             client.close()
@@ -265,6 +284,7 @@ def write_acp_selected_session(
     session_dir: Path,
     native_session_id: str,
     cwd: str,
+    state: AcpSessionState | None = None,
 ) -> None:
     """Persist or clear the bound native ACP session ID for this AgentPark session."""
     req = _build_acp_request(config_path, config, session_dir)
@@ -273,7 +293,10 @@ def write_acp_selected_session(
     if native_session_id:
         req.state_dir.mkdir(parents=True, exist_ok=True)
         write_json(state_path, {"session_id": native_session_id, "cwd": cwd})
-        meta_path.unlink(missing_ok=True)
+        if state is not None:
+            state.save(req.state_dir)
+        else:
+            meta_path.unlink(missing_ok=True)
     else:
         state_path.unlink(missing_ok=True)
         meta_path.unlink(missing_ok=True)

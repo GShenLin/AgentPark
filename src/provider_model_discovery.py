@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import json
-import time
 import re
+import time
 from datetime import datetime
 from typing import Any, Callable
 from urllib.parse import urlencode
 
 from src.config_loader import ConfigLoader
 from src.file_transaction import atomic_write_text
+from src.harness.codex_executable import local_client_version
+from src.provider_limits.model_snapshot import account_catalog
 from src.provider_limits.provider_limit_channel import resolve_provider_test_channel
 from src.providers.curl_transport import CurlHttpTransport, CurlTransportError
 from src.provider_limits.provider_limit_schema import PROVIDER_LIMIT_SCHEMA_VERSION
 from src.provider_limits.provider_limit_schema import provider_limit_path
 from src.provider_limits.provider_limit_schema import read_provider_limit_file
 from src.provider_auth import resolve_provider_request_credentials
+from src.provider_auth.codex_oauth import RESPONSES_BASE_URL
 from src.provider_auth.credentials import uses_openai_oauth
 from src.provider_models import account_discovery_binding
 from src.provider_auth.ark_cli import ArkOAuthError
@@ -85,6 +88,8 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
     endpoint = ""
     headers: dict[str, str] = {}
     source = "api"
+    client_version = None
+    version_source = None
     try:
         if provider_type == "openai" and provider.get("authMode") == "chatgpt_plan":
             from src.provider_auth import chatgpt_plan
@@ -104,7 +109,14 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
         suffix = "/models"
         if uses_openai_oauth(provider):
             source = "codex"
-            suffix += "?" + urlencode({"client_version": _latest_codex_client_version(timeout_seconds=timeout_seconds)})
+            # Use the installed client's compatibility version. Authentication
+            # still comes exclusively from the account bound to this provider.
+            version_source = "local_cli"
+            client_version = local_client_version(timeout_seconds=timeout_seconds)
+            if client_version is None:
+                version_source = "npm"
+                client_version = _latest_codex_client_version(timeout_seconds=timeout_seconds)
+            suffix += "?" + urlencode({"client_version": client_version})
         if str(provider.get("authMode") or "api_key").lower() == "api_key" and not provider.get("apiKey") and not provider.get("authAccountId"):
             raise ValueError("provider.apiKey is required")
         credentials = resolve_provider_request_credentials(provider)
@@ -119,7 +131,7 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
             marker="__PROVIDER_MODELS_HTTP_CODE__:",
         )
         if response.status_code < 200 or response.status_code >= 300:
-            return _model_result(
+            result = _model_result(
                 False,
                 tested_at=tested_at,
                 endpoint=endpoint,
@@ -127,26 +139,45 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
                 status_code=response.status_code,
                 source=source,
             )
-        payload = json.loads(response.body) if response.body.strip() else {}
-        model_ids = _extract_model_ids(payload, provider_type)
-        return _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids, status_code=response.status_code, source=source)
+        else:
+            payload = json.loads(response.body)
+            model_ids = _extract_model_ids(payload, provider_type, codex=source == "codex")
+            result = _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids,
+                                   status_code=response.status_code, source=source)
     except ArkOAuthError as exc:
         return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=str(exc), source=source)
     except CurlTransportError as exc:
-        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"curl: {exc}", headers), source=source)
+        result = _model_result(False, tested_at=tested_at, endpoint=endpoint,
+                               reason=_sanitize_error(str(exc), headers), source=source)
     except Exception as exc:
-        return _model_result(False, tested_at=tested_at, endpoint=endpoint, reason=_sanitize_error(f"{type(exc).__name__}: {exc}", headers), source=source)
+        result = _model_result(False, tested_at=tested_at, endpoint=endpoint,
+                               reason=_sanitize_error(f"{type(exc).__name__}: {exc}", headers), source=source)
+    if version_source:
+        result["client_version_source"] = version_source
+    if client_version:
+        result["client_version"] = client_version
+    return result
 
 
 def _load_existing_provider_limit() -> dict[str, Any]:
-    try:
-        payload = read_provider_limit_file()
-    except Exception:
-        payload = {"schema_version": PROVIDER_LIMIT_SCHEMA_VERSION, "generated_at": "", "providers": {}}
+    payload = read_provider_limit_file()
     payload.pop("path", None)
     if not isinstance(payload.get("providers"), dict):
-        payload["providers"] = {}
+        raise ValueError("ProviderLimit.json field 'providers' must be an object")
     return payload
+
+
+def _previous_codex_catalog(entry: dict, binding: list[str], result: dict) -> tuple[list[str], str]:
+    """A failed refresh may display prior evidence only for this exact Codex account."""
+    previous = entry.get("model_discovery")
+    if (result["source"] != "codex" or result["supported"] or not binding
+            or not isinstance(previous, dict) or previous.get("source") != "codex"
+            or previous.get("binding") != binding):
+        return [], ""
+    url = result.get("endpoint")
+    if url and url.partition("?")[0] != RESPONSES_BASE_URL + "/models":
+        return [], ""
+    return account_catalog(entry, binding)
 
 
 def _merge_model_result(output: dict[str, Any], provider_id: str, provider: dict[str, Any], result: dict[str, Any]) -> None:
@@ -154,18 +185,26 @@ def _merge_model_result(output: dict[str, Any], provider_id: str, provider: dict
     entry = providers.get(provider_id) if isinstance(providers.get(provider_id), dict) else {}
     manual_model_ids = _normalized_model_ids(entry.get("manual_model_ids"))
     binding = account_discovery_binding(provider)
+    cached_ids, last_success_at = [], ""
+    if uses_openai_oauth(provider) and str(provider.get("authAccountId") or "").strip():
+        cached_ids, last_success_at = _previous_codex_catalog(entry, binding, result)
+    available = cached_ids if last_success_at else _normalized_model_ids(result["model_ids"])
+    if not binding:
+        available = _normalized_model_ids([*available, *manual_model_ids])
     entry.update(
         {
             "provider_id": provider_id,
             "type": str(provider.get("type") or entry.get("type") or "").strip(),
             "model": str(provider.get("model") or entry.get("model") or ""),
-            "available_model_ids": _normalized_model_ids(result["model_ids"] if binding else [*result["model_ids"], *manual_model_ids]),
+            "available_model_ids": available,
             "manual_model_ids": manual_model_ids,
             "model_discovery": {
                 "supported": result["supported"],
                 "tested_at": result["tested_at"],
                 "source": result["source"],
                 "model_count": len(result["model_ids"]),
+                **({"last_success_at": last_success_at, "last_success_count": len(cached_ids)} if last_success_at else {}),
+                **{key: result[key] for key in ("client_version_source", "client_version") if key in result},
                 **({"binding": binding} if binding else {}),
                 **({"endpoint": result["endpoint"]} if result.get("endpoint") else {}),
                 **({"reason": result["reason"]} if result.get("reason") else {}),
@@ -215,9 +254,20 @@ def _model_result(
     }
 
 
-def _extract_model_ids(payload: Any, provider_type: str) -> list[str]:
+def _extract_model_ids(payload: Any, provider_type: str, *, codex: bool = False) -> list[str]:
     if not isinstance(payload, dict):
         raise ValueError("models response must be a JSON object")
+    if codex:
+        models = payload.get("models")
+        if not isinstance(models, list):
+            raise ValueError("Codex models response must contain a models list")
+        slugs = []
+        for item in models:
+            slug = item.get("slug") if isinstance(item, dict) else None
+            if not isinstance(slug, str) or not slug.strip():
+                raise ValueError("Codex model must include a non-empty slug")
+            slugs.append(slug.strip())
+        return list(dict.fromkeys(slugs))
     items = payload.get("models") if provider_type == "gemini" else payload.get("data")
     if items is None:
         items = payload.get("data") if provider_type == "gemini" else payload.get("models")
@@ -246,7 +296,7 @@ def _model_id_from_item(item: Any, provider_type: str) -> str:
 
 
 def _latest_codex_client_version(*, timeout_seconds: float) -> str:
-    """Read OpenAI's published npm latest tag for each model directory refresh."""
+    """For installations without a Codex CLI, read the published stable package version."""
     endpoint = "https://registry.npmjs.org/@openai/codex/latest"
     try:
         response = _CURL.request(

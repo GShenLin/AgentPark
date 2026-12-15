@@ -7,7 +7,7 @@ from src.harness.node import HarnessNode
 class Node(HarnessNode):
     harness_id = 'acp_agent'
     name = 'ACP Agent'
-    description = 'Send tasks to a local ACP agent using its native login and session settings.'
+    description = 'Run AgentPark Agent or another ACP agent with its own tools and session settings.'
     live_user_input = True
     common_config_defaults = {
         **HarnessNode.common_config_defaults,

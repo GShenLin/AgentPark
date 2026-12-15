@@ -1,8 +1,8 @@
 import json
-import subprocess
 
 import pytest
 
+from src.harness import codex_executable
 from src.provider_auth.credentials import ProviderRequestCredentials
 from src.provider_model_discovery import discover_provider_models
 from src.providers.curl_types import CurlResponse, CurlTransportError
@@ -13,6 +13,60 @@ _CODEX_PROVIDER = {
     "authMode": "codex",
 }
 _REGISTRY = "https://registry.npmjs.org/@openai/codex/latest"
+_CODEX_URL = "https://chatgpt.com/backend-api/codex"
+
+
+@pytest.fixture(autouse=True)
+def isolated_cli(tmp_path, monkeypatch):
+    monkeypatch.delenv("CODEX_PATH", raising=False)
+    monkeypatch.setenv("AGENTPARK_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(codex_executable, "resolve_command", lambda name: name)
+    monkeypatch.setattr(codex_executable, "find_executable", lambda command: None)
+
+
+@pytest.mark.parametrize("mode", ["codex", "oauth"])
+@pytest.mark.parametrize("override", [True, False])
+def test_installed_cli_only_supplies_version_and_account_stays_bound(monkeypatch, mode, override):
+    binary = "custom-codex" if override else "codex"
+    if override:
+        monkeypatch.setenv("CODEX_PATH", binary)
+    commands = []
+    urls = []
+
+    def cli(argv, *, cwd, env, timeout):
+        assert argv == [binary, "--version"]
+        assert timeout == 3
+        commands.append(argv)
+        return "codex-cli 0.177.4\n"
+
+    def credentials(provider):
+        assert provider["authAccountId"] == "bound"
+        return ProviderRequestCredentials(_CODEX_URL, {"Authorization": "Bearer test", "ChatGPT-Account-ID": "expected"})
+
+    def get(self, *, url, headers, timeout_sec):
+        assert url == _CODEX_URL + "/models?client_version=0.177.4"
+        assert headers == {"Authorization": "Bearer test", "ChatGPT-Account-ID": "expected"}
+        urls.append(url)
+        return CurlResponse('{"models":[{"slug":"gpt-6.3-astra"}]}', 200)
+
+    monkeypatch.setattr(codex_executable, "find_executable", lambda command: codex_executable.CodexExecutable(command))
+    monkeypatch.setattr(codex_executable, "run_process", cli)
+    monkeypatch.setattr("src.provider_model_discovery.resolve_provider_request_credentials", credentials)
+    monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport.request", get)
+    result = discover_provider_models({**_CODEX_PROVIDER, "authMode": mode, "authAccountId": "bound"}, timeout_seconds=3)
+    assert result["supported"] is True
+    assert result["client_version_source"] == "local_cli" and result["client_version"] == "0.177.4"
+    assert result["model_ids"] == ["gpt-6.3-astra"]
+    assert len(urls) == len(commands) == 1
+
+
+def test_broken_local_version_is_not_silently_replaced(monkeypatch):
+    monkeypatch.setattr(codex_executable, "find_executable", lambda command: codex_executable.CodexExecutable(command))
+    monkeypatch.setattr(codex_executable, "run_process", lambda *a, **kw: "codex-cli 1.2.3&extra=1")
+    monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport.request", lambda *a, **kw: pytest.fail("network"))
+    result = discover_provider_models(_CODEX_PROVIDER, timeout_seconds=1)
+    assert not result["supported"] and "Unrecognized Codex version" in result["reason"]
+    assert result["client_version_source"] == "local_cli" and "client_version" not in result
 
 
 @pytest.mark.parametrize("mode", ["codex", "oauth"])
@@ -24,7 +78,7 @@ def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch, 
     def unexpected_cli(*args, **kwargs):
         raise AssertionError("Model discovery must not invoke the local CLI")
 
-    monkeypatch.setattr(subprocess, "run", unexpected_cli)
+    monkeypatch.setattr(codex_executable, "run_process", unexpected_cli)
 
     def registry_request(self, **kwargs):
         assert kwargs["url"] == _REGISTRY
@@ -52,6 +106,7 @@ def test_discovery_reads_online_latest_each_time_without_local_cli(monkeypatch, 
             {**_CODEX_PROVIDER, "authMode": mode, "authAccountId": "bound", "codexClientVersion": "0.155.1"}, timeout_seconds=2,
         )
         assert result["supported"] is True
+        assert result["client_version_source"] == "npm"
         assert result["model_ids"] == ["gpt-6.1-sol"]
     assert requested == [
         f"https://chatgpt.com/backend-api/codex/models?client_version={version}"
@@ -94,6 +149,7 @@ def test_api_key_provider_does_not_query_codex_registry(monkeypatch):
         raise AssertionError("API key model discovery must not query the Codex version")
 
     monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport.request", unexpected_registry)
+    monkeypatch.setattr("src.provider_model_discovery.local_client_version", unexpected_registry)
     monkeypatch.setattr(
         "src.providers.curl_transport.CurlHttpTransport._curl_get_text_once_raw",
         lambda self, **kwargs: CurlResponse('{"data":[{"id":"example-model"}]}', 200),

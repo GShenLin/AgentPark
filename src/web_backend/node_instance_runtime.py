@@ -9,6 +9,7 @@ from src.clock_config import build_clock_interval_fields, parse_clock_interval_s
 from src.console_interactive_sessions import send_console_interactive_input
 
 from . import node_runtime
+from .acp_access import require_acp_selection_access
 from src.node_storage import runtime_paths
 from .channel_api import call_channel_http
 from src.node_storage.node_state_machine import parse_node_state
@@ -169,6 +170,7 @@ class NodeInstanceRuntime(HostBoundService):
         if context is not None and not isinstance(context, dict):
             raise HTTPException(status_code=400, detail="context must be object")
         context = dict(context or {})
+        require_acp_selection_access(context, request)
         context.update(
             {
                 key.removeprefix("_"): value
@@ -191,6 +193,7 @@ class NodeInstanceRuntime(HostBoundService):
                     node_config_path = self.graph_runtime._node_config_path(safe_node_instance_id, safe_graph_id)
                     if node_config_path and os.path.exists(node_config_path):
                         current = _read_json_dict(node_config_path)
+                        require_acp_selection_access(current, request)
                         if bool((current or {}).get("_delete_requested")):
                             raise HTTPException(status_code=409, detail="node is being deleted")
                         if isinstance(current, dict):

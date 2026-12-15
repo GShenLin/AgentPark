@@ -14,7 +14,7 @@ class HarnessDescriptor:
     transport: str
     homepage: str
     session_support: str
-    installation: Literal["npm", "hermes-python", "antigravity-native"] = "npm"
+    installation: Literal["npm", "hermes-python", "antigravity-native", "builtin"] = "npm"
     acp_args: tuple[str, ...] | None = None
 
 

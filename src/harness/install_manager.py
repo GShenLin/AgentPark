@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import threading
 from contextlib import ExitStack, contextmanager
@@ -13,7 +14,7 @@ from dataclasses import asdict
 from src.workspace_settings import get_workspace_root
 from .process import run_process
 from .file_lock import HarnessBusyError, file_lease
-from .registry import descriptor
+from .registry import AGENTPARK_ACP, descriptor, require_installable
 from .npm import npm_argv
 from .installation import NpmInstallation, external_npm_installation, package_entry, upgrade_installation
 from .updates import HarnessUpdate, check_updates, installed_version, latest_version, version_key
@@ -93,16 +94,23 @@ def resolve_command(harness_id: str, command: str = "") -> str:
 
 
 def command_argv(harness_id: str) -> list[str]:
-    if descriptor(harness_id).installation == "antigravity-native":
+    spec = descriptor(harness_id)
+    if spec == AGENTPARK_ACP:
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "acp"]
+        else:
+            script = Path(__file__).resolve().parents[2] / "scripts" / "agentpark_acp.py"
+            command = [sys.executable, "-I", "-u", str(script)]
+        return [*command, "--workspace-root", get_workspace_root()]
+    if spec.installation == "antigravity-native":
         from .antigravity_installation import command
         return command(install_root(harness_id))
-    if descriptor(harness_id).installation == "hermes-python":
+    if spec.installation == "hermes-python":
         from .hermes_installation import command
         return command(install_root(harness_id))
     managed = managed_argv(harness_id)
     if managed:
         return managed
-    spec = descriptor(harness_id)
     executable = shutil.which(spec.executable)
     if not executable:
         raise HarnessExecutableNotFound(f"{spec.name} is not installed.")
@@ -133,6 +141,9 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
               "executable_path": "", "error": "", "can_uninstall": False,
               "can_upgrade": False, "upgrade_error": "", **asdict(HarnessUpdate())}
     try:
+        if spec.installation == "builtin":
+            return {**result, "status": "ready", "source": "builtin",
+                    "executable_path": command_argv(harness_id)[0]}
         if spec.installation == "antigravity-native":
             from .antigravity_installation import check
             return {**asdict(spec), **check(install_root(harness_id), include_updates=include_updates)}
@@ -186,7 +197,11 @@ def runtime_installations(harness_id: str) -> tuple[str, ...]:
 @contextmanager
 def runtime_lease(harness_id: str):
     """Lease runtime files for this operation. Residents may retain them via pop_all()."""
-    descriptor(harness_id)
+    if descriptor(harness_id).installation == "builtin":
+        # A built-in runtime has no installation files under the npm updater.
+        with ExitStack() as leases:
+            yield leases
+        return
     installations = runtime_installations(harness_id)
     with _LOCK:
         for key in installations:
@@ -206,7 +221,7 @@ def runtime_lease(harness_id: str):
 
 
 def mutate_installation(harness_id: str, action: str) -> dict:
-    descriptor(harness_id)
+    require_installable(harness_id)
     if action not in {"install", "upgrade", "uninstall"}:
         raise ValueError(f"Unknown Harness operation: {action}")
     from .process_manager import HarnessProcesses

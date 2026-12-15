@@ -168,6 +168,8 @@ def execute_subagent(
         nonlocal tool_call_count
         if isinstance(event, dict) and str(event.get("type") or "").strip().lower() == "tool_call_end":
             tool_call_count += 1
+        if host is not None and isinstance(event, dict) and event.get("type") in {"tool_call_start", "tool_call_end"}:
+            parent_agent.tool_event_callback(event)
 
     try:
         from src.providers import create_agent, send_agent
@@ -182,6 +184,9 @@ def execute_subagent(
         )
         sub_agent.cancel_event = combined_cancel
         sub_agent.cancel_check = combined_cancel
+        host = getattr(parent_agent, "_agentpark_host", None)
+        if host is not None:
+            sub_agent._agentpark_host = host
         sub_agent.tool_event_callback = _subagent_tool_event
 
         sub_ctx = AgentRuntimeContext(

@@ -7,7 +7,7 @@ from src.mcp.harness_bridge import build_acp_agentpark_mcp_server, build_acp_rem
 from ..acp_client import AcpClient
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
 from ..acp_events import AcpEvents
-from ..acp_host import AcpHostCapabilities
+from ..acp_host import AcpClientRpcError, AcpHostCapabilities
 from ..acp_permission import NodePermission
 from ..acp_question import NodeQuestion
 from ..acp_remote_host import RemoteAcpHostCapabilities, build_remote_acp_directive, inspect_remote_acp_workspace
@@ -15,6 +15,7 @@ from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pe
 from ..acp_targets import TARGETS
 from ..acp_turn import run_acp_turn
 from ..install_manager import command_argv
+from ..registry import AGENTPARK_ACP
 from .cli_session import string_field, write_json
 from .resident import ResidentCliAdapter
 
@@ -28,7 +29,8 @@ class Adapter(ResidentCliAdapter):
         target = TARGETS[target_id]
         if context.values['_leased_installation'] != target.installation:
             raise ValueError('ACP target changed during launch; retry the operation.')
-        return [*command_argv(target.installation), *target.launch_args(request.approval_mode)], (target_id, selections)
+        args = target.launch_args(request.approval_mode, graph_id=request.graph_id)
+        return [*command_argv(target.installation), *args], (target_id, selections)
 
     def __init__(self):
         super().__init__()
@@ -70,7 +72,14 @@ class Adapter(ResidentCliAdapter):
             cancel_source=request.cancel_source, on_update=parser.handle,
             on_client_request=self.host.handle_request, on_close=self.host.close,
         )
-        init_info = initialize(client, client_capabilities=self.host.capabilities())
+        client_capabilities = self.host.capabilities()
+        if target_id == AGENTPARK_ACP.id:
+            if self.remote_directive:
+                # The built-in editor tools resolve paths against the local
+                # placeholder. The remote_workspace MCP server owns remote I/O.
+                client_capabilities = {}
+            client_capabilities['elicitation'] = {'form': {}}
+        init_info = initialize(client, client_capabilities=client_capabilities)
         capabilities = init_info['agentCapabilities']
         self.steering_supported = supports_steering(init_info)
         self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
@@ -88,6 +97,27 @@ class Adapter(ResidentCliAdapter):
         else:
             record = None
         restored_session = record is not None and record['cwd'] == request.cwd
+        saved_meta = load_session_meta(request.state_dir)
+        if target_id == AGENTPARK_ACP.id:
+            instruction = '\n\n'.join(filter(None, (self.remote_directive, request.instruction)))
+            if instruction:
+                params['systemPrompt'] = {'mode': 'append', 'content': [{'type': 'text', 'text': instruction}]}
+            # A resumed session may have been edited by another client or
+            # selected from history. Only replace it for an explicit config
+            # edit (including clearing all selections) or on creation.
+            if not restored_session:
+                saved_meta = {}
+            if saved_meta and not isinstance(saved_meta.get('node_selections'), dict):
+                raise ValueError('Missing AgentPark ACP node selections in session metadata.')
+            changed = bool(saved_meta) and saved_meta['node_selections'] != selections
+            if not restored_session or changed:
+                params['_meta'] = {'agentpark': {'selections': selections}}
+                effective_selections = selections
+            else:
+                effective_selections = {}
+        else:
+            saved_selections = saved_meta.get('selections') if isinstance(saved_meta.get('selections'), dict) else {}
+            effective_selections = {**selections, **saved_selections}
         if restored_session:
             sid = string_field(record, 'session_id')
             if 'resume' in capabilities.get('sessionCapabilities', {}):
@@ -107,9 +137,6 @@ class Adapter(ResidentCliAdapter):
             response = client.request('session/new', params)
             sid = string_field(response, 'sessionId')
         parser.bind(sid)
-        saved_meta = load_session_meta(request.state_dir)
-        saved_selections = saved_meta.get('selections') if isinstance(saved_meta.get('selections'), dict) else {}
-        effective_selections = {**selections, **saved_selections}
         fields = configure(client, sid, response, effective_selections)
         self.session_id = sid
         self.session_state = AcpSessionState(
@@ -121,10 +148,16 @@ class Adapter(ResidentCliAdapter):
             commands=list(saved_meta.get('commands') or []),
             session_info=dict(saved_meta.get('session_info') or {}),
             selections=dict(effective_selections),
+            node_selections=dict(selections) if target_id == AGENTPARK_ACP.id else None,
             pending_tools=normalize_pending_tools(saved_meta.get('pending_tools')) if restored_session else {},
         )
         for kind, update in startup_updates:
             self.session_state.apply_update(kind, update)
+        # Setters may emit state changes before the first prompt. After opening,
+        # route them to live state instead of the temporary startup buffer.
+        if target_id == AGENTPARK_ACP.id:
+            parser.on_state_update = self._handle_state_update
+            client.on_update = parser.handle
         write_json(state, {'session_id': sid, 'cwd': request.cwd})
         self.session_state.save(request.state_dir)
 
@@ -154,8 +187,7 @@ class Adapter(ResidentCliAdapter):
             raise RuntimeError('ACP session process is not active.')
         fields_by_id = {item['id']: dict(item) for item in self.session_state.controls}
         updated = apply_control_value(self.client, self.session_id, fields_by_id, config_id, value)
-        self.session_state.controls = list(updated.values())
-        self.session_state.selections[config_id] = value
+        self.session_state.apply_control_result(list(updated.values()), config_id, value)
         if self.state_dir is not None:
             self.session_state.save(self.state_dir)
         return self.session_state.to_dict()
@@ -171,6 +203,21 @@ class Adapter(ResidentCliAdapter):
         if effective_request.approval_mode == 'yolo':
             permission = lambda call, interrupted, _offered=None: None if interrupted() else 'allow_once'
         question = NodeQuestion(effective_request, events, self.client.is_alive)
+        if self.session_state is not None and self.session_state.target_id == AGENTPARK_ACP.id:
+            # The native agent already received these as session instructions.
+            # Keep them out of user history and leave slash commands intact.
+            effective_request = replace(effective_request, instruction="")
+
+            def handle_request(method, params):
+                if params.get('sessionId') != self.session_id:
+                    raise AcpClientRpcError(-32002, 'Request outside the active AgentPark session.')
+                if method != 'elicitation/create':
+                    return self.host.handle_request(method, params)
+                try:
+                    return question.elicit(params, lambda: self.host.on_poll is not None and self.host.on_poll())
+                except ValueError as exc:
+                    raise AcpClientRpcError(-32602, str(exc)) from exc
+            self.client.on_client_request = handle_request
         return run_acp_turn(
             self.client,
             self.session_id,

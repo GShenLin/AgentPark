@@ -51,7 +51,6 @@ def version_key(version: str) -> tuple:
 
 
 def installed_version(harness_id: str, root: Path, cli_version: str, *, package: str) -> str:
-    spec = descriptor(harness_id)
     manifest = root / "node_modules" / package / "package.json"
     if manifest.exists():
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -60,6 +59,11 @@ def installed_version(harness_id: str, root: Path, cli_version: str, *, package:
         version = data.get("version")
         version_key(version)
         return version
+    return parse_cli_version(harness_id, cli_version)
+
+
+def parse_cli_version(harness_id: str, cli_version: str) -> str:
+    spec = descriptor(harness_id)
     match = re.fullmatch(_CLI_FORMATS[harness_id], cli_version.strip())
     if not match:
         raise ValueError(f"Unrecognized {spec.name} version output: {cli_version!r}")
