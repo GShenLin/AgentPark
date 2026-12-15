@@ -407,6 +407,8 @@ const enUS: LocaleDefinition = {
     'common.unknown': 'Unknown',
     'common.update': 'Update',
     'language.action': 'Switch language',
+    'topbar.restartSuccess': 'Restart successful',
+    'topbar.restartFailed': 'Restart failed. Check the tray.',
     'topbar.restarting': 'Restarting',
     'topbar.title': 'AgentPark',
     'settings.authorization': 'Account management',

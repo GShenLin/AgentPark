@@ -100,10 +100,10 @@ async function openWorkspace(origin, nodeTarget) {
   }
 }
 
-function setWorkspaceRestarting(origin, restarting) {
+function setWorkspaceRestartState(origin, state) {
   const context = workspaces.get(origin)
   if (!context || context.win.isDestroyed()) return
-  context.win.webContents.send('workspace-window:restarting', restarting)
+  context.win.webContents.send('workspace-window:restart-state', state)
 }
 
-module.exports = { openWorkspace, setWorkspaceRestarting }
+module.exports = { openWorkspace, setWorkspaceRestartState }

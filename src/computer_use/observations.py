@@ -214,7 +214,9 @@ def collect_observations(
         'settled_elapsed_ms': settled_elapsed_ms,
         'render_complete_verified': False,
         'next': (
-            'Inspect the returned images/state before choosing the next action or act_sequence. '
+            'Inspect the returned images/state. For continuous game goals with authorized vision, use '
+            'run_desktop_task(gameplay={window,observation_id,area,anchor,controls},background=true). '
+            'Include move_relative for a verified mouse camera, and search when the subject leaves view. '
             'Use that window\'s observation_id and coordinates relative to that image '
             '(or use inspect_region for 1:1 native-pixel zoom on dense UI).'
         ),

@@ -19,7 +19,7 @@ test('the whole tray icon flashes while messages are unread and each right-click
     destroy() { this.destroyed = true }
   }
   const channels = [], states = []
-  let disconnected = 0, authenticate
+  let disconnected = 0, authenticate, failWorker
   class Channel {
     constructor(target, disconnect) {
       this.disconnect = () => { this.closed = true; disconnect() }
@@ -29,7 +29,7 @@ test('the whole tray icon flashes while messages are unread and each right-click
     ready = Promise.resolve()
     request(action, fields) {
       requests.push({ action, fields })
-      return Promise.resolve(action === 'snapshot' ? current : action === 'device-chat-unread' ? { unread } : { ok: true })
+      return Promise.resolve(action === 'snapshot' ? current : action === 'device-chat-unread' ? { unread } : { ok: true, restart_request: 'a'.repeat(32) })
     }
     dispose() { this.closed = true }
   }
@@ -58,7 +58,11 @@ test('the whole tray icon flashes while messages are unread and each right-click
       if (id === './tray-channel.cjs') return { TrayChannel: Channel }
       if (id === './tray-menu.cjs') return require(id)
       if (id === './brand.cjs') return require(id)
-      if (id === './workspace-window.cjs') return { setWorkspaceRestarting: (_, state) => states.push(state), openWorkspace: async origin => { workspaces.push(origin) } }
+      if (id === './restart-monitor.cjs') return { monitorFailure: (_id, fail) => {
+        failWorker = fail
+        return () => { failWorker = undefined }
+      } }
+      if (id === './workspace-window.cjs') return { setWorkspaceRestartState: (_, state) => states.push(state), openWorkspace: async origin => { workspaces.push(origin) } }
       throw new Error(id)
     },
   })
@@ -127,7 +131,7 @@ test('the whole tray icon flashes while messages are unread and each right-click
   restart.click()
   await tick()
   assert.equal(requests.filter(item => item.action === 'restart').length, 1)
-  assert.deepEqual(states, [true])
+  assert.deepEqual(states, ['restarting'])
   channels[0].disconnect()
   assert.equal(disconnected, 0)
   const handoff = host.takeOver({ origin: 'http://127.0.0.1:8788', token: 'next', openWorkspace: true })
@@ -136,7 +140,9 @@ test('the whole tray icon flashes while messages are unread and each right-click
   authenticate()
   await handoff
   assert.equal(host.token, 'next')
-  assert.deepEqual(states, [true, false])
+  assert.deepEqual(states, ['restarting', 'succeeded'])
+  assert.match(tray.tooltip, /重启成功/)
+  assert.equal(failWorker, undefined)
   assert.equal(workspaces.length, 2)
   assert.equal(tray.destroyed, undefined)
   restart.click()
@@ -146,7 +152,17 @@ test('the whole tray icon flashes while messages are unread and each right-click
   assert.equal(host.restarting, false)
   assert.equal(disconnected, 0)
   assert.match(errors.pop()[1], /重启超时/)
-  assert.deepEqual(states, [true, false, true, false])
+  assert.deepEqual(states, ['restarting', 'succeeded', 'restarting', 'failed'])
+  restart.click()
+  await tick()
+  failWorker(new Error('build failed'))
+  assert.equal(host.restarting, false)
+  assert.equal(failWorker, undefined)
+  assert.match(errors.pop()[1], /build failed/)
+  assert.match(tray.tooltip, /重启失败/)
+  tray.emit('right-click')
+  await tick()
+  assert.match(tray.menu[0].label, /重启失败/)
   channels[1].disconnect()
   assert.equal(disconnected, 1)
   host.dispose()

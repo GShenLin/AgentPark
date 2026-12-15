@@ -1,0 +1,210 @@
+"""Continuous game controls. Only the engine's dispatch thread can write to the device."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ..contracts import ComputerUseError
+from ..timed_input import Edge
+from .capture import MAX_FRAME_AGE
+from .policy import Box, Contract, Match
+
+
+class Drive(Contract):
+    view: Literal['search', 'track', 'pan']
+    keys: list[Literal['w', 'a', 's', 'd', 'space']]
+    target: Box | None = None
+    yaw: int = Field(default=0, ge=-4000, le=4000)
+    pitch: int = Field(default=0, ge=-4000, le=4000)
+    button: Literal['mouse_left', 'mouse_right'] | None = None
+    hold_ms: int = Field(default=100, ge=50)
+    interval_ms: int = Field(default=400, ge=50)
+
+    @model_validator(mode='after')
+    def valid(self):
+        if len(self.keys) != len(set(self.keys)) or any(set(pair) <= set(self.keys) for pair in ('ws','ad')):
+            raise ValueError('Choose non-conflicting movement keys.')
+        if (self.view == 'track') != (self.target is not None):
+            raise ValueError('Only tracking requires a visible target.')
+        if self.button and (not self.target or self.hold_ms >= self.interval_ms):
+            raise ValueError('Button pulses need a visible target and a release between pulses.')
+        return self
+
+    def authorize(self, scope):
+        required = {'move_relative', *self.keys}
+        if self.button:
+            required.add(self.button)
+        if not required.issubset(scope.controls):
+            raise ComputerUseError('Live decision exceeds authorized game controls.')
+        if self.target:
+            self.target.check(scope.area.width, scope.area.height)
+
+
+@dataclass(frozen=True)
+class DriveMatch(Match):
+    generation: int
+    offset: float | None
+
+
+class DriveScheduler:
+    """Apply each new policy on its first local evaluation, preserving unchanged inputs."""
+    def __init__(self, device, inputs, origin, scope, *, clock=perf_counter):
+        self.device, self.inputs, self.origin, self.scope, self.clock = device, inputs, origin, scope, clock
+        self.stop_reason = self.next_deadline = self.started = self.onset = None
+        self.pending = self.drive = None
+        self.generation = self.applied_seq = self.last_seq = 0
+        self.down = set()
+        self.direction = 1
+        self.last_tick = self.next_press = self.release_at = 0.
+        self.x = self.y = 0.
+        self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
+        self.visible = False
+        self.searching = False
+        self.last_turn = None
+        self.max_turn_gap = self.max_age = self.active_time = self.turn_time = self.idle = self.max_idle = 0.
+
+    @property
+    def finished(self):
+        return False
+
+    @property
+    def held(self):
+        return bool(self.down)
+
+    def _record(self, key, down=False, dx=0, dy=0):
+        ms = round((self.clock()-self.origin)*1000)
+        self.inputs.dispatched(Edge(ms, self.generation-1, key, down, dx, dy), ms, tuple(sorted(self.down)))
+
+    def _up(self, key):
+        self.device.reflex_edge(key, False)
+        self.down.remove(key)
+        self._record(key)
+
+    def release(self):
+        errors = []
+        for key in sorted(self.down):
+            try:
+                self._up(key)
+            except Exception as exc:
+                errors.append(f'{key}: {exc}')
+        if errors:
+            raise ComputerUseError('Failed to release gameplay input: ' + ', '.join(errors))
+
+    def tick(self, signal, revision, tuning, cancelled):
+        now = self.clock()
+        if cancelled():
+            self.stop_reason = 'cancelled'
+            return
+        valid = (signal and signal.revision == revision and not tuning.paused
+                 and signal.streak >= tuning.confirmations and signal.captured <= signal.arrived <= now
+                 and now-signal.captured <= MAX_FRAME_AGE)
+        if not valid or (self.onset is not None and signal.since != self.onset):
+            if self.onset is not None:
+                self.stop_reason = 'scene_lost'
+            return
+        self.onset = signal.since
+        match = signal.match
+        if self.pending and match.generation == self.pending[0]:
+            self.generation, self.drive = self.pending
+            self.pending = None
+            self.applied_seq = signal.seq
+            self.seen = 0
+            if self.started is None:
+                self.started = self.last_tick = now
+        d = self.drive
+        if not d:
+            return
+        if self.scope.max_ms is not None and (now-self.started)*1000 >= self.scope.max_ms:
+            self.stop_reason = 'duration'
+            return
+        if signal.seq == self.last_seq and self.next_deadline and now < self.next_deadline:
+            return
+        if signal.seq != self.last_seq:
+            self.last_seq = signal.seq
+            self.seen = self.seen+1 if match.offset is not None else 0
+        self._update(d, signal, now, cancelled)
+
+    def _update(self, d, signal, now, cancelled):
+        dt = now-self.last_tick
+        self.last_tick = now
+        self.next_deadline = now+.008
+        offset = signal.match.offset
+        found = offset is not None
+        searching = d.view in ('search', 'track') and not found
+        if searching and self.visible:
+            self.losses += 1
+        if found and self.searching:
+            self.recovered += 1
+        self.visible, self.searching = found, searching
+        yaw, pitch = d.yaw, d.pitch
+        if searching:
+            yaw = d.yaw if d.view == 'search' and d.yaw else self.direction*320
+            pitch = 0
+        elif found:
+            # Offset is measured in half-view widths. Slow down into the center.
+            yaw = 0 if abs(offset) < .06 else offset*(abs(d.yaw) or 650)
+            pitch = 0
+        if yaw:
+            self.direction = 1 if yaw > 0 else -1
+        # Preserve an already confirmed hold across a fresh model box, but never across a miss.
+        confirmed = self.seen >= 2 or d.button in self.down
+        button = d.button if found and confirmed and abs(offset) <= .42 else None
+        wanted = list(d.keys)
+        if button and (now < self.release_at if button in self.down else now >= self.next_press):
+            wanted.append(button)
+        for key in sorted(self.down.difference(wanted)):
+            self._up(key)
+        for key in wanted:
+            if key in self.down:
+                continue
+            if not self.device.verify_reflex(key, self.scope.area, 'none'):
+                self.stop_reason = 'control_conflict'
+                return
+            if cancelled() or self.clock()-signal.captured > MAX_FRAME_AGE:
+                self.stop_reason = 'stale_edge'
+                return
+            self.device.reflex_edge(key, True)
+            self.down.add(key)
+            self._record(key, True)
+            if key == button:
+                self.pulses += 1
+                self.release_at = now+d.hold_ms/1000
+                self.next_press = now+d.interval_ms/1000
+        self.active_time += dt
+        self.idle = 0 if yaw or pitch or self.down else self.idle+dt
+        self.max_idle = max(self.max_idle, self.idle)
+        if not yaw and not pitch:
+            self.last_turn = None
+            self.x = self.y = 0.
+            return
+        self.turn_time += dt
+        self.x += dt*yaw
+        self.y += dt*pitch
+        dx, dy = round(self.x), round(self.y)
+        if not dx and not dy:
+            return
+        self.device.check()
+        if cancelled() or self.clock()-signal.captured > MAX_FRAME_AGE:
+            self.stop_reason = 'stale_edge'
+            return
+        self.device.relative(dx, dy)
+        self._record(None, dx=dx, dy=dy)
+        self.x -= dx
+        self.y -= dy
+        self.turns += 1
+        self.overlap += int(bool(self.down))
+        self.max_age = max(self.max_age, self.clock()-signal.captured)
+        if self.last_turn is not None:
+            self.max_turn_gap = max(self.max_turn_gap, now-self.last_turn)
+        self.last_turn = now
+
+    def stats(self):
+        return dict(mode='continuous', policies=self.generation, held=self.held,
+                    turns=self.turns, turns_with_other_input=self.overlap, pulses=self.pulses,
+                    tracking_losses=self.losses, reacquired=self.recovered,
+                    max_turn_gap_ms=round(self.max_turn_gap*1000, 2), max_idle_ms=round(self.max_idle*1000, 2),
+                    turn_fraction=round(self.turn_time/self.active_time, 3) if self.active_time else 0.,
+                    max_turn_frame_age_ms=round(self.max_age*1000, 2))

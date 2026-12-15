@@ -10,14 +10,19 @@ defineProps<{ canUseDeviceChat: boolean }>()
 const overlay = (typeof navigator === 'undefined' ? undefined
   : (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay)
 const setCaptionTone = overlay?.visible ? window.agentParkWorkspaceWindow?.setCaptionTone : undefined
-const restarting = ref(false)
+const restartStatus = ref<'idle' | 'restarting' | 'succeeded' | 'failed'>('idle')
+let successTimer: ReturnType<typeof setTimeout> | undefined
 let stopRestart: (() => void) | undefined
 let themeObserver: MutationObserver | undefined
 
 onMounted(() => {
-  stopRestart = window.agentParkWorkspaceWindow?.onRestartChanged?.(active => {
-    if (restarting.value && !active) reconnectAppEventStream()
-    restarting.value = active
+  stopRestart = window.agentParkWorkspaceWindow?.onRestartChanged?.(state => {
+    clearTimeout(successTimer)
+    restartStatus.value = state
+    if (state === 'succeeded') {
+      reconnectAppEventStream()
+      successTimer = setTimeout(() => { restartStatus.value = 'idle' }, 5000)
+    }
   })
   if (!setCaptionTone) return
   const root = document.documentElement
@@ -28,6 +33,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearTimeout(successTimer)
   stopRestart?.()
   themeObserver?.disconnect()
 })
@@ -39,7 +45,9 @@ onUnmounted(() => {
       <img class="brand-symbol" :src="brandIcon" width="28" height="28" alt="" />
       <span>{{ t('topbar.title') }}</span>
       <Transition name="restart">
-        <span v-if="restarting" role="status" class="restart-status">{{ t('topbar.restarting') }}</span>
+        <span v-if="restartStatus !== 'idle'" role="status" class="restart-status">
+          {{ t(restartStatus === 'restarting' ? 'topbar.restarting' : restartStatus === 'succeeded' ? 'topbar.restartSuccess' : 'topbar.restartFailed') }}
+        </span>
       </Transition>
     </div>
     <div class="topbar-actions">

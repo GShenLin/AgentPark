@@ -407,6 +407,8 @@ const zhCN: LocaleDefinition = {
     'common.unknown': '未知',
     'common.update': '更新',
     'language.action': '切换语言',
+    'topbar.restartSuccess': '重启成功',
+    'topbar.restartFailed': '重启失败，请查看托盘提示',
     'topbar.restarting': '重启中',
     'topbar.title': 'AgentPark',
     'settings.authorization': '账号管理',

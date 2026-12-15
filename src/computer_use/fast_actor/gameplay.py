@@ -23,6 +23,12 @@ class Gameplay(Contract):
     threshold: float = Field(default=.87, ge=.80, le=1)
     max_ms: int | None = Field(default=None, ge=50)
     cue_id: str | None = Field(default=None, min_length=32, max_length=32)
+    continuous: bool | None = None
+
+    @property
+    def live(self):
+        return self.continuous if self.continuous is not None else (
+            'move_relative' in self.controls and not self.cue_id and not {'e', 'f'}.intersection(self.controls))
 
     def exceeds_budget(self, duration_ms: int) -> bool:
         return self.max_ms is not None and duration_ms > self.max_ms
@@ -35,6 +41,8 @@ class Gameplay(Contract):
             raise ValueError('Use a small fixed anchor inside the gameplay area.')
         if len(set(self.controls)) != len(self.controls):
             raise ValueError('Choose a distinct set of authorized gameplay controls.')
+        if self.live and ('move_relative' not in self.controls or self.cue_id or {'e','f'}.intersection(self.controls)):
+            raise ValueError('Continuous camera control requires move_relative and no E/F cue interactions.')
         return self
 
 

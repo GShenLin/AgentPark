@@ -29,7 +29,7 @@ AREA = dict(x=32, y=20, width=128, height=96)
 ANCHOR = dict(x=36, y=24, width=20, height=20)
 LOCAL = dict(x=4, y=4, width=20, height=20)
 GOAL = 'Cross the clear path'
-SCOPE = dict(window=WINDOW, area=AREA, anchor=ANCHOR, controls=['w', 'a', 'move_relative'])
+SCOPE = dict(window=WINDOW, area=AREA, anchor=ANCHOR, controls=['w', 'a', 'move_relative'], continuous=False)
 HOLD = dict(action='hold_key', key='w', duration_ms=350)
 EXTEND = dict(anchor=LOCAL, controls=['w'], max_ms=700, review_at_ms=30)
 

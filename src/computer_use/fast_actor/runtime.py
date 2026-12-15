@@ -68,7 +68,7 @@ def dispatch_fast_task(
     *,
     goal: str,
     window_hint: str = '',
-    max_steps: int = 12,
+    max_steps: int | None = None,
     timeout_sec: int = 90,
     provider_id: str = '',
     model: str = '',
@@ -89,7 +89,7 @@ def dispatch_fast_task(
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
-            max_steps=max(1, min(25, int(max_steps))),
+            max_steps=(None if scope and scope.live else 12) if max_steps is None else max(1, int(max_steps)),
             timeout_sec=max(10, int(timeout_sec)),
         )
         owner = owner_for_agent(agent)

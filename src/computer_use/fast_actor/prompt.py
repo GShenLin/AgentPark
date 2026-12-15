@@ -67,3 +67,23 @@ def _build_turn_prompt(
                    for w in windows[:25] if w.get('title')]
         lines.append('Visible windows (choose select_window or launch_app): ' + json.dumps(compact, ensure_ascii=False))
     return '\n'.join(lines)
+
+
+def _match_window(windows: list[dict[str, Any]], hint: str) -> dict[str, Any] | None:
+    hint_clean = (hint or '').strip().lower()
+    if hint_clean:
+        for w in windows:
+            title = str(w.get('title') or '').lower()
+            app = str(w.get('app') or '').lower()
+            if hint_clean in title or hint_clean in app:
+                return w
+        return None
+    return next((w for w in windows if w.get('is_foreground') and w.get('title')), None)
+
+
+def _observation_thumbnail(service, state: dict[str, Any]) -> bytes | None:
+    obs_id = state.get('observation_id')
+    if not obs_id:
+        return None
+    obs = service.observations.get(obs_id)
+    return obs.thumbnail if obs is not None else None

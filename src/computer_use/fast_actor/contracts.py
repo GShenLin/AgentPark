@@ -21,7 +21,7 @@ class FastActorConfig:
     provider_id: str = DEFAULT_FAST_PROVIDER
     model: str = DEFAULT_FAST_MODEL
     reasoning_effort: str = 'low'
-    max_steps: int = 12
+    max_steps: int | None = 12
     timeout_sec: int = 90
     image_profile: str = 'fast'
     settle_mode: str = 'smart'

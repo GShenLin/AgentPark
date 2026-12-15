@@ -15,7 +15,8 @@ from ..service import ComputerUseService
 from ..step_schema import check_actor_steps
 from .contracts import FastActorConfig, FastActorResult, FastActorTurnTiming, SteeringQueue
 from .gameplay import Gameplay, GameplayView
-from .prompt import _build_turn_prompt, _collect_turn_images
+from .live import LivePlan, transport_label
+from .prompt import _build_turn_prompt, _collect_turn_images, _match_window, _observation_thumbnail
 from .reflex import ActorPlan
 from .turn_control import RunCancellation, TurnCancellation, elapsed_ms, measure
 from .vision_client import FastVisionClient
@@ -119,7 +120,8 @@ class FastDesktopActor:
                     windows = self.service.call('list_windows', owner, {}, run)['windows']
                     selected = _match_window(windows, window_hint)
                 turn = 0
-                while turn < self.config.max_steps:
+                limit = self.config.max_steps if self.config.max_steps is not None else float('inf')
+                while turn < limit:
                     turn += 1
                     run.check()
                     revision, new_steers = steering.drain_with_revision()
@@ -154,6 +156,28 @@ class FastDesktopActor:
                         if view:
                             if not last_observation:
                                 return finish('blocked', 'Lost the authorized gameplay observation.')
+                            if gameplay.live:
+                                plan = LivePlan(view, self.vision_client, goal, active_steering[-4:],
+                                                limit-turn+1, trace, hud)
+                                timing.decision_kind = 'live_game'
+                                public_observation = None
+                                try:
+                                    with measure(timing, 'execute_ms'):
+                                        result = self.service.run_actor_plan(owner, last_observation, plan, cancel, monitor)
+                                finally:
+                                    timing.reflex = plan.metrics
+                                    llm_turns += plan.calls
+                                    turn += max(0, plan.calls-1)
+                                steps_executed += plan.completed
+                                timing.outcome = plan.outcome
+                                if not result.get('observation_available'):
+                                    return finish('blocked', 'Live gameplay ended without a verified final view.')
+                                try:
+                                    publish(result, cancel)
+                                except ComputerUseError as exc:
+                                    return finish('blocked', f'Final gameplay verification failed: {exc}')
+                                return finish(plan.status, plan.summary, confirmation_reason=(
+                                    plan.summary if plan.status == 'needs_confirmation' else None))
                             images = [gameplay_image]
                             prompt_text = view.prompt(goal, active_steering[-4:], trace[-8:], turn, self.config.max_steps)
                         else:
@@ -317,7 +341,7 @@ class FastDesktopActor:
                         run.check()
                         timing.outcome = 'transport_error'
                         # The transport message may contain private request details.
-                        trace.append(f'Visual request failed ({type(exc).__name__}).')
+                        trace.append(f'Visual request failed ({transport_label(exc)}).')
                         return finish('error', 'Vision transport failed. Check the last result before replanning. '
                                       'Do not repeat earlier actions automatically.')
                     except PointerAreaError as exc:
@@ -359,23 +383,3 @@ class FastDesktopActor:
                 hud.hide()
             if self.hud is None and hud is not None:
                 hud.close()
-
-
-def _match_window(windows: list[dict[str, Any]], hint: str) -> dict[str, Any] | None:
-    hint_clean = (hint or '').strip().lower()
-    if hint_clean:
-        for w in windows:
-            title = str(w.get('title') or '').lower()
-            app = str(w.get('app') or '').lower()
-            if hint_clean in title or hint_clean in app:
-                return w
-        return None
-    return next((w for w in windows if w.get('is_foreground') and w.get('title')), None)
-
-
-def _observation_thumbnail(service: ComputerUseService, state: dict[str, Any]) -> bytes | None:
-    obs_id = state.get('observation_id')
-    if not obs_id:
-        return None
-    obs = service.observations.get(obs_id)
-    return obs.thumbnail if obs is not None else None

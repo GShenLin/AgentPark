@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
 from typing import Any, Protocol
 
 from src.config_loader import ConfigLoader
@@ -15,6 +14,7 @@ from ..step_schema import batch_schema, movement_steps
 from ..timed_input import TIMED_HELP
 from .contracts import FastActorConfig, FastActorDecision, ReflexPlan
 from .gameplay import GameplayChoices
+from .vision_response import _completed_function_arguments, _structured_error_message
 from .review import TEMPORAL_REVIEW_INSTRUCTIONS, TemporalReviewResult, check_frame_ids, temporal_review_tool_schema
 
 
@@ -127,6 +127,9 @@ def _gameplay_reflex_schema(scope, controls, directions):
 
 
 class FastVisionClient(Protocol):
+    def decide_live(self, *, prompt_text: str, images: list[tuple[str, str, str]],
+                    controls: list[str], cancel: Any): ...
+
     def decide_gameplay(self, *, prompt_text: str, images: list[tuple[str, str, str]],
                         scope: GameplayChoices, cancel: Any) -> FastActorDecision: ...
 
@@ -143,47 +146,6 @@ class FastVisionClient(Protocol):
                     controls: list[str], cancel: Any) -> MotionDecision: ...
 
 
-def _completed_function_arguments(body: str, function_name: str) -> str:
-    completed_output: list[dict[str, Any]] | None = None
-    for raw_line in body.split('\n'):
-        line = raw_line.strip()
-        if not line.startswith('data:'):
-            continue
-        data = line[5:].strip()
-        if not data or data == '[DONE]':
-            continue
-        event = json.loads(data)
-        if not isinstance(event, dict):
-            raise RuntimeError('Expected a Responses SSE event object.')
-        event_type = event.get('type')
-        if event_type in ('response.failed', 'response.incomplete', 'response.error', 'error'):
-            raise RuntimeError(f'Responses {function_name} request did not complete ({event_type}).')
-        if event_type != 'response.completed':
-            continue
-        if completed_output is not None:
-            raise RuntimeError('Expected a single response.completed event.')
-        response = event.get('response')
-        if not isinstance(response, dict) or response.get('status', 'completed') != 'completed':
-            raise RuntimeError('Expected a completed Responses object.')
-        output = response.get('output')
-        if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
-            raise RuntimeError('Expected a Responses output item list.')
-        completed_output = output
-
-    if completed_output is None:
-        raise RuntimeError('Responses stream ended without response.completed.')
-    calls = [item for item in completed_output if item.get('type') == 'function_call']
-    if len(calls) != 1 or calls[0].get('name') != function_name:
-        raise RuntimeError(f'Expected exactly one {function_name} function call in the completed response.')
-    call = calls[0]
-    if call.get('status', 'completed') != 'completed':
-        raise RuntimeError(f'Expected a completed {function_name} function call.')
-    arguments = call.get('arguments')
-    if not isinstance(arguments, str) or not arguments.strip():
-        raise RuntimeError(f'Expected non-empty {function_name} function arguments as a JSON string.')
-    return arguments
-
-
 class OpenAIResponsesFastVisionClient:
     """Stateless single-turn Responses API client using CurlHttpTransport."""
 
@@ -191,6 +153,7 @@ class OpenAIResponsesFastVisionClient:
         self.config = config
         self._provider_config = provider_config
         self._transport = CurlHttpTransport()
+        self._transport.provider_id = self.config.provider_id
 
     def _load_provider_config(self) -> dict[str, Any]:
         if self._provider_config is not None:
@@ -216,6 +179,12 @@ class OpenAIResponsesFastVisionClient:
             cancel=cancel,
         )
         return FastActorDecision.model_validate_json(arguments)
+
+    def decide_live(self, *, prompt_text, images, controls, cancel):
+        from .live import Decision, INSTRUCTIONS, live_tool
+        arguments = self._request_function(instructions=INSTRUCTIONS, tool=live_tool(controls),
+                                           prompt_text=prompt_text, images=images, cancel=cancel)
+        return Decision.model_validate_json(arguments)
 
     def decide_gameplay(self, *, prompt_text, images, scope: GameplayChoices, cancel) -> FastActorDecision:
         # Build a new tool containing no desktop navigation or UI operations.
@@ -367,27 +336,3 @@ class OpenAIResponsesFastVisionClient:
                 f'Responses {function_name} request failed (HTTP {resp.status_code}){suffix}'
             )
         return _completed_function_arguments(resp.body, function_name)
-
-
-def _structured_error_message(body: str, secrets: Iterable[str]) -> str:
-    try:
-        parsed = json.loads(body)
-    except (TypeError, ValueError):
-        return ''
-    err = parsed.get('error') if isinstance(parsed, dict) else None
-    message = err.get('message') if isinstance(err, dict) else None
-    if not isinstance(message, str) or not message.strip():
-        return ''
-    # Strip credentials before applying the display limit, including bare bearer tokens.
-    sensitive = set()
-    for secret in secrets:
-        value = secret.strip()
-        if value:
-            sensitive.add(value)
-            scheme, _, token = value.partition(' ')
-            if scheme.lower() == 'bearer' and token.strip():
-                sensitive.add(token.strip())
-    text = message
-    for value in sorted(sensitive, key=len, reverse=True):
-        text = text.replace(value, '[redacted]')
-    return text.strip()[:240]

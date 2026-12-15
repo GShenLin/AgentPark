@@ -40,9 +40,18 @@ class AnnotationHost:
     def _receive(self, identity, timeout):
         deadline = time.monotonic() + timeout
         response = self.mailbox / 'response.json'
+        pending = None
         while time.monotonic() < deadline:
-            if response.exists():
-                result = json.loads(response.read_text(encoding='utf-8'))
+            try:
+                raw = response.read_text(encoding='utf-8')
+            except (FileNotFoundError, PermissionError) as exc:
+                # Electron replaces this mailbox atomically. Windows can briefly deny an open
+                # while the previous file is being replaced. Never resend the command.
+                if isinstance(exc, PermissionError):
+                    pending = exc
+            else:
+                pending = None
+                result = json.loads(raw)
                 if result.get('id') == 'fatal' or result.get('id') == identity:
                     if result.get('ok') is not True:
                         raise RuntimeError(result.get('error') or '桌面标注没有确认操作成功。')
@@ -50,6 +59,8 @@ class AnnotationHost:
             if self.process.poll() is not None:
                 raise RuntimeError('桌面标注进程已退出，请重新开启。')
             time.sleep(0.03)
+        if pending:
+            raise pending
         raise RuntimeError('桌面标注未在限定时间内确认，请重新开启。')
 
     def command(self, payload):

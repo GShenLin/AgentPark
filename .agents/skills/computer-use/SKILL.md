@@ -14,6 +14,15 @@ Call `deactivate_skill("computer-use")` when desktop work is done. Reading this 
 
 The main model takes seconds per turn. Choose the controller before moving.
 
+For moving subjects or free camera games, delegate the full goal to FastDesktopActor once.
+With authorized sharing, call `run_desktop_task(goal=..., gameplay=..., background=true)`.
+Use the fresh window and observation ID, the playable area containing the pointer, and a fixed HUD
+anchor. Include `move_relative` for a verified mouse camera and the actual authorized bindings,
+e.g. `["w","a","s","d","move_relative","mouse_left"]`. Omit max_steps and window_hint.
+State the visible success condition, ask for continuous tracking and a camera sweep when the subject
+leaves view. The local controller keeps moving, looking and checking the target between visual reviews.
+Wait on that task or steer it. Do not issue competing batches or repeat clicks on stale images.
+
 - For a visible cue or repeated conditional input use `start_realtime_session` with a verified anchor
   and the local policy below. Let it react to frames. Do not poll screenshots to time inputs.
 - For navigation requiring visual decisions, when sharing the gameplay crop is authorized, use
@@ -125,7 +134,8 @@ Keep private details out of goals and steering. For a game-only scope never swit
 desktop delegation, a full-window watch review or a visible-region capture.
 
 Give a visually verifiable goal, known bindings, end condition and permitted route. The actor
-can execute overlapping holds, steer during movement or trigger a local reflex. A continuation
+defaults to continuous control with move_relative and no E/F interaction. The live session
+uses max_ms only if explicitly supplied. Set continuous=false for a fixed timeline. A timeline continuation
 uses one extra model call from a moving frame. Leave at least one more call to confirm the result.
 A late review cannot restart movement. Inspect `turn_timings[].reflex` for the reason and carried
 keys. The returned viewport is historical. Observe afresh before the next direct action.

@@ -1,7 +1,8 @@
 const { Tray, Menu, nativeImage, dialog, shell } = require('electron')
 const { TrayChannel } = require('./tray-channel.cjs')
 const { trayMenu, validateSnapshot } = require('./tray-menu.cjs')
-const { openWorkspace, setWorkspaceRestarting } = require('./workspace-window.cjs')
+const { monitorFailure } = require('./restart-monitor.cjs')
+const { openWorkspace, setWorkspaceRestartState } = require('./workspace-window.cjs')
 const { trayIconPath } = require('./brand.cjs')
 
 const TRAY_ICON_SIZE = 32
@@ -23,7 +24,8 @@ function startTray(target, onDisconnect) {
   let disposed = false, opening = false
   let unread = 0, working = null, pollFailed = false
   let pollTimer, flashTimer
-  let restartTimer, candidate
+  let restartTimer, candidate, stopMonitor
+  let lastResult = ''
   function connect(launch) {
     const link = new TrayChannel(launch, () => {
       if (!disposed && channel === link && !restartTimer) onDisconnect()
@@ -32,31 +34,42 @@ function startTray(target, onDisconnect) {
   }
   let channel = connect(target)
 
-  function finishRestart() {
+  function finishRestart(state) {
+    stopMonitor?.()
+    stopMonitor = undefined
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    lastResult = (state === 'succeeded' ? '重启成功' : '重启失败') + ' · ' + time
     clearTimeout(restartTimer)
     restartTimer = undefined
     candidate?.dispose()
     candidate = undefined
-    setWorkspaceRestarting(target.origin, false)
+    setWorkspaceRestartState(target.origin, state)
     updateTooltip()
   }
 
   async function restart() {
     if (disposed || restartTimer) return
     restartTimer = setTimeout(() => {
-      finishRestart()
+      finishRestart('failed')
       report(new Error('重启超时，请检查 .runtime 下的重启日志。'))
       if (channel.closed) onDisconnect()
     }, 300000)
-    setWorkspaceRestarting(target.origin, true)
+    setWorkspaceRestartState(target.origin, 'restarting')
     updateTooltip()
     const original = channel
     try {
-      await original.request('restart')
+      const result = await original.request('restart')
+      if (!disposed && original === channel && restartTimer && result.restart_request) {
+        stopMonitor = monitorFailure(result.restart_request, error => {
+          finishRestart('failed')
+          report(error)
+          if (channel.closed) onDisconnect()
+        })
+      }
     } catch (error) {
       // The old process can exit before its acknowledgement reaches us.
       if (disposed || original !== channel || original.closed) return
-      finishRestart()
+      finishRestart('failed')
       throw error
     }
   }
@@ -73,7 +86,7 @@ function startTray(target, onDisconnect) {
       target = next
       previous.dispose()
       clearTimeout(pollTimer)
-      finishRestart()
+      finishRestart('succeeded')
       void pollUnread()
       await snapshot()
     } catch (error) {
@@ -94,7 +107,7 @@ function startTray(target, onDisconnect) {
   const actions = {
     openApp: () => run(async () => {
       await openWorkspace(target.origin)
-      if (!disposed && restartTimer) setWorkspaceRestarting(target.origin, true)
+      if (!disposed && restartTimer) setWorkspaceRestartState(target.origin, 'restarting')
     }),
     newNode: () => run(() => shell.openExternal(`${target.origin}/?desktop_action=new-node`)),
     openNode: node => run(() => channel.request('open-node', { graph_id: node.graph_id, node_id: node.node_id })),
@@ -102,9 +115,10 @@ function startTray(target, onDisconnect) {
   }
   function updateTooltip() {
     if (restartTimer) { tray.setToolTip('AgentPark · 重启中'); return }
+    const resultText = lastResult ? ' · ' + lastResult : ''
     const workingText = working === null ? '' : ` · Working ${working}`
     const unreadText = unread > 0 ? ` · ${unread} 条未读设备消息` : ''
-    tray.setToolTip(`AgentPark · 运行中${workingText}${unreadText}`)
+    tray.setToolTip(`AgentPark · 运行中${workingText}${unreadText}${resultText}`)
   }
   function updateUnread(count) {
     if (unread === count) return
@@ -163,7 +177,10 @@ function startTray(target, onDisconnect) {
     if (opening) return
     opening = true
     snapshot().then(state => {
-      if (!disposed) tray.popUpContextMenu(Menu.buildFromTemplate(trayMenu(state, actions)))
+      if (disposed) return
+      const menu = trayMenu(state, actions)
+      if (lastResult) menu.unshift({ label: lastResult, enabled: false })
+      tray.popUpContextMenu(Menu.buildFromTemplate(menu))
     }).catch(error => {
       console.error('Desktop tray snapshot:', error)
       if (!disposed) tray.popUpContextMenu(Menu.buildFromTemplate([
@@ -180,6 +197,7 @@ function startTray(target, onDisconnect) {
 
     dispose() {
       disposed = true
+      stopMonitor?.()
       clearTimeout(restartTimer)
       candidate?.dispose()
       clearTimeout(pollTimer)

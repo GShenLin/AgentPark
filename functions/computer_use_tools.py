@@ -114,7 +114,7 @@ def perform_secondary_action(window, observation_id, element_index, action, agen
                     'element_index': element_index, 'action': action}, agent)
 
 
-def run_desktop_task(goal, window_hint='', max_steps=12, timeout_sec=90, provider_id='', model='', background=False,
+def run_desktop_task(goal, window_hint='', max_steps=None, timeout_sec=90, provider_id='', model='', background=False,
                      gameplay=None, agent=None):
     return dispatch_fast_task(
         goal=goal, window_hint=window_hint, max_steps=max_steps,
@@ -177,7 +177,7 @@ inspect_region_declaration = _declaration('inspect_region',
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Batch one or more steps with window/focus guards and double-Esc stop. Send only observation_id and steps by default. Overlap movement and turning in one timeline when safe. ' + TIMED_HELP + _VERIFY,
+    'Fixed timeline only. For tracking or reacquiring a moving game subject use run_desktop_task with gameplay and move_relative. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
      'steps': batch_schema(allow_elements=True),
      'include_history': {'type': 'boolean', 'default': False,
@@ -218,14 +218,16 @@ _GAMEPLAY['description'] = (
     'Supply a fresh clean observation, area inside the game viewport, distinctive fixed HUD anchor '
     'inside area (both in screenshot pixels), allowed controls and optionally max_ms per plan. Omit window_hint. '
     'Optional cue_id binds an earlier calibrated E/F prompt to live confirmation. '
-    'Only the cropped view goes to the model. No UI, app selection, text or mouse button input.')
+    'With move_relative and no E/F, continuous local camera tracking is the default. Include authorized '
+    'WASD and mouse_left or mouse_right for simultaneous play. Area is the whole verified gameplay '
+    'viewport containing pointer_image, never the subject. Only the crop goes to vision. No UI or text.')
 run_desktop_task_declaration = _declaration('run_desktop_task',
-    'Delegate a multi-step goal to FastDesktopActor. For continuous gameplay with authorized visual sharing use gameplay and background=true, omit window_hint. For desktop UI use window_hint. Returns an execution trace and final observation. Double-Esc stops input.',
+    'Primary tool for continuous gameplay. With authorized visual sharing pass gameplay={window,observation_id,area,anchor,controls} and background=true. Include move_relative for camera tracking and search when the subject leaves view, plus verified movement and game buttons. Omit window_hint. For desktop UI use window_hint. Double-Esc stops input.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
      'gameplay': _GAMEPLAY,
      'background': {'type': 'boolean', 'default': False, 'description': 'Return a running task_id for steering and cancellation. Still controls the physical desktop. Wait for completion before any other desktop operation.'},
-     'max_steps': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 12},
+     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget including final review. Omit for continuous play until goal or timeout. Other tasks default to 12.'},
      'timeout_sec': {'type': 'integer', 'minimum': 10, 'default': 90},
      'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
      'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (defaults to gpt-6.1-terra).'}},

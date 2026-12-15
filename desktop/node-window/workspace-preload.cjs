@@ -1,10 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
-let restarting = false
+let restartState = 'idle'
 let restartListener
-ipcRenderer.on('workspace-window:restarting', (_event, active) => {
-  restarting = active
-  restartListener?.(active)
+ipcRenderer.on('workspace-window:restart-state', (_event, state) => {
+  restartState = state
+  restartListener?.(state)
 })
 
 let pendingNode
@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('agentParkWorkspaceWindow', {
   } : {}),
   onRestartChanged(listener) {
     restartListener = listener
-    listener(restarting)
+    listener(restartState)
     return () => { if (restartListener === listener) restartListener = undefined }
   },
   onNodeRequested(listener) {
