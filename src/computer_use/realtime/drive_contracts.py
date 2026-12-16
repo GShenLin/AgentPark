@@ -112,11 +112,12 @@ def resolve_wanted_controls(
     """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing and arrival auto-brake."""
     wanted: list[str] = []
     # 125Hz proximity auto-brake: during non-combat track approach ('w', no attack button), release 'w'
-    # the moment the tracked station/landmark/pond rim grows close so the player never overshoots.
+    # the moment the tracked station/landmark/pond rim reaches the player's feet or grows close so we never walk past it.
     box_h = match.box_norm[3] if (match is not None and match.box_norm is not None) else 0.0
+    near_feet = match is not None and match.offset_y is not None and match.offset_y >= 0.24
     arrived = (
         d.view == 'track' and d.button is None and found and match is not None
-        and (match.scale_ratio >= 1.65 or box_h >= 0.42)
+        and (match.scale_ratio >= 1.40 or box_h >= 0.26 or near_feet)
     )
     if not suppress_move:
         wanted.extend(k for k in d.keys if not (arrived and k == 'w'))

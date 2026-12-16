@@ -96,6 +96,7 @@ class DriveScheduler:
     def _interrupt(self, now, reason):
         # Called only by the device writer under the engine condition. Invalidate
         # the in-flight decision, including a late terminal answer, before rearming.
+        prev_combat = bool(self.drive and self.drive.button)
         self.release()
         self.chunks.clear()
         self.servo.reset()
@@ -117,9 +118,13 @@ class DriveScheduler:
         if reason == 'tracking_lost':
             self.paused_at = None
             self.resume_after = now
-            self.scan_until = now + 2.5
-            self.drive = Drive(view='search', keys=[])
-            self.searching = True
+            if prev_combat:
+                self.scan_until = now + 2.5
+                self.drive = Drive(view='search', keys=[])
+                self.searching = True
+            else:
+                # Non-combat navigation: keep heading steady when a distant landmark is briefly occluded.
+                self.drive = Drive(view='pan', keys=[])
             self.applied_seq = self.last_seq
         else:
             self.onset = None

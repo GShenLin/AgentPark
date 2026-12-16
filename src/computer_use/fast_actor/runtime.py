@@ -100,6 +100,9 @@ def _resolve_gameplay(
             raise ComputerUseError(
                 f'No visible window matched {window_hint!r}.' if window_hint else 'No foreground target window found.'
             )
+        if window_hint and not target.get('is_foreground'):
+            service.call('activate_window', owner, {'window': target}, cancel)
+            target = dict(target, is_foreground=True)
         state = service.call(
             'get_window_state',
             owner,

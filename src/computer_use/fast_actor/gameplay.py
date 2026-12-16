@@ -73,11 +73,45 @@ def _decode(observation):
     return pixels
 
 
+def _best_true_band(values, threshold: float) -> tuple[int, int]:
+    best = (0, 0)
+    start = None
+    for idx, val in enumerate(values):
+        if val >= threshold:
+            if start is None:
+                start = idx
+        elif start is not None:
+            if idx - start > best[1] - best[0]:
+                best = (start, idx)
+            start = None
+    if start is not None and len(values) - start > best[1] - best[0]:
+        best = (start, len(values))
+    return best
+
+
 def select_live_area(reference) -> Box:
-    """Return the full verified game viewport in screenshot pixels for HWND-locked live gameplay."""
+    """Return the playable 3D viewport in screenshot pixels, auto-cropping surrounding dark editor chrome if present."""
     w, h = int(reference.image_width), int(reference.image_height)
     if w < 12 or h < 12:
         raise ComputerUseError('Reference screenshot is too small for live gameplay.')
+    if getattr(reference, 'reference_image', None) and w >= 480 and h >= 270:
+        import cv2
+        import numpy as np
+        pixels = _decode(reference)
+        hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+        is_chrome = (hsv[:, :, 2] < 65) & (hsv[:, :, 1] < 35)
+        y0, y1 = _best_true_band((~is_chrome).mean(axis=1), 0.35)
+        if y1 > y0:
+            x0, x1 = _best_true_band((~is_chrome[y0:y1, :]).mean(axis=0), 0.55)
+            if x1 > x0:
+                y0, y1 = _best_true_band((~is_chrome[:, x0:x1]).mean(axis=1), 0.55)
+                bw, bh = x1 - x0, y1 - y0
+                ratio = (bw * bh) / float(w * h)
+                if 0.15 <= ratio <= 0.85 and bw >= 320 and bh >= 180:
+                    outside = np.ones((h, w), dtype=bool)
+                    outside[y0:y1, x0:x1] = False
+                    if float(is_chrome[outside].mean()) >= 0.78:
+                        return Box(x=x0, y=y0, width=bw, height=bh)
     return Box(x=0, y=0, width=w, height=h)
 
 

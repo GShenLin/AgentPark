@@ -161,6 +161,9 @@ class WindowsTimedInput:
         if control.startswith('mouse_'):
             if area is None:
                 raise ComputerUseError('Mouse input requires a verified area.')
+            if self.pointer_area is not None:
+                import win32gui
+                self._recenter_for_relative(win32gui, win32gui.GetCursorPos(), 0, 0)
             self._check_pointer(area)
             self._verified_button = control, area
         return True
@@ -184,12 +187,13 @@ class WindowsTimedInput:
         import win32gui
         point = win32gui.GetCursorPos()
         if self.pointer_area is not None:
+            point = self._recenter_for_relative(win32gui, point, dx, dy)
             self._check_pointer(self.pointer_area, point)
-        elif not self._owns_point(win32gui, point):
-            raise ComputerUseError('Relative input requires the cursor over the target.')
-        point = self._recenter_for_relative(win32gui, point, dx, dy)
-        if self.pointer_area is not None:
             self._check_pointer(self.pointer_area, (point[0]+dx, point[1]+dy))
+        else:
+            if not self._owns_point(win32gui, point):
+                raise ComputerUseError('Relative input requires the cursor over the target.')
+            point = self._recenter_for_relative(win32gui, point, dx, dy)
         left, top, right, bottom = self.observation.rect
         if not (left <= point[0] + dx < right and top <= point[1] + dy < bottom):
             raise ComputerUseError('Requested relative displacement leaves the window.')
