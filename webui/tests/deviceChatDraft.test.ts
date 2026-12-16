@@ -129,10 +129,21 @@ test.each(['desktop', 'mobile'] as const)('quotes an incoming message, restores 
   }
 
   async function chooseQuote() {
-    document.querySelector('.device-chat-bubble')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    const bubble = document.querySelector('.device-chat-bubble')!
+    if (layout === 'mobile') {
+      vi.useFakeTimers()
+      try {
+        const touch = { bubbles: true, pointerType: 'touch', isPrimary: true, pointerId: 1 }
+        bubble.dispatchEvent(new PointerEvent('pointerdown', touch))
+        await vi.advanceTimersByTimeAsync(500)
+        bubble.dispatchEvent(new PointerEvent('pointerup', touch))
+      } finally { vi.useRealTimers() }
+    } else {
+      bubble.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    }
     await nextTick()
     Array.from(document.querySelectorAll<HTMLButtonElement>('.message-menu button'))
-      .find(button => button.textContent?.trim() === '引用回复')!.click()
+      .find(button => button.textContent?.trim() === '引用')!.click()
     await nextTick()
   }
 
@@ -143,10 +154,8 @@ test.each(['desktop', 'mobile'] as const)('quotes an incoming message, restores 
   await nextTick()
   expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
   expect(composer().value).toBe('我的回复')
-  const replyButton = document.querySelector<HTMLButtonElement>('.device-chat-message .device-chat-reply-action')!
-  expect(replyButton.textContent?.trim()).toBe('引用回复')
-  replyButton.click()
-  await nextTick()
+  expect(document.querySelector('.device-chat-message-meta')?.textContent).not.toContain('引用')
+  await chooseQuote()
   expect(document.querySelector('.device-chat-reply-draft')?.textContent).toContain('对方的原话')
   await closeInbox()
   await openConversation()

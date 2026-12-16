@@ -57,7 +57,7 @@ onScopeDispose(() => window.removeEventListener('resize', positionMenu))
           <ActionButton variant="menu" @click="emit('translate', 'en')">翻译成英文</ActionButton>
         </template>
         <template v-else>
-          <ActionButton v-if="canReply" variant="menu" @click="emit('reply')">引用回复</ActionButton>
+          <ActionButton v-if="canReply" variant="menu" @click="emit('reply')">引用</ActionButton>
           <ActionButton v-if="hasText" variant="menu" @click="emit('copy')">复制</ActionButton>
           <ActionButton v-if="hasImage" variant="menu" @click="emit('copyImage')">{{ t('image.copy') }}</ActionButton>
           <ActionButton v-if="hasText" variant="menu" :disabled="translating" @click="chooseLanguage">
