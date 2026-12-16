@@ -15,7 +15,9 @@ from src.computer_use.fast_actor.telemetry import summarize_timings
 from src.computer_use.fast_actor.vision_ws import ResponsesWebSocketSession
 from src.computer_use.human_guard import Win32LowLevelInputMonitor
 from src.computer_use.service import ComputerUseService
+from src.providers.curl_types import CurlResponse
 from src.providers.openai_transport_errors import OpenAIHttpError
+from tests.test_computer_use_actor_plans import game  # noqa: F401
 
 
 WINDOW = {
@@ -152,6 +154,8 @@ def test_streaming_steps_dispatch_first_action_before_model_stream_completes(mon
                     'output': [{'type': 'function_call', 'name': 'desktop_step', 'status': 'completed', 'arguments': full_json}],
                 },
             })
+            # Real CurlStreamMixin yields a trailing CurlResponse(status_code=200) at EOF.
+            yield CurlResponse(body='', status_code=200)
         else:
             done_json = json.dumps({'kind': 'done', 'summary': 'verified'})
             yield json.dumps({'type': 'response.function_call_arguments.delta', 'delta': done_json})
@@ -162,6 +166,7 @@ def test_streaming_steps_dispatch_first_action_before_model_stream_completes(mon
                     'output': [{'type': 'function_call', 'name': 'desktop_step', 'status': 'completed', 'arguments': done_json}],
                 },
             })
+            yield CurlResponse(body='', status_code=200)
 
     monkeypatch.setattr(client._transport, 'stream_sse_data', fake_sse)
     actor = FastDesktopActor(service, client, config=cfg)
@@ -324,3 +329,72 @@ def test_six_clock_summary_computes_percentiles():
     assert summary['feedback']['max_ms'] == 120
     assert summary['transport_kinds'] == ['websocket']
     assert summary['live_review'] == {'median_ms': 500, 'p95_ms': 860, 'max_ms': 900}
+
+
+def test_select_static_anchor_prefers_top_toolbar_outside_area_and_reports_score(game):
+    from src.computer_use.fast_actor.gameplay import GameplayView, select_static_anchor
+    from src.computer_use.realtime.policy import Box
+    from tests.test_computer_use_actor_plans import AREA, WINDOW
+
+    service, device = game
+    # Paint high-contrast toolbar strip above AREA (y=0..20)
+    device.pixels[2:18, 12:80] = 220
+    device.pixels[5:14, 24:56] = 20
+    state = service.call('get_window_state', 'owner', dict(window=WINDOW, image_profile='crisp'))
+    ref = service.observations[state['observation_id']]
+    picked = select_static_anchor(ref, Box(**AREA))
+    assert picked.y + picked.height <= AREA['y']
+
+    from src.computer_use.fast_actor.gameplay import Gameplay
+    scope = Gameplay(window=WINDOW, observation_id=state['observation_id'], area=AREA,
+                     anchor=picked.model_dump(), controls=['w', 'move_relative'])
+    view = GameplayView(scope, ref)
+    # Corrupt the anchor strip and verify the error includes exact score and threshold diagnostics.
+    device.pixels[picked.y : picked.y + picked.height, picked.x : picked.x + picked.width] = 128
+    state2 = service.call('get_window_state', 'owner', dict(window=WINDOW, image_profile='crisp'))
+    with pytest.raises(ComputerUseError, match=r'score=.*threshold='):
+        view.image(service.observations[state2['observation_id']])
+
+
+def test_overlay_hud_reuses_warm_host_and_recovers_if_process_exits(tmp_path):
+    from src.computer_use.human_guard import HumanInterruptToken
+    from src.computer_use.overlay_hud import DesktopOverlayHud
+
+    hosts = []
+
+    class FakeHost:
+        def __init__(self):
+            self.mailbox = tmp_path
+            self.alive = True
+            self.closed = False
+            self.commands = []
+            self.process = SimpleNamespace(poll=lambda: None if self.alive else 1)
+
+        def command(self, payload):
+            self.commands.append(payload)
+            return {'ok': True, 'hud_visible': payload.get('visible', False)}
+
+        def close(self):
+            self.closed = True
+
+    def factory():
+        h = FakeHost()
+        hosts.append(h)
+        return h
+
+    hud = DesktopOverlayHud(host_factory=factory)
+    t1 = HumanInterruptToken()
+    assert hud.start(t1, label='run 1', required=True)
+    hud.hide()
+    assert len(hosts) == 1 and not hosts[0].closed
+    # Second run reuses the exact warm host!
+    t2 = HumanInterruptToken()
+    assert hud.start(t2, label='run 2', required=True)
+    assert len(hosts) == 1
+    hud.hide()
+    # If process dies, next start cleans up and respawns automatically.
+    hosts[0].alive = False
+    t3 = HumanInterruptToken()
+    assert hud.start(t3, label='run 3', required=True)
+    assert len(hosts) == 2 and hosts[0].closed
+    hud.close()

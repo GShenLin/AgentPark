@@ -9,7 +9,9 @@ from src.runtime_cancellation import CancellationRequested
 from ..contracts import ComputerUseError, PointerAreaError
 from ..frame_diff import mean_abs_diff
 from ..human_guard import GUARD_ERROR_REASONS, HumanInputGuard, HumanInterruptToken, HumanOverrideInterrupt
-from ..overlay_hud import DesktopOverlayHud
+from ..overlay_hud import DesktopOverlayHud, acquire_shared_hud
+
+_DEFAULT_OVERLAY_HUD = DesktopOverlayHud
 from ..sequence_executor import SequenceInterrupted
 from ..service import ComputerUseService
 from .contracts import FastActorConfig, FastActorResult, FastActorTurnTiming, SteeringQueue
@@ -17,10 +19,11 @@ from .gameplay import Gameplay, GameplayView
 from .live import LivePlan, transport_label
 from .prompt import _build_turn_prompt, _collect_turn_images, _match_window, _observation_thumbnail
 from .reflex import ActorPlan
-from .safety_gate import RepeatActionGuard, SafetyConfirmationRequired, classify_step_risk, classify_steps_risk
+from .safety_gate import RepeatActionGuard, SafetyConfirmationRequired, classify_steps_risk
 from .turn_control import RunCancellation, TurnCancellation, elapsed_ms, measure
 from .turn_execution import (
     attach_turn_clocks,
+    build_step_guard,
     call_vision_decision,
     execute_navigation_decision,
     finish_streamed_sequence,
@@ -98,8 +101,9 @@ class FastDesktopActor:
                 on_frame_event(public_observation if view else state)
 
         hud = self.hud
+        reused_shared_hud = hud is None and self.config.enable_hud and DesktopOverlayHud is _DEFAULT_OVERLAY_HUD
         if hud is None and self.config.enable_hud:
-            hud = DesktopOverlayHud()
+            hud = acquire_shared_hud() if reused_shared_hud else DesktopOverlayHud()
 
         active_token = interrupt_token or HumanInterruptToken()
         hud_attached = False
@@ -213,12 +217,8 @@ class FastDesktopActor:
                         stream_session = None
                         if (not view and self.config.mode == 'drive' and self.config.stream_steps
                                 and last_observation is not None and hasattr(self.service, 'create_streaming_sequence')):
-                            def _guard_step(step, _els=obs_elements):
-                                risk = classify_step_risk(step, elements=_els)
-                                if risk is not None:
-                                    raise SafetyConfirmationRequired(risk)
                             stream_session = self.service.create_streaming_sequence(
-                                owner, last_observation, cancel, monitor, step_guard=_guard_step,
+                                owner, last_observation, cancel, monitor, step_guard=build_step_guard(obs_elements),
                             )
                         with measure(timing, 'decision_ms'):
                             decision, ttfa_ms = call_vision_decision(
@@ -395,5 +395,5 @@ class FastDesktopActor:
             if hud_attached and hud is not None:
                 self.service.remove_listener(hud)
                 hud.hide()
-            if self.hud is None and hud is not None:
+            if self.hud is None and hud is not None and not reused_shared_hud:
                 hud.close()

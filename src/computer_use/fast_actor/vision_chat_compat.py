@@ -107,6 +107,8 @@ def request_chat_completions_function(
                 ):
                     raise_if_cancel_requested(cancel)
                     if isinstance(item, CurlResponse):
+                        if 200 <= item.status_code < 300:
+                            break
                         detail = _structured_error_message(item.body, secrets)
                         suffix = f': {detail}' if detail else '.'
                         raise RuntimeError(f'ChatCompletions {fn_name} failed (HTTP {item.status_code}){suffix}')

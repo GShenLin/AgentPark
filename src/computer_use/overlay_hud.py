@@ -1,6 +1,7 @@
 """Capture-excluded desktop HUD pill and live action ripple feedback for Computer Use."""
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -43,6 +44,12 @@ class DesktopOverlayHud:
             return False
         with self._lock:
             self._token = token
+            if self._host is not None and getattr(self._host, 'process', None) is not None and self._host.process.poll() is not None:
+                try:
+                    self._host.close()
+                except Exception:
+                    pass
+                self._host = None
             if self._host is None:
                 try:
                     self._host = self._host_factory()
@@ -128,6 +135,7 @@ class DesktopOverlayHud:
             self._visible = False
             self._pending = None
             self._updates.wait_for(lambda: not self._writing)
+            self._token = None
             host = self._host
         if host is None:
             return
@@ -204,3 +212,27 @@ class DesktopOverlayHud:
 
     def on_action_end(self, _payload: dict) -> None:
         pass
+
+
+_shared_hud_lock = threading.Lock()
+_shared_hud: DesktopOverlayHud | None = None
+
+
+def acquire_shared_hud() -> DesktopOverlayHud:
+    """Reuse one warm Electron HUD process across sequential desktop control runs."""
+    global _shared_hud
+    with _shared_hud_lock:
+        if _shared_hud is None:
+            _shared_hud = DesktopOverlayHud()
+        return _shared_hud
+
+
+def close_shared_hud() -> None:
+    global _shared_hud
+    with _shared_hud_lock:
+        hud, _shared_hud = _shared_hud, None
+    if hud is not None:
+        hud.close()
+
+
+atexit.register(close_shared_hud)

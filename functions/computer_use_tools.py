@@ -114,7 +114,7 @@ def perform_secondary_action(window, observation_id, element_index, action, no_a
                     'element_index': element_index, 'action': action, 'no_activate': bool(no_activate)}, agent)
 
 
-def start_live_game(goal, observation_id, area, anchor, controls, status_region=None, timeout_sec=90, agent=None):
+def start_live_game(goal, observation_id, area, controls, anchor=None, status_region=None, timeout_sec=90, agent=None):
     gameplay = dict(observation_id=observation_id, area=area, anchor=anchor, controls=controls,
                     continuous=True, status_region=status_region)
     return dispatch_fast_task(goal=goal, gameplay=gameplay, background=True, timeout_sec=timeout_sec, agent=agent)
@@ -228,13 +228,13 @@ start_live_game_declaration = _declaration('start_live_game',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Goal and visible completion condition.'},
      'observation_id': _OBSERVATION,
      'area': {**_GAMEPLAY['properties']['area'], 'description': 'Verified game viewport containing pointer_image in screenshot pixels.'},
-     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Static distinctive HUD or toolbar patch in window screenshot pixels. Local only.'},
+     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Optional static titlebar/toolbar anchor in screenshot pixels (NEVER moving 3D scenery). Omit to auto-pick a static top-bar patch outside the 3D viewport.'},
      'controls': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True,
                   'items': {'type': 'string', 'enum': ['w','a','s','d','space','move_relative','mouse_left','mouse_right']},
                   'description': 'Include verified move_relative camera and only authorized game controls.'},
      'status_region': {**_GAMEPLAY['properties']['area'], 'description': 'Optional fixed status indicator inside area, e.g. health bar fill. Screenshot pixels. Never use moving scenery.'},
      'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 90}},
-    ['goal', 'observation_id', 'area', 'anchor', 'controls'])
+    ['goal', 'observation_id', 'area', 'controls'])
 _GAMEPLAY['properties']['window'] = _WINDOW
 _GAMEPLAY['description'] = (
     'With permission to share game pixels, constrain visual decisions to an exact foreground game. '

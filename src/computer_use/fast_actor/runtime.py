@@ -17,7 +17,8 @@ from .contracts import (
     SteeringQueue,
 )
 from .loop import FastDesktopActor
-from .gameplay import Gameplay
+from .gameplay import Gameplay, select_static_anchor
+from ..realtime.policy import Box
 from .vision_client import OpenAIResponsesFastVisionClient
 
 
@@ -86,6 +87,12 @@ def dispatch_fast_task(
             raise ComputerUseError('mode must be one of drive, background, or guide.')
         if not isinstance(background, bool) or (background and current_tool_task() is None):
             raise ComputerUseError('Background control requires an agent-owned tool task and a boolean flag.')
+        owner = owner_for_agent(agent)
+        service = get_service()
+        if isinstance(gameplay, dict) and gameplay.get('anchor') is None:
+            _, ref = service.actor_reference(owner, gameplay, cancel_source_from_agent(agent))
+            area = Box.model_validate(gameplay.get('area'))
+            gameplay = dict(gameplay, anchor=select_static_anchor(ref, area).model_dump())
         scope = Gameplay.model_validate(gameplay) if gameplay is not None else None
         if scope and window_hint:
             raise ComputerUseError('Use the exact gameplay window without window_hint.')
@@ -98,8 +105,6 @@ def dispatch_fast_task(
             timeout_sec=max(10, int(timeout_sec)),
             mode=mode,
         )
-        owner = owner_for_agent(agent)
-        service = get_service()
         client = OpenAIResponsesFastVisionClient(cfg)
         actor = FastDesktopActor(service, client, config=cfg)
         run = ActiveDesktopRun(goal.strip())

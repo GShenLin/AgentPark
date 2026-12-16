@@ -22,8 +22,19 @@ const reply = value => {
 }
 const emitStop = () => {
   const payload = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, reason: 'hud_stop_button' }
-  fs.writeFileSync(path.join(mailbox, 'stop.tmp'), JSON.stringify(payload), 'utf8')
-  fs.renameSync(path.join(mailbox, 'stop.tmp'), path.join(mailbox, 'stop.json'))
+  const tmp = path.join(mailbox, 'stop.tmp')
+  const target = path.join(mailbox, 'stop.json')
+  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8')
+  for (let i = 0; i < 6; i++) {
+    try {
+      fs.renameSync(tmp, target)
+      return
+    } catch (error) {
+      if (error.code !== 'EPERM' || i === 5) throw error
+      const until = Date.now() + 15
+      while (Date.now() < until) {}
+    }
+  }
 }
 function clear() { clearTimeout(expiry); if (win && !win.isDestroyed()) win.hide(); drawingDisplay = null }
 function hideHud() { if (hudWin && !hudWin.isDestroyed()) hudWin.hide() }

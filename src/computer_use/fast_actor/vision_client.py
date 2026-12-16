@@ -357,6 +357,8 @@ class OpenAIResponsesFastVisionClient:
                 ):
                     raise_if_cancel_requested(cancel)
                     if isinstance(item, CurlResponse):
+                        if 200 <= item.status_code < 300:
+                            break
                         detail = _structured_error_message(item.body, secrets)
                         suffix = f': {detail}' if detail else '.'
                         raise RuntimeError(

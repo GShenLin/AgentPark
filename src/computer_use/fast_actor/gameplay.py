@@ -72,6 +72,49 @@ def _decode(observation):
     return pixels
 
 
+def select_static_anchor(reference, area: Box) -> Box:
+    """Deterministically pick a high-contrast static titlebar/toolbar anchor from reference."""
+    import cv2
+
+    pixels = _decode(reference)
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    candidates: list[tuple[int, int, int, int]] = []
+    # Prefer strips strictly outside the 3D gameplay area (e.g. UE5/Unity window chrome/toolbar).
+    if area.y >= 16:
+        strip_h = min(28, max(12, area.y - 2))
+        y0 = max(0, (area.y - strip_h) // 2)
+        tile_w = min(72, max(20, w // 12))
+        for x0 in range(8, max(9, w - tile_w), tile_w):
+            candidates.append((x0, y0, tile_w, strip_h))
+    if h - (area.y + area.height) >= 16:
+        rem = h - (area.y + area.height)
+        strip_h = min(28, max(12, rem - 2))
+        y0 = area.y + area.height + max(0, (rem - strip_h) // 2)
+        tile_w = min(72, max(20, w // 12))
+        for x0 in range(8, max(9, w - tile_w), tile_w):
+            candidates.append((x0, y0, tile_w, strip_h))
+    # Fallback when area covers full window: scan top-left titlebar/corner strip (avoiding center).
+    if not candidates:
+        strip_h = min(28, max(12, h // 20))
+        tile_w = min(72, max(20, w // 12))
+        for x0 in range(8, min(max(9, w // 3), max(9, w - tile_w)), tile_w):
+            candidates.append((x0, 2, tile_w, strip_h))
+        for x0 in range(max(8, w - w // 3), max(9, w - tile_w), tile_w):
+            candidates.append((x0, 2, tile_w, strip_h))
+
+    best: tuple[float, Box] | None = None
+    for x0, y0, bw, bh in candidates:
+        if x0 + bw > w or y0 + bh > h or bw < 12 or bh < 12:
+            continue
+        std = float(gray[y0 : y0 + bh, x0 : x0 + bw].std())
+        if std >= 8.0 and (best is None or std > best[0]):
+            best = (std, Box(x=x0, y=y0, width=bw, height=bh))
+    if best is None:
+        raise ComputerUseError('Could not find a static high-contrast anchor automatically; supply anchor explicitly.')
+    return best[1]
+
+
 class GameplayView:
     def __init__(self, scope: Gameplay, reference, *, cues: CueBank | None = None):
         from ..realtime.vision import AnchorDetector
@@ -108,7 +151,11 @@ class GameplayView:
         anchor = cv2.cvtColor(box.crop(pixels), cv2.COLOR_BGR2GRAY)
         score = float(cv2.matchTemplate(anchor, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
         if not (self.scope.threshold <= score <= 1.):
-            raise ComputerUseError('Gameplay HUD changed. Stopped before sharing a frame or sending input.')
+            raise ComputerUseError(
+                f'Gameplay HUD changed (anchor={box.model_dump()} score={score:.2f} < '
+                f'threshold={self.scope.threshold:.2f}). Stopped before sharing a frame or sending input. '
+                'Pick a static titlebar/toolbar patch outside the 3D scene, or omit anchor in start_live_game.'
+            )
         area = self.scope.area
         crop = area.crop(pixels)
         ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 90])

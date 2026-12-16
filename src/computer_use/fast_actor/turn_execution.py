@@ -127,6 +127,18 @@ def attach_turn_clocks(
     ).to_dict()
 
 
+def build_step_guard(elements: list[dict[str, Any]] | None):
+    """Build a per-step pre-dispatch safety gate callback for streaming sequences."""
+    from .safety_gate import SafetyConfirmationRequired, classify_step_risk
+
+    def _guard(step: dict[str, Any]) -> None:
+        risk = classify_step_risk(step, elements=elements)
+        if risk is not None:
+            raise SafetyConfirmationRequired(risk)
+
+    return _guard
+
+
 def execute_navigation_decision(
     *,
     service: Any,
