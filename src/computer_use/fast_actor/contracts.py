@@ -12,8 +12,12 @@ from ..realtime.navigation import Continuation
 from ..realtime.policy import Box, Policy
 
 
+from .telemetry import summarize_timings
+
+
 DEFAULT_FAST_PROVIDER = 'GPT_GSL'
 DEFAULT_FAST_MODEL = 'gpt-6.1-terra'
+ActorMode = Literal['drive', 'background', 'guide']
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,9 @@ class FastActorConfig:
     stalled_limit: int = 3
     enable_hud: bool = True
     enable_human_guard: bool = True
+    mode: ActorMode = 'drive'
+    use_websocket: bool = True
+    stream_steps: bool = True
 
 
 class RoiRequest(BaseModel):
@@ -137,6 +144,7 @@ class FastActorTurnTiming:
     elapsed_ms: int = 0
     decision_kind: str | None = None
     reflex: dict[str, Any] | None = None
+    clocks: dict[str, Any] | None = None
     outcome: Literal['accepted', 'invalidated', 'cancelled', 'rejected', 'transport_error', 'blocked'] = 'cancelled'
 
 
@@ -161,9 +169,19 @@ class FastActorResult:
             'steps_executed': self.steps_executed,
             'llm_turns': self.llm_turns,
             'elapsed_ms': self.elapsed_ms,
-            'trace': self.trace,
-            'turn_timings': [asdict(timing) for timing in self.turn_timings],
         }
+        # Keep the control mode and interruption diagnostics visible in short
+        # runtime previews even when a long trace or screenshots follow.
+        if self.turn_timings:
+            last = self.turn_timings[-1]
+            if last.decision_kind == 'live_game' and last.reflex:
+                payload['live'] = {key: last.reflex[key] for key in (
+                    'mode', 'reason', 'interrupts', 'last_interrupt', 'discarded_reviews',
+                    'max_pause_ms', 'tracking_losses', 'reacquired', 'evaluated_fps') if key in last.reflex}
+        payload['trace'] = self.trace
+        payload['turn_timings'] = [asdict(timing) for timing in self.turn_timings]
+        if self.turn_timings:
+            payload['latency_summary'] = summarize_timings(self.turn_timings)
         if self.interrupt_reason:
             payload['interrupt_reason'] = self.interrupt_reason
         if self.confirmation_reason:

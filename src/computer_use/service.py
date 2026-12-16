@@ -105,14 +105,19 @@ class ComputerUseService:
         obs = self._store.require(owner, window, args)
         if obs.reference_error:
             raise ComputerUseError(obs.reference_error)
-        if (not obs.reference_image or not window.get('is_foreground') or
-                self.backend.rectangle(window) != obs.rect):
+        if not window.get('is_foreground'):
+            raise ComputerUseError('Target window is no longer in the foreground; activate it and observe again.')
+        if self.backend.rectangle(window) != obs.rect:
+            raise ComputerUseError('Window moved or resized; call get_window_state again.')
+        if not obs.reference_image:
             raise ComputerUseError('Require a fresh foreground window screenshot without overlays.')
         return window, obs
 
     def actor_reference(self, owner, args, cancel):
         """Check the selected scope for a visual decision without consuming input authority."""
         with self.access(cancel):
+            if args.get('window') is None:
+                args = dict(args, window=self._store.bound_window(owner, args))
             return self._require_reference(owner, args)
 
     def run_actor_plan(self, owner, state, plan, cancel, monitor):

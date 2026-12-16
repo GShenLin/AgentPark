@@ -14,16 +14,17 @@ from ..timed_input import compile_timeline
 
 
 class Gameplay(Contract):
-    window: dict
+    window: dict | None = None
     observation_id: str = Field(min_length=1)
     area: Box
     anchor: Box
     controls: list[Literal['w', 'a', 's', 'd', 'space', 'e', 'f', 'move_relative', 'mouse_left', 'mouse_right']] = Field(
         min_length=1, max_length=10)
-    threshold: float = Field(default=.87, ge=.80, le=1)
+    threshold: float = Field(default=.78, ge=.65, le=1)
     max_ms: int | None = Field(default=None, ge=50)
     cue_id: str | None = Field(default=None, min_length=32, max_length=32)
     continuous: bool | None = None
+    status_region: Box | None = None
 
     @property
     def live(self):
@@ -35,14 +36,18 @@ class Gameplay(Contract):
 
     @model_validator(mode='after')
     def check_area(self):
-        a, box = self.area, self.anchor
-        if (not a.contains(box.x, box.y) or not a.contains(box.x+box.width-1, box.y+box.height-1)
-                or box.width * box.height > 1_200_000):
-            raise ValueError('Use a small fixed anchor inside the gameplay area.')
+        box = self.anchor
+        if box.width * box.height > 1_200_000:
+            raise ValueError('Use a small fixed anchor inside the target window.')
         if len(set(self.controls)) != len(self.controls):
             raise ValueError('Choose a distinct set of authorized gameplay controls.')
         if self.live and ('move_relative' not in self.controls or self.cue_id or {'e','f'}.intersection(self.controls)):
             raise ValueError('Continuous camera control requires move_relative and no E/F cue interactions.')
+        if self.status_region:
+            b = self.status_region
+            if not self.live or not self.area.contains(b.x, b.y) or not self.area.contains(
+                    b.x+b.width-1, b.y+b.height-1) or b.width*b.height > 65536:
+                raise ValueError('Use a small fixed status region inside the live gameplay viewport.')
         return self
 
 
@@ -139,7 +144,12 @@ class GameplayView:
 
     def prompt(self, goal, steering, trace, turn, max_steps):
         a, b = self.scope.area, self.scope.anchor
-        anchor = dict(x=b.x-a.x, y=b.y-a.y, width=b.width, height=b.height)
+        anchor_inside = a.contains(b.x, b.y) and a.contains(b.x+b.width-1, b.y+b.height-1)
+        if anchor_inside:
+            anchor_note = (f'The fixed gameplay anchor is '
+                           f'{dict(x=b.x-a.x, y=b.y-a.y, width=b.width, height=b.height)}. It will be checked locally.')
+        else:
+            anchor_note = 'A fixed window anchor outside this crop is checked locally.'
         cue = f' Total per plan: {self.scope.max_ms} ms.' if self.scope.max_ms is not None else ''
         if self.choices.cue_target:
             cue += (f' A local template is calibrated for {self.choices.cue_control}. Use reflex for this '
@@ -161,7 +171,7 @@ class GameplayView:
                 'No UI actions, app switching, text input or clicks. Only timed movement, '
                 'permitted interactions and cue-triggered reflexes. Use done only on visual proof. '
                 f'Allowed timed controls: {list(self.choices.timed)}. '
-                f'The fixed gameplay anchor is {anchor}. It will be checked locally.{cue}')
+                f'{anchor_note}{cue}')
 
     def bind(self, decision):
         """Validate the model's crop-local plan and translate to the authorized screenshot once."""

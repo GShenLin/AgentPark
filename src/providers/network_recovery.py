@@ -23,6 +23,7 @@ _NETWORK_ERRORS = {
     7: "Could not connect to the server",
     18: "The connection ended before the transfer completed",
     28: "The network request timed out",
+    35: "TLS handshake failed",
     52: "The server returned no response",
     55: "Could not send data to the server",
     56: "Could not receive data from the server",

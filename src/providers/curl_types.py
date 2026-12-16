@@ -49,8 +49,8 @@ class CurlNetworkError(CurlTransportError):
 
 def curl_exit_error(code, message, *, request_bytes, redirects, connect_seconds):
     message = message or f"curl exit code: {code}"
-    if code in {5, 6, 7, 18, 28, 52, 55, 56, 92}:
-        before_connect = code in {5, 6, 7} or (code == 28 and connect_seconds == 0)
+    if code in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
+        before_connect = code in {5, 6, 7, 35} or (code == 28 and connect_seconds == 0)
         unsent = request_bytes == 0 and redirects == 0 and before_connect
         return CurlNetworkError(message, unsent=unsent, curl_exit_code=code)
     return CurlTransportError(message, curl_exit_code=code)

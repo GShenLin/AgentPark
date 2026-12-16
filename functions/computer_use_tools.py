@@ -114,6 +114,12 @@ def perform_secondary_action(window, observation_id, element_index, action, agen
                     'element_index': element_index, 'action': action}, agent)
 
 
+def start_live_game(goal, observation_id, area, anchor, controls, status_region=None, timeout_sec=90, agent=None):
+    gameplay = dict(observation_id=observation_id, area=area, anchor=anchor, controls=controls,
+                    continuous=True, status_region=status_region)
+    return dispatch_fast_task(goal=goal, gameplay=gameplay, background=True, timeout_sec=timeout_sec, agent=agent)
+
+
 def run_desktop_task(goal, window_hint='', max_steps=None, timeout_sec=90, provider_id='', model='', background=False,
                      gameplay=None, agent=None):
     return dispatch_fast_task(
@@ -177,7 +183,7 @@ inspect_region_declaration = _declaration('inspect_region',
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Fixed timeline only. For tracking or reacquiring a moving game subject use run_desktop_task with gameplay and move_relative. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
+    'Fixed timeline only. For moving subjects or interruptions use start_live_game. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
      'steps': batch_schema(allow_elements=True),
      'include_history': {'type': 'boolean', 'default': False,
@@ -212,17 +218,31 @@ perform_secondary_action_declaration = _declaration('perform_secondary_action', 
     {**_INPUT, 'element_index': _INDEX, 'action': {'type': 'string', 'enum': ['invoke', 'expand', 'collapse', 'select', 'toggle']}},
     ['window', 'observation_id', 'element_index', 'action'])
 _GAMEPLAY = inline_schema(Gameplay)
+start_live_game_declaration = _declaration('start_live_game',
+    'Use for real-time gameplay, moving subjects and recovery from interruption. Requires permission to share the game crop. '
+    'Runs in background. Wait on the returned task_id or steer it. Double-Esc stops input.',
+    {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Goal and visible completion condition.'},
+     'observation_id': _OBSERVATION,
+     'area': {**_GAMEPLAY['properties']['area'], 'description': 'Verified game viewport containing pointer_image in screenshot pixels.'},
+     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Static distinctive HUD or toolbar patch in window screenshot pixels. Local only.'},
+     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True,
+                  'items': {'type': 'string', 'enum': ['w','a','s','d','space','move_relative','mouse_left','mouse_right']},
+                  'description': 'Include verified move_relative camera and only authorized game controls.'},
+     'status_region': {**_GAMEPLAY['properties']['area'], 'description': 'Optional fixed status indicator inside area, e.g. health bar fill. Screenshot pixels. Never use moving scenery.'},
+     'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 90}},
+    ['goal', 'observation_id', 'area', 'anchor', 'controls'])
 _GAMEPLAY['properties']['window'] = _WINDOW
 _GAMEPLAY['description'] = (
     'With permission to share game pixels, constrain visual decisions to an exact foreground game. '
-    'Supply a fresh clean observation, area inside the game viewport, distinctive fixed HUD anchor '
-    'inside area (both in screenshot pixels), allowed controls and optionally max_ms per plan. Omit window_hint. '
-    'Optional cue_id binds an earlier calibrated E/F prompt to live confirmation. '
+    'Supply a fresh clean observation, area inside the game viewport, distinctive fixed anchor '
+    'anywhere inside the target window (e.g. a static HUD icon or editor/PIE toolbar outside the 3D viewport, '
+    'never moving 3D background pixels; both in screenshot pixels), allowed controls and optionally max_ms per plan. '
+    'Omit window_hint. Optional cue_id binds an earlier calibrated E/F prompt to live confirmation. '
     'With move_relative and no E/F, continuous local camera tracking is the default. Include authorized '
     'WASD and mouse_left or mouse_right for simultaneous play. Area is the whole verified gameplay '
     'viewport containing pointer_image, never the subject. Only the crop goes to vision. No UI or text.')
 run_desktop_task_declaration = _declaration('run_desktop_task',
-    'Primary tool for continuous gameplay. With authorized visual sharing pass gameplay={window,observation_id,area,anchor,controls} and background=true. Include move_relative for camera tracking and search when the subject leaves view, plus verified movement and game buttons. Omit window_hint. For desktop UI use window_hint. Double-Esc stops input.',
+    'Desktop UI delegation or a calibrated gameplay cue. window_hint uses sequential desktop mode with full window images. For real-time gameplay use start_live_game. Double-Esc stops input.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
      'gameplay': _GAMEPLAY,
@@ -240,6 +260,8 @@ for _tool in (list_windows, list_apps, get_window, launch_app, activate_window, 
 
 act_sequence.tool_timeout_seconds = 15
 act_sequence.tool_cooperative_cancellation = True
+start_live_game.tool_timeout_seconds = 320
+start_live_game.tool_cooperative_cancellation = True
 run_desktop_task.tool_timeout_seconds = 120
 run_desktop_task.tool_cooperative_cancellation = True
 

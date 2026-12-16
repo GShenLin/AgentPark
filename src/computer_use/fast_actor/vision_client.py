@@ -7,7 +7,8 @@ from typing import Any, Protocol
 from src.config_loader import ConfigLoader
 from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.curl_transport import CurlHttpTransport
-from src.runtime_cancellation import raise_if_cancel_requested
+from src.providers.curl_types import CurlNetworkError
+from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
 from ..realtime.navigation import Continuation, MotionDecision
 from ..realtime.policy import Approach, ApproachTurn, Diagonal, inline_schema
 from ..step_schema import batch_schema, movement_steps
@@ -319,15 +320,24 @@ class OpenAIResponsesFastVisionClient:
         headers['Content-Type'] = 'application/json'
         headers['Accept'] = 'text/event-stream'
 
-        resp = self._transport.request(
-            url=url,
-            method='POST',
-            headers=headers,
-            body=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-            timeout_sec=45,
-            follow_redirects=False,
-            cancel_event=cancel,
-        )
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        retry_delays = (0.15, 0.35, 0.7)
+        for attempt in range(len(retry_delays) + 1):
+            try:
+                resp = self._transport.request(
+                    url=url,
+                    method='POST',
+                    headers=headers,
+                    body=body,
+                    timeout_sec=45,
+                    follow_redirects=False,
+                    cancel_event=cancel,
+                )
+                break
+            except CurlNetworkError as exc:
+                if not exc.unsent or attempt >= len(retry_delays):
+                    raise
+                sleep_with_cancel(retry_delays[attempt], cancel)
         raise_if_cancel_requested(cancel)
         if resp.status_code != 200:
             detail = _structured_error_message(resp.body, credentials.headers.values())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Event
 from time import perf_counter
 from typing import Literal
 
@@ -29,8 +30,8 @@ class Drive(Contract):
             raise ValueError('Choose non-conflicting movement keys.')
         if (self.view == 'track') != (self.target is not None):
             raise ValueError('Only tracking requires a visible target.')
-        if self.button and (not self.target or self.hold_ms >= self.interval_ms):
-            raise ValueError('Button pulses need a visible target and a release between pulses.')
+        if self.button and (self.view == 'search' or self.hold_ms >= self.interval_ms):
+            raise ValueError('Button pulses are not allowed during search and need a release between pulses.')
         return self
 
     def authorize(self, scope):
@@ -47,6 +48,7 @@ class Drive(Contract):
 class DriveMatch(Match):
     generation: int
     offset: float | None
+    status_revision: int = 0
 
 
 class DriveScheduler:
@@ -64,6 +66,12 @@ class DriveScheduler:
         self.visible = False
         self.searching = False
         self.last_turn = None
+        self.invalidated = Event()
+        self.paused_at = self.lost_at = self.scan_until = None
+        self.resume_after = 0.
+        self.status_revision = self.interrupts = self.reviews_discarded = 0
+        self.last_interrupt = None
+        self.max_pause = 0.
         self.max_turn_gap = self.max_age = self.active_time = self.turn_time = self.idle = self.max_idle = 0.
 
     @property
@@ -93,18 +101,61 @@ class DriveScheduler:
         if errors:
             raise ComputerUseError('Failed to release gameplay input: ' + ', '.join(errors))
 
+    def _interrupt(self, now, reason):
+        # Called only by the device writer under the engine condition. Invalidate
+        # the in-flight decision, including a late terminal answer, before rearming.
+        self.release()
+        self.invalidated.set()
+        self.invalidated = Event()
+        self.interrupts += 1
+        self.last_interrupt = reason
+        if self.paused_at is None:
+            self.paused_at = now
+        self.resume_after = now + .10
+        self.drive = self.pending = self.next_deadline = None
+        self.last_turn = self.lost_at = self.scan_until = None
+        self.x = self.y = 0.
+        self.searching = self.visible = False
+        self.seen = 0
+        if reason == 'tracking_lost':
+            # Scene identity is still verified. While the new review is in flight,
+            # continue only the camera search, with no inherited keys or pulses.
+            self.paused_at = None
+            self.resume_after = now
+            self.scan_until = now + .75
+            self.drive = Drive(view='search', keys=[])
+            self.searching = True
+            self.applied_seq = self.last_seq
+        else:
+            self.onset = None
+
     def tick(self, signal, revision, tuning, cancelled):
         now = self.clock()
         if cancelled():
             self.stop_reason = 'cancelled'
+            return
+        if self.started is not None and self.scope.max_ms is not None and (now-self.started)*1000 >= self.scope.max_ms:
+            self.stop_reason = 'duration'
+            return
+        if self.onset is None and now-(self.paused_at if self.paused_at is not None else self.origin) >= 1.:
+            self.stop_reason = 'scene_lost'
             return
         valid = (signal and signal.revision == revision and not tuning.paused
                  and signal.streak >= tuning.confirmations and signal.captured <= signal.arrived <= now
                  and now-signal.captured <= MAX_FRAME_AGE)
         if not valid or (self.onset is not None and signal.since != self.onset):
             if self.onset is not None:
-                self.stop_reason = 'scene_lost'
+                self._interrupt(now, 'scene_gap')
             return
+        if signal.match.status_revision != self.status_revision:
+            self.status_revision = signal.match.status_revision
+            self._interrupt(now, 'status_changed')
+            return
+        if self.paused_at is not None:
+            if signal.captured < self.resume_after:
+                return
+            self.max_pause = max(self.max_pause, now-self.paused_at)
+            self.paused_at = None
         self.onset = signal.since
         match = signal.match
         if self.pending and match.generation == self.pending[0]:
@@ -112,13 +163,19 @@ class DriveScheduler:
             self.pending = None
             self.applied_seq = signal.seq
             self.seen = 0
+            self.lost_at = self.scan_until = None
             if self.started is None:
                 self.started = self.last_tick = now
+            elif self.last_tick < self.resume_after:
+                # Do not integrate camera displacement over the time spent replanning.
+                self.last_tick = now
+        if self.scan_until is not None and now >= self.scan_until:
+            self.scan_until = self.drive = self.next_deadline = self.last_turn = None
+            self.searching = False
+            self.resume_after = now
+            self.x = self.y = 0.
         d = self.drive
         if not d:
-            return
-        if self.scope.max_ms is not None and (now-self.started)*1000 >= self.scope.max_ms:
-            self.stop_reason = 'duration'
             return
         if signal.seq == self.last_seq and self.next_deadline and now < self.next_deadline:
             return
@@ -136,6 +193,14 @@ class DriveScheduler:
         searching = d.view in ('search', 'track') and not found
         if searching and self.visible:
             self.losses += 1
+        if d.view == 'track' and not found:
+            if self.lost_at is None:
+                self.lost_at = now
+            elif now-self.lost_at >= .20:
+                self._interrupt(now, 'tracking_lost')
+                return
+        else:
+            self.lost_at = None
         if found and self.searching:
             self.recovered += 1
         self.visible, self.searching = found, searching
@@ -149,9 +214,12 @@ class DriveScheduler:
             pitch = 0
         if yaw:
             self.direction = 1 if yaw > 0 else -1
-        # Preserve an already confirmed hold across a fresh model box, but never across a miss.
-        confirmed = self.seen >= 2 or d.button in self.down
-        button = d.button if found and confirmed and abs(offset) <= .42 else None
+        if d.view == 'pan':
+            button = d.button
+        else:
+            # Preserve an already confirmed hold across a fresh model box, but never across a miss.
+            confirmed = self.seen >= 2 or d.button in self.down
+            button = d.button if found and confirmed and abs(offset) <= .42 else None
         wanted = list(d.keys)
         if button and (now < self.release_at if button in self.down else now >= self.next_press):
             wanted.append(button)
@@ -203,6 +271,8 @@ class DriveScheduler:
 
     def stats(self):
         return dict(mode='continuous', policies=self.generation, held=self.held,
+                    interrupts=self.interrupts, last_interrupt=self.last_interrupt,
+                    discarded_reviews=self.reviews_discarded, max_pause_ms=round(self.max_pause*1000),
                     turns=self.turns, turns_with_other_input=self.overlap, pulses=self.pulses,
                     tracking_losses=self.losses, reacquired=self.recovered,
                     max_turn_gap_ms=round(self.max_turn_gap*1000, 2), max_idle_ms=round(self.max_idle*1000, 2),

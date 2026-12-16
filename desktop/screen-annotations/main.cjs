@@ -13,8 +13,12 @@ app.setName('AgentPark Screen Annotations')
 let win, hudWin, expiry, drawingDisplay
 const pending = new Map()
 const reply = value => {
-  fs.writeFileSync(path.join(mailbox, 'response.tmp'), JSON.stringify(value), 'utf8')
-  fs.renameSync(path.join(mailbox, 'response.tmp'), path.join(mailbox, 'response.json'))
+  // A reader may still hold the previous acknowledgement open on Windows.
+  // Publish a new name per command, never replace a live reader's file.
+  if (!/^(ready|fatal|[a-f0-9]{32})$/.test(value.id)) throw new Error('Invalid response identity.')
+  const base = path.join(mailbox, 'response-' + value.id)
+  fs.writeFileSync(base + '.tmp', JSON.stringify(value), 'utf8')
+  fs.renameSync(base + '.tmp', base + '.json')
 }
 const emitStop = () => {
   const payload = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, reason: 'hud_stop_button' }
@@ -57,7 +61,7 @@ async function ensureHudWindow() {
 }
 
 async function command(input) {
-  if (!input || typeof input.id !== 'string') throw new Error('Invalid annotation command identity.')
+  if (!input || typeof input.id !== 'string' || !/^[a-f0-9]{32}$/.test(input.id)) throw new Error('Invalid annotation command identity.')
   if (!['ping', 'clear', 'draw', 'hud'].includes(input.action)) throw new Error('Unknown annotation command.')
   if (input.action === 'clear') clear()
   if (input.action === 'hud') {
@@ -146,7 +150,11 @@ app.whenReady().then(async () => {
       if (line.length > 20000) throw new Error('Annotation command is too large.')
       input = JSON.parse(line)
       if (input.id !== lastId) { lastId = input.id; await command(input) }
-    } catch (error) { clear(); reply({ id: input?.id || 'fatal', ok: false, error: error.message }) }
+    } catch (error) {
+      clear()
+      const id = /^[a-f0-9]{32}$/.test(input?.id) ? input.id : 'fatal'
+      reply({ id, ok: false, error: error.message })
+    }
     finally { busy = false }
   }, 50)
   setInterval(() => {

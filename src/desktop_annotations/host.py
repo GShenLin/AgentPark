@@ -39,14 +39,15 @@ class AnnotationHost:
 
     def _receive(self, identity, timeout):
         deadline = time.monotonic() + timeout
-        response = self.mailbox / 'response.json'
+        response = self.mailbox / f'response-{identity}.json'
+        fatal = self.mailbox / 'response-fatal.json'
         pending = None
         while time.monotonic() < deadline:
             try:
-                raw = response.read_text(encoding='utf-8')
+                path = fatal if fatal.exists() else response
+                raw = path.read_text(encoding='utf-8')
             except (FileNotFoundError, PermissionError) as exc:
-                # Electron replaces this mailbox atomically. Windows can briefly deny an open
-                # while the previous file is being replaced. Never resend the command.
+                # Wait for the same acknowledgement. Never resend the command.
                 if isinstance(exc, PermissionError):
                     pending = exc
             else:
@@ -69,7 +70,17 @@ class AnnotationHost:
             try:
                 temporary = self.mailbox / 'command.tmp'
                 temporary.write_text(json.dumps({'id': identity, **payload}, ensure_ascii=False), encoding='utf-8')
-                temporary.replace(self.mailbox / 'command.json')
+                target = self.mailbox / 'command.json'
+                deadline = time.monotonic() + 0.5
+                while True:
+                    try:
+                        temporary.replace(target)
+                        break
+                    except PermissionError:
+                        # Electron may briefly hold command.json open while polling on Windows.
+                        if time.monotonic() >= deadline or self.process.poll() is not None:
+                            raise
+                        time.sleep(0.02)
                 return self._receive(identity, 5)
             except (OSError, ValueError) as exc:
                 raise RuntimeError(f'桌面标注连接已关闭：{exc}') from exc
@@ -83,7 +94,10 @@ class AnnotationHost:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=3)
-        for name in ('command.tmp', 'command.json', 'response.tmp', 'response.json', 'stop.tmp', 'stop.json'):
+        for path in self.mailbox.glob('response-*'):
+            if path.suffix in ('.tmp', '.json'):
+                path.unlink(missing_ok=True)
+        for name in ('command.tmp', 'command.json', 'stop.tmp', 'stop.json'):
             (self.mailbox / name).unlink(missing_ok=True)
         if self.mailbox.exists():
             self.mailbox.rmdir()

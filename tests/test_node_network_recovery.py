@@ -190,3 +190,15 @@ def test_public_gateway_releases_waiting_request_on_client_disconnect(tmp_path, 
         assert stopped.is_set()
 
     asyncio.run(exercise())
+
+
+def test_curl_35_tls_handshake_is_unsent_network_error():
+    err = curl_exit_error(35, "SSL connect error", request_bytes=0, redirects=0, connect_seconds=0.05)
+    assert isinstance(err, CurlNetworkError)
+    assert err.unsent is True
+    assert err.curl_exit_code == 35
+    sent = curl_exit_error(35, "SSL connect error", request_bytes=12, redirects=0, connect_seconds=0.05)
+    assert isinstance(sent, CurlNetworkError)
+    assert sent.unsent is False
+    cert = curl_exit_error(60, "Peer cert failed", request_bytes=0, redirects=0, connect_seconds=0.05)
+    assert type(cert) is CurlTransportError

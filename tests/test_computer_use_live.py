@@ -218,3 +218,132 @@ def test_background_tool_routes_game_to_live_session_and_applies_steering(game, 
         assert response['turn_timings'][0]['outcome'] == 'invalidated'
         assert response['turn_timings'][1]['reflex']['mode'] == 'continuous'
         assert device.events == [('w',True), ('w',False)]
+
+
+def test_vision_client_retries_unsent_curl_35_without_dropping_live_controls(monkeypatch):
+    from src.providers.curl_types import CurlResponse, curl_exit_error
+
+    client = vision_client.OpenAIResponsesFastVisionClient(FastActorConfig())
+    monkeypatch.setattr(client, '_load_provider_config', lambda: {'provider': 'openai', 'apiKey': 'test'})
+    monkeypatch.setattr(
+        vision_client,
+        'resolve_provider_request_credentials',
+        lambda _cfg: SimpleNamespace(base_url='https://example.invalid/v1', headers={'Authorization': 'Bearer test'}),
+    )
+    sleeps = []
+    monkeypatch.setattr(vision_client, 'sleep_with_cancel', lambda delay, cancel: sleeps.append(delay))
+
+    attempts = []
+    sse_body = 'data: ' + json.dumps({
+        'type': 'response.completed',
+        'response': {
+            'status': 'completed',
+            'output': [{
+                'type': 'function_call',
+                'name': 'live_game',
+                'status': 'completed',
+                'arguments': json.dumps(dict(kind='done', summary='recovered')),
+            }],
+        },
+    }) + '\n\n'
+
+    def fake_request(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) <= 2:
+            raise curl_exit_error(35, 'TLS handshake failed', request_bytes=0, redirects=0, connect_seconds=0.04)
+        return CurlResponse(body=sse_body, status_code=200)
+
+    monkeypatch.setattr(client._transport, 'request', fake_request)
+    decision = client.decide_live(
+        prompt_text='test',
+        images=[('view', 'image/jpeg', 'AAAA')],
+        controls=['w', 'move_relative'],
+        cancel=None,
+    )
+    assert decision.kind == 'done' and decision.summary == 'recovered'
+    assert len(attempts) == 3 and sleeps == [0.15, 0.35]
+
+
+def test_external_window_anchor_multiscale_tracking_and_pan_button(game, monkeypatch):
+    import cv2
+    from src.computer_use.fast_actor.gameplay import GameplayView
+    from src.computer_use.realtime.drive_vision import DriveDetector
+
+    service, device = game
+    # Paint a fixed distinctive toolbar anchor above AREA (y=2..18, outside AREA y=20..116).
+    device.pixels[2:18, 4:24] = 220
+    device.pixels[5:14, 8:16] = 20
+    ext_anchor = dict(x=4, y=2, width=20, height=16)
+
+    tex = np.random.default_rng(9).integers(40, 200, (20, 20, 1), dtype=np.uint8)
+    patch = np.concatenate([tex, tex, tex, np.full((20, 20, 1), 255, dtype=np.uint8)], axis=2)
+    scaled = cv2.resize(patch, (24, 24), interpolation=cv2.INTER_LINEAR)
+    device.pixels[60:80, 62:82] = patch[:, :, :3]
+
+    scope = live(service, anchor=ext_anchor)
+    ref = service.observations[scope.observation_id]
+    view = GameplayView(scope, ref)
+    assert 'outside this crop' in view.prompt('goal', [], [], 1, 4)
+    check_private([view.image(ref)], view.prompt('goal', [], [], 1, 4))
+
+    detector = DriveDetector(ref, scope)
+    frame_pixels = cv2.cvtColor(device.pixels, cv2.COLOR_BGR2BGRA)
+    patches = detector.prepare(SimpleNamespace(pixels=frame_pixels), Drive(
+        view='track', keys=['w'], target=dict(x=30, y=40, width=20, height=20)))
+    assert len(patches) == 3
+    detector.publish(1, patches)
+
+    # Simulate approaching the 3D subject: target scales up 1.2x and shifts right.
+    approached = frame_pixels.copy()
+    approached[60:80, 62:82, :3] = 30
+    approached[58:82, 100:124] = scaled
+    match, _ = detector.detect(approached)
+    assert match.offset is not None and match.offset > 0.2
+
+    # Close-range melee allows button pulses in view='pan' while still forbidding them in view='search'.
+    pan_attack = Drive(view='pan', keys=['w'], yaw=0, button='mouse_left', hold_ms=100, interval_ms=200)
+    pan_attack.authorize(scope)
+    device.relative = lambda dx, dy: None
+    calls = []
+
+    def decide(**kw):
+        calls.append(1)
+        if len(calls) == 1:
+            return Decision(kind='drive', summary='melee', drive=pan_attack)
+        wait_for(lambda: device.events.count(('mouse_left', True)) >= 2)
+        return Decision(kind='done', summary='hit')
+
+    result = run_actor(service, SimpleNamespace(decide_live=decide), gameplay=scope)
+    assert result.status == 'completed', result
+    assert result.turn_timings[0].reflex['pulses'] >= 2
+    assert ('mouse_left', False) in device.events and ('w', False) in device.events
+
+
+def test_hud_command_retries_transient_permission_error(tmp_path, monkeypatch):
+    import threading
+
+    host = AnnotationHost.__new__(AnnotationHost)
+    host._lock = threading.Lock()
+    host.process = SimpleNamespace(poll=lambda: None)
+    host.mailbox = tmp_path
+    replaces = []
+    real_replace = type(tmp_path).replace
+
+    def flaky_replace(self, target):
+        replaces.append(target.name)
+        if len(replaces) == 1:
+            raise PermissionError('busy')
+        return real_replace(self, target)
+
+    monkeypatch.setattr(type(tmp_path), 'replace', flaky_replace)
+    monkeypatch.setattr(host, '_receive', lambda identity, timeout: {'id': identity, 'ok': True, 'hud_visible': True})
+    reply = host.command({'action': 'hud', 'visible': True})
+    assert reply['ok'] is True and len(replaces) == 2
+
+
+def test_foreground_lost_reports_specific_reference_error(game):
+    service, backend = game
+    scope = live(service)
+    backend.focused = False
+    with pytest.raises(ComputerUseError, match='no longer in the foreground'):
+        service.actor_reference('owner', scope.model_dump(), None)
