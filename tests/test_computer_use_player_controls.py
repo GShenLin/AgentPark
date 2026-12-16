@@ -128,7 +128,7 @@ def test_session_allowlist_no_uia_on_hook_and_terminal_close(setup):
     assert uia.calls == 1
 
     native_reads = native.native_reads
-    for vk, point in [(0x45, None), (0x1B, None), (0x05, POINT), (W, POINT), (LEFT, None)]:
+    for vk, point in [(0x5A, None), (0x1B, None), (0x05, POINT), (W, POINT), (LEFT, None)]:
         controls.on_control(vk, True, 10, point)
     assert native.native_reads == native_reads
     for vk, point in [(W, None), (A, None), (S, None), (D, None), (SPACE, None),

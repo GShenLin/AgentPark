@@ -1,6 +1,7 @@
 """Desktop operations run in the main agent's normal tool/observation loop."""
 from src.computer_use.fast_actor.runtime import dispatch_fast_task
 from src.computer_use.fast_actor.gameplay import Gameplay
+from src.computer_use.realtime.action_space import LIVE_ALL_CONTROLS
 from src.computer_use.realtime.policy import inline_schema
 from src.computer_use.runtime import dispatch
 from src.computer_use.realtime.tools import (
@@ -252,9 +253,9 @@ start_desktop_task_declaration = _declaration('start_desktop_task',
     '(e.g. controls=["w","a","s","d","move_relative","mouse_left"]) to immediately launch the independent 125Hz async camera-tracking & movement controller decoupled from multi-second vision reviews — observation_id, area, and anchor are optional and auto-resolved from the foreground/hinted game window. '
     'For desktop UI apps, omit controls and choose mode="drive" (streaming foreground steps), mode="background" (non-intrusive UIA), or mode="guide" (read-only guidance).',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
-     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True,
-                  'items': {'type': 'string', 'enum': ['w','a','s','d','space','move_relative','mouse_left','mouse_right']},
-                  'description': 'For live games, pass authorized controls (include move_relative for mouse camera) to launch the 125Hz async game controller in one step. Omit for desktop UI tasks.'},
+     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 20, 'uniqueItems': True,
+                  'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)},
+                  'description': 'For live games, pass authorized controls (e.g. ["w","a","s","d","space","shift","e","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the 125Hz async game controller in one step. Omit for desktop UI tasks.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring (used when observation_id is omitted).'},
      'observation_id': _OBSERVATION,
      'area': {**_GAMEPLAY['properties']['area'], 'description': 'Optional verified game viewport in screenshot pixels (auto-selected below top chrome when omitted).'},

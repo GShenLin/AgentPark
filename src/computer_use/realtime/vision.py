@@ -42,16 +42,22 @@ class Reference:
 
 
 class AnchorDetector(Reference):
-    """Navigation needs just one fixed patch, independent of scene motion."""
+    """Navigation needs just one fixed patch, or HWND-locked live verification when anchor is None."""
     def __init__(self, reference: Observation, anchor):
-        anchor.check(reference.image_width, reference.image_height)
-        super().__init__(reference, (anchor,))
         self.anchor = anchor
-        self.template = _template(anchor.crop(self.pixels))
+        if anchor is not None:
+            anchor.check(reference.image_width, reference.image_height)
+            super().__init__(reference, (anchor,))
+            self.template = _template(anchor.crop(self.pixels))
+        else:
+            super().__init__(reference, ())
+            self.template = None
         del self.pixels
 
     def detect(self, pixels):
         box = self.anchor
+        if box is None:
+            return Match(1., 0, 0, 1., 1.), np.empty((0, 0, 4), np.uint8)
         image = self._sample(pixels, box)
         gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
         score = float(cv2.matchTemplate(gray, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])

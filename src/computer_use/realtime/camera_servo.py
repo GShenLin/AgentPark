@@ -22,14 +22,14 @@ class CameraServo2D:
     def __init__(
         self,
         *,
-        base_yaw_gain: float = 650.0,
-        base_pitch_gain: float = 420.0,
-        deadzone_x: float = 0.055,
+        base_yaw_gain: float = 1500.0,
+        base_pitch_gain: float = 600.0,
+        deadzone_x: float = 0.05,
         deadzone_y: float = 0.09,
         d_gain: float = 0.12,
         lead_sec: float = 0.08,
-        max_yaw_rate: float = 2400.0,
-        max_pitch_rate: float = 1200.0,
+        max_yaw_rate: float = 3600.0,
+        max_pitch_rate: float = 1400.0,
     ):
         self.base_yaw_gain = base_yaw_gain
         self.base_pitch_gain = base_pitch_gain
@@ -50,9 +50,9 @@ class CameraServo2D:
 
     def apply_calibration(self, scale_x: float | None, scale_y: float | None) -> None:
         if scale_x is not None:
-            self.calibrated_yaw_gain = float(np.clip(scale_x, 260.0, 2200.0))
+            self.calibrated_yaw_gain = float(np.clip(scale_x, 900.0, 3200.0))
         if scale_y is not None:
-            self.calibrated_pitch_gain = float(np.clip(scale_y, 180.0, 1400.0))
+            self.calibrated_pitch_gain = float(np.clip(scale_y, 350.0, 1400.0))
 
     def compute(
         self,
@@ -107,7 +107,7 @@ class CameraServo2D:
 class SensitivityCalibrator:
     """Online mouse-counts-per-viewport-width estimator from camera turn vs background optical flow."""
 
-    def __init__(self, *, initial_gain: float = 650.0, alpha: float = 0.15):
+    def __init__(self, *, initial_gain: float = 1500.0, alpha: float = 0.15):
         self.gain_x = initial_gain
         self.alpha = alpha
         self.samples = 0
@@ -137,9 +137,9 @@ class SensitivityCalibrator:
             return None
         if sent * (-flow_dx_norm) <= 0:
             return None
-        # Desired gain = counts needed to traverse 1 half-view width in ~0.45s proportional tracking.
+        # Desired gain = counts needed to traverse 1 half-view width in ~0.35s proportional tracking.
         counts_per_half = abs(sent) / abs(flow_dx_norm)
-        target_gain = float(np.clip(counts_per_half * 1.15, 280.0, 2200.0))
+        target_gain = float(np.clip(counts_per_half * 1.6, 900.0, 3200.0))
         self.gain_x = (1.0 - self.alpha) * self.gain_x + self.alpha * target_gain
         self.samples += 1
         return self.gain_x

@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ..contracts import ComputerUseError
+from ..realtime.action_space import LiveControl
 from ..realtime.cues import CueBank
 from ..realtime.policy import Box, Contract
 from ..timed_input import compile_timeline
@@ -17,9 +18,8 @@ class Gameplay(Contract):
     window: dict | None = None
     observation_id: str = Field(min_length=1)
     area: Box
-    anchor: Box
-    controls: list[Literal['w', 'a', 's', 'd', 'space', 'e', 'f', 'move_relative', 'mouse_left', 'mouse_right']] = Field(
-        min_length=1, max_length=10)
+    anchor: Box | None = None
+    controls: list[LiveControl] = Field(min_length=1, max_length=20)
     threshold: float = Field(default=.78, ge=.65, le=1)
     max_ms: int | None = Field(default=None, ge=50)
     cue_id: str | None = Field(default=None, min_length=32, max_length=32)
@@ -29,7 +29,7 @@ class Gameplay(Contract):
     @property
     def live(self):
         return self.continuous if self.continuous is not None else (
-            'move_relative' in self.controls and not self.cue_id and not {'e', 'f'}.intersection(self.controls))
+            'move_relative' in self.controls and not self.cue_id)
 
     def exceeds_budget(self, duration_ms: int) -> bool:
         return self.max_ms is not None and duration_ms > self.max_ms
@@ -37,12 +37,14 @@ class Gameplay(Contract):
     @model_validator(mode='after')
     def check_area(self):
         box = self.anchor
-        if box.width * box.height > 1_200_000:
+        if box is not None and box.width * box.height > 1_200_000:
             raise ValueError('Use a small fixed anchor inside the target window.')
+        if not self.live and box is None:
+            raise ValueError('Fixed-timeline or cue gameplay requires a static anchor box.')
         if len(set(self.controls)) != len(self.controls):
             raise ValueError('Choose a distinct set of authorized gameplay controls.')
-        if self.live and ('move_relative' not in self.controls or self.cue_id or {'e','f'}.intersection(self.controls)):
-            raise ValueError('Continuous camera control requires move_relative and no E/F cue interactions.')
+        if self.live and ('move_relative' not in self.controls or self.cue_id):
+            raise ValueError('Continuous camera control requires move_relative and no calibrated cue_id.')
         if self.status_region:
             b = self.status_region
             if not self.live or not self.area.contains(b.x, b.y) or not self.area.contains(
@@ -73,12 +75,11 @@ def _decode(observation):
 
 
 def select_live_area(reference) -> Box:
-    """Deterministically pick the playable viewport below the top window chrome strip."""
+    """Return the full verified game viewport in screenshot pixels for HWND-locked live gameplay."""
     w, h = int(reference.image_width), int(reference.image_height)
     if w < 12 or h < 12:
         raise ComputerUseError('Reference screenshot is too small for live gameplay.')
-    top_margin = min(48, max(20, h // 12)) if h >= 64 else 0
-    return Box(x=0, y=top_margin, width=w, height=h - top_margin)
+    return Box(x=0, y=0, width=w, height=h)
 
 
 def select_static_anchor(reference, area: Box) -> Box:
@@ -157,14 +158,15 @@ class GameplayView:
         if pixels.shape[1::-1] != self.size:
             raise ComputerUseError('Gameplay image size changed.')
         box = self.scope.anchor
-        anchor = cv2.cvtColor(box.crop(pixels), cv2.COLOR_BGR2GRAY)
-        score = float(cv2.matchTemplate(anchor, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
-        if not (self.scope.threshold <= score <= 1.):
-            raise ComputerUseError(
-                f'Gameplay HUD changed (anchor={box.model_dump()} score={score:.2f} < '
-                f'threshold={self.scope.threshold:.2f}). Stopped before sharing a frame or sending input. '
-                'Pick a static titlebar/toolbar patch outside the 3D scene, or omit anchor in start_live_game.'
-            )
+        if box is not None:
+            anchor = cv2.cvtColor(box.crop(pixels), cv2.COLOR_BGR2GRAY)
+            score = float(cv2.matchTemplate(anchor, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
+            if not (self.scope.threshold <= score <= 1.):
+                raise ComputerUseError(
+                    f'Gameplay HUD changed (anchor={box.model_dump()} score={score:.2f} < '
+                    f'threshold={self.scope.threshold:.2f}). Stopped before sharing a frame or sending input. '
+                    'Pick a static HUD/toolbar patch outside the 3D scene, or omit anchor in start_desktop_task.'
+                )
         area = self.scope.area
         crop = area.crop(pixels)
         ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -200,8 +202,9 @@ class GameplayView:
 
     def prompt(self, goal, steering, trace, turn, max_steps):
         a, b = self.scope.area, self.scope.anchor
-        anchor_inside = a.contains(b.x, b.y) and a.contains(b.x+b.width-1, b.y+b.height-1)
-        if anchor_inside:
+        if b is None:
+            anchor_note = 'Window identity and foreground focus are verified natively at 125Hz.'
+        elif a.contains(b.x, b.y) and a.contains(b.x+b.width-1, b.y+b.height-1):
             anchor_note = (f'The fixed gameplay anchor is '
                            f'{dict(x=b.x-a.x, y=b.y-a.y, width=b.width, height=b.height)}. It will be checked locally.')
         else:

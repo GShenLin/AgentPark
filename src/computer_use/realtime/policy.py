@@ -154,9 +154,11 @@ class Signal:
 
 class Tracker:
     """No prediction across misses, capture gaps, distinct targets or policy revisions."""
-    def __init__(self, policy: Policy | Box, *, max_frame_gap: float = MAX_FRAME_AGE):
-        # For navigation the fixed scene anchor is the only tracked feature.
-        if isinstance(policy, Box):
+    def __init__(self, policy: Policy | Box | None, *, max_frame_gap: float = MAX_FRAME_AGE):
+        # For navigation the fixed scene anchor is the only tracked feature; live HWND-locked mode may omit anchor.
+        if policy is None:
+            self.anchor = self.target = self.zone = None
+        elif isinstance(policy, Box):
             self.anchor = self.target = self.zone = policy
         else:
             self.anchor, self.target, self.zone = policy.anchor, policy.target, policy.zone
@@ -173,10 +175,11 @@ class Tracker:
                       and 0 < arrived-before.arrived <= self.max_frame_gap
                       and 0 < captured-before.captured <= self.max_frame_gap)
         scene_streak = before.scene_streak + 1 if scene and continuous else int(scene)
-        valid = scene and match.score >= tuning.threshold and self.zone.contains(match.x, match.y)
+        valid = scene and match.score >= tuning.threshold and (self.zone is None or self.zone.contains(match.x, match.y))
         same = (valid and continuous and before.streak
-                and abs(match.x-before.match.x) <= self.target.width * match.scale
-                and abs(match.y-before.match.y) <= self.target.height * match.scale)
+                and (self.target is None
+                     or (abs(match.x-before.match.x) <= self.target.width * match.scale
+                         and abs(match.y-before.match.y) <= self.target.height * match.scale)))
         self.last = Signal(seq, arrived, captured, revision, match, controls,
                            before.since if same else (arrived if valid else None),
                            before.streak + 1 if same else int(valid), scene_streak)

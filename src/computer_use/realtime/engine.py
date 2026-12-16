@@ -90,13 +90,26 @@ class ReflexEngine:
         self.workers.append(worker)
 
     def _control_context(self, inputs):
+        live_mode = self.frame_age_limit > MAX_FRAME_AGE
+        probe_interval = .040 if live_mode else .012
+        consecutive_timeouts = 0
         while not self.cancel.is_set():
             started = perf_counter()
             checked, controls = inputs.snapshot(live=True)
             if self.cancel.is_set():
                 return
             if not controls['player_available']:
+                if live_mode and controls.get('player_reason') == 'uia_timeout' and consecutive_timeouts < 3:
+                    consecutive_timeouts += 1
+                    with self.condition:
+                        self.probe_skips += 1
+                        if self.context is None or perf_counter() - self.context[0] > self.probe_limit:
+                            self.signal = None
+                        self.condition.notify_all()
+                        self.condition.wait_for(self.cancel.is_set, probe_interval)
+                    continue
                 raise ComputerUseError(f"No verified foreground control surface: {controls['player_reason']}")
+            consecutive_timeouts = 0
             with self.condition:
                 controls['probe_ms'] = round((checked-started)*1000, 2)
                 if self.context:
@@ -112,7 +125,7 @@ class ReflexEngine:
                 if checked-started > self.probe_limit or (hold != 'none' and hold not in controls['held']['player']):
                     self.signal = None
                 self.condition.notify_all()
-                self.condition.wait_for(self.cancel.is_set, max(0., started+.012-perf_counter()))
+                self.condition.wait_for(self.cancel.is_set, max(0., started+probe_interval-perf_counter()))
 
     def _perceive(self, detector, tracker: Tracker):
         while not self.cancel.is_set():

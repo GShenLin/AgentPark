@@ -288,7 +288,7 @@ def test_async_camera_tracks_yaw_and_pitch_and_sweeps_fast_on_search():
     scheduler = DriveScheduler(device, SimpleNamespace(dispatched=lambda *a: None), 0.0,
                                SimpleNamespace(max_ms=None, area=AREA), clock=lambda: now[0])
     tuning = Tuning(threshold=0.78)
-    scheduler.pending = (1, Drive(view='track', keys=[], target=dict(x=20, y=20, width=20, height=20)))
+    scheduler.pending = (1, Drive(view='track', keys=[], pitch_enabled=True, target=dict(x=20, y=20, width=20, height=20)))
 
     def make_sig(seq, t, offset, offset_y):
         return Signal(revision=1, seq=seq, captured=t, arrived=t, since=1.0, streak=2,
@@ -305,10 +305,10 @@ def test_async_camera_tracks_yaw_and_pitch_and_sweeps_fast_on_search():
     dx, dy = turns[0]
     assert dx >= 10 and dy > 0  # 0.5 * 1125 * 0.02 = 11 counts yaw, 0.6 * 260 * 0.02 = 3 counts pitch
 
-    # Target leaves view -> fast search sweep at 650 counts/sec (13 counts in 20ms), pitch=0.
+    # Target leaves view -> fast local reacquisition sweep (1400 counts/sec = 28 counts in 20ms), pitch=0.
     now[0] = 1.04
     scheduler.tick(make_sig(3, 1.04, None, None), 1, tuning, lambda: False)
-    assert len(turns) == 2 and turns[1][0] >= 12 and turns[1][1] == 0
+    assert len(turns) == 2 and turns[1][0] >= 20 and turns[1][1] == 0
 
 
 def test_curl_cancel_never_masks_cancellation_with_tempdir_permission_error(monkeypatch):

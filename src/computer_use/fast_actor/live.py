@@ -43,6 +43,21 @@ def live_tool(controls):
     else:
         for key in ('button', 'hold_ms', 'interval_ms'):
             del props[key]
+    if 'chunk' in props:
+        chunk_allowed = [c for c in controls if c != 'move_relative']
+        if not chunk_allowed:
+            del props['chunk']
+        else:
+            def _restrict_chunk(node):
+                if isinstance(node, dict):
+                    if 'enum' in node and any(v in ('mouse_left', 'mouse_right', 'w') for v in node['enum']):
+                        node['enum'] = [v for v in node['enum'] if v in chunk_allowed]
+                    for v in node.values():
+                        _restrict_chunk(v)
+                elif isinstance(node, list):
+                    for item in node:
+                        _restrict_chunk(item)
+            _restrict_chunk(props['chunk'])
     schema['properties']['drive'] = drive
     return dict(type='function', name='live_game', strict=False, parameters=schema,
                 description='Update ongoing game controls from this viewport, or end the session.')
@@ -55,18 +70,27 @@ INSTRUCTIONS = (
     'new frame. If temporarily unable to move, release controls with pan and keys=[] and review again. '
     'Use blocked on lost game context, needs_confirmation for uncertain bindings. '
     'For drive give the full desired state. Unchanged keys stay down across reviews. keys=[] releases movement. '
-    'Each drive policy runs continuously for ~2-3 seconds until the next visual review returns, so anticipate '
-    'approach distance: avoid holding w at full speed once the subject is mid-close or near, or you will '
-    'overshoot past it; at mid-close range start including button (with keys=[] or cautious steering) so '
-    'attacks connect immediately as you enter melee range. '
+    'Each drive policy runs continuously for ~2-3 seconds until the next visual review returns, so match '
+    'movement and attacks to ACTUAL distance: '
+    '1) APPROACH & AUTO-ENGAGE (enemy is visible ahead): use view=track with target around the enemy, '
+    'keys=["w"] (or diagonal ["w","a"]/["w","d"] to steer around obstacles/trees if stuck=true), and you MAY '
+    'include button="mouse_left" (hold_ms=65, interval_ms=260) — the 125Hz local controller automatically '
+    'holds fire while running in and unleashes light-attack combos the millisecond the enemy grows into melee reach! '
+    '2) CLOSE MELEE (enemy is right beside your character): use view=pan or view=track with button="mouse_left" '
+    '(hold_ms=65, interval_ms=260) and keys=[] (or light strafing) so you land full combos without running past. '
     'Move while looking around where safe. Use only goal-authorized controls. Omit unused fields. '
     'For a moving subject use view=track, target={x,y,width,height} around a distinctive visible feature '
     'in crop pixels (at least 12 by 12, exclude HUD and background). The independent 125Hz local camera '
     'controller follows yaw and pitch continuously between reviews. '
     'PRIORITY 1 — CAMERA ALIGNMENT: never walk forward or swing mouse_left while facing empty terrain, '
     'a platform edge/cliff, or with your back to the enemy. Whenever the enemy is offscreen, behind you, '
-    'or you see hit/damage cues without the enemy in front, IMMEDIATELY use view=search with fast yaw '
-    '(e.g. 750..1100 or -750..-1100) and keys=[] to spin the camera until the enemy is centered in front. '
+    'or you see hit/damage cues without the enemy in front, IMMEDIATELY use view=search with keys=[] '
+    '(and yaw sign for direction, e.g. 1400 right or -1400 left). The runtime automatically sweeps one crisp '
+    '~55-degree step and then holds the camera steady while you inspect the new view, so targets never drift '
+    'out of frame before you lock on. '
+    'If the camera is pitched down staring at the ground/floor (no horizon or walls visible), include '
+    'pitch=-600 (negative pitch tilts camera UP toward the horizon) during view=search or view=pan until '
+    'the horizon and arena are clearly visible; if pitched up at the sky, include pitch=600. '
     'If a cliff or platform drop-off is ahead, release w and turn back toward the arena center. '
     'Only include button for an authorized repeated game action at the current pointer when in range or closing '
     'into melee range. '
@@ -75,6 +99,10 @@ INSTRUCTIONS = (
     'use view=pan with button (keys=[] or light steering yaw) to keep attacking smoothly without running past. '
     'For fast light-attack melee combos prefer short taps (hold_ms=60..80, interval_ms=240..320) unless a '
     'charge or hold action is specifically requested. '
+    'For one-shot item use (e.g. potion on e), skills (1/2/3/4/q/r), dodge (shift), jump (space), or timed '
+    'multi-hit combos without holding the key for 3 seconds, use drive.chunk={"steps":[{"control":"e","at_ms":0,"duration_ms":90}],"repeat":false} '
+    'while keeping movement keys and camera tracking active. '
+    'Use flexible movement in keys: strafe (a/d), diagonal (["w","a"] or ["w","d"]), backstep (s), or sprint (["w","shift"]). '
     'When the subject is offscreen or behind, use view=search immediately, no target or button. '
     'Sweep continuously in the last known direction, use directional cues if available. Do not substitute '
     'strafing for turning. yaw is signed relative mouse counts per second, positive right, negative left. '
@@ -112,14 +140,10 @@ class LivePlan:
                 if (signal and frame and signal.seq == frame.seq and signal.streak >= engine.tuning.confirmations
                         and writer.pending is None and writer.paused_at is None and writer.onset == signal.since
                         and writer.status_revision == signal.match.status_revision
+                        and not writer.search_settling
                         and frame.seq > max(previous, writer.applied_seq)
                         and perf_counter()-frame.captured <= LIVE_FRAME_GAP_TOLERANCE):
-                    return frame, writer.invalidated, dict(held=sorted(writer.down), searching=writer.searching,
-                                       tracking=writer.visible, turn_direction=writer.direction,
-                                       interrupts=writer.interrupts, last_interrupt=writer.last_interrupt,
-                                       needs_replan=writer.interrupts > 0 and (
-                                           writer.drive is None or writer.scan_until is not None),
-                                       pulses=writer.pulses, turns=writer.turns)
+                    return frame, writer.invalidated, writer.state_snapshot()
                 engine.condition.wait(.02)
         raise CancellationRequested('Session ended.')
 
@@ -204,13 +228,13 @@ class LivePlan:
         device = backend.reflex_device(window, observation)
         device.limit_pointer(scope.area)
         engine = ReflexEngine(float('inf'), Tuning(threshold=scope.threshold), cancel,
-                              frame_age_limit=LIVE_FRAME_GAP_TOLERANCE, probe_limit=.250)
+                              frame_age_limit=LIVE_FRAME_GAP_TOLERANCE, probe_limit=.450)
         stream = reflex.WgcStream(window, observation)
         stream.max_frame_age = LIVE_FRAME_GAP_TOLERANCE
         try:
             receipt = engine.execute(window, monitor, device, stream, detector,
                 Tracker(scope.anchor, max_frame_gap=LIVE_FRAME_GAP_TOLERANCE),
-                lambda inputs, origin: DriveScheduler(device, inputs, origin, scope),
+                lambda inputs, origin: DriveScheduler(device, inputs, origin, scope, detector=detector),
                 workers=(('game-review', lambda: self._worker(engine, detector)),), finish_on_cap=True)
         finally:
             if engine.scheduler:

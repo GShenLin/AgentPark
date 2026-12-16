@@ -23,7 +23,7 @@ _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _HANNING_1D = np.hanning(18)[1:-1].astype(np.float32)
 _HANNING_2D = np.outer(_HANNING_1D, _HANNING_1D)
-_TRACK_SCALES = (0.80, 1.0, 1.25)
+_TRACK_SCALES = (0.82, 1.0, 1.22)
 
 _SESSION_LOCK = threading.Lock()
 _SESSION_CACHE: dict[tuple[str, tuple[str, ...]], tuple[object, str]] = {}
@@ -49,7 +49,7 @@ class TrackObservation:
 class Kalman2D:
     """Lightweight 6-state constant-velocity Kalman filter [cx, cy, vx, vy, w, h] in normalized coords."""
 
-    def __init__(self, *, process_noise: float = 0.08, measure_noise: float = 0.015):
+    def __init__(self, *, process_noise: float = 0.12, measure_noise: float = 0.0012):
         self.q_base = process_noise
         self.r_base = measure_noise
         self.state: np.ndarray | None = None
@@ -60,7 +60,7 @@ class Kalman2D:
 
     def reset(self, cx: float, cy: float, w: float, h: float, now: float) -> None:
         self.state = np.array([cx, cy, 0.0, 0.0, max(1e-3, w), max(1e-3, h)], dtype=np.float64)
-        self.cov = np.diag([0.02, 0.02, 0.5, 0.5, 0.02, 0.02]).astype(np.float64)
+        self.cov = np.diag([0.05, 0.05, 0.5, 0.5, 0.05, 0.05]).astype(np.float64)
         self.last_time = now
         self.last_measure_time = now
         self.init_size = max(1e-3, math.sqrt(max(1e-6, w * h)))
@@ -321,6 +321,8 @@ class VisualTargetTracker:
         self.clock = clock
         self.kalman = Kalman2D()
         self._engine: VitTrackOnnxEngine | MultiScaleCorrelationTracker | None = None
+        self._reseed_ncc: MultiScaleCorrelationTracker | None = None
+        self._updates = 0
         self._misses = 0
         self._active_backend = 'none'
         self._active_provider = 'none'
@@ -368,6 +370,15 @@ class VisualTargetTracker:
 
         engine.init(bgr, box)
         self._engine = engine
+        self._reseed_ncc = None
+        if use_vit:
+            try:
+                reseed = MultiScaleCorrelationTracker(score_threshold=0.52)
+                reseed.init(bgr, box)
+                self._reseed_ncc = reseed
+            except ComputerUseError:
+                self._reseed_ncc = None
+        self._updates = 0
         self._active_backend = engine.backend_name if use_vit else 'correlation_2d'
         self._active_provider = engine.provider
         self._misses = 0
@@ -410,9 +421,16 @@ class VisualTargetTracker:
                 ph * img_h,
             )
 
+        self._updates += 1
         if isinstance(self._engine, VitTrackOnnxEngine):
-            wide = self._misses >= 2
+            wide = self._updates <= 3 or self._misses >= 1
             found, score, box, latency_ms = self._engine.update(bgr, predicted_box=pred_px, wide=wide)
+            if not found and self._reseed_ncc is not None:
+                ncc_found, ncc_score, ncc_box, ncc_ms = self._reseed_ncc.update(bgr, suppress_rect=suppress_rect)
+                latency_ms += ncc_ms
+                if ncc_found:
+                    found, score, box = True, ncc_score, ncc_box
+                    self._engine._box = box
             if found and suppress_rect is not None:
                 cx = box[0] + 0.5 * box[2]
                 cy = box[1] + 0.5 * box[3]

@@ -1,85 +1,30 @@
 """Continuous 125Hz game controls with 2D camera servo, action chunks, and local combat reflexes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from threading import Event
 from time import perf_counter
-from typing import Literal
-
-from pydantic import Field, model_validator
 
 from ..contracts import ComputerUseError
 from ..timed_input import Edge
-from .action_space import ActionChunk, CombatReflex, LiveDispatchControl, LiveMouseButton, TrackerConfig
+from .action_space import CombatReflex, TrackerConfig
 from .camera_servo import CameraServo2D, SensitivityCalibrator
-from .capture import MAX_FRAME_AGE
 from .chunk_runner import ChunkRunner
-from .policy import Box, Contract, Match
+from .drive_contracts import Drive, DriveMatch, build_drive_snapshot, build_drive_stats
 
 # A 3D game engine (e.g. UE5 HitStop ~100ms or shader/GC hitch ~160ms) can briefly pause
-# frame delivery without losing the verified scene. Never cancel a multi-second visual review
-# or drop held movement on a brief hitch; still interrupt immediately on actual anchor loss.
+# frame delivery without losing the verified scene. Keep normal 30-60fps frames moving smoothly
+# up to LIVE_EDGE_MAX_AGE, hold steady across brief hitches up to LIVE_FRAME_GAP_TOLERANCE,
+# and still interrupt immediately on actual anchor loss or freezes beyond tolerance.
+LIVE_EDGE_MAX_AGE = 0.180
 LIVE_FRAME_GAP_TOLERANCE = 0.350
 LIVE_START_TIMEOUT = 3.0
-_TRACKING_LOSS_TIMEOUT = 0.16
-
-
-class Drive(Contract):
-    view: Literal['search', 'track', 'pan']
-    keys: list[LiveDispatchControl]
-    target: Box | None = None
-    yaw: int = Field(default=0, ge=-4000, le=4000)
-    pitch: int = Field(default=0, ge=-4000, le=4000)
-    pitch_enabled: bool = True
-    button: LiveMouseButton | None = None
-    hold_ms: int = Field(default=100, ge=50)
-    interval_ms: int = Field(default=400, ge=50)
-    chunk: ActionChunk | None = None
-
-    @model_validator(mode='after')
-    def valid(self):
-        if len(self.keys) != len(set(self.keys)) or any(set(pair) <= set(self.keys) for pair in ('ws', 'ad')):
-            raise ValueError('Choose non-conflicting movement keys.')
-        if (self.view == 'track') != (self.target is not None):
-            raise ValueError('Only tracking requires a visible target.')
-        if self.button and (self.view == 'search' or self.hold_ms >= self.interval_ms):
-            raise ValueError('Button pulses are not allowed during search and need a release between pulses.')
-        if self.button and self.button in self.keys:
-            raise ValueError('Do not put the same mouse button in both keys and button.')
-        if self.chunk and self.view == 'search' and any(c.startswith('mouse_') for c in self.chunk.controls_used()):
-            raise ValueError('Mouse combat chunks are not allowed during search.')
-        return self
-
-    def authorize(self, scope):
-        required = {'move_relative', *self.keys}
-        if self.button:
-            required.add(self.button)
-        if self.chunk:
-            required.update(self.chunk.controls_used())
-        if not required.issubset(scope.controls):
-            raise ComputerUseError('Live decision exceeds authorized game controls.')
-        if self.target:
-            self.target.check(scope.area.width, scope.area.height)
-
-
-@dataclass(frozen=True)
-class DriveMatch(Match):
-    generation: int
-    offset: float | None
-    status_revision: int = 0
-    offset_y: float | None = None
-    box_norm: tuple[float, float, float, float] | None = None
-    velocity: tuple[float, float] = (0.0, 0.0)
-    scale_ratio: float = 1.0
-    coasting: bool = False
-    tracker_score: float = 0.0
-    tracker_backend: str = 'none'
-    tracker_provider: str = 'none'
-    tracker_ms: float = 0.0
-    flow_dx_norm: float = 0.0
-    stuck: bool = False
-    threat_flash: bool = False
-    hit_detected: bool = False
+_TRACKING_LOSS_TIMEOUT = 0.35
+# Stationary search uses Step-and-Hold (~55 deg in ~0.95s, then holds steady while vision decides)
+# so the camera never spins past a spotted target during a 3s visual review.
+_SEARCH_SWEEP_RATE = 1400.0
+_SEARCH_STEP_COUNTS = 1350.0
+_MAX_SEARCH_YAW_RATE = 1800.0
+_MAX_POLICY_PITCH_COUNTS = 450.0
 
 
 class DriveScheduler:
@@ -101,6 +46,8 @@ class DriveScheduler:
         self.direction = 1
         self.last_tick = self.next_press = self.release_at = 0.0
         self.x = self.y = 0.0
+        self._policy_yaw_spent = 0.0
+        self._policy_pitch_spent = 0.0
         self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
         self.visible = False
         self.coasting = False
@@ -125,6 +72,14 @@ class DriveScheduler:
     @property
     def held(self):
         return bool(self.down)
+
+    @property
+    def search_settling(self) -> bool:
+        d = self.drive
+        return bool(
+            d is not None and d.view == 'search' and not d.keys and self.scan_until is None
+            and abs(self._policy_yaw_spent) < _SEARCH_STEP_COUNTS
+        )
 
     def _record(self, key, down=False, dx=0, dy=0):
         ms = round((self.clock() - self.origin) * 1000)
@@ -161,12 +116,13 @@ class DriveScheduler:
         self.drive = self.pending = self.next_deadline = None
         self.last_turn = self.lost_at = self.scan_until = None
         self.x = self.y = 0.0
+        self._policy_yaw_spent = self._policy_pitch_spent = 0.0
         self.searching = self.visible = self.coasting = False
         self.seen = 0
         if reason == 'tracking_lost':
             self.paused_at = None
             self.resume_after = now
-            self.scan_until = now + 0.75
+            self.scan_until = now + 2.5
             self.drive = Drive(view='search', keys=[])
             self.searching = True
             self.applied_seq = self.last_seq
@@ -225,7 +181,7 @@ class DriveScheduler:
             if self.onset is not None:
                 self._interrupt(now, 'scene_gap')
             return
-        if frame_age > MAX_FRAME_AGE:
+        if frame_age > LIVE_EDGE_MAX_AGE:
             return
         match: DriveMatch = signal.match
         if self._handle_combat_events(match, now):
@@ -242,6 +198,7 @@ class DriveScheduler:
             self.applied_seq = signal.seq
             self.seen = 0
             self.lost_at = self.scan_until = None
+            self._policy_yaw_spent = self._policy_pitch_spent = 0.0
             self.servo.reset()
             self.chunks.set_policy_chunk(self.drive.chunk if self.drive else None, now)
             if self.started is None:
@@ -275,7 +232,7 @@ class DriveScheduler:
         self._update(d, signal, now, cancelled)
 
     def _update(self, d: Drive, signal, now: float, cancelled):
-        dt = now - self.last_tick
+        dt = min(now - self.last_tick, 0.050)
         self.last_tick = now
         self.next_deadline = now + 0.008
         match: DriveMatch = signal.match
@@ -284,7 +241,7 @@ class DriveScheduler:
         coasting = match.coasting
         found = offset_x is not None and not coasting
         has_aim = offset_x is not None
-        searching = d.view in ('search', 'track') and not has_aim
+        searching = (d.view == 'search') or (d.view == 'track' and not has_aim)
 
         if not found and self.visible:
             self.losses += 1
@@ -302,8 +259,14 @@ class DriveScheduler:
 
         yaw, pitch = float(d.yaw), float(d.pitch)
         if searching:
-            yaw = float(d.yaw) if (d.view == 'search' and d.yaw) else self.direction * 320.0
-            pitch = 0.0
+            step_search = d.view == 'search' and not d.keys and self.scan_until is None
+            if step_search and abs(self._policy_yaw_spent) >= _SEARCH_STEP_COUNTS:
+                yaw = 0.0
+                self.x = 0.0
+            else:
+                raw_yaw = float(d.yaw) if (d.view == 'search' and d.yaw) else self.direction * _SEARCH_SWEEP_RATE
+                yaw = max(-_MAX_SEARCH_YAW_RATE, min(_MAX_SEARCH_YAW_RATE, raw_yaw))
+            pitch = float(d.pitch) if d.view == 'search' else 0.0
         elif has_aim:
             cmd = self.servo.compute(
                 offset_x,
@@ -320,13 +283,26 @@ class DriveScheduler:
                 self.direction = cmd.direction
         if yaw:
             self.direction = 1 if yaw > 0 else -1
+        if pitch and not (d.view == 'track' and has_aim) and abs(self._policy_pitch_spent) >= _MAX_POLICY_PITCH_COUNTS:
+            # Cap open-loop pitch per 3-second policy so floor/sky recovery lands on the horizon instead of ping-ponging.
+            pitch = 0.0
+            self.y = 0.0
 
         chunk_controls, suppress_move = self.chunks.active_controls(now)
         if d.view == 'pan':
             button = d.button
         else:
             confirmed = self.seen >= 2 or d.button in self.down
-            button = d.button if found and confirmed and abs(offset_x) <= 0.42 else None
+            # When approaching with 'w' during track, wait until target enters melee screen height (>=14%)
+            # or grows >=1.35x before swinging so attacks never root the player 6m away hitting thin air.
+            box_h = match.box_norm[3] if match.box_norm is not None else 1.0
+            in_melee = (
+                'w' not in d.keys
+                or d.button in self.down
+                or box_h >= 0.14
+                or match.scale_ratio >= 1.35
+            )
+            button = d.button if found and confirmed and abs(offset_x) <= 0.42 and in_melee else None
 
         wanted: list[str] = []
         if not suppress_move:
@@ -347,8 +323,14 @@ class DriveScheduler:
             if not self.device.verify_reflex(key, self.scope.area, 'none'):
                 self.stop_reason = 'control_conflict'
                 return
-            if cancelled() or self.clock() - signal.captured > LIVE_FRAME_GAP_TOLERANCE:
-                self.stop_reason = 'stale_edge'
+            if cancelled():
+                self.stop_reason = 'cancelled'
+                return
+            edge_age = self.clock() - signal.captured
+            if edge_age > LIVE_FRAME_GAP_TOLERANCE:
+                self._interrupt(self.clock(), 'scene_gap')
+                return
+            if edge_age > LIVE_EDGE_MAX_AGE:
                 return
             self.device.reflex_edge(key, True)
             self.down.add(key)
@@ -375,8 +357,14 @@ class DriveScheduler:
         if not dx and not dy:
             return
         self.device.check()
-        if cancelled() or self.clock() - signal.captured > MAX_FRAME_AGE:
-            self.stop_reason = 'stale_edge'
+        if cancelled():
+            self.stop_reason = 'cancelled'
+            return
+        edge_age = self.clock() - signal.captured
+        if edge_age > LIVE_FRAME_GAP_TOLERANCE:
+            self._interrupt(self.clock(), 'scene_gap')
+            return
+        if edge_age > LIVE_EDGE_MAX_AGE:
             return
         self.device.relative(dx, dy)
         if self.tracker_cfg.auto_calibrate and dx:
@@ -384,6 +372,10 @@ class DriveScheduler:
         self._record(None, dx=dx, dy=dy)
         self.x -= dx
         self.y -= dy
+        if dx and d.view == 'search' and not d.keys and self.scan_until is None:
+            self._policy_yaw_spent += dx
+        if dy and not (d.view == 'track' and has_aim):
+            self._policy_pitch_spent += dy
         self.turns += 1
         self.overlap += int(bool(self.down))
         self.max_age = max(self.max_age, self.clock() - signal.captured)
@@ -392,66 +384,7 @@ class DriveScheduler:
         self.last_turn = now
 
     def state_snapshot(self) -> dict:
-        m = self.last_match
-        snap = dict(
-            held=sorted(self.down),
-            searching=self.searching,
-            tracking=self.visible,
-            coasting=self.coasting,
-            turn_direction=self.direction,
-            interrupts=self.interrupts,
-            last_interrupt=self.last_interrupt,
-            needs_replan=self.interrupts > 0 and (self.drive is None or self.scan_until is not None),
-            pulses=self.pulses,
-            turns=self.turns,
-            active_chunk=self.chunks.active_label,
-            hit_events=self.hit_events,
-            threat_events=self.threat_events,
-            reflex_triggers=self.chunks.reflex_triggers,
-            calibrated_yaw_gain=round(self.servo.calibrated_yaw_gain),
-        )
-        if m is not None:
-            snap['tracker'] = m.tracker_backend
-            snap['target_offset_xy'] = (
-                [round(m.offset, 3), round(m.offset_y, 3) if m.offset_y is not None else 0.0]
-                if m.offset is not None else None
-            )
-            snap['target_velocity'] = list(m.velocity)
-            snap['target_scale'] = m.scale_ratio
-            snap['stuck'] = m.stuck
-        return snap
+        return build_drive_snapshot(self)
 
     def stats(self):
-        avg_tracker_ms = (
-            round(self._tracker_ms_sum / self._tracker_ms_count, 2)
-            if self._tracker_ms_count else 0.0
-        )
-        m = self.last_match
-        return dict(
-            mode='continuous',
-            policies=self.generation,
-            held=self.held,
-            interrupts=self.interrupts,
-            last_interrupt=self.last_interrupt,
-            discarded_reviews=self.reviews_discarded,
-            max_pause_ms=round(self.max_pause * 1000),
-            turns=self.turns,
-            turns_with_other_input=self.overlap,
-            pulses=self.pulses,
-            chunks_completed=self.chunks.chunks_completed,
-            reflex_triggers=self.chunks.reflex_triggers,
-            hit_events=self.hit_events,
-            threat_events=self.threat_events,
-            stuck_events=self.stuck_events,
-            tracking_losses=self.losses,
-            reacquired=self.recovered,
-            tracker_backend=m.tracker_backend if m else 'none',
-            tracker_provider=m.tracker_provider if m else 'none',
-            avg_tracker_ms=avg_tracker_ms,
-            calibrated_yaw_gain=round(self.servo.calibrated_yaw_gain),
-            calibration_samples=self.calibrator.samples,
-            max_turn_gap_ms=round(self.max_turn_gap * 1000, 2),
-            max_idle_ms=round(self.max_idle * 1000, 2),
-            turn_fraction=round(self.turn_time / self.active_time, 3) if self.active_time else 0.0,
-            max_turn_frame_age_ms=round(self.max_age * 1000, 2),
-        )
+        return build_drive_stats(self)

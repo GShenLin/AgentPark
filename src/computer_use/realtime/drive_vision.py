@@ -92,6 +92,8 @@ class DriveDetector(AnchorDetector):
         return bgr
 
     def _anchor_suppress_rect(self) -> tuple[int, int, int, int] | None:
+        if self.anchor is None:
+            return None
         left = round((self.anchor.x - self.area.x) * self.scale)
         top = round((self.anchor.y - self.area.y) * self.scale)
         right = round((self.anchor.x + self.anchor.width - self.area.x) * self.scale)
@@ -101,13 +103,10 @@ class DriveDetector(AnchorDetector):
         return (max(0, left), max(0, top), right, bottom)
 
     def prepare(self, frame, drive) -> PreparedTarget | None:
-        if drive.view == 'search':
-            # A slow search decision must not erase a known target just as it re-enters view.
-            with self.lock:
-                return self.reference[1]
-        target = drive.target
-        if target is None:
+        if drive.view != 'track' or drive.target is None:
+            # Explicit search/pan clears any stale tracker so it cannot hijack camera search onto a wrong object.
             return None
+        target = drive.target
         bgr = self._bgr(frame.pixels)
         box = (
             target.x * self.scale,
