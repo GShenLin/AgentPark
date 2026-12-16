@@ -248,6 +248,7 @@ onScopeDispose(() => {
       </div>
       <div class="device-chat-message-meta">
         <time :datetime="new Date(message.received).toISOString()" :title="new Date(message.received).toLocaleString()">{{ messageTime(message.received) }}</time>
+        <ActionButton v-if="canReply" compact class="device-chat-reply-action" @click="replyToMessage">引用回复</ActionButton>
         <span v-if="message.seq === null" class="device-chat-delivery" :title="localStatusDetails[message.state]">未送达</span>
         <DeviceChatReceipts v-else :deliveries="message.deliveries" :directory="directory" />
         <span v-if="translating" role="status">翻译中…</span>
@@ -291,6 +292,14 @@ onScopeDispose(() => {
 .device-chat-message-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font-size: 11px; color: var(--text-secondary); }
 .is-outgoing .device-chat-message-meta { justify-content: flex-end; }
 .device-chat-message-meta time { font-variant-numeric: tabular-nums; }
+.device-chat-reply-action.action-button {
+  min-height: 22px; padding-inline: 5px; border: 0; background: transparent;
+  border-radius: 4px; color: var(--text-secondary); font-size: inherit;
+}
+.device-chat-reply-action.action-button:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-secondary); }
+@media (pointer: coarse) {
+  .device-chat-reply-action.action-button { min-height: 34px; padding-inline: 8px; font-size: 12px; }
+}
 .device-chat-transfer { --device-avatar-size: 20px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .device-chat-transfer progress { max-width: 100%; }
 .recall-record svg { flex: none; font-size: 14px; }

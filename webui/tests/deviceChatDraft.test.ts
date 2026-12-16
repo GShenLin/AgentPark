@@ -27,7 +27,7 @@ beforeEach(() => {
   app.mount('#app')
 })
 
-afterEach(() => { app.unmount(); document.body.innerHTML = ''; localStorage.clear() })
+afterEach(() => { app.unmount(); vi.restoreAllMocks(); document.body.innerHTML = ''; localStorage.clear() })
 
 const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="设备消息"]')!
 
@@ -97,7 +97,7 @@ test('a send confirmation preserves a different draft written by another window'
   expect(composer().value).toBe('另一个窗口里后来写的草稿')
 })
 
-test('quotes an incoming message, restores the selection, and sends the reference', async () => {
+test.each(['desktop', 'mobile'] as const)('quotes an incoming message, restores the selection, and sends the reference on %s', async layout => {
   const reference = { id: 'a'.repeat(32), sender: 'b'.repeat(64) }
   const original: ChatMessage = { ...reference, seq: 1, text: '对方的原话', received: 1000, deliveries: [], attachments: [] }
   const messages: ChatMessage[] = [original]
@@ -108,6 +108,26 @@ test('quotes an incoming message, restores the selection, and sends the referenc
       quote: { state: 'available', text: original.text, attachments: 0 } })
     return { id: draft.id }
   })
+  if (layout === 'mobile') {
+    app.unmount()
+    const matchMedia = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 760px)'
+      ? Object.assign(new EventTarget(), { matches: true, media: query }) as MediaQueryList
+      : matchMedia(query))
+    app = createApp(DeviceChatInbox, { iconOnly: true })
+    app.mount('#app')
+  }
+
+  async function openConversation() {
+    if (layout === 'desktop') return openInbox()
+    document.querySelector<HTMLButtonElement>('button[aria-label="设备消息"]')!.click()
+    const roomSelector = '.device-chat-room-row[title="工作群"]'
+    await vi.waitFor(() => expect(document.querySelector(roomSelector)).not.toBeNull())
+    document.querySelector<HTMLButtonElement>(roomSelector)!.click()
+    await vi.waitFor(() => expect(composer()).not.toBeNull())
+    expect(composer().closest('.device-chat-conversation')?.classList.contains('is-compact')).toBe(true)
+  }
+
   async function chooseQuote() {
     document.querySelector('.device-chat-bubble')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     await nextTick()
@@ -116,17 +136,20 @@ test('quotes an incoming message, restores the selection, and sends the referenc
     await nextTick()
   }
 
-  await openInbox()
+  await openConversation()
   typeText('我的回复')
   await chooseQuote()
   document.querySelector<HTMLButtonElement>('.device-chat-reply-draft button')!.click()
   await nextTick()
   expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
   expect(composer().value).toBe('我的回复')
-  await chooseQuote()
+  const replyButton = document.querySelector<HTMLButtonElement>('.device-chat-message .device-chat-reply-action')!
+  expect(replyButton.textContent?.trim()).toBe('引用回复')
+  replyButton.click()
+  await nextTick()
   expect(document.querySelector('.device-chat-reply-draft')?.textContent).toContain('对方的原话')
   await closeInbox()
-  await openInbox()
+  await openConversation()
   expect(composer().value).toBe('我的回复')
   expect(document.querySelector('.device-chat-reply-draft')?.textContent).toContain('对方设备')
 
@@ -135,6 +158,6 @@ test('quotes an incoming message, restores the selection, and sends the referenc
   expect(api.send).toHaveBeenCalledWith('工作群', 1, expect.objectContaining({ text: '我的回复', reply_to: reference }), expect.any(AbortSignal))
   expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
   await closeInbox()
-  await openInbox()
+  await openConversation()
   expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
 })
