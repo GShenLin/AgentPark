@@ -8,17 +8,20 @@ import time
 from collections import deque
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from .channel import PeerChannel
 from .contracts import PeerCall
 from .device_chat_contracts import (
-    FILE_CHUNK, ChatAck, ChatCancel, ChatChunk, ChatDevice, ChatDirectory, ChatGroupSettings,
-    ChatOffer, ChatPacket, ChatProfile, ChatReadReceipt, ChatRecall, ChatTargets, ChatTransfer, ChatTransferAck,
+    FILE_CHUNK, QUOTED_REPLIES, ChatAck, ChatCancel, ChatChunk, ChatDevice, ChatDirectory, ChatGroupSettings,
+    ChatOffer, ChatPacket, ChatProfile, ChatReadReceipt, ChatRecall, ChatReplyCapability, ChatTargets, ChatTransfer, ChatTransferAck,
 )
 from .device_chat_rooms import verify_room
 from .device_chat_store import ChatStore
 from .identity import peer_id
 
 LOGGER = logging.getLogger(__name__)
+REPLY_PROBE = TypeAdapter(ChatReplyCapability | ChatProfile)
 
 
 class DeviceChat:
@@ -73,11 +76,13 @@ class DeviceChat:
         probe = self.legacy_peers.get(peer)
         return bool(probe and not probe[0].closed and probe[1] > time.monotonic())
 
-    async def sync(self, peer: str, receipt: ChatReadReceipt | None) -> dict:
+    async def sync(self, peer: str, receipt: ChatReadReceipt | None, *, capability: str = "") -> dict:
         if not self.allows_connection(peer) or (receipt is not None and receipt.scope != self.scope):
             raise PermissionError("Device chat sender is not authorized by this device center.")
         if receipt is not None:
             await asyncio.to_thread(self.store.metadata.accept_receipt, peer, self.store.me, receipt)
+        elif capability == QUOTED_REPLIES:
+            return ChatReplyCapability(kind=QUOTED_REPLIES).model_dump()
         avatar = await asyncio.to_thread(self.store.metadata.avatar, self.store.me)
         return ChatProfile(avatar=avatar).model_dump()
 
@@ -179,6 +184,7 @@ class DeviceChat:
     async def deliver(self, scope: str, target: str) -> None:
         channel = None
         profile_checked = False
+        replies_supported = None
         for _ in range(16):
             if not self.allows_connection(target) or self.scope != scope:
                 return
@@ -211,6 +217,12 @@ class DeviceChat:
                 return
             seq, packet = pending
             channel = channel or await self.delivery_channel(scope, target)
+            if packet.reply_to:
+                if replies_supported is None:
+                    replies_supported = await self.supports_replies(channel)
+                if not replies_supported:
+                    await asyncio.to_thread(self.store.complete, seq, target, "reply_unsupported")
+                    continue
             if packet.attachments and not await self.deliver_files(channel, seq, target, packet):
                 continue
             if not await asyncio.to_thread(self.store.progress, seq, target):
@@ -220,6 +232,16 @@ class DeviceChat:
             if ack.id != packet.id:
                 raise ValueError("Chat acknowledgement does not match the queued message.")
             await asyncio.to_thread(self.store.complete, seq, target, ack.error)
+
+    async def supports_replies(self, channel: PeerChannel) -> bool:
+        # Older endpoints treat this as an ordinary profile request or reject the empty packet.
+        try:
+            result = await channel.call(PeerCall(operation="device_chat", text=QUOTED_REPLIES))
+        except RuntimeError as exc:
+            if str(exc) != "Expected exactly one device chat operation.":
+                raise
+            return False
+        return isinstance(REPLY_PROBE.validate_python(result), ChatReplyCapability)
 
     async def run(self) -> None:
         # Short batches per recipient preserve FIFO and keep a slow recipient

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer, model_validator
 
 CHAT_PROTOCOL = "agentpark-device-chat.v3"
+QUOTED_REPLIES = "quoted_replies"
 MAX_TARGETS = 16
 MAX_FILES = 5
 FILE_CHUNK = 256 * 1024
@@ -40,6 +41,10 @@ class ChatDirectory(ChatModel):
 
 class ChatProfile(ChatModel):
     avatar: ChatAvatar
+
+
+class ChatReplyCapability(ChatModel):
+    kind: Literal["quoted_replies"]
 
 
 class ChatReadReceipt(ChatModel):
@@ -90,11 +95,31 @@ class ChatFiles(ChatModel):
         return self
 
 
+class ChatMessageRef(ChatModel):
+    sender: PeerId
+    id: MessageId
+
+
 class ChatPacket(ChatFiles):
     room: Room
     id: MessageId
     sender: PeerId
     text: ChatText | None = None
+    reply_to: ChatMessageRef | None = None
+
+    @model_validator(mode="after")
+    def valid_reply(self):
+        if self.reply_to and (not self.is_message or (self.reply_to.sender, self.reply_to.id) == (self.sender, self.id)):
+            raise ValueError("A reply must be a message and cannot quote itself.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_packet(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        # Keep ordinary messages and their existing deletion digests unchanged.
+        if self.reply_to is None:
+            data.pop("reply_to", None)
+        return data
 
     @property
     def is_message(self) -> bool:
@@ -146,6 +171,7 @@ class ChatTransferAck(ChatAck):
 class ChatSend(ChatFiles):
     id: MessageId
     text: ChatText | None = None
+    reply_to: ChatMessageRef | None = None
     room_revision: int | None = Field(default=None, ge=1, le=2147483647)
 
     @model_validator(mode="after")

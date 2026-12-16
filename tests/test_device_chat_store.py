@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from cryptography.exceptions import InvalidSignature
 
-from src.peer_network.device_chat_contracts import FILE_CHUNK, ChatChunk, ChatFile, ChatGroupSettings, ChatManifest, ChatOffer, ChatPacket, ChatSend, ChatTargets
+from src.peer_network.device_chat_contracts import FILE_CHUNK, ChatChunk, ChatFile, ChatGroupSettings, ChatManifest, ChatMessageRef, ChatOffer, ChatPacket, ChatSend, ChatTargets
 from src.peer_network.device_chat_rooms import verify_room
 from src.peer_network.device_chat_store import ChatStore
 from src.peer_network.identity import DeviceIdentity
@@ -97,6 +97,34 @@ def test_target_validation(tmp_path):
         a.open_room("1" * 64, [b.me], set())
     with pytest.raises(ValueError, match="approved devices"):
         a.open_room("1" * 64, [a.me], {a.me})
+
+
+def test_quoted_reply_resolves_only_from_history_in_the_same_room(tmp_path):
+    a, b, c = (device(tmp_path / name) for name in "abc")
+    scope = "1" * 64
+    room = a.open_room(scope, [b.me], {b.me})
+    source = ChatPacket(room=room, id="a" * 32, sender=b.me, text="原消息")
+    assert "reply_to" not in source.model_dump()
+    a.receive(source, None)
+    reference = ChatMessageRef(sender=b.me, id=source.id)
+    reply = ChatSend(id="b" * 32, text="收到", reply_to=reference)
+
+    other = a.open_room(scope, [c.me], {c.me})
+    with pytest.raises(ValueError, match="quoted message is unavailable"):
+        a.send(other.id, reply)
+    a.send(room.id, reply)
+    with pytest.raises(ValueError, match="different content"):
+        a.send(room.id, reply.model_copy(update={"reply_to": None}))
+
+    _, packet = a.next_packet(scope, b.me)
+    wire = packet.model_dump_json()
+    assert "原消息" not in wire
+    assert b.receive(ChatPacket.model_validate_json(wire), None).error is None
+    assert b.history(room.id, None)["messages"][0]["quote"] == {"state": "unavailable"}
+    b.send(room.id, ChatSend(id=source.id, text=source.text))
+    assert b.history(room.id, None)["messages"][0]["quote"] == {
+        "state": "available", "text": "原消息", "attachments": 0,
+    }
 
 
 def test_partial_receive_reports_persisted_offset_after_restart(tmp_path):

@@ -9,6 +9,7 @@
 .device-chat-transfer progress { max-width: 100%; }
 .device-chat-compose { display: flex; align-items: flex-end; gap: 8px; }
 .device-chat-draft-files { margin: 0 0 6px; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.device-chat-reply-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-block-end: 8px; }
 .device-chat-compose textarea {
   flex: 1;
   min-width: 0;

@@ -7,9 +7,9 @@ import DangerButton from '../DangerButton.vue'
 
 const props = defineProps<{
   anchor: { x: number; y: number; trigger: HTMLElement }
-  hasText: boolean; hasImage: boolean; canRecall: boolean; recalling: boolean; translating: boolean
+  hasText: boolean; hasImage: boolean; canReply: boolean; canRecall: boolean; recalling: boolean; translating: boolean
 }>()
-const emit = defineEmits<{ close: []; blur: []; copy: []; copyImage: []; translate: [language: ChatTranslationLanguage]; recall: [] }>()
+const emit = defineEmits<{ close: []; blur: []; reply: []; copy: []; copyImage: []; translate: [language: ChatTranslationLanguage]; recall: [] }>()
 const target = props.anchor.trigger.closest('[role="dialog"]') ?? 'body'
 const overlay = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
@@ -57,6 +57,7 @@ onScopeDispose(() => window.removeEventListener('resize', positionMenu))
           <ActionButton variant="menu" @click="emit('translate', 'en')">翻译成英文</ActionButton>
         </template>
         <template v-else>
+          <ActionButton v-if="canReply" variant="menu" @click="emit('reply')">引用回复</ActionButton>
           <ActionButton v-if="hasText" variant="menu" @click="emit('copy')">复制</ActionButton>
           <ActionButton v-if="hasImage" variant="menu" @click="emit('copyImage')">{{ t('image.copy') }}</ActionButton>
           <ActionButton v-if="hasText" variant="menu" :disabled="translating" @click="chooseLanguage">

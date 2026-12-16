@@ -3,12 +3,13 @@ import { appErrorMessage } from '../../appErrorMessage'
 import { computed, nextTick, onMounted, onScopeDispose, ref, toRef } from 'vue'
 import { ApiHttpError } from '../../api'
 import { useAutosizeTextarea } from '../../composables/useAutosizeTextarea'
-import { chatTitle, deviceChatApi, type ChatDirectory, type ChatDraft, type ChatHistory, type ChatMessage } from '../../deviceChatApi'
+import { chatTitle, deviceChatApi, type ChatDirectory, type ChatDraft, type ChatHistory, type ChatMessage, type ChatMessageRef, type ChatQuote } from '../../deviceChatApi'
 import ActionButton from '../ActionButton.vue'
 import ConversationHeader from '../ConversationHeader.vue'
 import ConversationComposerDock from '../ConversationComposerDock.vue'
 import DeviceChatRoomSettings from './DeviceChatRoomSettings.vue'
 import DeviceChatMessage from './DeviceChatMessage.vue'
+import DeviceChatQuote from './DeviceChatQuote.vue'
 import { useDeviceChatDraft, type DeviceChatDraftSnapshot } from './deviceChatDraft'
 import { refreshOlderMessages, type LocalMessage } from './deviceChatHistory'
 import { appendChatFiles, chatFileSize, uploadChatFiles } from './deviceChatFiles'
@@ -24,7 +25,7 @@ const feed = ref<HTMLElement | null>(null)
 const older = ref<ChatMessage[]>([])
 const olderCursor = ref<number | null>(null)
 const paging = ref(false)
-const { text, problem: draftProblem, clearSentDraft, snapshot: captureDraft } = useDeviceChatDraft(
+const { text, replyTo, problem: draftProblem, clearSentDraft, snapshot: captureDraft } = useDeviceChatDraft(
   () => directory.value?.me, () => props.roomId,
 )
 const composer = ref<HTMLTextAreaElement | null>(null)
@@ -67,6 +68,21 @@ const canEdit = computed(() => canSend.value && !sending.value && !cancelling.va
 const label = computed(() => history.value ? chatTitle(directory.value, history.value.room) : '设备消息')
 const cursor = computed(() => older.value.length ? olderCursor.value : history.value?.next_before)
 const report = (e: unknown) => String((e as Error).message || e)
+
+function quoteFor(reference?: ChatMessageRef | null, quote?: ChatQuote): ChatQuote | undefined {
+  if (quote && quote.state !== 'unavailable') return quote
+  if (!reference) return
+  const original = storedMessages.value.find(message => message.id === reference.id && message.sender === reference.sender)
+  if (!original) return quote
+  if (original.recalled) return { state: 'recalled' }
+  return { state: 'available', text: original.text, attachments: original.attachments.length }
+}
+
+function selectReply(reference: ChatMessageRef) {
+  if (!canEdit.value) return
+  replyTo.value = reference
+  void nextTick(() => composer.value?.focus({ preventScroll: true }))
+}
 
 function atBottom() {
   return !feed.value || feed.value.scrollHeight - feed.value.scrollTop - feed.value.clientHeight < 40
@@ -178,7 +194,7 @@ async function send() {
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
       const selected = [...files.value]
       const attachments = selected.map(({ name, size }) => ({ name, size }))
-      const draft = { id, text: body || null, attachments }
+      const draft = { id, text: body || null, attachments, ...(textDraft.replyTo ? { reply_to: textDraft.replyTo } : {}) }
       uploaded.value = 0
       pendingSend.value = {
         room: room.id, revision: room.revision, draft, files: selected, textDraft,
@@ -315,7 +331,8 @@ onScopeDispose(() => {
       <ActionButton v-if="cursor" compact :disabled="paging" @click="loadOlder">加载更早的消息</ActionButton>
       <DeviceChatMessage v-for="message in messages" :key="`${message.sender}:${message.id}`"
         :message="message" :room-id="roomId" :directory="directory" :cancelling="cancelling"
-        :recalling="recalling.has(message.id)" @cancel="cancelTransfer(roomId, $event)" @recall="recallMessage" />
+        :quote="quoteFor(message.reply_to, message.seq === null ? undefined : message.quote)" :replies-enabled="!!canEdit"
+        :recalling="recalling.has(message.id)" @cancel="cancelTransfer(roomId, $event)" @recall="recallMessage" @reply="selectReply" />
     </div>
     <ConversationComposerDock v-if="history && !managingGroup">
       <template #status>
@@ -327,6 +344,10 @@ onScopeDispose(() => {
       <p v-if="draftProblem" role="alert">{{ draftProblem }}</p>
       <p v-if="fileError" role="alert">{{ appErrorMessage(fileError) }}</p>
       <form @submit.prevent="send">
+        <div v-if="replyTo" class="device-chat-reply-draft">
+          <DeviceChatQuote :reference="replyTo" :quote="quoteFor(replyTo)" :directory="directory" />
+          <ActionButton compact :disabled="!canEdit" @click="replyTo = null">取消引用</ActionButton>
+        </div>
         <div v-if="pendingSend?.files.length" class="device-chat-transfer">
           保存到发送设备：{{ chatFileSize(uploaded) }} / {{ chatFileSize(uploadTotal) }}
           <progress v-if="uploadTotal" :value="uploaded" :max="uploadTotal" aria-label="上传到发送设备的进度" />

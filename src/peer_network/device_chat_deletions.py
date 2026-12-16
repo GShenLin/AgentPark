@@ -26,7 +26,7 @@ def show_room(db: sqlite3.Connection, room_id: str) -> bool:
 
 def message_digest(packet: ChatPacket, *, outgoing: bool) -> str:
     # Local send retries may use a newer roster, but incoming packet retries must match it.
-    content = packet.model_dump(include={"text", "attachments"} if outgoing else None)
+    content = packet.model_dump(include={"text", "attachments", "reply_to"} if outgoing else None)
     return hashlib.sha256(canonical(content)).hexdigest()
 
 

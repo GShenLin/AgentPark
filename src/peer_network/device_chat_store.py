@@ -98,7 +98,7 @@ class ChatStore(ChatViews):
             return row[1] == message_digest(packet, outgoing=outgoing)
         existing = ChatPacket.model_validate_json(row[0])
         if outgoing:
-            return (existing.text, existing.attachments) == (packet.text, packet.attachments)
+            return (existing.text, existing.attachments, existing.reply_to) == (packet.text, packet.attachments, packet.reply_to)
         return existing == packet
 
     @staticmethod
@@ -168,7 +168,8 @@ class ChatStore(ChatViews):
             room = self._active_room(db, room_id)
             if self.recalls.contains(db, (room_id, self.me, message.id)):
                 raise ValueError("This message was recalled.")
-            packet = ChatPacket(room=room, id=message.id, sender=self.me, text=message.text, attachments=message.attachments)
+            packet = ChatPacket(room=room, id=message.id, sender=self.me, text=message.text,
+                                attachments=message.attachments, reply_to=message.reply_to)
             match = self._existing_matches(db, packet, outgoing=True)
             if match is not None:
                 if not match:
@@ -178,6 +179,8 @@ class ChatStore(ChatViews):
                 raise ValueError("Group members changed. Review the conversation before sending.")
             if self.me not in room.members:
                 raise ValueError("This device is no longer a member of the chat.")
+            if packet.reply_to and self._quote(db, room_id, packet.reply_to)["state"] != "available":
+                raise ValueError("The quoted message is unavailable. Remove the quote before sending.")
             if packet.attachments:
                 self.files.finish(db, (room.id, self.me, packet.id), ChatManifest(attachments=packet.attachments))
             self._insert(db, packet, targets=set(room.members) - {self.me})

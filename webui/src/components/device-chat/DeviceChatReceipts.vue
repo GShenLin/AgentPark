@@ -11,7 +11,7 @@ const stages: Record<ChatDelivery['state'], string> = {
 function deliveryDescription(delivery: ChatDelivery) {
   switch (delivery.state) {
     case 'pending': return (delivery.bytes_sent ?? 0) > 0 ? '附件待确认或继续传输' : '等待送达'
-    case 'failed': return '群成员变更或消息冲突'
+    case 'failed': return delivery.error === 'reply_unsupported' ? '对方版本不支持引用回复' : '群成员变更或消息冲突'
     case 'cancelling': return '正在取消传输'
     case 'cancelled': return '传输已取消'
     case 'delivered':
@@ -38,11 +38,12 @@ const status = computed(() => {
     <div v-for="delivery in deliveries" :key="delivery.target" class="device-chat-delivery-detail" :title="deliveryDescription(delivery)">
       <DeviceChatAvatar :avatar="directory?.avatars?.[delivery.target]" :label="chatName(directory, delivery.target)" />
       <span v-if="delivery.state === 'read'" class="device-chat-check" aria-hidden="true">✔</span>
-      {{ stages[delivery.state] }}
+      {{ delivery.error === 'reply_unsupported' ? deliveryDescription(delivery) : stages[delivery.state] }}
     </div>
   </details>
   <span v-else-if="deliveries[0]" class="device-chat-delivery" :title="deliveryDescription(deliveries[0])">
-    <span v-if="read" class="device-chat-check" aria-hidden="true">✔</span> {{ status }}
+    <span v-if="read" class="device-chat-check" aria-hidden="true">✔</span>
+    {{ deliveries[0].error === 'reply_unsupported' ? deliveryDescription(deliveries[0]) : status }}
   </span>
 </template>
 

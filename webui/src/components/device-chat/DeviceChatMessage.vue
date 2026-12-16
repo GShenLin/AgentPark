@@ -2,20 +2,24 @@
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { appErrorMessage } from '../../appErrorMessage'
 import { copyText } from '../../clipboard'
-import { chatName, deviceChatApi, type ChatDirectory, type ChatMessage, type ChatTranslationLanguage } from '../../deviceChatApi'
+import { chatName, deviceChatApi, type ChatDirectory, type ChatMessage, type ChatMessageRef, type ChatQuote, type ChatTranslationLanguage } from '../../deviceChatApi'
 import { t } from '../../i18n'
 import { copyPreviewImage } from '../../imagePreviewActions'
 import ActionButton from '../ActionButton.vue'
 import DeviceChatAttachment from './DeviceChatAttachment.vue'
 import DeviceChatAvatar from './DeviceChatAvatar.vue'
 import DeviceChatMessageMenu from './DeviceChatMessageMenu.vue'
+import DeviceChatQuote from './DeviceChatQuote.vue'
 import DeviceChatRecallIcon from './DeviceChatRecallIcon.vue'
 import DeviceChatReceipts from './DeviceChatReceipts.vue'
 import { chatFileSize } from './deviceChatFiles'
 import type { LocalMessage } from './deviceChatHistory'
 
-const props = defineProps<{ message: ChatMessage | LocalMessage; roomId: string; directory: ChatDirectory | null; cancelling: boolean; recalling: boolean }>()
-const emit = defineEmits<{ cancel: [id: string]; recall: [id: string] }>()
+const props = defineProps<{
+  message: ChatMessage | LocalMessage; roomId: string; directory: ChatDirectory | null; cancelling: boolean; recalling: boolean
+  repliesEnabled?: boolean; quote?: ChatQuote
+}>()
+const emit = defineEmits<{ cancel: [id: string]; recall: [id: string]; reply: [reference: ChatMessageRef] }>()
 const api = deviceChatApi()
 const localStatusDetails = { sending: '正在发送', queued: '等待送达', failed: '发送失败' }
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -29,8 +33,9 @@ const totalBytes = (message: ChatMessage) => message.attachments.reduce((sum, fi
 
 const recalled = computed(() => props.message.seq !== null && !!props.message.recalled)
 const canRecall = computed(() => props.message.seq !== null && !recalled.value && props.message.sender === props.directory?.me)
+const canReply = computed(() => props.repliesEnabled && props.message.seq !== null && !recalled.value)
 const imageAttachments = computed(() => props.message.seq === null ? [] : props.message.attachments.filter(file => file.preview_type))
-const canOpenMenu = computed(() => !recalled.value && (!!props.message.text || canRecall.value || imageAttachments.value.length > 0))
+const canOpenMenu = computed(() => !recalled.value && (!!props.message.text || canReply.value || canRecall.value || imageAttachments.value.length > 0))
 const menu = ref<{ x: number; y: number; trigger: HTMLElement; imagePosition: number | null } | null>(null)
 const translation = ref<{ language: ChatTranslationLanguage; text: string } | null>(null)
 const translationPanel = ref<HTMLElement | null>(null)
@@ -50,7 +55,7 @@ function menuTarget(event: Event) {
   const images = imageAttachments.value
   const selected = image ? images.find(file => String(file.position) === image.dataset.chatImagePosition) : undefined
   const imagePosition = selected?.position ?? (images.length === 1 ? images[0]!.position : null)
-  if (imagePosition === null && !props.message.text && !canRecall.value) return
+  if (imagePosition === null && !props.message.text && !canReply.value && !canRecall.value) return
   return { trigger: image ?? event.currentTarget as HTMLElement, imagePosition }
 }
 
@@ -175,6 +180,11 @@ function recallMessage() {
   if (canRecall.value && !props.recalling) emit('recall', props.message.id)
 }
 
+function replyToMessage() {
+  closeMenu()
+  if (canReply.value) emit('reply', { id: props.message.id, sender: props.message.sender })
+}
+
 watch(recalled, value => {
   if (!value) return
   closeMenu()
@@ -211,6 +221,7 @@ onScopeDispose(() => {
         @contextmenu="openMenu" @keydown.shift.f10="openMenu" @keydown.context-menu="openMenu"
         @pointerdown="startTouch" @pointermove="moveTouch" @pointerup="endTouch" @pointercancel="endTouch"
         @lostpointercapture="endTouch" @click.capture="stopLongPressClick">
+        <DeviceChatQuote v-if="message.reply_to" class="bubble-quote" :reference="message.reply_to" :quote="quote" :directory="directory" />
         <div v-if="message.text" class="device-chat-text">{{ message.text }}</div>
         <template v-if="message.seq === null">
           <div v-for="(file, position) in message.attachments" :key="position" class="device-chat-transfer">
@@ -244,9 +255,9 @@ onScopeDispose(() => {
       </div>
       <div v-if="actionError" class="device-chat-action-error" role="alert">{{ actionError }}</div>
     </div>
-    <DeviceChatMessageMenu v-if="menu && canOpenMenu" :anchor="menu" :has-text="!!message.text" :has-image="menu.imagePosition !== null" :can-recall="canRecall"
+    <DeviceChatMessageMenu v-if="menu && canOpenMenu" :anchor="menu" :has-text="!!message.text" :has-image="menu.imagePosition !== null" :can-reply="!!canReply" :can-recall="canRecall"
       :recalling="recalling" :translating="translating" @close="closeMenu" @blur="menu = null" @copy="copyMessage"
-      @copy-image="copyImage" @translate="translateMessage" @recall="recallMessage" />
+      @copy-image="copyImage" @translate="translateMessage" @recall="recallMessage" @reply="replyToMessage" />
   </article>
 </template>
 
@@ -276,6 +287,7 @@ onScopeDispose(() => {
   .device-chat-bubble[tabindex] { user-select: none; -webkit-touch-callout: none; }
 }
 .device-chat-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+.bubble-quote { margin-block-end: 6px; }
 .device-chat-message-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font-size: 11px; color: var(--text-secondary); }
 .is-outgoing .device-chat-message-meta { justify-content: flex-end; }
 .device-chat-message-meta time { font-variant-numeric: tabular-nums; }

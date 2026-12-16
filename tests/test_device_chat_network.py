@@ -11,7 +11,9 @@ from src.peer_network.contracts import NetworkSettings, PeerCall, PeerGrant
 from src.peer_network.delivery import DeliveryJournal
 from src.peer_network.connections import Link, PeerConnections
 from src.peer_network.device_chat import DeviceChat
-from src.peer_network.device_chat_contracts import FILE_CHUNK, ChatChunk, ChatDevice, ChatFile, ChatManifest, ChatPacket, ChatSend, ChatTargets
+from src.peer_network.device_chat_contracts import (
+    FILE_CHUNK, QUOTED_REPLIES, ChatChunk, ChatDevice, ChatFile, ChatManifest, ChatMessageRef, ChatPacket, ChatSend, ChatTargets,
+)
 from src.peer_network.enrollment import Admission, DeviceAdmissions
 from src.peer_network.identity import DeviceIdentity
 from src.peer_network.service import PeerNetworkService
@@ -62,13 +64,47 @@ def test_old_receipt_capability_is_probed_again_when_the_peer_reconnects(tmp_pat
     asyncio.run(scenario())
 
 
+def test_unsupported_quoted_reply_does_not_block_ordinary_messages(tmp_path):
+    async def scenario():
+        peer = "a" * 64
+        scope = "b" * 64
+        identity = DeviceIdentity.load(tmp_path / "identity.json")
+        service = SimpleNamespace(identity=identity, coordinator_connected=True)
+        chat = DeviceChat(service, tmp_path / "device-chat.sqlite3")
+        chat.scope = scope
+        chat.devices[peer] = ChatDevice(peer_id=peer, name="Older device", online=True)
+        room = chat.store.open_room(scope, [peer], {peer})
+        original = ChatPacket(room=room, id="1" * 32, sender=peer, text="question")
+        chat.store.receive(original, None)
+        chat.store.send(room.id, ChatSend(id="2" * 32, text="quoted reply", reply_to=ChatMessageRef(sender=peer, id=original.id)))
+        chat.store.send(room.id, ChatSend(id="3" * 32, text="ordinary message"))
+
+        async def call(request):
+            if request.text == QUOTED_REPLIES:
+                return {"avatar": "fox"}
+            assert request.chat.text == "ordinary message" and "reply_to" not in request.chat.model_dump()
+            return {"id": request.chat.id}
+
+        async def connect(*_):
+            return SimpleNamespace(call=call)
+
+        chat.delivery_channel = connect
+        await chat.deliver(scope, peer)
+        _, reply, ordinary = chat.store.history(room.id, None)["messages"]
+        assert reply["deliveries"] == [{"target": peer, "state": "failed", "error": "reply_unsupported"}]
+        assert ordinary["deliveries"] == [{"target": peer, "state": "delivered", "error": None}]
+
+    asyncio.run(scenario())
+
+
 def test_chat_responder_waits_for_the_new_offer_instead_of_reusing_a_failed_link():
     async def scenario():
         peer = "a" * 64
         signals = []
         closed = asyncio.Event()
         service = SimpleNamespace(socket=object(), paired=lambda candidate: candidate == peer, identity=SimpleNamespace(peer_id="b" * 64),
-            store=SimpleNamespace(grants={}, lan_devices={}), remote=SimpleNamespace(allows_connection=lambda _: False),
+            store=SimpleNamespace(grants={}, lan_devices={}),
+            remote=SimpleNamespace(allows_connection=lambda _: False, on_link_closed=lambda *_: None),
             chat=SimpleNamespace(allows_connection=lambda candidate: candidate == peer))
         connections = PeerConnections(service)
 
@@ -170,7 +206,7 @@ def test_coordinator_device_billing_uses_the_chat_directory_and_requires_consent
     asyncio.run(scenario())
 
 
-def test_linked_device_chat_fanout_restart_and_reply_without_node(tmp_path):
+def test_linked_device_chat_fanout_restart_and_reply_without_node(tmp_path, monkeypatch):
     pytest.importorskip("aiortc")
 
     async def scenario():
@@ -217,9 +253,12 @@ def test_linked_device_chat_fanout_restart_and_reply_without_node(tmp_path):
             a.chat.changed.set()
             await wait_for(lambda: a.chat.store.pending(room.scope) == [c.identity.peer_id])
             assert b.chat.store.rooms(None)["unread"] == 1
-            with pytest.raises(RuntimeError, match="authorization"):
-                link = await a.connections.wait_connected(b.identity.peer_id)
-                await link.channel.call(PeerCall(operation="graphs"))
+            link = await a.connections.wait_connected(b.identity.peer_id)
+            # Cloud-linked devices normally receive a workspace grant. Exercise chat authorization without one.
+            with monkeypatch.context() as patch:
+                patch.setattr(b, "workspace_grant", lambda _: None)
+                with pytest.raises(RuntimeError, match="authorization"):
+                    await link.channel.call(PeerCall(operation="graphs"))
             spoofed = ChatPacket(room=room, id="3" * 32, sender=c.identity.peer_id, text="not from C")
             with pytest.raises(RuntimeError, match="not authorized"):
                 await link.channel.call(PeerCall(operation="device_chat", chat=spoofed))
@@ -250,12 +289,15 @@ def test_linked_device_chat_fanout_restart_and_reply_without_node(tmp_path):
                 assert file.name == "报价.pdf" and preview is None
                 assert b"".join(receiver.chat.store.attachment_chunk(key, 0, offset)
                                 for offset in range(0, file.size, FILE_CHUNK)) == document
-            b.chat.store.send(room.id, ChatSend(id="2" * 32, text="reply from the inbox"))
+            reference = ChatMessageRef(sender=a.identity.peer_id, id=message.id)
+            b.chat.store.send(room.id, ChatSend(id="2" * 32, text="reply from the inbox", reply_to=reference))
             b.chat.changed.set()
             await wait_for(lambda: not b.chat.store.pending(room.scope))
             for receiver in [a, c]:
-                assert [row["text"] for row in receiver.chat.store.history(room.id, None)["messages"]] == [
-                    None, "reply from the inbox"]
+                messages = receiver.chat.store.history(room.id, None)["messages"]
+                assert [row["text"] for row in messages] == [None, "reply from the inbox"]
+                assert messages[1]["reply_to"] == reference.model_dump()
+                assert messages[1]["quote"] == {"state": "available", "text": None, "attachments": 1}
 
             cancelled = ChatSend(id="4" * 32, attachments=[ChatFile(name="large.bin", size=len(document))])
             private = await a.chat.open_room(ChatTargets(peer_ids=[b.identity.peer_id]))
@@ -313,7 +355,8 @@ def test_linked_device_chat_fanout_restart_and_reply_without_node(tmp_path):
             await wait_for(lambda: not a.chat.store.recalls.targets(room.scope))
             assert c.chat.store.history(room.id, None)["messages"][0]["recalled"]
             for receiver in (b, c):
-                saved = receiver.chat.store.history(room.id, None)["messages"][0]
+                saved, reply = receiver.chat.store.history(room.id, None)["messages"]
+                assert reply["quote"] == {"state": "recalled"}
                 with pytest.raises(KeyError):
                     receiver.chat.store.attachment(room.id, saved["seq"], 0)
         finally:

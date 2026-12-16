@@ -2,7 +2,7 @@
 import { createApp, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import DeviceChatInbox from '../src/components/device-chat/DeviceChatInbox.vue'
-import type { ChatDirectory, ChatHistory, ChatInbox, ChatRoom } from '../src/deviceChatApi'
+import type { ChatDirectory, ChatHistory, ChatInbox, ChatMessage, ChatRoom } from '../src/deviceChatApi'
 
 const api = vi.hoisted(() => ({ inbox: vi.fn(), unread: vi.fn(), directory: vi.fn(), history: vi.fn(), send: vi.fn() }))
 vi.mock('../src/deviceChatApi', async importOriginal => ({
@@ -95,4 +95,46 @@ test('a send confirmation preserves a different draft written by another window'
   await closeInbox()
   await openInbox()
   expect(composer().value).toBe('另一个窗口里后来写的草稿')
+})
+
+test('quotes an incoming message, restores the selection, and sends the reference', async () => {
+  const reference = { id: 'a'.repeat(32), sender: 'b'.repeat(64) }
+  const original: ChatMessage = { ...reference, seq: 1, text: '对方的原话', received: 1000, deliveries: [], attachments: [] }
+  const messages: ChatMessage[] = [original]
+  api.directory.mockResolvedValue({ me: 'local', ready: true, devices: [{ peer_id: reference.sender, name: '对方设备', online: true }] })
+  api.history.mockImplementation(async (id: string) => ({ room: room(id), messages: [...messages], next_before: null }))
+  api.send.mockImplementation(async (_room, _revision, draft) => {
+    messages.push({ ...draft, seq: 2, sender: 'local', received: 2000, deliveries: [],
+      quote: { state: 'available', text: original.text, attachments: 0 } })
+    return { id: draft.id }
+  })
+  async function chooseQuote() {
+    document.querySelector('.device-chat-bubble')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await nextTick()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.message-menu button'))
+      .find(button => button.textContent?.trim() === '引用回复')!.click()
+    await nextTick()
+  }
+
+  await openInbox()
+  typeText('我的回复')
+  await chooseQuote()
+  document.querySelector<HTMLButtonElement>('.device-chat-reply-draft button')!.click()
+  await nextTick()
+  expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
+  expect(composer().value).toBe('我的回复')
+  await chooseQuote()
+  expect(document.querySelector('.device-chat-reply-draft')?.textContent).toContain('对方的原话')
+  await closeInbox()
+  await openInbox()
+  expect(composer().value).toBe('我的回复')
+  expect(document.querySelector('.device-chat-reply-draft')?.textContent).toContain('对方设备')
+
+  composer().form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await vi.waitFor(() => expect(document.querySelector('.device-chat-message .device-chat-quote')?.textContent).toContain('对方的原话'))
+  expect(api.send).toHaveBeenCalledWith('工作群', 1, expect.objectContaining({ text: '我的回复', reply_to: reference }), expect.any(AbortSignal))
+  expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
+  await closeInbox()
+  await openInbox()
+  expect(document.querySelector('.device-chat-reply-draft')).toBeNull()
 })

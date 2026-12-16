@@ -172,7 +172,7 @@ class PeerConnections:
                 if not self.service.chat:
                     raise PermissionError("Device chat is not enabled on this endpoint.")
                 if call.chat is None and call.chat_transfer is None and call.chat_recall is None:
-                    return await self.service.chat.sync(peer, call.chat_read_receipt)
+                    return await self.service.chat.sync(peer, call.chat_read_receipt, capability=call.text)
                 if call.chat_read_receipt is not None:
                     raise ValueError("Expected exactly one device chat operation.")
                 return await self.service.chat.accept(peer, call.chat, call.chat_transfer, call.chat_recall)

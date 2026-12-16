@@ -7,7 +7,10 @@ export const CHAT_FILE_CHUNK = 256 * 1024
 
 export interface ChatUpload { name: string; size: number }
 export interface ChatAttachment { position: number; name: string; size: number; preview_type: string | null }
-export interface ChatDraft { id: string; text: string | null; attachments: ChatUpload[] }
+export interface ChatMessageRef { sender: string; id: string }
+export type ChatQuote = { state: 'available'; text: string | null; attachments: number }
+  | { state: 'recalled' | 'unavailable' }
+export interface ChatDraft { id: string; text: string | null; attachments: ChatUpload[]; reply_to?: ChatMessageRef }
 export type ChatTranslationLanguage = 'zh' | 'en'
 
 export interface ChatDevice { peer_id: string; name: string; online: boolean }
@@ -20,6 +23,7 @@ export interface ChatRoom { id: string; members: string[]; revision: number; own
 export interface ChatDelivery { target: string; state: 'pending' | 'delivered' | 'read' | 'failed' | 'cancelling' | 'cancelled' | 'recalled'; error: string | null; bytes_sent?: number }
 export interface ChatMessage {
   recalled?: boolean; recall_pending?: number
+  reply_to?: ChatMessageRef; quote?: ChatQuote
   seq: number; id: string; sender: string; text: string | null; received: number; deliveries: ChatDelivery[]; attachments: ChatAttachment[]
 }
 export interface ChatHistory { recall_version?: number; room: ChatRoom; messages: ChatMessage[]; next_before: number | null }

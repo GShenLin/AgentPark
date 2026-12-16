@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from .device_chat_contracts import ChatFile, ChatPacket, Room
+from .device_chat_contracts import ChatFile, ChatMessageRef, ChatPacket, Room
 from .device_chat_files import KEY
 
 PAGE = 50
+QUOTE_LENGTH = 240
 
 
 class ChatViews:
@@ -53,6 +54,19 @@ class ChatViews:
         with self.connect() as db:
             return self._activity(db, unread_rooms)
 
+    def _quote(self, db, room_id: str, reference: ChatMessageRef) -> dict:
+        key = (room_id, reference.sender, reference.id)
+        if self.recalls.contains(db, key):
+            return {"state": "recalled"}
+        row = db.execute("SELECT payload FROM packets WHERE room_id=? AND sender=? AND id=? AND visible=1", key).fetchone()
+        if row is None:
+            return {"state": "unavailable"}
+        original = ChatPacket.model_validate_json(row[0])
+        text = original.text
+        if text is not None and len(text) > QUOTE_LENGTH:
+            text = text[:QUOTE_LENGTH] + "…"
+        return {"state": "available", "text": text, "attachments": len(original.attachments)}
+
     def history(self, room_id: str, before: int | None) -> dict:
         with self.connect() as db:
             room = self._active_room(db, room_id)
@@ -74,6 +88,8 @@ class ChatViews:
                 messages.append({"seq": row["seq"], "id": packet.id, "sender": packet.sender,
                                  "recalled": self.recalls.contains(db, key), "recall_pending": self.recalls.pending(db, key),
                                  "text": packet.text, "received": row["received"], "deliveries": deliveries, "attachments": files})
+                if packet.reply_to:
+                    messages[-1].update(reply_to=packet.reply_to.model_dump(), quote=self._quote(db, room_id, packet.reply_to))
             name = db.execute("SELECT name FROM chat_room_names WHERE room_id=?", (room_id,)).fetchone()
             return {"room": self.room_view(room, name[0] if name else ""), "messages": messages,
                     "recall_version": self.recalls.version(db, room_id),
