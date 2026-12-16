@@ -90,7 +90,7 @@ def _resolve_gameplay(
         'area': area,
         'anchor': anchor,
         'controls': controls,
-        'continuous': True if 'move_relative' in controls else None,
+        'continuous': True,
         'status_region': status_region,
     }
     if not raw.get('observation_id'):
@@ -124,7 +124,7 @@ def _resolve_gameplay(
         raw['area'] = select_live_area(ref).model_dump()
     # Live continuous mode uses HWND-locked WGC + 125Hz native focus/bounds verification when anchor is omitted,
     # avoiding brittle guesses on fullscreen 3D scenes where top pixels are moving sky/walls.
-    if raw.get('anchor') is None and not raw.get('continuous') and 'move_relative' not in (raw.get('controls') or ()):
+    if raw.get('anchor') is None and raw.get('continuous') is False:
         area_box = Box.model_validate(raw['area'])
         raw['anchor'] = select_static_anchor(ref, area_box).model_dump()
     return Gameplay.model_validate(raw), window_hint

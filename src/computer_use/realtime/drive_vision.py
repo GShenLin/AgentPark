@@ -38,12 +38,56 @@ class StatusMonitor:
         return self.revision
 
 
+class RegionWatchDetector:
+    """60fps local visual-change reflex inside a viewport box (bobber splash, QTE zone, prompt)."""
+
+    def __init__(self, region, *, scale: float, settle_ms: int, threshold: float, clock=perf_counter):
+        self.box = (
+            max(0, round(region.x * scale)),
+            max(0, round(region.y * scale)),
+            max(4, round(region.width * scale)),
+            max(4, round(region.height * scale)),
+        )
+        self.settle_sec = settle_ms / 1000.0
+        self.threshold = float(threshold)
+        self.clock = clock
+        self.armed_at = clock()
+        self.baseline = None
+        self.streak = 0
+        self.triggered = False
+
+    def observe(self, bgr) -> bool:
+        if self.triggered:
+            return True
+        now = self.clock()
+        if (now - self.armed_at) < self.settle_sec:
+            return False
+        h, w = bgr.shape[:2]
+        x, y, bw, bh = self.box
+        x0, y0 = min(x, max(0, w - 4)), min(y, max(0, h - 4))
+        x1, y1 = min(w, x0 + bw), min(h, y0 + bh)
+        crop = bgr[y0:y1, x0:x1]
+        if crop.size == 0:
+            return False
+        sample = cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA)
+        if self.baseline is None:
+            self.baseline = sample
+            return False
+        delta = cv2.absdiff(self.baseline, sample).max(axis=2)
+        ratio = float((delta >= 28).mean())
+        self.streak = self.streak + 1 if ratio >= self.threshold else 0
+        if self.streak >= 2:
+            self.triggered = True
+        return self.triggered
+
+
 @dataclass(frozen=True)
 class PreparedTarget:
-    """Initialized local tracker snapshot bound to a specific System-2 review frame."""
+    """Initialized local tracker and/or watch reflex bound to a specific System-2 review frame."""
 
-    tracker: VisualTargetTracker
+    tracker: VisualTargetTracker | None
     scale_levels: int
+    watcher: RegionWatchDetector | None = None
 
     def __len__(self) -> int:
         return self.scale_levels
@@ -103,9 +147,19 @@ class DriveDetector(AnchorDetector):
         return (max(0, left), max(0, top), right, bottom)
 
     def prepare(self, frame, drive) -> PreparedTarget | None:
+        watcher = (
+            RegionWatchDetector(
+                drive.watch.region,
+                scale=self.scale,
+                settle_ms=drive.watch.settle_ms,
+                threshold=drive.watch.threshold,
+                clock=self.clock,
+            )
+            if getattr(drive, 'watch', None) is not None else None
+        )
         if drive.view != 'track' or drive.target is None:
             # Explicit search/pan clears any stale tracker so it cannot hijack camera search onto a wrong object.
-            return None
+            return PreparedTarget(tracker=None, scale_levels=0, watcher=watcher) if watcher is not None else None
         target = drive.target
         bgr = self._bgr(frame.pixels)
         box = (
@@ -123,7 +177,7 @@ class DriveDetector(AnchorDetector):
         )
         tracker.init(bgr, box)
         levels = len(TRACK_SCALES) if tracker.active_backend == 'correlation_2d' else 1
-        return PreparedTarget(tracker=tracker, scale_levels=levels)
+        return PreparedTarget(tracker=tracker, scale_levels=levels, watcher=watcher)
 
     def publish(self, generation: int, prepared: PreparedTarget | None) -> None:
         with self.lock:
@@ -149,10 +203,11 @@ class DriveDetector(AnchorDetector):
         tracker_backend = 'none'
         tracker_provider = 'none'
         tracker_ms = 0.0
+        watch_triggered = False
 
         if anchor.score >= self.threshold:
             bgr = self._bgr(pixels)
-            if prepared is not None:
+            if prepared is not None and prepared.tracker is not None:
                 obs = prepared.tracker.update(bgr, suppress_rect=self._anchor_suppress_rect())
                 offset_x = obs.offset_x
                 offset_y = obs.offset_y
@@ -164,6 +219,8 @@ class DriveDetector(AnchorDetector):
                 tracker_backend = obs.backend
                 tracker_provider = obs.provider
                 tracker_ms = obs.latency_ms
+            if prepared is not None and prepared.watcher is not None:
+                watch_triggered = prepared.watcher.observe(bgr)
 
             status_crop = self._sample(pixels, self.region) if self.region else None
             if status_crop is not None:
@@ -203,5 +260,6 @@ class DriveDetector(AnchorDetector):
             stuck=stuck,
             threat_flash=threat_flash,
             hit_detected=hit_detected,
+            watch_triggered=watch_triggered,
         )
         return match, roi

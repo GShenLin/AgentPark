@@ -29,6 +29,16 @@ FACING_ALIGN_HOLD_SEC = 0.34
 FACING_YAW_THRESHOLD = 150.0
 
 
+class WatchTrigger(Contract):
+    """60fps local visual-change reflex inside a viewport region (e.g. bobber bite, QTE zone, prompt)."""
+
+    region: Box
+    control: LiveDispatchControl
+    hold_ms: int = Field(default=80, ge=30, le=500)
+    settle_ms: int = Field(default=600, ge=0, le=5000)
+    threshold: float = Field(default=0.12, ge=0.03, le=0.60)
+
+
 class Drive(Contract):
     view: Literal['search', 'track', 'pan']
     keys: list[LiveDispatchControl]
@@ -40,6 +50,7 @@ class Drive(Contract):
     hold_ms: int = Field(default=70, ge=50)
     interval_ms: int = Field(default=300, ge=50)
     chunk: ActionChunk | None = None
+    watch: WatchTrigger | None = None
 
     @model_validator(mode='after')
     def valid(self):
@@ -56,15 +67,21 @@ class Drive(Contract):
         return self
 
     def authorize(self, scope):
-        required = {'move_relative', *self.keys}
+        required = set(self.keys)
+        if self.view in ('search', 'track') or self.yaw != 0 or self.pitch != 0:
+            required.add('move_relative')
         if self.button:
             required.add(self.button)
         if self.chunk:
             required.update(self.chunk.controls_used())
+        if self.watch:
+            required.add(self.watch.control)
         if not required.issubset(scope.controls):
             raise ComputerUseError('Live decision exceeds authorized game controls.')
         if self.target:
             self.target.check(scope.area.width, scope.area.height)
+        if self.watch:
+            self.watch.region.check(scope.area.width, scope.area.height)
 
 
 def select_attack_button(d: Drive, match: DriveMatch, *, found: bool, confirmed: bool, down: set[str]) -> str | None:
@@ -90,11 +107,19 @@ def resolve_wanted_controls(
     next_press: float,
     release_at: float,
     now: float,
+    match: DriveMatch | None = None,
 ) -> tuple[list[str], float]:
-    """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing."""
+    """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing and arrival auto-brake."""
     wanted: list[str] = []
+    # 125Hz proximity auto-brake: during non-combat track approach ('w', no attack button), release 'w'
+    # the moment the tracked station/landmark/pond rim grows close so the player never overshoots.
+    box_h = match.box_norm[3] if (match is not None and match.box_norm is not None) else 0.0
+    arrived = (
+        d.view == 'track' and d.button is None and found and match is not None
+        and (match.scale_ratio >= 1.65 or box_h >= 0.42)
+    )
     if not suppress_move:
-        wanted.extend(d.keys)
+        wanted.extend(k for k in d.keys if not (arrived and k == 'w'))
     can_align = (
         not suppress_move and not {'w', 'a', 's', 'd'}.intersection(d.keys)
         and 'w' in scope_controls and d.view != 'search' and d.button is not None
@@ -143,6 +168,7 @@ class DriveMatch(Match):
     stuck: bool = False
     threat_flash: bool = False
     hit_detected: bool = False
+    watch_triggered: bool = False
 
 
 def build_drive_snapshot(scheduler) -> dict:
@@ -156,6 +182,9 @@ def build_drive_snapshot(scheduler) -> dict:
         hit_events=scheduler.hit_events, threat_events=scheduler.threat_events,
         reflex_triggers=scheduler.chunks.reflex_triggers,
         calibrated_yaw_gain=round(scheduler.servo.calibrated_yaw_gain),
+        watch_triggered=getattr(scheduler, '_watch_fired', False),
+        policy_elapsed_s=round(max(0.0, scheduler.clock() - scheduler._policy_started_at), 1)
+        if getattr(scheduler, '_policy_started_at', 0.0) else 0.0,
     )
     if m is not None:
         snap['tracker'] = m.tracker_backend

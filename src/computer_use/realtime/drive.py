@@ -6,25 +6,14 @@ from time import perf_counter
 
 from ..contracts import ComputerUseError
 from ..timed_input import Edge
-from .action_space import CombatReflex, TrackerConfig
+from .action_space import ActionChunk, ChunkAction, CombatReflex, TrackerConfig
 from .camera_servo import CameraServo2D, SensitivityCalibrator
 from .chunk_runner import ChunkRunner
 from .drive_contracts import (
-    Drive,
-    DriveMatch,
-    LIVE_EDGE_MAX_AGE,
-    LIVE_FRAME_GAP_TOLERANCE,
-    LIVE_START_TIMEOUT,
-    MAX_POLICY_PITCH_COUNTS,
-    MAX_SEARCH_YAW_RATE,
-    SEARCH_STEP_COUNTS,
-    SEARCH_SWEEP_RATE,
-    TRACKING_LOSS_TIMEOUT,
-    build_drive_snapshot,
-    build_drive_stats,
-    resolve_wanted_controls,
-    select_attack_button,
-    update_track_runaway,
+    Drive, DriveMatch, LIVE_EDGE_MAX_AGE, LIVE_FRAME_GAP_TOLERANCE, LIVE_START_TIMEOUT,
+    MAX_POLICY_PITCH_COUNTS, MAX_SEARCH_YAW_RATE, SEARCH_STEP_COUNTS, SEARCH_SWEEP_RATE,
+    TRACKING_LOSS_TIMEOUT, build_drive_snapshot, build_drive_stats,
+    resolve_wanted_controls, select_attack_button, update_track_runaway,
 )
 
 
@@ -50,6 +39,8 @@ class DriveScheduler:
         self._policy_yaw_spent = 0.0
         self._policy_pitch_spent = 0.0
         self._yaw_since_move = self._track_runaway_yaw = self._facing_align_until = 0.0
+        self._policy_started_at = 0.0
+        self._watch_fired = False
         self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
         self.visible = False
         self.coasting = False
@@ -119,7 +110,8 @@ class DriveScheduler:
         self.last_turn = self.lost_at = self.scan_until = None
         self.x = self.y = 0.0
         self._policy_yaw_spent = self._policy_pitch_spent = 0.0
-        self._track_runaway_yaw = self._facing_align_until = 0.0
+        self._track_runaway_yaw = self._facing_align_until = self._policy_started_at = 0.0
+        self._watch_fired = False
         self.searching = self.visible = self.coasting = False
         self.seen = 0
         if reason == 'tracking_lost':
@@ -202,6 +194,8 @@ class DriveScheduler:
             self.seen = 0
             self.lost_at = self.scan_until = None
             self._policy_yaw_spent = self._policy_pitch_spent = self._track_runaway_yaw = 0.0
+            self._policy_started_at = now
+            self._watch_fired = False
             if not self.drive or not self.drive.button or self.drive.view == 'search':
                 self._facing_align_until = 0.0
             self.servo.reset()
@@ -243,10 +237,16 @@ class DriveScheduler:
         match: DriveMatch = signal.match
         offset_x = match.offset
         offset_y = match.offset_y
-        coasting = match.coasting
-        found = offset_x is not None and not coasting
-        has_aim = offset_x is not None
+        coasting = match.coasting if d.view == 'track' else False
+        has_aim = d.view == 'track' and offset_x is not None
+        found = has_aim and not coasting
         searching = (d.view == 'search') or (d.view == 'track' and not has_aim)
+        if match.watch_triggered and not self._watch_fired and d.watch is not None:
+            self._watch_fired = True
+            self.chunks.trigger_reflex(
+                ActionChunk(steps=[ChunkAction(control=d.watch.control, at_ms=0, duration_ms=d.watch.hold_ms)]),
+                'watch_reflex', now, cooldown_ms=150,
+            )
 
         if not found and self.visible:
             self.losses += 1
@@ -301,7 +301,7 @@ class DriveScheduler:
             found=found, is_reflex_chunk=bool(self.chunks.reflex), down=self.down,
             scope_controls=getattr(self.scope, 'controls', ()),
             yaw_since_move=self._yaw_since_move, facing_align_until=self._facing_align_until,
-            next_press=self.next_press, release_at=self.release_at, now=now,
+            next_press=self.next_press, release_at=self.release_at, now=now, match=match,
         )
 
         for key in sorted(self.down.difference(wanted)):

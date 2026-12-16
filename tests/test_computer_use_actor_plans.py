@@ -135,11 +135,12 @@ def run_actor(service, client, budget=4, **kwargs):
 
 def check_private(images, text):
     assert not any(word in text for word in ('private.exe', 'Private editor', 'process_started', '567'))
-    (label, mime, data), = images
-    assert 'Private' not in label and mime == 'image/jpeg'
-    img = cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_COLOR)
-    assert img.shape == (96, 128, 3)
-    assert not np.any(img[:, :, 2].astype(int) > img[:, :, 0]+20)
+    assert 1 <= len(images) <= 2
+    for label, mime, data in images:
+        assert 'Private' not in label and mime == 'image/jpeg'
+        img = cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_COLOR)
+        assert img.shape == (96, 128, 3)
+        assert not np.any(img[:, :, 2].astype(int) > img[:, :, 0]+20)
 
 
 def test_cropped_model_review_runs_during_hold_and_is_coalesced(game):

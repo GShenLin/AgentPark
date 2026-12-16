@@ -28,8 +28,7 @@ class Gameplay(Contract):
 
     @property
     def live(self):
-        return self.continuous if self.continuous is not None else (
-            'move_relative' in self.controls and not self.cue_id)
+        return self.continuous if self.continuous is not None else (not self.cue_id)
 
     def exceeds_budget(self, duration_ms: int) -> bool:
         return self.max_ms is not None and duration_ms > self.max_ms
@@ -43,8 +42,8 @@ class Gameplay(Contract):
             raise ValueError('Fixed-timeline or cue gameplay requires a static anchor box.')
         if len(set(self.controls)) != len(self.controls):
             raise ValueError('Choose a distinct set of authorized gameplay controls.')
-        if self.live and ('move_relative' not in self.controls or self.cue_id):
-            raise ValueError('Continuous camera control requires move_relative and no calibrated cue_id.')
+        if self.live and self.cue_id:
+            raise ValueError('Continuous gameplay control cannot be combined with a calibrated cue_id.')
         if self.status_region:
             b = self.status_region
             if not self.live or not self.area.contains(b.x, b.y) or not self.area.contains(
