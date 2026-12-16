@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested, sleep_with_cancel
 from .contracts import ComputerUseError, Observation, PointerFeedback, PointerPoint, integer
@@ -10,7 +11,10 @@ from .timed_input import TIMED_ACTIONS
 
 SUPPORTED_STEP_ACTIONS = frozenset({
     'click', 'move', 'drag', 'scroll', 'type_text', 'press_key', 'wait',
+    'set_value', 'perform_secondary_action',
 })
+_UIA_BACKGROUND_ACTIONS = frozenset({'set_value', 'perform_secondary_action'})
+_SECONDARY_UIA_VERBS = frozenset({'invoke', 'expand', 'collapse', 'select', 'toggle'})
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,32 @@ def validate_sequence_steps(steps, observation: Observation) -> list[dict]:
         if action == 'wait':
             integer(raw.get('ms'), f'step[{idx}].ms', 10)
             validated.append({'action': 'wait', 'ms': raw['ms']})
+            continue
+        if raw.get('no_activate') and action not in _UIA_BACKGROUND_ACTIONS:
+            raise ComputerUseError(f'step[{idx}] no_activate is only allowed on UIA set_value or perform_secondary_action.')
+        if action == 'set_value':
+            integer(raw.get('element_index'), f'step[{idx}].element_index', 0, max(0, len(observation.elements) - 1))
+            value = raw.get('value')
+            if not isinstance(value, str) or len(value) > 4000:
+                raise ComputerUseError(f'step[{idx}].value must be text of at most 4000 characters.')
+            validated.append({
+                'action': 'set_value',
+                'element_index': raw['element_index'],
+                'value': value,
+                'no_activate': bool(raw.get('no_activate', False)),
+            })
+            continue
+        if action == 'perform_secondary_action':
+            integer(raw.get('element_index'), f'step[{idx}].element_index', 0, max(0, len(observation.elements) - 1))
+            verb = raw.get('secondary_action')
+            if verb not in _SECONDARY_UIA_VERBS:
+                raise ComputerUseError(f'step[{idx}].secondary_action must be one of {sorted(_SECONDARY_UIA_VERBS)}.')
+            validated.append({
+                'action': 'perform_secondary_action',
+                'element_index': raw['element_index'],
+                'secondary_action': verb,
+                'no_activate': bool(raw.get('no_activate', False)),
+            })
             continue
         if action in ('click', 'move', 'drag', 'scroll'):
             if raw.get('element_index') is None and not observation.has_image:
@@ -187,7 +217,14 @@ def execute_sequence(
             )
 
         try:
-            feedback = backend.act(action, window, step_observation, step, cancel)
+            act_args = step
+            if action == 'perform_secondary_action':
+                act_args = {
+                    'element_index': step['element_index'],
+                    'action': step['secondary_action'],
+                    'no_activate': bool(step.get('no_activate', False)),
+                }
+            feedback = backend.act(action, window, step_observation, act_args, cancel)
         except ComputerUseError as exc:
             if completed == 0:
                 raise
@@ -211,3 +248,147 @@ def execute_sequence(
         stop_reason=None,
         pointer_feedback=PointerFeedback(tuple(points)) if points else None,
     )
+
+
+class StreamingStepSession:
+    """Dispatch validated non-timed UI steps incrementally as model deltas arrive."""
+
+    def __init__(
+        self,
+        *,
+        service,
+        owner: str,
+        window: dict,
+        observation: Observation,
+        inputs,
+        cancel,
+        stop_on_window_change: bool = True,
+        step_guard=None,
+    ) -> None:
+        self._service = service
+        self._owner = owner
+        self._window = window
+        self._observation = observation
+        self._inputs = inputs
+        self._cancel = cancel
+        self._stop_on_window_change = stop_on_window_change
+        self._step_guard = step_guard
+        self.completed_steps = 0
+        self.received_steps = 0
+        self.stopped_at_step: int | None = None
+        self.stop_reason: str | None = None
+        self._points: list[PointerPoint] = []
+        self._invalidated = False
+        self.first_dispatch_at: float | None = None
+        self.dispatch_elapsed_s = 0.0
+
+    @property
+    def active(self) -> bool:
+        return self._invalidated
+
+    def dispatch_step(self, raw_step: dict) -> bool:
+        """Validate and execute one streamed UI step immediately. Returns True if dispatched."""
+        if self.stop_reason is not None:
+            return False
+        raise_if_cancel_requested(self._cancel)
+        validated = validate_sequence_steps([raw_step], self._observation)[0]
+        if validated['action'] in TIMED_ACTIONS:
+            return False
+        if self._step_guard is not None:
+            self._step_guard(validated)
+        idx = self.received_steps
+        self.received_steps += 1
+        t0 = time.perf_counter()
+        if self.first_dispatch_at is None:
+            self.first_dispatch_at = t0
+        with self._service.access(self._cancel):
+            if not self._invalidated:
+                if self._service.backend.rectangle(self._window) != self._observation.rect:
+                    self.stopped_at_step = idx
+                    self.stop_reason = 'window_bounds_changed'
+                    return False
+                self._service._store.invalidate()
+                self._invalidated = True
+                self._service._emit('on_action_start', {'method': 'act_sequence', 'window': self._window})
+            elif idx > 0:
+                try:
+                    current = self._service.backend.resolve(self._window)
+                    current_rect = self._service.backend.rectangle(current)
+                except ComputerUseError as exc:
+                    self.stopped_at_step = idx
+                    self.stop_reason = f'target_unavailable: {exc}'
+                    return False
+                if self._stop_on_window_change and current_rect != self._observation.rect:
+                    self.stopped_at_step = idx
+                    self.stop_reason = 'window_bounds_changed'
+                    return False
+
+            self._service._emit('on_sequence_step', {
+                'step_index': idx, 'total_steps': idx + 1, 'step': validated, 'window': self._window,
+            })
+            action = validated['action']
+            if action == 'wait':
+                sleep_with_cancel(validated['ms'] / 1000.0, self._cancel)
+            else:
+                step_obs = self._observation
+                if idx > 0 and action in ('type_text', 'press_key'):
+                    step_obs = Observation(
+                        owner=self._observation.owner, window=self._observation.window,
+                        rect=self._observation.rect, elements=self._observation.elements,
+                        focus=None, created=self._observation.created, generation=self._observation.generation,
+                        has_image=self._observation.has_image, native_focus=None,
+                        refresh_window=self._observation.refresh_window, options=self._observation.options,
+                        image_width=self._observation.image_width, image_height=self._observation.image_height,
+                        thumbnail=self._observation.thumbnail, transient_ids=self._observation.transient_ids,
+                    )
+                act_args = validated
+                if action == 'perform_secondary_action':
+                    act_args = {
+                        'element_index': validated['element_index'],
+                        'action': validated['secondary_action'],
+                        'no_activate': bool(validated.get('no_activate', False)),
+                    }
+                try:
+                    with self._inputs.recording():
+                        feedback = self._service.backend.act(action, self._window, step_obs, act_args, self._cancel)
+                except ComputerUseError as exc:
+                    self.stopped_at_step = idx
+                    self.stop_reason = f'step_error: {exc}'
+                    if self.completed_steps == 0:
+                        raise
+                    return False
+                if feedback is not None:
+                    self._points.extend(feedback.points)
+            self.completed_steps += 1
+            self._inputs.completed(action, idx)
+        self.dispatch_elapsed_s += time.perf_counter() - t0
+        return True
+
+    def finish(self, refresh_options: dict) -> dict:
+        """Close the streaming sequence with a single refreshed observation and timing receipt."""
+        if self._invalidated:
+            self._service._emit('on_action_end', {'method': 'act_sequence', 'window': self._window})
+        raise_if_cancel_requested(self._cancel)
+        fb_start = time.perf_counter()
+        receipt = self._inputs.receipt()
+        extra = {
+            **receipt,
+            'completed_steps': self.completed_steps,
+            'total_steps': self.received_steps,
+            'stopped_at_step': self.stopped_at_step,
+            'stop_reason': self.stop_reason,
+        }
+        with self._service.access(self._cancel):
+            result = self._service._store.refresh(
+                self._owner, self._window, self._observation.refresh_window, 'act_sequence',
+                refresh_options, self._cancel,
+                pointer_feedback=PointerFeedback(tuple(self._points)) if self._points else None,
+                pre_thumbnail=self._observation.thumbnail,
+                previous_transient_ids=self._observation.transient_ids,
+                extra_receipt=extra,
+            )
+        result['timing_ms'] = {
+            'dispatch': round(self.dispatch_elapsed_s * 1000),
+            'feedback': round((time.perf_counter() - fb_start) * 1000),
+        }
+        return result

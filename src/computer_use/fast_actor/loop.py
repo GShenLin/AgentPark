@@ -12,13 +12,20 @@ from ..human_guard import GUARD_ERROR_REASONS, HumanInputGuard, HumanInterruptTo
 from ..overlay_hud import DesktopOverlayHud
 from ..sequence_executor import SequenceInterrupted
 from ..service import ComputerUseService
-from ..step_schema import check_actor_steps
 from .contracts import FastActorConfig, FastActorResult, FastActorTurnTiming, SteeringQueue
 from .gameplay import Gameplay, GameplayView
 from .live import LivePlan, transport_label
 from .prompt import _build_turn_prompt, _collect_turn_images, _match_window, _observation_thumbnail
 from .reflex import ActorPlan
+from .safety_gate import RepeatActionGuard, SafetyConfirmationRequired, classify_step_risk, classify_steps_risk
 from .turn_control import RunCancellation, TurnCancellation, elapsed_ms, measure
+from .turn_execution import (
+    attach_turn_clocks,
+    call_vision_decision,
+    execute_navigation_decision,
+    finish_streamed_sequence,
+    validate_mode_decision,
+)
 from .vision_client import FastVisionClient
 
 _USER_INTERRUPT_REASONS = frozenset({
@@ -66,6 +73,7 @@ class FastDesktopActor:
         steps_executed = 0
         llm_turns = 0
         stalled_count = 0
+        repeat_guard = RepeatActionGuard(limit=max(4, self.config.stalled_limit + 1))
         correcting_batch = False
         last_observation: dict[str, Any] | None = None
         public_observation = None
@@ -113,6 +121,8 @@ class FastDesktopActor:
                     self.service.add_listener(hud)
                 view = None
                 if gameplay:
+                    if self.config.mode != 'drive':
+                        raise ComputerUseError('Gameplay requires drive mode.')
                     selected, reference = self.service.actor_reference(owner, gameplay.model_dump(), run)
                     view = GameplayView(gameplay, reference, cues=self.service.cues)
                     windows = []
@@ -134,6 +144,7 @@ class FastDesktopActor:
                         active_steering.extend(new_steers)
                         trace.append(f'steer: {"; ".join(new_steers)}')
                         stalled_count = 0
+                        repeat_guard.reset()
 
                         pending_roi = None
                         selected = last_observation['window'] if last_observation else selected
@@ -145,6 +156,7 @@ class FastDesktopActor:
                                     'settle_mode': self.config.settle_mode,
                                     'settle_ms': self.config.settle_ms,
                                     'include_related': 'new_only',
+                                    'include_text': self.config.mode == 'background',
                                 }
                                 last_observation = self.service.call('get_window_state', owner,
                                                                      dict(options, window=selected), cancel)
@@ -192,38 +204,59 @@ class FastDesktopActor:
                             hud.update_status(f'思考下一步: {goal[:24]}', step=f'{turn}/{self.config.max_steps}')
 
                         llm_turns += 1
+                        obs_record = (
+                            self.service.observations.get(last_observation['observation_id'])
+                            if last_observation and last_observation.get('observation_id')
+                            else None
+                        )
+                        obs_elements = obs_record.elements if obs_record is not None else None
+                        stream_session = None
+                        if (not view and self.config.mode == 'drive' and self.config.stream_steps
+                                and last_observation is not None and hasattr(self.service, 'create_streaming_sequence')):
+                            def _guard_step(step, _els=obs_elements):
+                                risk = classify_step_risk(step, elements=_els)
+                                if risk is not None:
+                                    raise SafetyConfirmationRequired(risk)
+                            stream_session = self.service.create_streaming_sequence(
+                                owner, last_observation, cancel, monitor, step_guard=_guard_step,
+                            )
                         with measure(timing, 'decision_ms'):
-                            if view:
-                                decision = self.vision_client.decide_gameplay(
-                                    prompt_text=prompt_text, images=images, scope=view.choices, cancel=cancel)
-                            else:
-                                decision = self.vision_client.decide(prompt_text=prompt_text, images=images, cancel=cancel)
+                            decision, ttfa_ms = call_vision_decision(
+                                self.vision_client, config=self.config, view=view,
+                                prompt_text=prompt_text, images=images, cancel=cancel, stream_session=stream_session,
+                            )
                         timing.decision_kind = decision.kind
+                        attach_turn_clocks(timing, self.vision_client, ttfa_ms=ttfa_ms)
                         cancel.check()
                         plan = None
                         if view:
                             decision = view.bind(decision)
                         if decision.kind == 'done' and not images:
                             return finish('error', 'Completion needs a current visual observation.')
-                        if decision.kind in ('act_sequence', 'reflex'):
-                            if not last_observation:
-                                return finish('error', 'A desktop action requires a current observation.')
-                            size = (last_observation['width'], last_observation['height'])
+                        size = (last_observation['width'], last_observation['height']) if last_observation else None
+                        if decision.kind in ('act_sequence', 'reflex', 'launch_app', 'inspect_region'):
                             try:
-                                timed = decision.kind == 'act_sequence' and check_actor_steps(decision.steps, size)
-                                if decision.reflex or decision.continuation or view:
-                                    ref = self.service.observations.get(last_observation['observation_id'])
-                                    if not ref or not ref.reference_image:
-                                        raise ComputerUseError('A local plan needs a clean foreground reference.')
-                                    plan = ActorPlan(decision, size, self.vision_client, prompt_text,
-                                                     self.config.max_steps-turn, view=view)
+                                decision, timed = validate_mode_decision(self.config.mode, decision, size)
+                                if not view and decision.kind == 'act_sequence':
+                                    risk_reason = classify_steps_risk(decision.steps, elements=obs_elements)
+                                    if risk_reason is not None:
+                                        raise SafetyConfirmationRequired(risk_reason)
+                                if decision.kind in ('act_sequence', 'reflex'):
+                                    if not last_observation:
+                                        return finish('error', 'A desktop action requires a current observation.')
+                                    if decision.reflex or decision.continuation or view:
+                                        ref = self.service.observations.get(last_observation['observation_id'])
+                                        if not ref or not ref.reference_image:
+                                            raise ComputerUseError('A local plan needs a clean foreground reference.')
+                                        plan = ActorPlan(decision, size, self.vision_client, prompt_text,
+                                                         self.config.max_steps-turn, view=view)
                             except ComputerUseError as exc:
                                 timing.outcome = 'rejected'
                                 trace.append(f'Invalid plan, NO input dispatched: {exc}')
                                 if correcting_batch or turn == self.config.max_steps:
                                     return finish('error', trace[-1])
                                 correcting_batch = True
-                                selected = last_observation['window']
+                                selected = last_observation['window'] if last_observation else None
                                 continue
                         correcting_batch = False
                         if hud_attached and hud is not None:
@@ -240,52 +273,14 @@ class FastDesktopActor:
                                           decision.summary, confirmation_reason=reason)
 
                         with measure(timing, 'execute_ms'):
-                            if decision.kind == 'launch_app':
-                                if not decision.app:
-                                    raise ComputerUseError('launch_app decision missing app identifier.')
-                                self.service.call('launch_app', owner, {'app': decision.app}, cancel)
-                                trace.append(f'launch_app({decision.app}): {decision.summary}')
-                                windows = self.service.call('list_windows', owner, {}, cancel)['windows']
-                                last_observation = None
-                                continue
-
-                            if decision.kind == 'select_window':
-                                if decision.window_id is None:
-                                    raise ComputerUseError('select_window decision missing window_id.')
-                                windows = self.service.call('list_windows', owner, {}, cancel)['windows']
-                                target = next((w for w in windows if w['id'] == decision.window_id), None)
-                                if target is None:
-                                    trace.append(f'select_window({decision.window_id}) not found')
-                                    last_observation = None
-                                    continue
-                                last_observation = self.service.call('get_window_state', owner, {
-                                    'window': target,
-                                    'image_profile': self.config.image_profile,
-                                    'settle_mode': self.config.settle_mode,
-                                    'settle_ms': self.config.settle_ms,
-                                    'include_related': 'new_only',
-                                }, cancel)
-                                last_thumb = _observation_thumbnail(self.service, last_observation)
-                                trace.append(f'select_window({target["id"]} {target.get("title", "")[:24]})')
-                                publish(last_observation, cancel)
-                                continue
-
-                            if decision.kind == 'inspect_region':
-                                if last_observation is None or decision.roi is None:
-                                    raise ComputerUseError('inspect_region requires an active observation and roi.')
-                                roi_res = self.service.call('inspect_region', owner, {
-                                    'window': last_observation['window'],
-                                    'observation_id': last_observation['observation_id'],
-                                    **decision.roi.model_dump(),
-                                }, cancel)
-                                roi = roi_res['roi']
-                                pending_roi = (
-                                    f"1:1 native ROI crop ({roi['origin_x']},{roi['origin_y']}) "
-                                    f"{roi['width']}x{roi['height']} — grid numbers are window_pixels.",
-                                    roi['mime_type'],
-                                    roi['base64_image'],
+                            if decision.kind in ('launch_app', 'select_window', 'inspect_region'):
+                                windows, last_observation, pending_roi, observed_new = execute_navigation_decision(
+                                    service=self.service, config=self.config, owner=owner, decision=decision,
+                                    last_observation=last_observation, windows=windows, cancel=cancel, trace=trace,
                                 )
-                                trace.append(f'inspect_region({roi["origin_x"]},{roi["origin_y"]} {roi["width"]}x{roi["height"]})')
+                                if observed_new and last_observation is not None:
+                                    last_thumb = _observation_thumbnail(self.service, last_observation)
+                                    publish(last_observation, cancel)
                                 continue
 
                             if decision.kind in ('act_sequence', 'reflex'):
@@ -296,6 +291,13 @@ class FastDesktopActor:
                                         timing.reflex = plan.metrics
                                         llm_turns += plan.motion_calls
                                         turn += plan.motion_calls
+                                elif stream_session is not None and stream_session.active:
+                                    result = finish_streamed_sequence(stream_session, decision, {
+                                        'image_profile': self.config.image_profile,
+                                        'settle_mode': self.config.settle_mode,
+                                        'settle_ms': self.config.settle_ms,
+                                        'include_related': 'new_only',
+                                    })
                                 else:
                                     result = self.service.call('act_sequence', owner, {
                                         'window': last_observation['window'],
@@ -305,7 +307,9 @@ class FastDesktopActor:
                                         'settle_mode': 'none' if timed else self.config.settle_mode,
                                         'settle_ms': 0 if timed else self.config.settle_ms,
                                         'include_related': 'new_only',
+                                        'include_text': self.config.mode == 'background',
                                     }, cancel, monitor=monitor)
+                                attach_turn_clocks(timing, self.vision_client, ttfa_ms=ttfa_ms, action_result=result)
                                 steps_executed += int(result.get('completed_steps', 0))
                                 trace.append(
                                     f'{decision.kind}({result.get("completed_steps")}/{result.get("total_steps")}): {decision.summary}'
@@ -330,6 +334,8 @@ class FastDesktopActor:
                                         return finish('blocked', f'After gameplay plan: {exc} Inspect before replanning.')
                                     if stalled_count >= self.config.stalled_limit:
                                         return finish('stalled', f'UI showed no visual change across {stalled_count} consecutive actions.')
+                                    if not view and decision.kind == 'act_sequence' and repeat_guard.observe(decision.steps, size):
+                                        return finish('stalled', f'Repeated the same action {repeat_guard.limit} times without progress.')
                                 else:
                                     if view:
                                         public_observation = None
@@ -337,6 +343,11 @@ class FastDesktopActor:
                                     windows = self.service.call('list_windows', owner, {}, cancel)['windows']
                                     last_observation = None
 
+                    except SafetyConfirmationRequired as exc:
+                        run.check()
+                        timing.outcome = 'blocked'
+                        trace.append(f'safety_gate: {exc.reason}')
+                        return finish('needs_confirmation', exc.reason, confirmation_reason=exc.reason)
                     except ProviderTransportError as exc:
                         run.check()
                         timing.outcome = 'transport_error'
@@ -378,6 +389,9 @@ class FastDesktopActor:
                 return finish('interrupted_by_user', active_token.detail or str(exc), interrupt_reason=reason)
             return finish('stopped', active_token.detail or str(exc) or 'Cancelled.', interrupt_reason=reason)
         finally:
+            close_vision = getattr(self.vision_client, 'close', None)
+            if callable(close_vision):
+                close_vision()
             if hud_attached and hud is not None:
                 self.service.remove_listener(hud)
                 hud.hide()

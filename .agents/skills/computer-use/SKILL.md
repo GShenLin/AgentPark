@@ -149,7 +149,11 @@ keys. The returned viewport is historical. Observe afresh before the next direct
 
 ## Control
 
-1. For multi-step desktop UI goals outside gameplay, prefer `run_desktop_task(goal, window_hint)` so the fast visual executor handles high-speed batched steps without bloating main context.
+1. For multi-step desktop UI goals outside gameplay, prefer `run_desktop_task(goal, window_hint, mode=...)` so the fast visual executor handles high-speed streaming batched steps without bloating main context:
+   - `mode="drive"` (default): foreground input with live streaming step execution.
+   - `mode="background"`: non-intrusive UI Automation (`set_value` / `perform_secondary_action` with `no_activate=true`) on visible apps without stealing foreground focus or moving the user's cursor.
+   - `mode="guide"`: read-only visual coaching that inspects the window and tells the user what to do without dispatching any input.
+   Inspect `latency_summary` in the returned payload for six-clock timing breakdowns (`observation`, `transport`, `ttfa`, `inference`, `dispatch`, `feedback`).
 2. For direct control: `list_windows` → select an exact window → `get_window_state` (defaults to `image_profile="fast"` max 1280px JPEG and `settle_mode="smart"` adaptive frame-diff settling; use `image_profile="crisp"` when pixel-exact PNG is needed).
 3. Batch deterministic short steps with `act_sequence` (e.g. click input → `type_text` → `press_key Return`) in one round-trip instead of separate tool calls.
    For a hover or visible pointer path set `duration_ms` on `move` and put the same-point click in

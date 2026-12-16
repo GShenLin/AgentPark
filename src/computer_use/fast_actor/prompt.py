@@ -62,6 +62,10 @@ def _build_turn_prompt(
             f"window={observation.get('window_width')}x{observation.get('window_height')} "
             f"settled_by={observation.get('settled_by')}"
         )
+        accessibility = observation.get('accessibility')
+        tree = accessibility.get('tree') if isinstance(accessibility, dict) else None
+        if isinstance(tree, str) and tree.strip():
+            lines.append('Accessibility controls (use element_index):\n' + tree[:4000])
     elif windows is not None:
         compact = [{'id': w['id'], 'title': w.get('title', ''), 'fg': w.get('is_foreground', False)}
                    for w in windows[:25] if w.get('title')]

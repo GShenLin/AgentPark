@@ -12,7 +12,13 @@ from .action_inputs import ActionInputs
 from .observation_store import ObservationStore
 from .realtime.cues import CueBank
 from .observations import observation_options, inspect_region
-from .sequence_executor import SequenceInterrupted, execute_sequence, normalize_step_coordinates, validate_sequence_steps
+from .sequence_executor import (
+    SequenceInterrupted,
+    StreamingStepSession,
+    execute_sequence,
+    normalize_step_coordinates,
+    validate_sequence_steps,
+)
 
 
 class ComputerUseService:
@@ -317,6 +323,7 @@ class ComputerUseService:
 
         self._store.invalidate()
         self._emit('on_action_start', {'method': 'act_sequence', 'window': window, 'total_steps': len(steps)})
+        dispatch_started = time.perf_counter()
         try:
             def completed(count):
                 record(count)
@@ -335,6 +342,7 @@ class ComputerUseService:
         finally:
             self._emit('on_action_end', {'method': 'act_sequence', 'window': window})
 
+        dispatched = time.perf_counter()
         raise_if_cancel_requested(cancel)
         extra = {
             **receipt,
@@ -343,10 +351,28 @@ class ComputerUseService:
             'stopped_at_step': seq.stopped_at_step,
             'stop_reason': seq.stop_reason,
         }
-        return self._store.refresh(
+        result = self._store.refresh(
             owner, window, observation.refresh_window, 'act_sequence', refresh_options, cancel,
             pointer_feedback=seq.pointer_feedback,
             pre_thumbnail=observation.thumbnail,
             previous_transient_ids=observation.transient_ids,
             extra_receipt=extra,
         )
+        result['timing_ms'] = {
+            'dispatch': round((dispatched - dispatch_started) * 1000),
+            'feedback': round((time.perf_counter() - dispatched) * 1000),
+        }
+        return result
+
+    def create_streaming_sequence(self, owner, args, cancel, monitor, *, step_guard=None):
+        """Prepare a lazily-invalidated streaming UI sequence session for one observation."""
+        with self.access(cancel):
+            window = self.backend.resolve(args['window'])
+            observation = self._store.require(owner, window, args)
+            if self.backend.rectangle(window) != observation.rect:
+                raise ComputerUseError('Window moved or resized; call get_window_state again.')
+            inputs = ActionInputs(window, monitor, verified_root=observation.root_id)
+            return StreamingStepSession(
+                service=self, owner=owner, window=window, observation=observation,
+                inputs=inputs, cancel=cancel, step_guard=step_guard,
+            )

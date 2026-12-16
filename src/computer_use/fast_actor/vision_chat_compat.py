@@ -1,0 +1,194 @@
+"""OpenAI-compatible Chat Completions vision adapter using CurlHttpTransport."""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Callable
+
+from src.providers.curl_transport import CurlHttpTransport
+from src.providers.curl_types import CurlNetworkError, CurlResponse
+from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
+from .vision_response import _structured_error_message
+
+
+def uses_chat_completions_api(provider_cfg: dict[str, Any]) -> bool:
+    """Explicitly detect providers configured for OpenAI Chat Completions (/chat/completions)."""
+    api_style = str(provider_cfg.get('apiStyle') or provider_cfg.get('api_style') or '').strip().lower()
+    if api_style in {'chat_completions', 'chat', 'openai_chat'}:
+        return True
+    provider_type = str(provider_cfg.get('type') or provider_cfg.get('provider') or '').strip().lower()
+    auth_mode = str(provider_cfg.get('authMode') or '').strip().lower()
+    return provider_type == 'openai_chat' and auth_mode not in {'codex', 'chatgpt_plan'}
+
+
+def _build_chat_payload(
+    *,
+    model: str,
+    instructions: str,
+    tool: dict[str, Any],
+    prompt_text: str,
+    images: list[tuple[str, str, str]],
+    stream: bool,
+) -> dict[str, Any]:
+    user_content: list[dict[str, Any]] = [{'type': 'text', 'text': prompt_text}]
+    for label, mime_type, b64 in images:
+        user_content.append({'type': 'text', 'text': label})
+        user_content.append({'type': 'image_url', 'image_url': {'url': f'data:{mime_type};base64,{b64}'}})
+    fn_name = tool['name']
+    return {
+        'model': model,
+        'messages': [
+            {'role': 'system', 'content': instructions},
+            {'role': 'user', 'content': user_content},
+        ],
+        'tools': [{
+            'type': 'function',
+            'function': {
+                'name': fn_name,
+                'description': tool.get('description', ''),
+                'parameters': tool['parameters'],
+            },
+        }],
+        'tool_choice': {'type': 'function', 'function': {'name': fn_name}},
+        'parallel_tool_calls': False,
+        'stream': stream,
+    }
+
+
+def request_chat_completions_function(
+    *,
+    transport: CurlHttpTransport,
+    base_url: str,
+    headers: dict[str, str],
+    secrets: Any,
+    model: str,
+    instructions: str,
+    tool: dict[str, Any],
+    prompt_text: str,
+    images: list[tuple[str, str, str]],
+    cancel: Any,
+    on_delta: Callable[[str], None] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Call /chat/completions via CurlHttpTransport with unsent handshake retry and optional delta streaming."""
+    raise_if_cancel_requested(cancel)
+    url = base_url.rstrip('/') + '/chat/completions'
+    fn_name = tool['name']
+    stream = on_delta is not None
+    payload = _build_chat_payload(
+        model=model,
+        instructions=instructions,
+        tool=tool,
+        prompt_text=prompt_text,
+        images=images,
+        stream=stream,
+    )
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    req_headers = dict(headers)
+    req_headers['Content-Type'] = 'application/json'
+    if stream:
+        req_headers['Accept'] = 'text/event-stream'
+
+    retry_delays = (0.15, 0.35, 0.7)
+    started = time.perf_counter()
+
+    if stream:
+        for attempt in range(len(retry_delays) + 1):
+            saw_event = False
+            first_event_ms: int | None = None
+            chunks: list[str] = []
+            seen_name: str | None = None
+            transport.cancel_event = cancel
+            try:
+                for item in transport.stream_sse_data(
+                    url=url,
+                    headers=req_headers,
+                    payload_json=payload_json,
+                    timeout_sec=45,
+                ):
+                    raise_if_cancel_requested(cancel)
+                    if isinstance(item, CurlResponse):
+                        detail = _structured_error_message(item.body, secrets)
+                        suffix = f': {detail}' if detail else '.'
+                        raise RuntimeError(f'ChatCompletions {fn_name} failed (HTTP {item.status_code}){suffix}')
+                    data = str(item or '').strip()
+                    if not data or data == '[DONE]':
+                        continue
+                    saw_event = True
+                    if first_event_ms is None:
+                        first_event_ms = round((time.perf_counter() - started) * 1000)
+                    event = json.loads(data)
+                    choices = event.get('choices') if isinstance(event, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get('delta') if isinstance(choices[0], dict) else None
+                    tool_calls = delta.get('tool_calls') if isinstance(delta, dict) else None
+                    if not isinstance(tool_calls, list):
+                        continue
+                    for tc in tool_calls:
+                        fn = tc.get('function') if isinstance(tc, dict) else None
+                        if not isinstance(fn, dict):
+                            continue
+                        if fn.get('name'):
+                            seen_name = str(fn['name'])
+                        arg_delta = fn.get('arguments')
+                        if isinstance(arg_delta, str) and arg_delta:
+                            chunks.append(arg_delta)
+                            on_delta(arg_delta)
+                break
+            except CurlNetworkError as exc:
+                if saw_event or not exc.unsent or attempt >= len(retry_delays):
+                    raise
+                sleep_with_cancel(retry_delays[attempt], cancel)
+            finally:
+                transport.cancel_event = None
+        raise_if_cancel_requested(cancel)
+        if seen_name is not None and seen_name != fn_name:
+            raise RuntimeError(f'Expected {fn_name} tool call, got {seen_name}.')
+        arguments = ''.join(chunks).strip()
+        if not arguments:
+            raise RuntimeError(f'Expected non-empty {fn_name} tool arguments from ChatCompletions stream.')
+        total_ms = round((time.perf_counter() - started) * 1000)
+        return arguments, {
+            'transport_kind': 'http_chat',
+            'transport_ms': first_event_ms if first_event_ms is not None else total_ms,
+            'inference_ms': total_ms,
+        }
+
+    body = payload_json.encode('utf-8')
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            resp = transport.request(
+                url=url,
+                method='POST',
+                headers=req_headers,
+                body=body,
+                timeout_sec=45,
+                follow_redirects=False,
+                cancel_event=cancel,
+            )
+            break
+        except CurlNetworkError as exc:
+            if not exc.unsent or attempt >= len(retry_delays):
+                raise
+            sleep_with_cancel(retry_delays[attempt], cancel)
+    raise_if_cancel_requested(cancel)
+    total_ms = round((time.perf_counter() - started) * 1000)
+    if resp.status_code != 200:
+        detail = _structured_error_message(resp.body, secrets)
+        suffix = f': {detail}' if detail else '.'
+        raise RuntimeError(f'ChatCompletions {fn_name} failed (HTTP {resp.status_code}){suffix}')
+    parsed = resp.json()
+    choices = parsed.get('choices') if isinstance(parsed, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError(f'ChatCompletions {fn_name} response missing choices.')
+    message = choices[0].get('message') if isinstance(choices[0], dict) else None
+    tool_calls = message.get('tool_calls') if isinstance(message, dict) else None
+    if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+        raise RuntimeError(f'Expected exactly one {fn_name} tool call in ChatCompletions response.')
+    fn = tool_calls[0].get('function') if isinstance(tool_calls[0], dict) else None
+    if not isinstance(fn, dict) or fn.get('name') != fn_name:
+        raise RuntimeError(f'Expected function {fn_name} in ChatCompletions response.')
+    arguments = fn.get('arguments')
+    if not isinstance(arguments, str) or not arguments.strip():
+        raise RuntimeError(f'Expected non-empty {fn_name} arguments in ChatCompletions response.')
+    return arguments, {'transport_kind': 'http_chat', 'inference_ms': total_ms}

@@ -63,7 +63,20 @@ def batch_schema(*, allow_elements: bool):
                        'items': {'anyOf': variants}} for variants in (ui, timed)]}
 
 
+def background_uia_schema():
+    """Non-intrusive UIA-only actions that run without moving the pointer or stealing foreground focus."""
+    coord = _int(0)
+    variants = [
+        _step('set_value', ('element_index', 'value'), element_index=coord,
+              value={'type': 'string', 'maxLength': 4000}),
+        _step('perform_secondary_action', ('element_index', 'secondary_action'), element_index=coord,
+              secondary_action={'type': 'string', 'enum': ['invoke', 'expand', 'collapse', 'select', 'toggle']}),
+    ]
+    return {'type': 'array', 'minItems': 1, 'items': {'anyOf': variants}}
+
+
 _ACTOR_BATCH = Draft202012Validator(batch_schema(allow_elements=False))
+_BACKGROUND_BATCH = Draft202012Validator(background_uia_schema())
 
 
 def check_actor_steps(steps, image_size):
@@ -76,3 +89,27 @@ def check_actor_steps(steps, image_size):
         compile_timeline(steps, image_size=image_size)
         return True
     return False
+
+
+def check_background_steps(steps):
+    """Validate non-intrusive background UIA steps strictly."""
+    if not _BACKGROUND_BATCH.is_valid(steps):
+        raise ComputerUseError('Background mode accepts only UIA set_value or perform_secondary_action steps with element_index.')
+    return [
+        (
+            {
+                'action': 'perform_secondary_action',
+                'element_index': step['element_index'],
+                'secondary_action': step['secondary_action'],
+                'no_activate': True,
+            }
+            if step['action'] == 'perform_secondary_action'
+            else {
+                'action': 'set_value',
+                'element_index': step['element_index'],
+                'value': step['value'],
+                'no_activate': True,
+            }
+        )
+        for step in steps
+    ]

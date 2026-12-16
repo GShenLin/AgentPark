@@ -193,6 +193,31 @@ class WindowsBackend:
         import win32api
         import win32gui
         raise_if_cancel_requested(cancel)
+        no_activate = bool(args.get('no_activate'))
+        if no_activate:
+            if action not in ('set_value', 'perform_secondary_action'):
+                raise ComputerUseError('no_activate is only supported for pure UIA set_value or perform_secondary_action.')
+            if not win32gui.IsWindowVisible(window['id']) or win32gui.IsIconic(window['id']):
+                raise ComputerUseError('Background UIA target window is hidden or minimized; observe again.')
+            rect = self.rectangle(window)
+            if rect != observation.rect:
+                raise ComputerUseError('Window moved or resized; observe again.')
+
+            def bg_guard():
+                raise_if_cancel_requested(cancel)
+                self._desktop_available()
+                self.resolve(window)
+                if self.rectangle(window) != rect or not win32gui.IsWindowVisible(window['id']) or win32gui.IsIconic(window['id']):
+                    raise ComputerUseError('Background target window changed during UIA action; observe again.')
+
+            bg_guard()
+            index = args.get('element_index')
+            if index is None:
+                raise ComputerUseError(f'{action} requires element_index.')
+            integer(index, 'element_index', 0, len(observation.elements) - 1)
+            uia.element_action(window['id'], observation.elements[index], action, args, cancel, bg_guard)
+            return None
+
         foreground = win32gui.GetForegroundWindow()
         if not native.accepts_pointer(window['id'], foreground):
             if observation.window.get('is_foreground') or (

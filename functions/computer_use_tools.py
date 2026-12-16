@@ -104,14 +104,14 @@ def type_text(window, observation_id, text, agent=None):
     return dispatch('type_text', {'window': window, 'observation_id': observation_id, 'text': text}, agent)
 
 
-def set_value(window, observation_id, element_index, value, agent=None):
+def set_value(window, observation_id, element_index, value, no_activate=False, agent=None):
     return dispatch('set_value', {'window': window, 'observation_id': observation_id,
-                    'element_index': element_index, 'value': value}, agent)
+                    'element_index': element_index, 'value': value, 'no_activate': bool(no_activate)}, agent)
 
 
-def perform_secondary_action(window, observation_id, element_index, action, agent=None):
+def perform_secondary_action(window, observation_id, element_index, action, no_activate=False, agent=None):
     return dispatch('perform_secondary_action', {'window': window, 'observation_id': observation_id,
-                    'element_index': element_index, 'action': action}, agent)
+                    'element_index': element_index, 'action': action, 'no_activate': bool(no_activate)}, agent)
 
 
 def start_live_game(goal, observation_id, area, anchor, controls, status_region=None, timeout_sec=90, agent=None):
@@ -121,10 +121,11 @@ def start_live_game(goal, observation_id, area, anchor, controls, status_region=
 
 
 def run_desktop_task(goal, window_hint='', max_steps=None, timeout_sec=90, provider_id='', model='', background=False,
-                     gameplay=None, agent=None):
+                     mode='drive', gameplay=None, agent=None):
     return dispatch_fast_task(
         goal=goal, window_hint=window_hint, max_steps=max_steps,
-        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background, gameplay=gameplay, agent=agent,
+        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background,
+        mode=mode, gameplay=gameplay, agent=agent,
     )
 
 
@@ -212,10 +213,13 @@ press_key_declaration = _declaration('press_key', 'Press a key or chord such as 
     {**_INPUT, 'key': {'type': 'string'}}, ['window', 'observation_id', 'key'])
 type_text_declaration = _declaration('type_text', 'Type literal Unicode text (including Chinese) into the unchanged observed focus. Select the editor, observe focus, then type; no shortcut parsing.' + _VERIFY,
     {**_INPUT, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}, ['window', 'observation_id', 'text'])
-set_value_declaration = _declaration('set_value', 'Replace an observed editable control value using UI Automation and verify its value.' + _VERIFY,
-    {**_INPUT, 'element_index': _INDEX, 'value': {'type': 'string', 'maxLength': 4000}}, ['window', 'observation_id', 'element_index', 'value'])
-perform_secondary_action_declaration = _declaration('perform_secondary_action', 'Invoke a supported UI Automation pattern on an observed control.' + _VERIFY,
-    {**_INPUT, 'element_index': _INDEX, 'action': {'type': 'string', 'enum': ['invoke', 'expand', 'collapse', 'select', 'toggle']}},
+set_value_declaration = _declaration('set_value', 'Replace an observed editable control value using UI Automation and verify its value. Set no_activate=true to operate without stealing foreground focus or moving the cursor.' + _VERIFY,
+    {**_INPUT, 'element_index': _INDEX, 'value': {'type': 'string', 'maxLength': 4000},
+     'no_activate': {'type': 'boolean', 'default': False, 'description': 'Operate on a visible background window via UIA without stealing focus or moving the pointer.'}},
+    ['window', 'observation_id', 'element_index', 'value'])
+perform_secondary_action_declaration = _declaration('perform_secondary_action', 'Invoke a supported UI Automation pattern on an observed control. Set no_activate=true to operate without stealing foreground focus or moving the cursor.' + _VERIFY,
+    {**_INPUT, 'element_index': _INDEX, 'action': {'type': 'string', 'enum': ['invoke', 'expand', 'collapse', 'select', 'toggle']},
+     'no_activate': {'type': 'boolean', 'default': False, 'description': 'Operate on a visible background window via UIA without stealing focus or moving the pointer.'}},
     ['window', 'observation_id', 'element_index', 'action'])
 _GAMEPLAY = inline_schema(Gameplay)
 start_live_game_declaration = _declaration('start_live_game',
@@ -242,9 +246,11 @@ _GAMEPLAY['description'] = (
     'WASD and mouse_left or mouse_right for simultaneous play. Area is the whole verified gameplay '
     'viewport containing pointer_image, never the subject. Only the crop goes to vision. No UI or text.')
 run_desktop_task_declaration = _declaration('run_desktop_task',
-    'Desktop UI delegation or a calibrated gameplay cue. window_hint uses sequential desktop mode with full window images. For real-time gameplay use start_live_game. Double-Esc stops input.',
+    'Desktop UI delegation or a calibrated gameplay cue. Supports mode="drive" (foreground mouse/keyboard with streaming step dispatch), mode="background" (non-intrusive UIA set_value/invoke without stealing focus or moving the pointer), and mode="guide" (read-only guidance, never acts). For real-time gameplay use start_live_game. Double-Esc stops input.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
+     'mode': {'type': 'string', 'enum': ['drive', 'background', 'guide'], 'default': 'drive',
+              'description': 'drive=foreground input (default), background=UIA-only without moving cursor or stealing focus, guide=read-only guidance without acting.'},
      'gameplay': _GAMEPLAY,
      'background': {'type': 'boolean', 'default': False, 'description': 'Return a running task_id for steering and cancellation. Still controls the physical desktop. Wait for completion before any other desktop operation.'},
      'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget including final review. Omit for continuous play until goal or timeout. Other tasks default to 12.'},

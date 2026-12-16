@@ -73,6 +73,7 @@ def dispatch_fast_task(
     provider_id: str = '',
     model: str = '',
     background: bool = False,
+    mode: str = 'drive',
     gameplay: dict | None = None,
     agent: Any = None,
 ) -> str:
@@ -81,16 +82,21 @@ def dispatch_fast_task(
             raise ComputerUseError('run_desktop_task requires an owning agent session.')
         if not isinstance(goal, str) or not goal.strip():
             raise ComputerUseError('goal must be a non-empty string.')
+        if mode not in ('drive', 'background', 'guide'):
+            raise ComputerUseError('mode must be one of drive, background, or guide.')
         if not isinstance(background, bool) or (background and current_tool_task() is None):
             raise ComputerUseError('Background control requires an agent-owned tool task and a boolean flag.')
         scope = Gameplay.model_validate(gameplay) if gameplay is not None else None
         if scope and window_hint:
             raise ComputerUseError('Use the exact gameplay window without window_hint.')
+        if scope and mode != 'drive':
+            raise ComputerUseError('Gameplay requires drive mode.')
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
             max_steps=(None if scope and scope.live else 12) if max_steps is None else max(1, int(max_steps)),
             timeout_sec=max(10, int(timeout_sec)),
+            mode=mode,
         )
         owner = owner_for_agent(agent)
         service = get_service()

@@ -1,35 +1,10 @@
-"""Responses SSE completion checks and sanitized errors for the visual worker."""
+"""Responses SSE/WebSocket completion checks and sanitized errors for the visual worker."""
 import json
 from collections.abc import Iterable
+from typing import Any
 
 
-def _completed_function_arguments(body: str, function_name: str) -> str:
-    completed_output: list[dict[str, Any]] | None = None
-    for raw_line in body.split('\n'):
-        line = raw_line.strip()
-        if not line.startswith('data:'):
-            continue
-        data = line[5:].strip()
-        if not data or data == '[DONE]':
-            continue
-        event = json.loads(data)
-        if not isinstance(event, dict):
-            raise RuntimeError('Expected a Responses SSE event object.')
-        event_type = event.get('type')
-        if event_type in ('response.failed', 'response.incomplete', 'response.error', 'error'):
-            raise RuntimeError(f'Responses {function_name} request did not complete ({event_type}).')
-        if event_type != 'response.completed':
-            continue
-        if completed_output is not None:
-            raise RuntimeError('Expected a single response.completed event.')
-        response = event.get('response')
-        if not isinstance(response, dict) or response.get('status', 'completed') != 'completed':
-            raise RuntimeError('Expected a completed Responses object.')
-        output = response.get('output')
-        if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
-            raise RuntimeError('Expected a Responses output item list.')
-        completed_output = output
-
+def extract_function_arguments(completed_output: list[dict[str, Any]] | None, function_name: str) -> str:
     if completed_output is None:
         raise RuntimeError('Responses stream ended without response.completed.')
     calls = [item for item in completed_output if item.get('type') == 'function_call']
@@ -42,6 +17,44 @@ def _completed_function_arguments(body: str, function_name: str) -> str:
     if not isinstance(arguments, str) or not arguments.strip():
         raise RuntimeError(f'Expected non-empty {function_name} function arguments as a JSON string.')
     return arguments
+
+
+def parse_stream_event(event: Any, function_name: str) -> tuple[str | None, list[dict[str, Any]] | None]:
+    """Return (argument_delta, completed_output) for one parsed Responses event object."""
+    if not isinstance(event, dict):
+        raise RuntimeError('Expected a Responses SSE event object.')
+    event_type = event.get('type')
+    if event_type in ('response.failed', 'response.incomplete', 'response.error', 'error'):
+        raise RuntimeError(f'Responses {function_name} request did not complete ({event_type}).')
+    if event_type == 'response.function_call_arguments.delta':
+        delta = event.get('delta')
+        return (delta if isinstance(delta, str) else None), None
+    if event_type != 'response.completed':
+        return None, None
+    response = event.get('response')
+    if not isinstance(response, dict) or response.get('status', 'completed') != 'completed':
+        raise RuntimeError('Expected a completed Responses object.')
+    output = response.get('output')
+    if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
+        raise RuntimeError('Expected a Responses output item list.')
+    return None, output
+
+
+def _completed_function_arguments(body: str, function_name: str) -> str:
+    completed_output: list[dict[str, Any]] | None = None
+    for raw_line in body.split('\n'):
+        line = raw_line.strip()
+        if not line.startswith('data:'):
+            continue
+        data = line[5:].strip()
+        if not data or data == '[DONE]':
+            continue
+        _, output = parse_stream_event(json.loads(data), function_name)
+        if output is not None:
+            if completed_output is not None:
+                raise RuntimeError('Expected a single response.completed event.')
+            completed_output = output
+    return extract_function_arguments(completed_output, function_name)
 
 
 def _structured_error_message(body: str, secrets: Iterable[str]) -> str:
