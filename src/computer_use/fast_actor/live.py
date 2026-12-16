@@ -10,8 +10,7 @@ from src.providers.curl_types import CurlTransportError
 from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested, combine_cancel_sources, raise_if_cancel_requested
 from ..contracts import ComputerUseError
-from ..realtime.capture import MAX_FRAME_AGE
-from ..realtime.drive import Drive, DriveScheduler
+from ..realtime.drive import Drive, DriveScheduler, LIVE_FRAME_GAP_TOLERANCE
 from ..realtime.engine import ReflexEngine
 from ..realtime.policy import Contract, Tracker, Tuning, inline_schema
 from . import reflex
@@ -56,13 +55,20 @@ INSTRUCTIONS = (
     'new frame. If temporarily unable to move, release controls with pan and keys=[] and review again. '
     'Use blocked on lost game context, needs_confirmation for uncertain bindings. '
     'For drive give the full desired state. Unchanged keys stay down across reviews. keys=[] releases movement. '
+    'Each drive policy runs continuously for ~2-3 seconds until the next visual review returns, so anticipate '
+    'approach distance: avoid holding w at full speed once the subject is mid-close or near, or you will '
+    'overshoot past it; at mid-close range start including button (with keys=[] or cautious steering) so '
+    'attacks connect immediately as you enter melee range. '
     'Move while looking around where safe. Use only goal-authorized controls. Omit unused fields. '
     'For a moving subject use view=track, target={x,y,width,height} around a distinctive visible feature '
     'in crop pixels (at least 12 by 12, exclude HUD and background). Local vision follows it continuously. '
-    'Only include button for an authorized repeated game action at the current pointer when in range. '
+    'Only include button for an authorized repeated game action at the current pointer when in range or closing '
+    'into melee range. '
     'During view=track the runtime suspends pulses if the feature is lost or off center; refresh the box as '
     'appearance changes. At close melee range where the target fills center view or animates rapidly, '
-    'you may use view=pan with button (and optional movement/yaw) to keep attacking smoothly. '
+    'use view=pan with button (keys=[] or light steering yaw) to keep attacking smoothly without running past. '
+    'For fast light-attack melee combos prefer short taps (hold_ms=60..80, interval_ms=240..320) unless a '
+    'charge or hold action is specifically requested. '
     'When the subject is offscreen or behind, use view=search immediately, no target or button. '
     'Sweep continuously in the last known direction, use directional cues if available. Do not substitute '
     'strafing for turning. yaw is signed relative mouse counts per second, positive right, negative left. '
@@ -101,7 +107,7 @@ class LivePlan:
                         and writer.pending is None and writer.paused_at is None and writer.onset == signal.since
                         and writer.status_revision == signal.match.status_revision
                         and frame.seq > max(previous, writer.applied_seq)
-                        and perf_counter()-frame.captured <= MAX_FRAME_AGE):
+                        and perf_counter()-frame.captured <= LIVE_FRAME_GAP_TOLERANCE):
                     return frame, writer.invalidated, dict(held=sorted(writer.down), searching=writer.searching,
                                        tracking=writer.visible, turn_direction=writer.direction,
                                        interrupts=writer.interrupts, last_interrupt=writer.last_interrupt,
@@ -191,10 +197,13 @@ class LivePlan:
         detector = DriveDetector(observation, scope)
         device = backend.reflex_device(window, observation)
         device.limit_pointer(scope.area)
-        engine = ReflexEngine(float('inf'), Tuning(threshold=scope.threshold), cancel)
+        engine = ReflexEngine(float('inf'), Tuning(threshold=scope.threshold), cancel,
+                              frame_age_limit=LIVE_FRAME_GAP_TOLERANCE, probe_limit=.250)
         stream = reflex.WgcStream(window, observation)
+        stream.max_frame_age = LIVE_FRAME_GAP_TOLERANCE
         try:
-            receipt = engine.execute(window, monitor, device, stream, detector, Tracker(scope.anchor),
+            receipt = engine.execute(window, monitor, device, stream, detector,
+                Tracker(scope.anchor, max_frame_gap=LIVE_FRAME_GAP_TOLERANCE),
                 lambda inputs, origin: DriveScheduler(device, inputs, origin, scope),
                 workers=(('game-review', lambda: self._worker(engine, detector)),), finish_on_cap=True)
         finally:

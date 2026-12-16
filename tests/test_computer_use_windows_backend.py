@@ -168,3 +168,92 @@ def test_timed_input_checks_native_thread_and_process_values(monkeypatch, identi
         process.GetWindowThreadProcessId = lambda _, value=changed: value
         with pytest.raises(ComputerUseError, match='Target window identity changed'):
             device.check()
+
+
+def test_relative_turn_recenters_via_setcursorpos_before_hitting_edge_or_overlay(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from src.computer_use.contracts import PointerAreaError
+    from src.computer_use.realtime.policy import Box
+    from src.computer_use import windows_timed_input as timed
+
+    hwnd = CURRENT_WINDOW['id']
+    cursor = [24, 300]
+    recentered = []
+    sent = []
+    obscured_points = {(500, 120)}
+
+    def window_from_point(pt):
+        if pt in obscured_points or not (0 <= pt[0] < 800 and 0 <= pt[1] < 600):
+            return 999999
+        return hwnd
+
+    def set_cursor(pt):
+        recentered.append(pt)
+        cursor[0], cursor[1] = pt
+
+    def move_rel(dx, dy):
+        sent.append((dx, dy))
+        cursor[0] += dx
+        cursor[1] += dy
+
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
+        GetForegroundWindow=lambda: hwnd, IsWindowEnabled=lambda _: True,
+        IsWindowVisible=lambda _: True, IsIconic=lambda _: False,
+        GetCursorPos=lambda: (cursor[0], cursor[1]),
+        WindowFromPoint=window_from_point,
+        GetAncestor=lambda h, _: h,
+    ))
+    monkeypatch.setitem(sys.modules, 'win32api', SimpleNamespace(
+        GetAsyncKeyState=lambda _: 0, SetCursorPos=set_cursor,
+    ))
+    monkeypatch.setitem(sys.modules, 'win32process', SimpleNamespace(
+        GetWindowThreadProcessId=lambda _: (123, 23024),
+    ))
+    monkeypatch.setattr(timed.native, 'verify_keyboard', lambda *_: None)
+    monkeypatch.setattr(timed.uia, 'verify_focus', lambda _: None)
+    monkeypatch.setattr(timed.uia, '_get_runtime', lambda: SimpleNamespace(call=lambda _: [1]))
+    monkeypatch.setattr(timed.inputs, 'move_relative', move_rel)
+
+    focus = dict(foreground_id=hwnd, in_menu_mode=False, menu_owner_id=0)
+    obs = SimpleNamespace(native_focus=focus, focus=[1], rect=(0, 0, 800, 600), image_width=800, image_height=600)
+    backend = SimpleNamespace(_desktop_available=lambda: None, rectangle=lambda _: obs.rect)
+    device = timed.WindowsTimedInput(backend, {**CURRENT_WINDOW, 'thread_id': 123}, obs, set(), reflex=True)
+    device.limit_pointer(Box(x=0, y=50, width=800, height=550))
+
+    # 1) Approaching left edge triggers silent SetCursorPos recenter to viewport center (400, 325), no crash.
+    for _ in range(100):
+        device.relative(-15, 0)
+    assert len(sent) == 100 and recentered and recentered[0] == (400, 325)
+
+    # 2) Projected move into an overlay HWND (e.g. HUD stop pill) recenters before touching it.
+    before = len(recentered)
+    cursor[0], cursor[1] = 500, 130
+    device.relative(0, -10)
+    assert len(recentered) == before + 1 and recentered[-1] == (400, 325)
+
+    # 3) If current cursor is already outside/obscured, never silently steal/recenter: raise PointerAreaError.
+    before = len(recentered)
+    cursor[0], cursor[1] = 500, 120
+    with pytest.raises(PointerAreaError, match='obscured'):
+        device.relative(5, 0)
+    assert len(recentered) == before
+
+
+def test_click_holds_across_frames_only_when_sample_across_frames_enabled(monkeypatch):
+    import time
+    from src.computer_use import windows_input as inputs
+
+    gui = pytest.importorskip('win32gui')
+    monkeypatch.setattr(gui, 'GetCursorPos', lambda: (50, 60))
+    stamps = []
+    monkeypatch.setattr(inputs, 'mouse_event', lambda flag, data=0: stamps.append((flag, time.perf_counter())))
+
+    inputs.click((50, 60), 'left', 1, None, lambda pos: None, sample_across_frames=False)
+    assert [f for f, _ in stamps] == [2, 4]
+    assert (stamps[1][1] - stamps[0][1]) < 0.02
+
+    stamps.clear()
+    inputs.click((50, 60), 'left', 1, None, lambda pos: None, sample_across_frames=True)
+    assert [f for f, _ in stamps] == [2, 4]
+    assert (stamps[1][1] - stamps[0][1]) >= 0.035

@@ -125,7 +125,9 @@ class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
                         pinned_spki_sha256=pinned_spki_sha256,
                         output_file=output_file,
                     )
-        with tempfile.TemporaryDirectory(prefix="agentpark-curl-") as folder:
+        # On Windows, a killed curl.exe may hold body/header handles for a few ms;
+        # never let temp-dir cleanup raise PermissionError and mask CancellationRequested.
+        with tempfile.TemporaryDirectory(prefix="agentpark-curl-", ignore_cleanup_errors=True) as folder:
             root = Path(folder)
             output, response_headers = root / "body", root / "headers"
             cmd = [self._curl_executable(), "--disable", "--silent", "--show-error",

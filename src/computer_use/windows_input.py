@@ -199,7 +199,7 @@ def verify_cursor(point, guard):
         raise ComputerUseError('Pointer moved off target; observe again before clicking or scrolling.')
 
 
-def click(point, button, count, cancel, guard):
+def click(point, button, count, cancel, guard, *, sample_across_frames=False):
     import win32gui
     if button not in BUTTONS:
         raise ComputerUseError('mouse_button must be left, right, or middle')
@@ -214,7 +214,16 @@ def click(point, button, count, cancel, guard):
         down, up = BUTTONS[button]
         mouse_event(down)
         try:
-            raise_if_cancel_requested(cancel)
+            # Frame-sampled game surfaces (e.g. 30-60fps UE5 Enhanced Input) miss
+            # a down/up pair arriving within the same frame. Hold briefly without
+            # crossing typical ~110ms charge-attack thresholds.
+            if sample_across_frames:
+                deadline = time.perf_counter() + .045
+                while (remaining := deadline - time.perf_counter()) > 0:
+                    raise_if_cancel_requested(cancel)
+                    time.sleep(min(.005, remaining))
+            else:
+                raise_if_cancel_requested(cancel)
         finally:
             mouse_event(up)
         if i + 1 < count:

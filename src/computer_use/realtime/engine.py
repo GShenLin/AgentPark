@@ -36,8 +36,18 @@ class Controller(Protocol):
 class ReflexEngine:
     """Single-use engine shared by standalone sessions and one fast actor plan."""
 
-    def __init__(self, seconds: float, tuning: Tuning, upstream):
+    def __init__(
+        self,
+        seconds: float,
+        tuning: Tuning,
+        upstream,
+        *,
+        frame_age_limit: float = MAX_FRAME_AGE,
+        probe_limit: float = PROBE_LIMIT,
+    ):
         self.seconds = seconds
+        self.frame_age_limit = frame_age_limit
+        self.probe_limit = probe_limit
         self.token = HumanInterruptToken()
         self.cancel = self.token.combine(upstream)
         self.condition = threading.Condition()
@@ -97,9 +107,9 @@ class ReflexEngine:
                         controls['truncated'] = True
                 # Never make a stalled query look fresh just by stamping its
                 # return time. Recheck native focus on every control edge, too.
-                self.context = (checked if checked-started <= PROBE_LIMIT else started), controls
+                self.context = (checked if checked-started <= self.probe_limit else started), controls
                 hold = self.tuning.player_hold
-                if checked-started > PROBE_LIMIT or (hold != 'none' and hold not in controls['held']['player']):
+                if checked-started > self.probe_limit or (hold != 'none' and hold not in controls['held']['player']):
                     self.signal = None
                 self.condition.notify_all()
                 self.condition.wait_for(self.cancel.is_set, max(0., started+.012-perf_counter()))
@@ -120,12 +130,13 @@ class ReflexEngine:
                 checked, controls = self.context
                 now = perf_counter()
                 age = now-checked
-                expired = now-frame.captured > MAX_FRAME_AGE
-                if expired or age > PROBE_LIMIT:
+                expired = now-frame.captured > self.frame_age_limit
+                if expired or age > self.probe_limit:
                     self.expired_evaluations += int(expired)
-                    self.probe_skips += int(age > PROBE_LIMIT)
-                    self.signal = None
-                    tracker.last = None
+                    self.probe_skips += int(age > self.probe_limit)
+                    if age > self.probe_limit or self.signal is None or now-self.signal.captured > self.frame_age_limit:
+                        self.signal = None
+                        tracker.last = None
                     self.condition.notify_all()
                     continue
                 self.context = checked, dict(controls, events=[], truncated=False)
@@ -158,7 +169,7 @@ class ReflexEngine:
                 now = perf_counter()
                 if now-(self.feedback.last or self.origin) > 2:
                     raise ComputerUseError('No fresh evaluation for two seconds; session stopped.')
-                if self.context and now-self.context[0] > PROBE_LIMIT:
+                if self.context and now-self.context[0] > self.probe_limit:
                     self.signal = None
                 scheduler.tick(self.signal, self.revision, self.tuning, expired)
                 if scheduler.stop_reason:
@@ -169,7 +180,7 @@ class ReflexEngine:
                     break
                 due = min(deadline, scheduler.next_deadline or deadline)
                 if self.signal and scheduler.held:
-                    due = min(due, self.signal.captured+MAX_FRAME_AGE)
+                    due = min(due, self.signal.captured+self.frame_age_limit)
                 remaining = due-perf_counter()
                 if remaining <= 0:
                     continue

@@ -154,12 +154,13 @@ class Signal:
 
 class Tracker:
     """No prediction across misses, capture gaps, distinct targets or policy revisions."""
-    def __init__(self, policy: Policy | Box):
+    def __init__(self, policy: Policy | Box, *, max_frame_gap: float = MAX_FRAME_AGE):
         # For navigation the fixed scene anchor is the only tracked feature.
         if isinstance(policy, Box):
             self.anchor = self.target = self.zone = policy
         else:
             self.anchor, self.target, self.zone = policy.anchor, policy.target, policy.zone
+        self.max_frame_gap = max_frame_gap
         self.last: Signal | None = None
 
     def observe(self, seq, arrived, revision, match, controls, tuning: Tuning, *, captured: float):
@@ -169,8 +170,8 @@ class Tracker:
                       (match.anchor_score is not None and match.anchor_score >= tuning.threshold))
                  and (tuning.player_hold == 'none' or tuning.player_hold in controls['held']['player']))
         continuous = (before is not None and before.revision == revision
-                      and 0 < arrived-before.arrived <= MAX_FRAME_AGE
-                      and 0 < captured-before.captured <= MAX_FRAME_AGE)
+                      and 0 < arrived-before.arrived <= self.max_frame_gap
+                      and 0 < captured-before.captured <= self.max_frame_gap)
         scene_streak = before.scene_streak + 1 if scene and continuous else int(scene)
         valid = scene and match.score >= tuning.threshold and self.zone.contains(match.x, match.y)
         same = (valid and continuous and before.streak

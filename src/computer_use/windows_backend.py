@@ -261,7 +261,14 @@ class WindowsBackend:
         else:
             click_point = point() if action in ('click', 'move', 'scroll') else None
         if action == 'click':
-            inputs.click(click_point, args.get('mouse_button', 'left'), args.get('click_count', 1), cancel, guard)
+            inputs.click(
+                click_point,
+                args.get('mouse_button', 'left'),
+                args.get('click_count', 1),
+                cancel,
+                guard,
+                sample_across_frames=bool(observation.root_id and tuple(observation.focus or ()) == observation.root_id),
+            )
             return PointerFeedback((PointerPoint('click', *click_point),))
         elif action == 'move':
             inputs.move(click_point, cancel, guard, duration_ms=args.get('duration_ms'))

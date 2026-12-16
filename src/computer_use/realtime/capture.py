@@ -43,10 +43,11 @@ class Frame:
 
 
 class WgcStream:
-    def __init__(self, window, observation):
+    def __init__(self, window, observation, *, max_frame_age: float = MAX_FRAME_AGE):
         self.hwnd = window['id']
         x, y, right, bottom = observation.rect
         self.size = right-x, bottom-y
+        self.max_frame_age = max_frame_age
         self.frames = Latest[Frame]()
         self.total = 0
         self.latest = None
@@ -67,7 +68,7 @@ class WgcStream:
             return  # Duplicate or reordered frames cannot confirm a match.
         self.stamp = stamp
         self.max_delay = max(self.max_delay, delay)
-        if delay > MAX_FRAME_AGE:
+        if delay > self.max_frame_age:
             # A single late callback is not a broken stream. The session's
             # no-fresh-evaluation watchdog still terminates persistent stalls.
             self.stale_frames += 1

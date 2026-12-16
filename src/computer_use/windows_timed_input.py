@@ -76,18 +76,66 @@ class WindowsTimedInput:
         area.check(self.observation.image_width, self.observation.image_height)
         self.pointer_area = area
 
+    def _owns_point(self, win32gui, point) -> bool:
+        hit = win32gui.WindowFromPoint(point)
+        if hit == self.hwnd:
+            return True
+        get_ancestor = getattr(win32gui, 'GetAncestor', None)
+        return bool(hit and get_ancestor and get_ancestor(hit, 2) == self.hwnd)
+
+    def _physical_bounds(self, area) -> tuple[int, int, int, int]:
+        left, top, right, bottom = self.observation.rect
+        if area is None:
+            return left, top, right, bottom
+        span_x = right - left
+        span_y = bottom - top
+        p_left = left + area.x * span_x // self.observation.image_width
+        p_top = top + area.y * span_y // self.observation.image_height
+        p_right = left + (area.x + area.width) * span_x // self.observation.image_width
+        p_bottom = top + (area.y + area.height) * span_y // self.observation.image_height
+        return max(left, p_left), max(top, p_top), min(right, p_right), min(bottom, p_bottom)
+
     def _check_pointer(self, area, point=None):
         import win32gui
         point = point if point is not None else win32gui.GetCursorPos()
         left, top, right, bottom = self.observation.rect
         x = (point[0]-left) * self.observation.image_width // (right-left)
         y = (point[1]-top) * self.observation.image_height // (bottom-top)
-        if win32gui.WindowFromPoint(point) != self.hwnd:
+        if not self._owns_point(win32gui, point):
             raise PointerAreaError('Pointer is outside the target surface or obscured. Recheck foreground and overlays.')
         if not area.contains(x, y):
             raise PointerAreaError(f'Pointer ({x},{y}) outside authorized area in '
                                    f'{self.observation.image_width}x{self.observation.image_height} image pixels. '
                                    'Check pointer_image and the verified gameplay viewport, not the target box.')
+
+    def _recenter_for_relative(self, win32gui, point: tuple[int, int], dx: int, dy: int) -> tuple[int, int]:
+        """Silently recenter inside the verified surface via SetCursorPos (no WM_INPUT delta) before hitting an edge."""
+        import win32api
+        set_cursor = getattr(win32api, 'SetCursorPos', None)
+        if set_cursor is None:
+            return point
+        b_left, b_top, b_right, b_bottom = self._physical_bounds(self.pointer_area)
+        margin_x = min(32, max(0, (b_right - b_left) // 6))
+        margin_y = min(32, max(0, (b_bottom - b_top) // 6))
+        nx, ny = point[0] + dx, point[1] + dy
+        inside_safe = (
+            b_left + margin_x <= nx < b_right - margin_x
+            and b_top + margin_y <= ny < b_bottom - margin_y
+            and self._owns_point(win32gui, (nx, ny))
+        )
+        if inside_safe:
+            return point
+        center = ((b_left + b_right) // 2, (b_top + b_bottom) // 2)
+        if center == point or not self._owns_point(win32gui, center):
+            return point
+        if self.pointer_area is not None:
+            left, top, right, bottom = self.observation.rect
+            cx = (center[0] - left) * self.observation.image_width // (right - left)
+            cy = (center[1] - top) * self.observation.image_height // (bottom - top)
+            if not self.pointer_area.contains(cx, cy):
+                return point
+        set_cursor(center)
+        return center
 
     def mouse(self, control, down, area):
         if down and not self.verify_reflex(control, area, 'none'):
@@ -132,9 +180,11 @@ class WindowsTimedInput:
         point = win32gui.GetCursorPos()
         if self.pointer_area is not None:
             self._check_pointer(self.pointer_area, point)
-            self._check_pointer(self.pointer_area, (point[0]+dx, point[1]+dy))
-        if win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) != self.hwnd:
+        elif not self._owns_point(win32gui, point):
             raise ComputerUseError('Relative input requires the cursor over the target.')
+        point = self._recenter_for_relative(win32gui, point, dx, dy)
+        if self.pointer_area is not None:
+            self._check_pointer(self.pointer_area, (point[0]+dx, point[1]+dy))
         left, top, right, bottom = self.observation.rect
         if not (left <= point[0] + dx < right and top <= point[1] + dy < bottom):
             raise ComputerUseError('Requested relative displacement leaves the window.')

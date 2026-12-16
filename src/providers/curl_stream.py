@@ -45,7 +45,7 @@ class CurlStreamMixin:
         status_code = None
         cancel_source = self._cancel_source()
         diagnostics = CurlStreamDiagnostics(self)
-        work_dir = tempfile.TemporaryDirectory(prefix="agentpark-curl-sse-")
+        work_dir = tempfile.TemporaryDirectory(prefix="agentpark-curl-sse-", ignore_cleanup_errors=True)
         stderr_path = Path(work_dir.name) / "stderr"
         response_headers = Path(work_dir.name) / "response-headers"
         stderr_file = stderr_path.open("w+b")
@@ -198,5 +198,6 @@ class CurlStreamMixin:
                 if progress_file is not None:
                     progress_file.close()
                 stderr_file.close()
+                work_dir.cleanup()
                 work_dir.cleanup()
                 self._remove_temp_payload(payload_path)

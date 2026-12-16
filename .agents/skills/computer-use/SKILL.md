@@ -1,6 +1,6 @@
 ---
 name: computer-use
-description: Inspect, continuously sample or control Windows windows for visual testing, read-only collaboration, replay, annotations and desktop interaction.
+description: Inspect, continuously sample, or control Windows windows, desktop apps, and live PC games (keyboard WASD, mouse clicks/camera, real-time combat/movement) for visual testing, gameplay control, collaboration, annotations, and desktop automation. 当用户要求操作电脑、查看或控制 Windows 窗口、打游戏/移动攻击（如 WASD/鼠标点击/镜头控制）时必须先激活此 skill。
 metadata:
   version: 1.0.0
 ---

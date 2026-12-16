@@ -10,8 +10,15 @@ from pydantic import Field, model_validator
 
 from ..contracts import ComputerUseError
 from ..timed_input import Edge
-from .capture import MAX_FRAME_AGE
 from .policy import Box, Contract, Match
+
+# A 3D game engine (e.g. UE5 HitStop ~100ms or shader/GC hitch ~160ms) can briefly pause
+# frame delivery without losing the verified scene. Keep normal 30-60fps frames moving smoothly
+# up to LIVE_EDGE_MAX_AGE, hold steady across brief hitches up to LIVE_FRAME_GAP_TOLERANCE,
+# and still interrupt immediately on actual anchor loss or freezes beyond tolerance.
+LIVE_EDGE_MAX_AGE = .180
+LIVE_FRAME_GAP_TOLERANCE = .350
+LIVE_START_TIMEOUT = 3.0
 
 
 class Drive(Contract):
@@ -21,8 +28,8 @@ class Drive(Contract):
     yaw: int = Field(default=0, ge=-4000, le=4000)
     pitch: int = Field(default=0, ge=-4000, le=4000)
     button: Literal['mouse_left', 'mouse_right'] | None = None
-    hold_ms: int = Field(default=100, ge=50)
-    interval_ms: int = Field(default=400, ge=50)
+    hold_ms: int = Field(default=70, ge=50)
+    interval_ms: int = Field(default=300, ge=50)
 
     @model_validator(mode='after')
     def valid(self):
@@ -122,7 +129,7 @@ class DriveScheduler:
             # continue only the camera search, with no inherited keys or pulses.
             self.paused_at = None
             self.resume_after = now
-            self.scan_until = now + .75
+            self.scan_until = now + 2.5
             self.drive = Drive(view='search', keys=[])
             self.searching = True
             self.applied_seq = self.last_seq
@@ -137,15 +144,23 @@ class DriveScheduler:
         if self.started is not None and self.scope.max_ms is not None and (now-self.started)*1000 >= self.scope.max_ms:
             self.stop_reason = 'duration'
             return
-        if self.onset is None and now-(self.paused_at if self.paused_at is not None else self.origin) >= 1.:
+        timeout = 1.0 if self.paused_at is not None else LIVE_START_TIMEOUT
+        if self.onset is None and now-(self.paused_at if self.paused_at is not None else self.origin) >= timeout:
             self.stop_reason = 'scene_lost'
             return
-        valid = (signal and signal.revision == revision and not tuning.paused
-                 and signal.streak >= tuning.confirmations and signal.captured <= signal.arrived <= now
-                 and now-signal.captured <= MAX_FRAME_AGE)
-        if not valid or (self.onset is not None and signal.since != self.onset):
+        scene_ok = bool(signal and signal.revision == revision and not tuning.paused
+                        and signal.streak >= tuning.confirmations and signal.captured <= signal.arrived <= now)
+        if not scene_ok or (self.onset is not None and signal.since != self.onset):
             if self.onset is not None:
                 self._interrupt(now, 'scene_gap')
+            return
+        frame_age = now - signal.captured
+        if frame_age > LIVE_FRAME_GAP_TOLERANCE:
+            if self.onset is not None:
+                self._interrupt(now, 'scene_gap')
+            return
+        if frame_age > LIVE_EDGE_MAX_AGE:
+            # Brief engine hitch (e.g. HitStop / GC); hold steady until the next fresh frame arrives.
             return
         if signal.match.status_revision != self.status_revision:
             self.status_revision = signal.match.status_revision
@@ -185,7 +200,7 @@ class DriveScheduler:
         self._update(d, signal, now, cancelled)
 
     def _update(self, d, signal, now, cancelled):
-        dt = now-self.last_tick
+        dt = min(now-self.last_tick, .050)
         self.last_tick = now
         self.next_deadline = now+.008
         offset = signal.match.offset
@@ -196,7 +211,7 @@ class DriveScheduler:
         if d.view == 'track' and not found:
             if self.lost_at is None:
                 self.lost_at = now
-            elif now-self.lost_at >= .20:
+            elif now-self.lost_at >= .35:
                 self._interrupt(now, 'tracking_lost')
                 return
         else:
@@ -231,8 +246,14 @@ class DriveScheduler:
             if not self.device.verify_reflex(key, self.scope.area, 'none'):
                 self.stop_reason = 'control_conflict'
                 return
-            if cancelled() or self.clock()-signal.captured > MAX_FRAME_AGE:
-                self.stop_reason = 'stale_edge'
+            if cancelled():
+                self.stop_reason = 'cancelled'
+                return
+            edge_age = self.clock()-signal.captured
+            if edge_age > LIVE_FRAME_GAP_TOLERANCE:
+                self._interrupt(self.clock(), 'scene_gap')
+                return
+            if edge_age > LIVE_EDGE_MAX_AGE:
                 return
             self.device.reflex_edge(key, True)
             self.down.add(key)
@@ -255,8 +276,14 @@ class DriveScheduler:
         if not dx and not dy:
             return
         self.device.check()
-        if cancelled() or self.clock()-signal.captured > MAX_FRAME_AGE:
-            self.stop_reason = 'stale_edge'
+        if cancelled():
+            self.stop_reason = 'cancelled'
+            return
+        edge_age = self.clock()-signal.captured
+        if edge_age > LIVE_FRAME_GAP_TOLERANCE:
+            self._interrupt(self.clock(), 'scene_gap')
+            return
+        if edge_age > LIVE_EDGE_MAX_AGE:
             return
         self.device.relative(dx, dy)
         self._record(None, dx=dx, dy=dy)
