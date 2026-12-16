@@ -114,18 +114,37 @@ def perform_secondary_action(window, observation_id, element_index, action, no_a
                     'element_index': element_index, 'action': action, 'no_activate': bool(no_activate)}, agent)
 
 
-def start_live_game(goal, observation_id, area, controls, anchor=None, status_region=None, timeout_sec=90, agent=None):
-    gameplay = dict(observation_id=observation_id, area=area, anchor=anchor, controls=controls,
-                    continuous=True, status_region=status_region)
-    return dispatch_fast_task(goal=goal, gameplay=gameplay, background=True, timeout_sec=timeout_sec, agent=agent)
-
-
-def run_desktop_task(goal, window_hint='', max_steps=None, timeout_sec=90, provider_id='', model='', background=False,
-                     mode='drive', gameplay=None, agent=None):
+def start_desktop_task(
+    goal,
+    controls=None,
+    window_hint='',
+    observation_id=None,
+    area=None,
+    anchor=None,
+    status_region=None,
+    max_steps=None,
+    timeout_sec=120,
+    provider_id='',
+    model='',
+    mode='drive',
+    gameplay=None,
+    agent=None,
+):
     return dispatch_fast_task(
-        goal=goal, window_hint=window_hint, max_steps=max_steps,
-        timeout_sec=timeout_sec, provider_id=provider_id, model=model, background=background,
-        mode=mode, gameplay=gameplay, agent=agent,
+        goal=goal,
+        controls=controls,
+        window_hint=window_hint,
+        observation_id=observation_id,
+        area=area,
+        anchor=anchor,
+        status_region=status_region,
+        max_steps=max_steps,
+        timeout_sec=timeout_sec,
+        provider_id=provider_id,
+        model=model,
+        mode=mode,
+        gameplay=gameplay,
+        agent=agent,
     )
 
 
@@ -184,7 +203,7 @@ inspect_region_declaration = _declaration('inspect_region',
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Fixed timeline only. For moving subjects or interruptions use start_live_game. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
+    'Fixed timeline only. For moving subjects or interruptions use start_desktop_task with controls. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
      'steps': batch_schema(allow_elements=True),
      'include_history': {'type': 'boolean', 'default': False,
@@ -222,39 +241,30 @@ perform_secondary_action_declaration = _declaration('perform_secondary_action', 
      'no_activate': {'type': 'boolean', 'default': False, 'description': 'Operate on a visible background window via UIA without stealing focus or moving the pointer.'}},
     ['window', 'observation_id', 'element_index', 'action'])
 _GAMEPLAY = inline_schema(Gameplay)
-start_live_game_declaration = _declaration('start_live_game',
-    'Use for real-time gameplay, moving subjects and recovery from interruption. Requires permission to share the game crop. '
-    'Runs in background. Wait on the returned task_id or steer it. Double-Esc stops input.',
-    {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Goal and visible completion condition.'},
-     'observation_id': _OBSERVATION,
-     'area': {**_GAMEPLAY['properties']['area'], 'description': 'Verified game viewport containing pointer_image in screenshot pixels.'},
-     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Optional static titlebar/toolbar anchor in screenshot pixels (NEVER moving 3D scenery). Omit to auto-pick a static top-bar patch outside the 3D viewport.'},
-     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True,
-                  'items': {'type': 'string', 'enum': ['w','a','s','d','space','move_relative','mouse_left','mouse_right']},
-                  'description': 'Include verified move_relative camera and only authorized game controls.'},
-     'status_region': {**_GAMEPLAY['properties']['area'], 'description': 'Optional fixed status indicator inside area, e.g. health bar fill. Screenshot pixels. Never use moving scenery.'},
-     'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 90}},
-    ['goal', 'observation_id', 'area', 'controls'])
 _GAMEPLAY['properties']['window'] = _WINDOW
 _GAMEPLAY['description'] = (
-    'With permission to share game pixels, constrain visual decisions to an exact foreground game. '
-    'Supply a fresh clean observation, area inside the game viewport, distinctive fixed anchor '
-    'anywhere inside the target window (e.g. a static HUD icon or editor/PIE toolbar outside the 3D viewport, '
-    'never moving 3D background pixels; both in screenshot pixels), allowed controls and optionally max_ms per plan. '
-    'Omit window_hint. Optional cue_id binds an earlier calibrated E/F prompt to live confirmation. '
-    'With move_relative and no E/F, continuous local camera tracking is the default. Include authorized '
-    'WASD and mouse_left or mouse_right for simultaneous play. Area is the whole verified gameplay '
-    'viewport containing pointer_image, never the subject. Only the crop goes to vision. No UI or text.')
-run_desktop_task_declaration = _declaration('run_desktop_task',
-    'Desktop UI delegation or a calibrated gameplay cue. Supports mode="drive" (foreground mouse/keyboard with streaming step dispatch), mode="background" (non-intrusive UIA set_value/invoke without stealing focus or moving the pointer), and mode="guide" (read-only guidance, never acts). For real-time gameplay use start_live_game. Double-Esc stops input.',
-    {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual desktop sub-goal to complete.'},
-     'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to focus initially.'},
+    'Optional explicit gameplay envelope for calibrated E/F cues or custom thresholds. '
+    'For normal live 3D/action games simply pass top-level controls=[...] instead.')
+start_desktop_task_declaration = _declaration('start_desktop_task',
+    'Unified asynchronous controller for BOTH live 3D/action games and multi-step desktop UI tasks. '
+    'Always runs in the background and returns a steerable task_id (wait with wait_tool_task, steer with steer_desktop_task, stop with stop_tool_task or Double-Esc). '
+    'For live games (WASD, mouse camera, real-time combat), pass the user-authorized controls '
+    '(e.g. controls=["w","a","s","d","move_relative","mouse_left"]) to immediately launch the independent 125Hz async camera-tracking & movement controller decoupled from multi-second vision reviews — observation_id, area, and anchor are optional and auto-resolved from the foreground/hinted game window. '
+    'For desktop UI apps, omit controls and choose mode="drive" (streaming foreground steps), mode="background" (non-intrusive UIA), or mode="guide" (read-only guidance).',
+    {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
+     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True,
+                  'items': {'type': 'string', 'enum': ['w','a','s','d','space','move_relative','mouse_left','mouse_right']},
+                  'description': 'For live games, pass authorized controls (include move_relative for mouse camera) to launch the 125Hz async game controller in one step. Omit for desktop UI tasks.'},
+     'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring (used when observation_id is omitted).'},
+     'observation_id': _OBSERVATION,
+     'area': {**_GAMEPLAY['properties']['area'], 'description': 'Optional verified game viewport in screenshot pixels (auto-selected below top chrome when omitted).'},
+     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Optional static titlebar/toolbar anchor in screenshot pixels (auto-picked outside 3D viewport when omitted).'},
+     'status_region': {**_GAMEPLAY['properties']['area'], 'description': 'Optional fixed HUD status indicator inside area (screenshot pixels).'},
      'mode': {'type': 'string', 'enum': ['drive', 'background', 'guide'], 'default': 'drive',
-              'description': 'drive=foreground input (default), background=UIA-only without moving cursor or stealing focus, guide=read-only guidance without acting.'},
+              'description': 'drive=foreground input (default), background=UIA-only without moving cursor or stealing focus, guide=read-only guidance.'},
      'gameplay': _GAMEPLAY,
-     'background': {'type': 'boolean', 'default': False, 'description': 'Return a running task_id for steering and cancellation. Still controls the physical desktop. Wait for completion before any other desktop operation.'},
-     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget including final review. Omit for continuous play until goal or timeout. Other tasks default to 12.'},
-     'timeout_sec': {'type': 'integer', 'minimum': 10, 'default': 90},
+     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play until goal or timeout; UI tasks default to 12.'},
+     'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 120},
      'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
      'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (defaults to gpt-6.1-terra).'}},
     ['goal'])
@@ -266,10 +276,8 @@ for _tool in (list_windows, list_apps, get_window, launch_app, activate_window, 
 
 act_sequence.tool_timeout_seconds = 15
 act_sequence.tool_cooperative_cancellation = True
-start_live_game.tool_timeout_seconds = 320
-start_live_game.tool_cooperative_cancellation = True
-run_desktop_task.tool_timeout_seconds = 120
-run_desktop_task.tool_cooperative_cancellation = True
+start_desktop_task.tool_timeout_seconds = 320
+start_desktop_task.tool_cooperative_cancellation = True
 
 _TASK_ID = {'type': 'string', 'minLength': 1, 'description': 'Exact task_id from this Agent run.'}
 annotate_window_watch_declaration = _declaration('annotate_window_watch',
@@ -332,7 +340,7 @@ read_window_watch_declaration = _declaration('read_window_watch',
      'after': {'type': 'integer', 'minimum': 0, 'default': 0, 'description': 'Frame sequence for frame; number of prior reviews for review/finding.'},
      'wait_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 30, 'default': 10}}, ['task_id'])
 steer_desktop_task_declaration = _declaration('steer_desktop_task',
-    'Relay a user instruction to run_desktop_task, pause a realtime session for retuning, or change an enabled watch review question. '
+    'Relay a user instruction to a running start_desktop_task, pause a realtime session for retuning, or change an enabled watch review question. '
     'Cannot enable review or grant control. For Stop use stop_tool_task instead.',
     {'task_id': _TASK_ID, 'instruction': {'type': 'string', 'minLength': 1, 'maxLength': 500}},
     ['task_id', 'instruction'])

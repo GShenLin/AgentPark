@@ -24,6 +24,8 @@ from .windows_state import GUITHREADINFO
 
 POINTER_MOTION = -1  # Internal event, not a virtual key.
 CONTROL_KEYS = {0x57: 'w', 0x41: 'a', 0x53: 's', 0x44: 'd', 0x20: 'space',
+                0x51: 'q', 0x45: 'e', 0x52: 'r', 0x46: 'f', 0x43: 'c', 0x56: 'v', 0x09: 'tab',
+                0x31: '1', 0x32: '2', 0x33: '3', 0x34: '4',
                 0x25: 'left', 0x26: 'up', 0x27: 'right', 0x28: 'down',
                 0xA0: 'shift_l', 0xA1: 'shift_r', 0xA2: 'ctrl_l', 0xA3: 'ctrl_r'}
 _BUTTONS = {0x01: 'mouse_left', 0x02: 'mouse_right', 0x04: 'mouse_middle'}

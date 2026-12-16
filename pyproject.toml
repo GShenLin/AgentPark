@@ -55,4 +55,8 @@ claude = ["claude-agent-sdk>=0.2.128,<0.3"]
 heif = ["pillow-heif>=0.18.0"]
 tickflow = ["tickflow>=0.1.24,<0.2"]
 windows-package = ["pyinstaller>=6.10,<7", "psutil>=6"]
+vision-gpu = [
+    "onnxruntime-directml>=1.24,<2; sys_platform == 'win32'",
+    "onnxruntime-gpu>=1.20,<2; sys_platform == 'linux'",
+]
 test = ["pytest>=8", "psutil>=6", "httpx>=0.27,<1", "numpy>=2,<3", "opencv-python-headless>=4.10,<5; sys_platform != 'win32' and sys_platform != 'android'"]

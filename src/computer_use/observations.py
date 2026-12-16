@@ -214,9 +214,9 @@ def collect_observations(
         'settled_elapsed_ms': settled_elapsed_ms,
         'render_complete_verified': False,
         'next': (
-            'Inspect the returned images/state. For continuous game goals with authorized vision, use '
-            'start_live_game(goal,observation_id,area,anchor,controls). Never use window_hint for games. '
-            'Include move_relative for a verified mouse camera, and search when the subject leaves view. '
+            'Inspect the returned images/state. For continuous live games use '
+            'start_desktop_task(goal, controls=["w","a","s","d","move_relative","mouse_left"], '
+            'observation_id=..., area=...) to launch the 125Hz decoupled async camera & movement controller. '
             'Use that window\'s observation_id and coordinates relative to that image '
             '(or use inspect_region for 1:1 native-pixel zoom on dense UI).'
         ),

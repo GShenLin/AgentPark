@@ -205,7 +205,7 @@ def test_tool_uses_only_game_pixels_for_a_scoped_timed_action(game, tmp_path, mo
     tools.addTool('computer_use_tools')
     with tool_task_scope(agent):
         scope = select(service, runtime.owner_for_agent(agent))
-        data = tools.execute_tool_result('run_desktop_task', dict(
+        data = tools.execute_tool_result('start_desktop_task', dict(
             gameplay=scope.model_dump(), goal=GOAL, max_steps=2))
         if data.status == 'running':
             data = tools.execute_tool_result('wait_tool_task', dict(task_id=data.result['task_id'], wait_seconds=5))

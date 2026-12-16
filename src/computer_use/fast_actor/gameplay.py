@@ -72,6 +72,15 @@ def _decode(observation):
     return pixels
 
 
+def select_live_area(reference) -> Box:
+    """Deterministically pick the playable viewport below the top window chrome strip."""
+    w, h = int(reference.image_width), int(reference.image_height)
+    if w < 12 or h < 12:
+        raise ComputerUseError('Reference screenshot is too small for live gameplay.')
+    top_margin = min(48, max(20, h // 12)) if h >= 64 else 0
+    return Box(x=0, y=top_margin, width=w, height=h - top_margin)
+
+
 def select_static_anchor(reference, area: Box) -> Box:
     """Deterministically pick a high-contrast static titlebar/toolbar anchor from reference."""
     import cv2

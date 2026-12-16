@@ -46,8 +46,10 @@ FAST_ACTOR_INSTRUCTIONS = (
     '"review_at_ms":350,"max_ms":4800}. Pick the actual anchor and timing from the scene.\n'
     '- For a known stretch use a single timed batch. '
     'Overlap steering, jumps and permitted button pulses, not a wait between taps. Use duration_ms '
-    'on move_relative to spread the total delta over a turn; never overlap two turns. Stop before '
-    'unknown terrain or UI changes. Never use hold_mouse for UI, text or unknown bindings. '
+    'on move_relative to spread the total delta over a turn; never overlap two turns. In 3D games, if '
+    'the target is not visible in front or the player is facing away / toward a ledge, turn the camera first '
+    'with move_relative (e.g. dx=300..450, duration_ms=300..450) instead of walking forward or attacking air. '
+    'Stop before unknown terrain or UI changes. Never use hold_mouse for UI, text or unknown bindings. '
     'Example: [{"action":"hold_key","key":"w","duration_ms":2800},'
     '{"action":"hold_key","key":"space","at_ms":800,"duration_ms":140}].\n' + TIMED_HELP
 )

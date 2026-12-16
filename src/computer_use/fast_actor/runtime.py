@@ -17,7 +17,8 @@ from .contracts import (
     SteeringQueue,
 )
 from .loop import FastDesktopActor
-from .gameplay import Gameplay, select_static_anchor
+from .gameplay import Gameplay, select_live_area, select_static_anchor
+from .prompt import _match_window
 from ..realtime.policy import Box
 from .vision_client import OpenAIResponsesFastVisionClient
 
@@ -65,39 +66,111 @@ def stop_active_run(key: str, reason: str = 'voice_stop', detail: str = 'Stopped
     return run.token.trigger(reason, detail)
 
 
+def _resolve_gameplay(
+    *,
+    service,
+    owner: str,
+    cancel,
+    window_hint: str,
+    gameplay: dict | None,
+    controls: list[str] | None,
+    observation_id: str | None,
+    area: dict | None,
+    anchor: dict | None,
+    status_region: dict | None,
+) -> tuple[Gameplay | None, str]:
+    """Resolve an explicit or one-step live gameplay scope. Returns (scope, remaining_window_hint)."""
+    if gameplay is not None and controls is not None:
+        raise ComputerUseError('Supply either controls or gameplay, not both.')
+    if gameplay is None and controls is None:
+        return None, window_hint
+
+    raw = dict(gameplay) if gameplay is not None else {
+        'observation_id': observation_id,
+        'area': area,
+        'anchor': anchor,
+        'controls': controls,
+        'continuous': True if 'move_relative' in controls and not {'e', 'f'}.intersection(controls) else None,
+        'status_region': status_region,
+    }
+    if not raw.get('observation_id'):
+        windows = service.call('list_windows', owner, {}, cancel)['windows']
+        target = _match_window(windows, window_hint)
+        if target is None:
+            raise ComputerUseError(
+                f'No visible window matched {window_hint!r}.' if window_hint else 'No foreground target window found.'
+            )
+        state = service.call(
+            'get_window_state',
+            owner,
+            {
+                'window': target,
+                'include_screenshot': True,
+                'capture_mode': 'window',
+                'include_related': False,
+                'settle_mode': 'none',
+                'settle_ms': 0,
+                'image_profile': 'fast',
+            },
+            cancel,
+        )
+        raw['observation_id'] = state['observation_id']
+        window_hint = ''
+    elif window_hint:
+        raise ComputerUseError('Use the exact gameplay observation_id without window_hint.')
+
+    _, ref = service.actor_reference(owner, raw, cancel)
+    if raw.get('area') is None:
+        raw['area'] = select_live_area(ref).model_dump()
+    if raw.get('anchor') is None:
+        area_box = Box.model_validate(raw['area'])
+        raw['anchor'] = select_static_anchor(ref, area_box).model_dump()
+    return Gameplay.model_validate(raw), window_hint
+
+
 def dispatch_fast_task(
     *,
     goal: str,
+    controls: list[str] | None = None,
     window_hint: str = '',
+    observation_id: str | None = None,
+    area: dict | None = None,
+    anchor: dict | None = None,
+    status_region: dict | None = None,
     max_steps: int | None = None,
-    timeout_sec: int = 90,
+    timeout_sec: int = 120,
     provider_id: str = '',
     model: str = '',
-    background: bool = False,
     mode: str = 'drive',
     gameplay: dict | None = None,
     agent: Any = None,
 ) -> str:
     try:
         if agent is None:
-            raise ComputerUseError('run_desktop_task requires an owning agent session.')
+            raise ComputerUseError('start_desktop_task requires an owning agent session.')
         if not isinstance(goal, str) or not goal.strip():
             raise ComputerUseError('goal must be a non-empty string.')
         if mode not in ('drive', 'background', 'guide'):
             raise ComputerUseError('mode must be one of drive, background, or guide.')
-        if not isinstance(background, bool) or (background and current_tool_task() is None):
-            raise ComputerUseError('Background control requires an agent-owned tool task and a boolean flag.')
+        if current_tool_task() is None:
+            raise ComputerUseError('start_desktop_task requires an agent-owned background tool task.')
         owner = owner_for_agent(agent)
         service = get_service()
-        if isinstance(gameplay, dict) and gameplay.get('anchor') is None:
-            _, ref = service.actor_reference(owner, gameplay, cancel_source_from_agent(agent))
-            area = Box.model_validate(gameplay.get('area'))
-            gameplay = dict(gameplay, anchor=select_static_anchor(ref, area).model_dump())
-        scope = Gameplay.model_validate(gameplay) if gameplay is not None else None
-        if scope and window_hint:
-            raise ComputerUseError('Use the exact gameplay window without window_hint.')
+        cancel = cancel_source_from_agent(agent)
+        scope, remaining_hint = _resolve_gameplay(
+            service=service,
+            owner=owner,
+            cancel=cancel,
+            window_hint=window_hint,
+            gameplay=gameplay,
+            controls=controls,
+            observation_id=observation_id,
+            area=area,
+            anchor=anchor,
+            status_region=status_region,
+        )
         if scope and mode != 'drive':
-            raise ComputerUseError('Gameplay requires drive mode.')
+            raise ComputerUseError('Gameplay controls require drive mode.')
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
@@ -110,13 +183,12 @@ def dispatch_fast_task(
         run = ActiveDesktopRun(goal.strip())
         register_active_run(owner, run)
         try:
-            if background:
-                report_tool_progress({'state': 'controlling', 'steerable': True}, request_report=True)
+            report_tool_progress({'state': 'controlling', 'steerable': True}, request_report=True)
             result = actor.run(
                 owner=owner,
                 goal=goal.strip(),
-                window_hint=window_hint,
-                upstream_cancel=cancel_source_from_agent(agent),
+                window_hint=remaining_hint,
+                upstream_cancel=cancel,
                 interrupt_token=run.token,
                 steering_queue=run.steering,
                 **({'gameplay': scope} if scope else {}),

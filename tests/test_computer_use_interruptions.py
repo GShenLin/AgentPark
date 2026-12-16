@@ -106,7 +106,8 @@ def test_live_tool_uses_owned_observation_and_cropped_review(game, monkeypatch, 
         start=lambda *a, **kw: True, update_status=lambda *a, **kw: None, hide=lambda: None, close=lambda: None))
     reviews = []
     def respond(client, **kw):
-        check_private(kw['images'], kw['prompt_text'])
+        if not reviews:
+            check_private(kw['images'], kw['prompt_text'])
         reviews.append(kw['tool']['name'])
         return json.dumps(dict(kind='done', summary='verified'))
     monkeypatch.setattr(vision_client.OpenAIResponsesFastVisionClient, '_request_function', respond)
@@ -115,13 +116,26 @@ def test_live_tool_uses_owned_observation_and_cropped_review(game, monkeypatch, 
     tools.addTool('computer_use_tools')
     with tool_task_scope(agent):
         scope = select(service, runtime.owner_for_agent(agent))
-        task = tools.execute_tool_result('start_live_game', dict(goal='test', observation_id=scope.observation_id,
+        assert 'start_desktop_task' in tools.function_map
+        assert 'run_desktop_task' not in tools.function_map and 'start_live_game' not in tools.function_map
+        task = tools.execute_tool_result('start_desktop_task', dict(goal='test', observation_id=scope.observation_id,
             area=AREA, anchor=ANCHOR, controls=['move_relative'], status_region=STATUS))
         assert task.status == 'running', task.result
         data = tools.execute_tool_result('wait_tool_task', dict(task_id=task.result['task_id'], wait_seconds=5))
         response = json.loads(data.model_output())
         assert response['actor_status'] == 'completed', response
         assert reviews == ['live_game'] and not backend.events
+
+        # One-step live launch without observation_id / area / anchor auto-observes foreground window.
+        backend.pixels[2:18, 4:24] = 220
+        backend.pixels[5:14, 8:16] = 20
+        auto_task = tools.execute_tool_result('start_desktop_task', dict(
+            goal='one-step live', controls=['move_relative', 'w', 'mouse_left']))
+        assert auto_task.status == 'running', auto_task.result
+        auto_data = tools.execute_tool_result('wait_tool_task', dict(task_id=auto_task.result['task_id'], wait_seconds=5))
+        auto_resp = json.loads(auto_data.model_output())
+        assert auto_resp['actor_status'] == 'completed', auto_resp
+        assert reviews == ['live_game', 'live_game']
 
 
 def test_hud_can_reply_while_previous_ack_is_still_open(tmp_path):
@@ -257,6 +271,44 @@ def test_live_camera_turn_and_pipeline_survive_ue5_frame_latency():
     scheduler.tick(sig(3, 1.01), 1, tuning, lambda: False)
     assert scheduler.stop_reason is None and scheduler.interrupts == 0
     assert len(turns) == 1 and ('w', False) not in events
+
+
+def test_async_camera_tracks_yaw_and_pitch_and_sweeps_fast_on_search():
+    from src.computer_use.realtime.drive import DriveMatch, DriveScheduler
+    from src.computer_use.realtime.policy import Signal, Tuning
+
+    now = [1.0]
+    turns = []
+    device = SimpleNamespace(
+        verify_reflex=lambda *a: True,
+        reflex_edge=lambda k, down: None,
+        check=lambda: None,
+        relative=lambda dx, dy: turns.append((dx, dy)),
+    )
+    scheduler = DriveScheduler(device, SimpleNamespace(dispatched=lambda *a: None), 0.0,
+                               SimpleNamespace(max_ms=None, area=AREA), clock=lambda: now[0])
+    tuning = Tuning(threshold=0.78)
+    scheduler.pending = (1, Drive(view='track', keys=[], target=dict(x=20, y=20, width=20, height=20)))
+
+    def make_sig(seq, t, offset, offset_y):
+        return Signal(revision=1, seq=seq, captured=t, arrived=t, since=1.0, streak=2,
+                      match=DriveMatch(score=0.95, x=4, y=4, scale=1.0, anchor_score=0.95,
+                                       generation=1, offset=offset, offset_y=offset_y),
+                      controls=())
+
+    # Apply policy at t=1.0
+    scheduler.tick(make_sig(1, 1.0, 0.5, 0.6), 1, tuning, lambda: False)
+    # 20ms later: off-center right (+0.5) and low (+0.6) -> both positive dx and positive dy!
+    now[0] = 1.02
+    scheduler.tick(make_sig(2, 1.02, 0.5, 0.6), 1, tuning, lambda: False)
+    assert len(turns) == 1
+    dx, dy = turns[0]
+    assert dx >= 10 and dy > 0  # 0.5 * 1125 * 0.02 = 11 counts yaw, 0.6 * 260 * 0.02 = 3 counts pitch
+
+    # Target leaves view -> fast search sweep at 650 counts/sec (13 counts in 20ms), pitch=0.
+    now[0] = 1.04
+    scheduler.tick(make_sig(3, 1.04, None, None), 1, tuning, lambda: False)
+    assert len(turns) == 2 and turns[1][0] >= 12 and turns[1][1] == 0
 
 
 def test_curl_cancel_never_masks_cancellation_with_tempdir_permission_error(monkeypatch):

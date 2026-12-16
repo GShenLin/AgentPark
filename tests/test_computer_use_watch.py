@@ -297,7 +297,7 @@ def test_registered_background_control_steers_only_matching_task(app, monkeypatc
         return FastActorResult(status='completed', summary='verified', steps_executed=0, llm_turns=1, elapsed_ms=1)
 
     monkeypatch.setattr(FastDesktopActor, 'run', fake_run)
-    result = tools.execute_tool_result('run_desktop_task', dict(goal='initial', background=True))
+    result = tools.execute_tool_result('start_desktop_task', dict(goal='initial'))
     assert result.status == 'running'
     task_id = result.result['task_id']
     try:

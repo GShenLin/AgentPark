@@ -6,8 +6,12 @@ from .contracts import ComputerUseError, Observation, PointerAreaError
 
 
 def _vk(key: str) -> int:
-    if key in ('mouse_left', 'mouse_right'):
-        return 1 if key == 'mouse_left' else 2
+    if key == 'mouse_left':
+        return 1
+    if key == 'mouse_right':
+        return 2
+    if key == 'mouse_middle':
+        return 4
     return ord(key.upper()) if len(key) == 1 else inputs.KEYS[key]
 
 
@@ -146,7 +150,8 @@ class WindowsTimedInput:
         import win32api
         self._verified_button = None
         self.check()
-        if any(win32api.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0x12, 0x5B, 0x5C)):
+        modifiers = (0x12, 0x5B, 0x5C) if self._agent_ctrl else (0x11, 0x12, 0x5B, 0x5C)
+        if any(win32api.GetAsyncKeyState(vk) & 0x8000 for vk in modifiers):
             return False
         if player_hold != 'none':
             if not win32api.GetAsyncKeyState(_vk(player_hold)) & 0x8000:

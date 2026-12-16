@@ -1,20 +1,24 @@
-"""Bind an actor's crop-local target to the exact frame it saw. Match locally on fresh frames."""
+"""Bind System-2 targets to the exact frame seen and run GPU/local 2D tracking + combat telemetry."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from threading import Lock
+from time import perf_counter
 
 import cv2
 
-from ..contracts import ComputerUseError
+from .action_space import CombatReflex, TrackerConfig
+from .camera_servo import CombatTelemetryAnalyzer
 from .drive import DriveMatch
+from .neural_tracker import VisualTargetTracker
 from .vision import AnchorDetector
 
-
-TRACK_SCALES = (0.82, 1.0, 1.22)
+TRACK_SCALES = (0.80, 1.0, 1.25)
 
 
 class StatusMonitor:
     """Detect persistent changes in a selected fixed HUD patch, without inferring their meaning."""
+
     def __init__(self):
         self.reference = None
         self.changed = self.revision = 0
@@ -26,7 +30,7 @@ class StatusMonitor:
         if self.reference is None:
             self.reference = sample
         delta = cv2.absdiff(self.reference, sample).max(axis=2)
-        self.changed = self.changed + 1 if (delta >= 32).mean() >= .08 else 0
+        self.changed = self.changed + 1 if (delta >= 32).mean() >= 0.08 else 0
         if self.changed >= 2:
             self.revision += 1
             self.changed = 0
@@ -34,99 +38,171 @@ class StatusMonitor:
         return self.revision
 
 
+@dataclass(frozen=True)
+class PreparedTarget:
+    """Initialized local tracker snapshot bound to a specific System-2 review frame."""
+
+    tracker: VisualTargetTracker
+    scale_levels: int
+
+    def __len__(self) -> int:
+        return self.scale_levels
+
+
 class DriveDetector(AnchorDetector):
-    def __init__(self, observation, scope):
+    def __init__(self, observation, scope, *, clock=perf_counter):
         super().__init__(observation, scope.anchor)
         self.area = scope.area
         self.threshold = scope.threshold
         self.track_threshold = min(0.62, max(0.50, scope.threshold - 0.15))
+        self.tracker_cfg: TrackerConfig = getattr(scope, 'tracker', None) or TrackerConfig()
+        self.reflex_cfg: CombatReflex = getattr(scope, 'combat_reflex', None) or CombatReflex()
+        self.clock = clock
         self.lock = Lock()
-        self.reference = (0, None)
-        self.maps[self.area] = self._mapping(self.area, (observation.rect[2]-observation.rect[0],
-                                                        observation.rect[3]-observation.rect[1]))
-        self.scale = min(1., 640/self.area.width)
+        self.reference: tuple[int, PreparedTarget | None] = (0, None)
+        self._moving = False
+        self.maps[self.area] = self._mapping(
+            self.area,
+            (observation.rect[2] - observation.rect[0], observation.rect[3] - observation.rect[1]),
+        )
+        self.scale = min(1.0, 640.0 / self.area.width)
         self.status = StatusMonitor()
+        self.telemetry = CombatTelemetryAnalyzer(
+            stuck_detection=self.tracker_cfg.stuck_detection,
+            threat_detection=bool(self.tracker_cfg.threat_detection or self.reflex_cfg.on_threat_flash),
+            threat_threshold=self.reflex_cfg.threat_threshold,
+            clock=clock,
+        )
         self.region = scope.status_region
         if self.region:
-            self.maps[self.region] = self._mapping(self.region, (observation.rect[2]-observation.rect[0],
-                                                                 observation.rect[3]-observation.rect[1]))
+            self.maps[self.region] = self._mapping(
+                self.region,
+                (observation.rect[2] - observation.rect[0], observation.rect[3] - observation.rect[1]),
+            )
 
-    def _gray(self, pixels):
+    def set_moving(self, moving: bool) -> None:
+        with self.lock:
+            self._moving = moving
+
+    def _bgr(self, pixels):
         crop = self._sample(pixels, self.area)
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGRA2GRAY)
-        if self.scale < 1:
-            gray = cv2.resize(gray, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
-        return gray
+        bgr = cv2.cvtColor(crop, cv2.COLOR_BGRA2BGR) if crop.shape[2] == 4 else crop
+        if self.scale < 1.0:
+            bgr = cv2.resize(bgr, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
+        return bgr
 
-    def prepare(self, frame, drive):
+    def _anchor_suppress_rect(self) -> tuple[int, int, int, int] | None:
+        left = round((self.anchor.x - self.area.x) * self.scale)
+        top = round((self.anchor.y - self.area.y) * self.scale)
+        right = round((self.anchor.x + self.anchor.width - self.area.x) * self.scale)
+        bottom = round((self.anchor.y + self.anchor.height - self.area.y) * self.scale)
+        if right <= 0 or bottom <= 0:
+            return None
+        return (max(0, left), max(0, top), right, bottom)
+
+    def prepare(self, frame, drive) -> PreparedTarget | None:
         if drive.view == 'search':
-            # A slow search decision must not erase a known feature just as it re-enters view.
+            # A slow search decision must not erase a known target just as it re-enters view.
             with self.lock:
                 return self.reference[1]
         target = drive.target
         if target is None:
             return None
-        gray = self._gray(frame.pixels)
-        x, y = round(target.x*self.scale), round(target.y*self.scale)
-        patch = gray[y:round((target.y+target.height)*self.scale),
-                     x:round((target.x+target.width)*self.scale)].copy()
-        if patch.std() < 8:
-            raise ComputerUseError('Target lacks visual contrast. Choose a distinctive feature.')
-        patches = []
-        ph, pw = patch.shape
-        gh, gw = gray.shape
-        for scale in TRACK_SCALES:
-            if scale == 1.0:
-                patches.append(patch)
-                continue
-            nh, nw = round(ph * scale), round(pw * scale)
-            if nh < 8 or nw < 8 or nh > gh or nw > gw:
-                continue
-            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-            patches.append(cv2.resize(patch, (nw, nh), interpolation=interp))
-        return tuple(patches)
+        bgr = self._bgr(frame.pixels)
+        box = (
+            target.x * self.scale,
+            target.y * self.scale,
+            target.width * self.scale,
+            target.height * self.scale,
+        )
+        tracker = VisualTargetTracker(
+            backend=self.tracker_cfg.backend,
+            coast_ms=self.tracker_cfg.coast_ms,
+            correlation_threshold=self.track_threshold,
+            allow_download=(self.tracker_cfg.backend == 'vittrack'),
+            clock=self.clock,
+        )
+        tracker.init(bgr, box)
+        levels = len(TRACK_SCALES) if tracker.active_backend == 'correlation_2d' else 1
+        return PreparedTarget(tracker=tracker, scale_levels=levels)
 
-    def publish(self, generation, patch):
+    def publish(self, generation: int, prepared: PreparedTarget | None) -> None:
         with self.lock:
-            self.reference = generation, patch
-
-    def _suppress_anchor(self, response, ph, pw):
-        # Suppress candidates whose center falls inside the fixed anchor, safely clipping external anchors.
-        left = (self.anchor.x - self.area.x) * self.scale - pw / 2
-        top = (self.anchor.y - self.area.y) * self.scale - ph / 2
-        right = left + self.anchor.width * self.scale
-        bottom = top + self.anchor.height * self.scale
-        y0 = max(0, int(top))
-        y1 = min(response.shape[0], max(0, round(bottom)))
-        x0 = max(0, int(left))
-        x1 = min(response.shape[1], max(0, round(right)))
-        if y0 < y1 and x0 < x1:
-            response[y0:y1, x0:x1] = -1
+            self.reference = (generation, prepared)
 
     def detect(self, pixels):
         with self.lock:
-            generation, patches = self.reference
+            generation, prepared = self.reference
+            moving = self._moving
         anchor, roi = super().detect(pixels)
-        if self.region and anchor.score >= self.threshold:
-            self.status.observe(self._sample(pixels, self.region))
-        offset = None
-        if patches is not None and anchor.score >= self.threshold:
-            gray = self._gray(pixels)
-            gh, gw = gray.shape
-            best = None
-            for patch in patches:
-                ph, pw = patch.shape
-                if ph > gh or pw > gw:
-                    continue
-                response = cv2.matchTemplate(gray, patch, cv2.TM_CCOEFF_NORMED)
-                self._suppress_anchor(response, ph, pw)
-                _, score, _, (x, y) = cv2.minMaxLoc(response)
-                if best is None or score > best[0]:
-                    best = (score, x + pw / 2, y + ph / 2)
-            if best is not None:
-                score, cx, cy = best
-                if score >= self.track_threshold and not self.anchor.contains(
-                        self.area.x + cx / self.scale, self.area.y + cy / self.scale):
-                    offset = cx * 2 / gw - 1
-        return DriveMatch(anchor.score, anchor.x, anchor.y, anchor.scale, anchor.anchor_score,
-                          generation, offset, self.status.revision), roi
+
+        status_rev = self.status.revision
+        hit_detected = False
+        flow_dx = 0.0
+        stuck = False
+        threat_flash = False
+        offset_x = offset_y = None
+        box_norm = None
+        velocity = (0.0, 0.0)
+        scale_ratio = 1.0
+        coasting = False
+        tracker_score = 0.0
+        tracker_backend = 'none'
+        tracker_provider = 'none'
+        tracker_ms = 0.0
+
+        if anchor.score >= self.threshold:
+            bgr = self._bgr(pixels)
+            if prepared is not None:
+                obs = prepared.tracker.update(bgr, suppress_rect=self._anchor_suppress_rect())
+                offset_x = obs.offset_x
+                offset_y = obs.offset_y
+                box_norm = obs.box_norm
+                velocity = obs.velocity
+                scale_ratio = obs.scale_ratio
+                coasting = obs.coasting
+                tracker_score = obs.score
+                tracker_backend = obs.backend
+                tracker_provider = obs.provider
+                tracker_ms = obs.latency_ms
+
+            status_crop = self._sample(pixels, self.region) if self.region else None
+            if status_crop is not None:
+                prev_rev = self.status.revision
+                status_rev = self.status.observe(status_crop)
+                hit_detected = status_rev != prev_rev
+
+            reading = self.telemetry.observe_frame(
+                bgr,
+                moving=moving,
+                target_box_norm=box_norm,
+                status_crop=None,
+            )
+            flow_dx = reading.flow_dx_norm
+            stuck = reading.stuck
+            threat_flash = reading.threat_flash
+
+        match = DriveMatch(
+            anchor.score,
+            anchor.x,
+            anchor.y,
+            anchor.scale,
+            anchor.anchor_score,
+            generation,
+            offset_x,
+            status_rev,
+            offset_y=offset_y,
+            box_norm=box_norm,
+            velocity=velocity,
+            scale_ratio=scale_ratio,
+            coasting=coasting,
+            tracker_score=tracker_score,
+            tracker_backend=tracker_backend,
+            tracker_provider=tracker_provider,
+            tracker_ms=tracker_ms,
+            flow_dx_norm=flow_dx,
+            stuck=stuck,
+            threat_flash=threat_flash,
+            hit_detected=hit_detected,
+        )
+        return match, roi

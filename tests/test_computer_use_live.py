@@ -206,8 +206,8 @@ def test_background_tool_routes_game_to_live_session_and_applies_steering(game, 
     tools.addTool('computer_use_tools')
     with tool_task_scope(agent):
         scope = select(service, runtime.owner_for_agent(agent), continuous=None)
-        task = tools.execute_tool_result('run_desktop_task', dict(
-            goal='test', gameplay=scope.model_dump(exclude_none=True), background=True))
+        task = tools.execute_tool_result('start_desktop_task', dict(
+            goal='test', gameplay=scope.model_dump(exclude_none=True)))
         assert task.status == 'running', task.result
         task_id = task.result['task_id']
         wait_for(lambda: len(reviews)==2)
