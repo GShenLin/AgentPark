@@ -19,7 +19,7 @@ class Gameplay(Contract):
     observation_id: str = Field(min_length=1)
     area: Box
     anchor: Box | None = None
-    controls: list[LiveControl] = Field(min_length=1, max_length=20)
+    controls: list[LiveControl] = Field(min_length=1, max_length=40)
     threshold: float = Field(default=.78, ge=.65, le=1)
     max_ms: int | None = Field(default=None, ge=50)
     cue_id: str | None = Field(default=None, min_length=32, max_length=32)

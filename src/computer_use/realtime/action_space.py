@@ -8,7 +8,12 @@ from pydantic import Field, model_validator
 from .policy import Contract
 
 LIVE_MOVEMENT_KEYS = ('w', 'a', 's', 'd', 'space', 'shift', 'ctrl')
-LIVE_COMBAT_KEYS = ('q', 'e', 'r', 'f', 'c', 'v', 'tab', '1', '2', '3', '4')
+LIVE_COMBAT_KEYS = (
+    'q', 'e', 'r', 'f', 'g', 't',
+    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
+    'tab', 'escape',
+    '1', '2', '3', '4', '5', '6', '7', '8',
+)
 LIVE_MOUSE_BUTTONS = ('mouse_left', 'mouse_right', 'mouse_middle')
 LIVE_ALL_KEYS = (*LIVE_MOVEMENT_KEYS, *LIVE_COMBAT_KEYS)
 LIVE_DISPATCH_CONTROLS = (*LIVE_ALL_KEYS, *LIVE_MOUSE_BUTTONS)
@@ -16,17 +21,26 @@ LIVE_ALL_CONTROLS = (*LIVE_ALL_KEYS, 'move_relative', *LIVE_MOUSE_BUTTONS)
 
 LiveKey = Literal[
     'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'c', 'v', 'tab', '1', '2', '3', '4',
+    'q', 'e', 'r', 'f', 'g', 't',
+    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
+    'tab', 'escape',
+    '1', '2', '3', '4', '5', '6', '7', '8',
 ]
 LiveMouseButton = Literal['mouse_left', 'mouse_right', 'mouse_middle']
 LiveDispatchControl = Literal[
     'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'c', 'v', 'tab', '1', '2', '3', '4',
+    'q', 'e', 'r', 'f', 'g', 't',
+    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
+    'tab', 'escape',
+    '1', '2', '3', '4', '5', '6', '7', '8',
     'mouse_left', 'mouse_right', 'mouse_middle',
 ]
 LiveControl = Literal[
     'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'c', 'v', 'tab', '1', '2', '3', '4',
+    'q', 'e', 'r', 'f', 'g', 't',
+    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
+    'tab', 'escape',
+    '1', '2', '3', '4', '5', '6', '7', '8',
     'move_relative', 'mouse_left', 'mouse_right', 'mouse_middle',
 ]
 

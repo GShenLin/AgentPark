@@ -10,6 +10,24 @@ from ..contracts import ComputerUseError
 from .action_space import ActionChunk, LiveDispatchControl, LiveMouseButton
 from .policy import Box, Contract, Match
 
+# A 3D game engine (e.g. UE5 HitStop ~100ms or shader/GC hitch ~160ms) can briefly pause
+# frame delivery without losing the verified scene. Keep normal 30-60fps frames moving smoothly
+# up to LIVE_EDGE_MAX_AGE, hold steady across brief hitches up to LIVE_FRAME_GAP_TOLERANCE,
+# and still interrupt immediately on actual anchor loss or freezes beyond tolerance.
+LIVE_EDGE_MAX_AGE = 0.180
+LIVE_FRAME_GAP_TOLERANCE = 0.350
+LIVE_START_TIMEOUT = 3.0
+TRACKING_LOSS_TIMEOUT = 0.35
+# Stationary search uses Step-and-Hold (~55 deg in ~0.95s, then holds steady while vision decides)
+# so the camera never spins past a spotted target during a 3s visual review.
+SEARCH_SWEEP_RATE = 1400.0
+SEARCH_STEP_COUNTS = 1350.0
+MAX_SEARCH_YAW_RATE = 1800.0
+MAX_POLICY_PITCH_COUNTS = 450.0
+MAX_TRACK_RUNAWAY_COUNTS = 2200.0
+FACING_ALIGN_HOLD_SEC = 0.34
+FACING_YAW_THRESHOLD = 150.0
+
 
 class Drive(Contract):
     view: Literal['search', 'track', 'pan']
@@ -47,6 +65,64 @@ class Drive(Contract):
             raise ComputerUseError('Live decision exceeds authorized game controls.')
         if self.target:
             self.target.check(scope.area.width, scope.area.height)
+
+
+def select_attack_button(d: Drive, match: DriveMatch, *, found: bool, confirmed: bool, down: set[str]) -> str | None:
+    if d.view == 'pan':
+        return d.button
+    box_h = match.box_norm[3] if match.box_norm is not None else 1.0
+    in_melee = 'w' not in d.keys or d.button in down or box_h >= 0.12 or match.scale_ratio >= 1.35
+    return d.button if found and confirmed and match.offset is not None and abs(match.offset) <= 0.42 and in_melee else None
+
+
+def resolve_wanted_controls(
+    d: Drive,
+    *,
+    button: str | None,
+    chunk_controls: set[str],
+    suppress_move: bool,
+    found: bool,
+    is_reflex_chunk: bool,
+    down: set[str],
+    scope_controls,
+    yaw_since_move: float,
+    facing_align_until: float,
+    next_press: float,
+    release_at: float,
+    now: float,
+) -> tuple[list[str], float]:
+    """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing."""
+    wanted: list[str] = []
+    if not suppress_move:
+        wanted.extend(d.keys)
+    can_align = (
+        not suppress_move and not {'w', 'a', 's', 'd'}.intersection(d.keys)
+        and 'w' in scope_controls and d.view != 'search' and d.button is not None
+    )
+    if can_align and button and button not in down and now >= next_press:
+        if d.view == 'track' or abs(yaw_since_move) >= FACING_YAW_THRESHOLD:
+            facing_align_until = max(facing_align_until, now + FACING_ALIGN_HOLD_SEC)
+    if can_align and now < facing_align_until and 'w' not in wanted:
+        wanted.append('w')
+    for ctrl in sorted(chunk_controls):
+        if ctrl.startswith('mouse_') and d.view == 'track' and not found and not is_reflex_chunk:
+            continue
+        if ctrl not in wanted:
+            wanted.append(ctrl)
+    if button and button not in wanted and (now < release_at if button in down else now >= next_press):
+        wanted.append(button)
+    return wanted, facing_align_until
+
+
+def update_track_runaway(runaway_yaw: float, dx: int, offset_x: float) -> tuple[float, bool]:
+    """Detect positive-feedback camera spin (e.g. tracker locked onto player/HUD) and abort."""
+    if abs(offset_x) < 0.20 or dx * runaway_yaw < 0:
+        return 0.0, False
+    if abs(offset_x) >= 0.24:
+        runaway_yaw += dx
+        if abs(runaway_yaw) >= MAX_TRACK_RUNAWAY_COUNTS:
+            return runaway_yaw, True
+    return runaway_yaw, False
 
 
 @dataclass(frozen=True)

@@ -9,22 +9,23 @@ from ..timed_input import Edge
 from .action_space import CombatReflex, TrackerConfig
 from .camera_servo import CameraServo2D, SensitivityCalibrator
 from .chunk_runner import ChunkRunner
-from .drive_contracts import Drive, DriveMatch, build_drive_snapshot, build_drive_stats
-
-# A 3D game engine (e.g. UE5 HitStop ~100ms or shader/GC hitch ~160ms) can briefly pause
-# frame delivery without losing the verified scene. Keep normal 30-60fps frames moving smoothly
-# up to LIVE_EDGE_MAX_AGE, hold steady across brief hitches up to LIVE_FRAME_GAP_TOLERANCE,
-# and still interrupt immediately on actual anchor loss or freezes beyond tolerance.
-LIVE_EDGE_MAX_AGE = 0.180
-LIVE_FRAME_GAP_TOLERANCE = 0.350
-LIVE_START_TIMEOUT = 3.0
-_TRACKING_LOSS_TIMEOUT = 0.35
-# Stationary search uses Step-and-Hold (~55 deg in ~0.95s, then holds steady while vision decides)
-# so the camera never spins past a spotted target during a 3s visual review.
-_SEARCH_SWEEP_RATE = 1400.0
-_SEARCH_STEP_COUNTS = 1350.0
-_MAX_SEARCH_YAW_RATE = 1800.0
-_MAX_POLICY_PITCH_COUNTS = 450.0
+from .drive_contracts import (
+    Drive,
+    DriveMatch,
+    LIVE_EDGE_MAX_AGE,
+    LIVE_FRAME_GAP_TOLERANCE,
+    LIVE_START_TIMEOUT,
+    MAX_POLICY_PITCH_COUNTS,
+    MAX_SEARCH_YAW_RATE,
+    SEARCH_STEP_COUNTS,
+    SEARCH_SWEEP_RATE,
+    TRACKING_LOSS_TIMEOUT,
+    build_drive_snapshot,
+    build_drive_stats,
+    resolve_wanted_controls,
+    select_attack_button,
+    update_track_runaway,
+)
 
 
 class DriveScheduler:
@@ -48,6 +49,7 @@ class DriveScheduler:
         self.x = self.y = 0.0
         self._policy_yaw_spent = 0.0
         self._policy_pitch_spent = 0.0
+        self._yaw_since_move = self._track_runaway_yaw = self._facing_align_until = 0.0
         self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
         self.visible = False
         self.coasting = False
@@ -78,7 +80,7 @@ class DriveScheduler:
         d = self.drive
         return bool(
             d is not None and d.view == 'search' and not d.keys and self.scan_until is None
-            and abs(self._policy_yaw_spent) < _SEARCH_STEP_COUNTS
+            and abs(self._policy_yaw_spent) < SEARCH_STEP_COUNTS
         )
 
     def _record(self, key, down=False, dx=0, dy=0):
@@ -117,6 +119,7 @@ class DriveScheduler:
         self.last_turn = self.lost_at = self.scan_until = None
         self.x = self.y = 0.0
         self._policy_yaw_spent = self._policy_pitch_spent = 0.0
+        self._track_runaway_yaw = self._facing_align_until = 0.0
         self.searching = self.visible = self.coasting = False
         self.seen = 0
         if reason == 'tracking_lost':
@@ -198,7 +201,9 @@ class DriveScheduler:
             self.applied_seq = signal.seq
             self.seen = 0
             self.lost_at = self.scan_until = None
-            self._policy_yaw_spent = self._policy_pitch_spent = 0.0
+            self._policy_yaw_spent = self._policy_pitch_spent = self._track_runaway_yaw = 0.0
+            if not self.drive or not self.drive.button or self.drive.view == 'search':
+                self._facing_align_until = 0.0
             self.servo.reset()
             self.chunks.set_policy_chunk(self.drive.chunk if self.drive else None, now)
             if self.started is None:
@@ -248,7 +253,7 @@ class DriveScheduler:
         if d.view == 'track' and not has_aim:
             if self.lost_at is None:
                 self.lost_at = now
-            elif now - self.lost_at >= _TRACKING_LOSS_TIMEOUT:
+            elif now - self.lost_at >= TRACKING_LOSS_TIMEOUT:
                 self._interrupt(now, 'tracking_lost')
                 return
         else:
@@ -259,13 +264,13 @@ class DriveScheduler:
 
         yaw, pitch = float(d.yaw), float(d.pitch)
         if searching:
-            step_search = d.view == 'search' and not d.keys and self.scan_until is None
-            if step_search and abs(self._policy_yaw_spent) >= _SEARCH_STEP_COUNTS:
+            step_search = d.view == 'search' and not d.keys
+            if step_search and abs(self._policy_yaw_spent) >= SEARCH_STEP_COUNTS:
                 yaw = 0.0
                 self.x = 0.0
             else:
-                raw_yaw = float(d.yaw) if (d.view == 'search' and d.yaw) else self.direction * _SEARCH_SWEEP_RATE
-                yaw = max(-_MAX_SEARCH_YAW_RATE, min(_MAX_SEARCH_YAW_RATE, raw_yaw))
+                raw_yaw = float(d.yaw) if (d.view == 'search' and d.yaw) else self.direction * SEARCH_SWEEP_RATE
+                yaw = max(-MAX_SEARCH_YAW_RATE, min(MAX_SEARCH_YAW_RATE, raw_yaw))
             pitch = float(d.pitch) if d.view == 'search' else 0.0
         elif has_aim:
             cmd = self.servo.compute(
@@ -283,37 +288,21 @@ class DriveScheduler:
                 self.direction = cmd.direction
         if yaw:
             self.direction = 1 if yaw > 0 else -1
-        if pitch and not (d.view == 'track' and has_aim) and abs(self._policy_pitch_spent) >= _MAX_POLICY_PITCH_COUNTS:
+        if pitch and not (d.view == 'track' and has_aim) and abs(self._policy_pitch_spent) >= MAX_POLICY_PITCH_COUNTS:
             # Cap open-loop pitch per 3-second policy so floor/sky recovery lands on the horizon instead of ping-ponging.
             pitch = 0.0
             self.y = 0.0
 
         chunk_controls, suppress_move = self.chunks.active_controls(now)
-        if d.view == 'pan':
-            button = d.button
-        else:
-            confirmed = self.seen >= 2 or d.button in self.down
-            # When approaching with 'w' during track, wait until target enters melee screen height (>=14%)
-            # or grows >=1.35x before swinging so attacks never root the player 6m away hitting thin air.
-            box_h = match.box_norm[3] if match.box_norm is not None else 1.0
-            in_melee = (
-                'w' not in d.keys
-                or d.button in self.down
-                or box_h >= 0.14
-                or match.scale_ratio >= 1.35
-            )
-            button = d.button if found and confirmed and abs(offset_x) <= 0.42 and in_melee else None
-
-        wanted: list[str] = []
-        if not suppress_move:
-            wanted.extend(d.keys)
-        for ctrl in sorted(chunk_controls):
-            if ctrl.startswith('mouse_') and d.view == 'track' and not found and not self.chunks.reflex:
-                continue
-            if ctrl not in wanted:
-                wanted.append(ctrl)
-        if button and button not in wanted and (now < self.release_at if button in self.down else now >= self.next_press):
-            wanted.append(button)
+        confirmed = self.seen >= 2 or d.button in self.down
+        button = select_attack_button(d, match, found=found, confirmed=confirmed, down=self.down)
+        wanted, self._facing_align_until = resolve_wanted_controls(
+            d, button=button, chunk_controls=chunk_controls, suppress_move=suppress_move,
+            found=found, is_reflex_chunk=bool(self.chunks.reflex), down=self.down,
+            scope_controls=getattr(self.scope, 'controls', ()),
+            yaw_since_move=self._yaw_since_move, facing_align_until=self._facing_align_until,
+            next_press=self.next_press, release_at=self.release_at, now=now,
+        )
 
         for key in sorted(self.down.difference(wanted)):
             self._up(key)
@@ -340,8 +329,11 @@ class DriveScheduler:
                 self.release_at = now + d.hold_ms / 1000.0
                 self.next_press = now + d.interval_ms / 1000.0
 
+        moving_now = bool(self.down.intersection({'w', 'a', 's', 'd'}))
+        if moving_now:
+            self._yaw_since_move = 0.0
         if self.detector is not None:
-            self.detector.set_moving(bool(self.down.intersection({'w', 'a', 's', 'd'})))
+            self.detector.set_moving(moving_now)
 
         self.active_time += dt
         self.idle = 0.0 if (yaw or pitch or self.down) else self.idle + dt
@@ -372,8 +364,16 @@ class DriveScheduler:
         self._record(None, dx=dx, dy=dy)
         self.x -= dx
         self.y -= dy
-        if dx and d.view == 'search' and not d.keys and self.scan_until is None:
-            self._policy_yaw_spent += dx
+        if dx:
+            if not moving_now:
+                self._yaw_since_move += dx
+            if d.view == 'search' and not d.keys:
+                self._policy_yaw_spent += dx
+            elif d.view == 'track' and has_aim:
+                self._track_runaway_yaw, runaway = update_track_runaway(self._track_runaway_yaw, dx, offset_x)
+                if runaway:
+                    self._interrupt(now, 'tracking_lost')
+                    return
         if dy and not (d.view == 'track' and has_aim):
             self._policy_pitch_spent += dy
         self.turns += 1
