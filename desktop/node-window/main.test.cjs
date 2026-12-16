@@ -23,8 +23,8 @@ function fixture(trayLaunch = true) {
       if (id === './contract.cjs') return { parseHostLaunch: () => target, forwardedLaunch: value => value }
       if (id === './window-host.cjs') return { openNodeWindow: value => windows.push(value) }
       if (id === './brand.cjs') return require(id)
-      if (id === './tray-host.cjs') return { startTray: (value, disconnect) => {
-        const host = { token: value.token, disconnect, disposed: false, dispose() { this.disposed = true } }
+      if (id === './tray-host.cjs') return { startTray: (value, disconnect, options) => {
+        const host = { token: value.token, disconnect, options, disposed: false, dispose() { this.disposed = true } }
         hosts.push(host)
         return host
       } }
@@ -56,6 +56,8 @@ test('duplicate tray launches reuse the host and a new server capability replace
   f.handlers.get('second-instance')(null, null, null, { ...f.target, token: 'two' })
   await Promise.resolve()
   assert.equal(f.hosts.length, 2)
+  assert.equal(f.hosts[0].options.refreshOnReady, false)
+  assert.equal(f.hosts[1].options.refreshOnReady, true)
   assert.equal(f.hosts[0].disposed, true)
   f.hosts[0].disconnect()
   assert.equal(f.quits(), 0)

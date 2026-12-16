@@ -43,9 +43,35 @@ function fixture(load = () => Promise.resolve()) {
       ? { app, BrowserWindow: Window, dialog, shell: { openExternal: async url => { urls.push(url) } } }
       : require(id),
   })
-  return { open: mod.exports.openWorkspace, created, urls, errors, dialog, app }
+  return { open: mod.exports.openWorkspace, refresh: mod.exports.refreshWorkspace, created, urls, errors, dialog, app }
 }
 const origin = 'http://127.0.0.1:8788'
+
+test('refreshes the existing workspace against a restarted server without reopening a hidden window', async () => {
+  let finishReload, loading = false
+  const f = fixture(() => loading ? new Promise(resolve => { finishReload = resolve }) : Promise.resolve())
+  await f.refresh(origin)
+  await f.open(origin)
+  const win = f.created[0]
+  win.close()
+  await f.refresh('http://127.0.0.1:8888')
+  assert.equal(win.loads.length, 1)
+  loading = true
+  const refreshing = f.refresh(origin)
+  const node = { graphId: 'g', nodeId: 'n', sessionId: 's' }
+  const opening = f.open(origin, node)
+  await Promise.resolve()
+  assert.equal(f.created.length, 1)
+  assert.equal(win.loads.length, 2)
+  assert.equal(win.loads[1].url, `${origin}/`)
+  assert.equal(win.loads[1].options.extraHeaders, 'Cache-Control: no-cache\r\n')
+  assert.equal(win.visible, false)
+  assert.deepEqual(win.messages, [])
+  finishReload()
+  await Promise.all([refreshing, opening])
+  assert.equal(win.loads.length, 2)
+  assert.deepEqual(win.messages, [['workspace-window:open-node', node]])
+})
 
 test('keeps the native workspace title when the page names the device', async () => {
   const f = fixture()

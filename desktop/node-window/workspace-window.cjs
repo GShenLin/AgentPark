@@ -9,6 +9,7 @@ let quitting = false
 app.on('before-quit', () => { quitting = true })
 const useCaptionOverlay = process.platform === 'win32'
 const captionOverlay = { color: '#00000000', symbolColor: '#302c25', height: 52 }
+const revalidatePage = { extraHeaders: 'Cache-Control: no-cache\r\n' }
 
 function foreground(win) {
   if (win.isMinimized()) win.restore()
@@ -90,7 +91,7 @@ async function openWorkspace(origin, nodeTarget) {
     callback(Boolean(workspacePage && (microphone || permission === 'clipboard-sanitized-write')))
   })
   win.on('closed', () => { if (workspaces.get(origin) === context) workspaces.delete(origin) })
-  context.ready = win.loadURL(`${origin}/`, { extraHeaders: 'Cache-Control: no-cache\r\n' })
+  context.ready = win.loadURL(`${origin}/`, revalidatePage)
   try {
     await showWorkspace(context, origin, nodeTarget)
   } catch (error) {
@@ -106,4 +107,21 @@ function setWorkspaceRestartState(origin, state) {
   context.win.webContents.send('workspace-window:restart-state', state)
 }
 
-module.exports = { openWorkspace, setWorkspaceRestartState }
+async function refreshWorkspace(origin) {
+  const context = workspaces.get(origin)
+  if (!context) return
+  const { win } = context
+  context.ready = context.ready.then(() => {
+    if (win.isDestroyed()) return
+    const url = win.webContents.getURL()
+    if (new URL(url).origin !== origin) throw new Error('工作台来源已变更。')
+    return win.loadURL(url, revalidatePage)
+  }).catch(error => {
+    // Drop the failed window so a later open can create a fresh one.
+    if (!win.isDestroyed()) win.destroy()
+    throw error
+  })
+  return context.ready
+}
+
+module.exports = { openWorkspace, setWorkspaceRestartState, refreshWorkspace }

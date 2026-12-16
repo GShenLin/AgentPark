@@ -2,7 +2,7 @@ const { Tray, Menu, nativeImage, dialog, shell } = require('electron')
 const { TrayChannel } = require('./tray-channel.cjs')
 const { trayMenu, validateSnapshot } = require('./tray-menu.cjs')
 const { monitorFailure } = require('./restart-monitor.cjs')
-const { openWorkspace, setWorkspaceRestartState } = require('./workspace-window.cjs')
+const { openWorkspace, refreshWorkspace, setWorkspaceRestartState } = require('./workspace-window.cjs')
 const { trayIconPath } = require('./brand.cjs')
 
 const TRAY_ICON_SIZE = 32
@@ -13,7 +13,7 @@ function trayIcon(iconPath) {
   return icon.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE, quality: 'best' })
 }
 
-function startTray(target, onDisconnect) {
+function startTray(target, onDisconnect, { refreshOnReady = false } = {}) {
   const normalIcon = trayIcon(trayIconPath)
   // Keep the tray slot and its click target while the icon is invisible.
   const hiddenIcon = nativeImage.createFromBitmap(Buffer.alloc(TRAY_ICON_SIZE ** 2 * 4), {
@@ -88,6 +88,7 @@ function startTray(target, onDisconnect) {
       clearTimeout(pollTimer)
       finishRestart('succeeded')
       void pollUnread()
+      await refreshWorkspace(target.origin).catch(report)
       await snapshot()
     } catch (error) {
       if (disposed || (candidate !== link && channel !== link)) return
@@ -162,7 +163,9 @@ function startTray(target, onDisconnect) {
     }
     return state
   }
-  channel.ready.then(() => {
+  channel.ready.then(async () => {
+    if (disposed) return
+    if (refreshOnReady) await refreshWorkspace(target.origin).catch(report)
     if (disposed) return
     if (target.openWorkspace) actions.openApp()
     void pollUnread()

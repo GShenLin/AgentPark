@@ -19,7 +19,7 @@ function launch(target) {
     host.dispose()
     trays.delete(target.origin)
     if (!trays.size) app.quit()
-  })
+  }, { refreshOnReady: Boolean(previous) })
   trays.set(target.origin, host)
 }
 

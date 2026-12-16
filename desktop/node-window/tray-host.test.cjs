@@ -9,7 +9,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve))
 test('the whole tray icon flashes while messages are unread and each right-click refreshes the menu', async () => {
   let tray, unread = 0, current = { recent: [], working: [] }
   const timeouts = new Map(), intervals = new Map()
-  const requests = [], urls = [], workspaces = [], errors = [], exports = { exports: {} }
+  const requests = [], urls = [], workspaces = [], refreshes = [], errors = [], exports = { exports: {} }
   const hiddenIcon = Symbol('transparent tray icon')
   class FakeTray extends EventEmitter {
     constructor(icon) { super(); assert.equal(icon, trayIconPath); this.image = icon; tray = this }
@@ -62,7 +62,11 @@ test('the whole tray icon flashes while messages are unread and each right-click
         failWorker = fail
         return () => { failWorker = undefined }
       } }
-      if (id === './workspace-window.cjs') return { setWorkspaceRestartState: (_, state) => states.push(state), openWorkspace: async origin => { workspaces.push(origin) } }
+      if (id === './workspace-window.cjs') return {
+        setWorkspaceRestartState: (_, state) => states.push(state),
+        openWorkspace: async origin => { workspaces.push(origin) },
+        refreshWorkspace: async origin => { refreshes.push(origin) },
+      }
       throw new Error(id)
     },
   })
@@ -137,10 +141,12 @@ test('the whole tray icon flashes while messages are unread and each right-click
   const handoff = host.takeOver({ origin: 'http://127.0.0.1:8788', token: 'next', openWorkspace: true })
   assert.equal(host.token, 'test')
   assert.match(tray.tooltip, /重启中/)
+  assert.deepEqual(refreshes, [])
   authenticate()
   await handoff
   assert.equal(host.token, 'next')
   assert.deepEqual(states, ['restarting', 'succeeded'])
+  assert.deepEqual(refreshes, ['http://127.0.0.1:8788'])
   assert.match(tray.tooltip, /重启成功/)
   assert.equal(failWorker, undefined)
   assert.equal(workspaces.length, 2)
