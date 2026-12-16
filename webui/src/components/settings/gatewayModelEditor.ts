@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
-import { type GatewayModel, type GatewayProtocol, type GatewayProvider } from '../../gatewayApi'
+import { type GatewayModel, type GatewayRequestProtocol, type GatewayProvider } from '../../gatewayApi'
 import { t } from '../../i18n'
 
-export const gatewayProtocolOptions: Array<{ id: GatewayProtocol; labelKey: string }> = [
+export const gatewayProtocolOptions: Array<{ id: GatewayRequestProtocol; labelKey: string }> = [
   { id: 'responses', labelKey: 'gateway.protocolResponses' },
   { id: 'chat_completions', labelKey: 'gateway.protocolChatCompletions' },
   { id: 'messages', labelKey: 'gateway.protocolMessages' },
@@ -14,6 +14,10 @@ export const gatewayProtocolOptions: Array<{ id: GatewayProtocol; labelKey: stri
 type ProviderSettings = Omit<GatewayModel, 'id'>
 type ModelIdEntry = { key: number; value: string }
 type ProviderGroup = { key: number; settings: ProviderSettings; modelIds: ModelIdEntry[] }
+
+export function isRealtimeRoute(route: ProviderSettings) {
+  return route.protocols.includes('realtime_calls')
+}
 
 export function useGatewayModelEditor(initialModels: GatewayModel[], providers: () => GatewayProvider[]) {
   let nextKey = 0
@@ -48,9 +52,37 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
 
   const dirty = computed(() => draftSnapshot() !== savedDraft.value)
   const providerFor = (settings: ProviderSettings) => providers().find((provider) => provider.id === settings.providerId)
+  const ordinaryProviders = computed(() => providers().filter(provider => provider.protocols.length > 0))
+  const realtimeProviders = computed(() => providers().filter(provider => provider.realtimeModel))
+
+  function realtimeChoices(group?: ProviderGroup) {
+    return realtimeProviders.value.filter(provider => !groups.value.some(other => other.key !== group?.key
+      && isRealtimeRoute(other.settings) && other.settings.providerId === provider.id))
+  }
+
+  const canAddRealtime = computed(() => realtimeChoices().length > 0
+    && !groups.value.some(group => isRealtimeRoute(group.settings) && !group.settings.providerId))
+
+  function addRealtimeGroup() {
+    if (!canAddRealtime.value) return
+    const choices = realtimeChoices()
+    // When more than one account can serve the call, require an explicit choice.
+    const provider = choices.length === 1 ? choices[0] : undefined
+    groups.value.push({ key: nextKey++, settings: {
+      providerId: provider?.id || '', protocols: ['realtime_calls'], enabled: true,
+    }, modelIds: [{ key: nextKey++, value: provider?.realtimeModel || '' }] })
+  }
+
+  function changeSource(group: ProviderGroup) {
+    if (isRealtimeRoute(group.settings)) {
+      group.modelIds = [{ key: nextKey++, value: providerFor(group.settings)?.realtimeModel || '' }]
+    } else {
+      selectProvider(group.settings)
+    }
+  }
 
   function addGroup() {
-    const provider = providers()[0]
+    const provider = ordinaryProviders.value[0]
     groups.value.push({ key: nextKey++, settings: {
       providerId: provider?.id || '',
       protocols: [...(provider?.protocols || [])], enabled: true,
@@ -73,7 +105,7 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
     settings.protocols = [...(providerFor(settings)?.protocols || [])]
   }
 
-  function toggleProtocol(settings: ProviderSettings, protocol: GatewayProtocol, checked: boolean) {
+  function toggleProtocol(settings: ProviderSettings, protocol: GatewayRequestProtocol, checked: boolean) {
     settings.protocols = checked
       ? Array.from(new Set([...settings.protocols, protocol]))
       : settings.protocols.filter((item) => item !== protocol)
@@ -87,6 +119,10 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
     const models: GatewayModel[] = []
     const ids = new Set<string>()
     for (const group of groups.value) {
+      if (isRealtimeRoute(group.settings) && (
+        group.settings.protocols.length !== 1 || group.modelIds.length !== 1 ||
+        !group.settings.providerId || group.modelIds[0]!.value !== providerFor(group.settings)?.realtimeModel
+      )) throw new Error(t('gateway.realtimeProviderRequired'))
       if (!group.modelIds.length || !group.settings.providerId || !group.settings.protocols.length) {
         throw new Error(t('gateway.invalidModelRow'))
       }
@@ -106,7 +142,8 @@ export function useGatewayModelEditor(initialModels: GatewayModel[], providers: 
     return models
   }
 
-  return { groups, dirty, providerFor, addGroup, removeGroup,
+  return { groups, dirty, providerFor, addGroup, removeGroup, ordinaryProviders,
+    realtimeProviders, realtimeChoices, canAddRealtime, addRealtimeGroup, changeSource,
     addModelId, removeModelId, selectProvider, toggleProtocol, discard, reset, prepareModels }
 }
 

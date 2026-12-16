@@ -1,12 +1,14 @@
 import { getActiveApiBase, requestApiJson } from './api'
 
-export type GatewayProtocol = 'responses' | 'chat_completions' | 'messages' | 'images_generations' | 'images_edits'
+export type GatewayRequestProtocol = 'responses' | 'chat_completions' | 'messages' | 'images_generations' | 'images_edits'
+export type GatewayProtocol = GatewayRequestProtocol | 'realtime_calls'
 
 export type GatewayProvider = {
   id: string
   model: string
-  protocol: 'responses' | 'openai_chat' | 'anthropic' | 'gemini' | 'images'
-  protocols: GatewayProtocol[]
+  protocol: 'responses' | 'openai_chat' | 'anthropic' | 'gemini' | 'images' | 'realtime_calls'
+  protocols: GatewayRequestProtocol[]
+  realtimeModel?: string
   authProvider: string
   kind: 'provider'
 }
@@ -48,7 +50,7 @@ export type GatewayCreateKeyResponse = {
 export type GatewayTestResponse = {
   ok: boolean
   status: number
-  protocol: GatewayProtocol
+  protocol: GatewayRequestProtocol
   model: string
   response: Record<string, unknown>
 }
@@ -230,7 +232,7 @@ export async function deleteGatewayKey(keyId: string): Promise<{ deleted: boolea
 export async function testGateway(payload: {
   model: string
   providerId: string
-  protocol: GatewayProtocol
+  protocol: GatewayRequestProtocol
   prompt?: string
   images?: Array<{ image_url: string }>
 }): Promise<GatewayTestResponse> {

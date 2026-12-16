@@ -8,6 +8,7 @@ from .channel_api import channel_http_endpoint
 from .android_model_login import android_model_login_status, cancel_android_model_login, start_android_model_login
 from .node_open_diagnostics import receive_browser_trace
 from .directory_api import clone_github_repo, create_folder
+from .gateway_voice_discovery import discover_gateway_voice
 
 
 class ApiRouteRegistry:
@@ -241,6 +242,7 @@ class ApiRouteRegistry:
         ("post", "/api/node-memory/clear-derived", lambda core: core.settings_api.clear_long_term_memory),
         ("post", "/api/logs/clear", lambda core: core.settings_api.clear_logs),
         ("get", "/api/settings", lambda core: core.settings_api.list_settings_sections),
+        ("post", "/api/settings/providers/realtime-discovery", lambda core: discover_gateway_voice),
         ("get", "/api/settings/{section}", lambda core: core.settings_api.get_settings_section),
         ("post", "/api/settings/{section}", lambda core: core.settings_api.update_settings_section),
         ("get", "/api/theme/presets", lambda core: core.settings_api.list_theme_presets),
@@ -311,7 +313,8 @@ class ApiRouteRegistry:
                 dependencies.append(Depends(require_registered_user))
             if path == "/api/files/git-clone":
                 dependencies.append(Depends(require_developer))
-            if path in {"/api/gateway/billing", "/api/gateway/billing/tasks", "/api/gateway/usage/{date_text}"}:
+            if path in {"/api/gateway/billing", "/api/gateway/billing/tasks", "/api/gateway/usage/{date_text}",
+                        "/api/settings/providers/realtime-discovery"}:
                 dependencies.append(Depends(require_owner))
             if path in {"/api/events/apply", "/api/events/delete", "/api/events/diagnostics"} or path.startswith("/api/profiles/"):
                 dependencies.append(Depends(require_owner))

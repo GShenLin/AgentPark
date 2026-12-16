@@ -27,11 +27,13 @@ from .usage_stats import GatewayUsageAccumulator
 from .usage_stats import PublicGatewayUsageStore
 from .request_diagnostics import GatewayRequestDiagnostics, summarize_request_parameters
 from .store import GatewayRouteError
+from .realtime import register_realtime_routes
 
 
 def register_public_gateway_routes(app: FastAPI, service: PublicGatewayService) -> None:
     access_log = PublicGatewayAccessLog(service.workspace_root)
     app.add_middleware(GatewayRequestDiagnostics, log=access_log, authorize=service.authorize)
+    register_realtime_routes(app, service, access_log)
     usage_store = PublicGatewayUsageStore(service.workspace_root)
     # Queued admissions must leave worker capacity for active streams to finish.
     dispatch_limiter = CapacityLimiter(40)
@@ -72,7 +74,7 @@ def register_public_gateway_routes(app: FastAPI, service: PublicGatewayService) 
             unauthorized = _error("responses", 401, "Invalid or missing AgentPark Endpoint Key.")
             unauthorized.headers["x-request-id"] = request_id
             return unauthorized
-        response = service.models(authorization.provider_id)
+        response = service.models(authorization.provider_id, authenticated=bool(authorization.key_id))
         access_log.record(
             "request_completed",
             **fields,
@@ -80,7 +82,7 @@ def register_public_gateway_routes(app: FastAPI, service: PublicGatewayService) 
             modelCount=len(response.get("data", [])),
             durationMs=_duration_ms(started_at),
         )
-        return JSONResponse(response, headers={"x-request-id": request_id})
+        return JSONResponse(response, headers={"x-request-id": request_id, "Cache-Control": "private, no-store"})
 
     @app.post("/v1/responses")
     async def responses(request: Request, payload: dict[str, Any]):

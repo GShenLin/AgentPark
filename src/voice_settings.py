@@ -38,5 +38,11 @@ def supports_openai_voice(config: dict) -> bool:
     return config.get("type") == "openai" and config.get("authMode") in {"codex", "oauth"}
 
 
+def gateway_voice_candidate(config: dict) -> bool:
+    """A saved API key connection may expose a gateway catalog. Only /models can confirm it."""
+    return (config.get("type") == "openai" and config.get("authMode", "api_key") == "api_key"
+            and bool(config.get("baseUrl")) and bool(config.get("apiKey") or config.get("authAccountId")))
+
+
 def voice_catalog() -> list[dict[str, str]]:
     return [{"id": voice, "label": voice.title()} for voice in get_args(RealtimeVoice)]

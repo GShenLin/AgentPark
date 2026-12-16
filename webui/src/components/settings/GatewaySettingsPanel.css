@@ -9,6 +9,8 @@
 .gateway-card { border: 1px solid var(--border-color, #303846); border-radius: 10px; padding: 16px; background: var(--panel-bg, rgba(17, 24, 39, .55)); }
 .card-head, .option-row, .form-actions, .row-actions, .key-form, .test-form { display: flex; align-items: center; gap: 10px; }
 .card-head { justify-content: space-between; margin-bottom: 14px; }
+.model-head { flex-wrap: wrap; }
+.model-head > :first-child { flex: 1 1 300px; }
 h2 { margin: 0 0 4px; color: var(--text-primary); }
 p { margin: 0; color: var(--text-secondary); }
 .endpoint-row { display: grid; gap: 5px; margin-bottom: 14px; }

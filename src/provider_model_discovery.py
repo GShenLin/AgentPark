@@ -287,6 +287,12 @@ def _model_id_from_item(item: Any, provider_type: str) -> str:
     if isinstance(item, str):
         value = item
     elif isinstance(item, dict):
+        # A voice route is selected in the node's voice catalog. Adding it to
+        # the main-model allowlist would send chat requests to a WebRTC route.
+        metadata = item.get("metadata")
+        if (item.get("owned_by") == "agentpark" and isinstance(metadata, dict)
+                and metadata.get("protocols") == ["realtime_calls"]):
+            return ""
         value = str(item.get("id") or item.get("slug") or item.get("name") or "").strip()
     else:
         value = ""

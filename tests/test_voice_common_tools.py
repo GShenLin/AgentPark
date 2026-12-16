@@ -8,6 +8,7 @@ import pytest
 
 from src.desktop_capture.contracts import CapturedFrame
 from src.providers.doubao_voice import DoubaoVoiceProvider
+from src.providers.gateway_realtime_voice import GatewayRealtimeVoiceProvider
 from src.providers.openai_realtime_voice import OpenAIRealtimeVoiceProvider, voice_session
 from src.providers.voice_provider import VoiceProvider
 from src.providers.voice_tools import VoiceToolResult
@@ -20,8 +21,9 @@ from src.voice_settings import VoiceSettings
 def test_every_provider_inherits_same_tools_and_rtc_only_changes_wire_format():
     expected = VoiceProvider.tools()
     assert {tool['name'] for tool in expected} == {
-        'delegate_to_node', 'capture_execution_screen', 'annotate_screen', 'read_composer_input', 'edit_composer_input'}
-    for provider in [OpenAIRealtimeVoiceProvider, DoubaoVoiceProvider, VolcengineRtcVoiceProvider]:
+        'delegate_to_node', 'capture_execution_screen', 'annotate_screen', 'read_composer_input', 'edit_composer_input',
+        'operate_desktop', 'steer_desktop_operation', 'stop_desktop_operation'}
+    for provider in [OpenAIRealtimeVoiceProvider, GatewayRealtimeVoiceProvider, DoubaoVoiceProvider, VolcengineRtcVoiceProvider]:
         assert provider.tools is VoiceProvider.tools
         assert provider.tools() == expected
     # One session's protocol transformation must not mutate the shared catalog.

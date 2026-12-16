@@ -15,13 +15,14 @@ from src.peer_network.egress_origin import egress_origin_scope
 from src.provider_auth.codex_oauth import CodexOAuthError
 from src.provider_auth.credentials import resolve_provider_request_credentials, uses_openai_oauth
 from src.provider_auth.store import get_account
+from src.providers.openai_realtime_voice import OpenAIRealtimeVoiceProvider
 
 from .access_log import PublicGatewayAccessLog
 from .store import PublicGatewayStore
 from .billing import daily_billing_records, monthly_billing
 from .usage_stats import BillingDevice, PublicGatewayUsageStore, UsageBreakdown
 from .usage_stats import GatewayUsageAccumulator
-from .protocols import IMAGE_PROTOCOLS
+from .protocols import IMAGE_PROTOCOLS, REALTIME_PROTOCOL
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ class PublicGatewayService:
         key_id, key_name, provider_id = identity
         return GatewayAuthorization(True, key_name, key_id, provider_id)
 
-    def models(self, provider_id: str | None = None) -> dict[str, Any]:
+    def models(self, provider_id: str | None = None, *, authenticated: bool = True) -> dict[str, Any]:
         return {
             "object": "list",
             "data": [
@@ -110,9 +111,11 @@ class PublicGatewayService:
                     "metadata": {
                         "providerId": item["providerId"],
                         "protocols": item["protocols"],
+                        **({"voice": OpenAIRealtimeVoiceProvider.catalog()}
+                           if REALTIME_PROTOCOL in item["protocols"] else {}),
                     },
                 }
-                for item in self.store.list_public_models(provider_id)
+                for item in self.store.list_public_models(provider_id, authenticated=authenticated)
             ],
         }
 
@@ -188,6 +191,8 @@ class PublicGatewayService:
         if not isinstance(payload, dict):
             raise ValueError("Gateway test payload must be an object.")
         protocol = str(payload.get("protocol") or "responses").strip()
+        if protocol == REALTIME_PROTOCOL:
+            raise ValueError("Realtime voice calls require a WebRTC offer. Test the connection from an agent.")
         model = str(payload.get("model") or "").strip()
         prompt = str(payload.get("prompt") or "Reply with exactly: AgentPark gateway ready.").strip()
         if protocol == "responses":

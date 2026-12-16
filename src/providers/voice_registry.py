@@ -3,19 +3,23 @@ from .openai_realtime_voice import OpenAIRealtimeVoiceProvider
 from .doubao_voice import DoubaoVoiceProvider
 from .volcengine_rtc_voice import VolcengineRtcVoiceProvider
 from .voice_provider import VoiceProvider
+from .gateway_realtime_voice import GatewayRealtimeVoiceProvider
 
-PROVIDERS: tuple[type[VoiceProvider], ...] = (OpenAIRealtimeVoiceProvider, DoubaoVoiceProvider, VolcengineRtcVoiceProvider)
+LOCAL_CATALOGS: tuple[type[VoiceProvider], ...] = (
+    OpenAIRealtimeVoiceProvider, DoubaoVoiceProvider, VolcengineRtcVoiceProvider,
+)
 
 
 def voice_provider(config: dict) -> VoiceProvider:
-    for provider in PROVIDERS:
+    for provider in (*LOCAL_CATALOGS, GatewayRealtimeVoiceProvider):
         if provider.accepts(config):
             return provider()
-    raise ValueError("所选 Provider 尚无实时语音实现，请选择 Codex 登录或豆包语音 Provider。")
+    raise ValueError("所选供应商尚无实时语音配置。请在智能体的语音设置中选择可用的供应商。")
 
 
 def provider_voice_catalog(config: dict) -> dict | None:
-    for provider in PROVIDERS:
+    # Catalog generation is local. A compatible chat endpoint alone never advertises voice.
+    for provider in LOCAL_CATALOGS:
         if provider.accepts(config):
             return provider.catalog()
     return None

@@ -10,6 +10,13 @@ from .voice_provider import VoiceCall, VoiceModel, VoiceOption, VoiceProvider
 from .openai_realtime_screen import OpenAIRealtimeScreen
 
 
+class RealtimeCallError(ValueError):
+    """Separate the upstream HTTP status from vendor-specific diagnostic text."""
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 def voice_session(context: str, settings: VoiceSettings) -> dict:
     return {
         "type": "realtime", "model": settings.model,
@@ -79,7 +86,7 @@ class OpenAIRealtimeVoiceProvider(VoiceProvider):
             for value in credentials.headers.values():
                 if value:
                     detail = detail.replace(value, "[redacted]").replace(value.removeprefix("Bearer "), "[redacted]")
-            raise ValueError(f"创建 Realtime 通话失败（HTTP {response.status_code}）：{detail}")
+            raise RealtimeCallError(response.status_code, f"创建 Realtime 通话失败（HTTP {response.status_code}）：{detail}")
         if not response.body.startswith("v=0") or "m=audio" not in response.body:
             raise ValueError("Realtime 未返回有效的 WebRTC 音频连接信息。")
         return VoiceCall(sdp=response.body, model=settings.model, protocol=self.protocol,

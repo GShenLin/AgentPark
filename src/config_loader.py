@@ -518,6 +518,7 @@ class ConfigLoader:
         """Return validated Provider metadata without resolving local credentials."""
         from src.provider_models import account_discovery_binding
         from src.providers.voice_registry import provider_voice_catalog
+        from src.voice_settings import gateway_voice_candidate
         _, _, providers = self._load_provider_document()
         catalog = {}
         for raw_provider_name, provider_payload in providers.items():
@@ -542,6 +543,8 @@ class ConfigLoader:
                 "features": copy.deepcopy(provider.get("features") or {}),
                 "voice": provider_voice_catalog(provider),
             }
+            if gateway_voice_candidate(provider):
+                catalog_entry["gateway_voice_candidate"] = True
             if declares_model_allowlist:
                 catalog_entry["models"] = provider_model_ids(provider)
             if include_discovery_binding:

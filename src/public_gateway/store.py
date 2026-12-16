@@ -9,12 +9,14 @@ import secrets
 import time
 from typing import Any
 
-from src.cli_provider_runtime.provider_adapter import provider_protocol
 from src.config_loader import ConfigLoader
 from src.file_transaction import atomic_write_text
 from src.file_transaction import run_with_interprocess_lock
 from src.workspace_settings import get_workspace_root
-from .protocols import PROTOCOLS, supported_protocols
+from .protocols import (
+    PROTOCOLS, REALTIME_PROTOCOL, provider_descriptor, supported_protocols,
+    supports_realtime_calls, validate_realtime_route,
+)
 
 
 CONFIG_VERSION = 1
@@ -121,7 +123,9 @@ class PublicGatewayStore:
         provider_config = self._validate_model_source(model)
         return model, {**provider_config, "model": safe_id}
 
-    def list_public_models(self, provider_id: str | None = None) -> list[dict[str, Any]]:
+    def list_public_models(
+        self, provider_id: str | None = None, *, authenticated: bool = True,
+    ) -> list[dict[str, Any]]:
         config = self.load_config()
         if not config["enabled"]:
             return []
@@ -134,29 +138,30 @@ class PublicGatewayStore:
             if model_id in models:
                 ambiguous.add(model_id)
             models[model_id] = item
-        return [item for model_id, item in models.items() if model_id not in ambiguous]
+        available = []
+        for model_id, item in models.items():
+            if model_id in ambiguous:
+                continue
+            if REALTIME_PROTOCOL in item["protocols"]:
+                # The source may have been removed or switched to API key mode
+                # since publication. Never resolve account credentials on discovery.
+                if not authenticated:
+                    continue
+                source = ConfigLoader().get_provider_catalog().get(item["providerId"])
+                if source is None or not supports_realtime_calls(source):
+                    continue
+            available.append(item)
+        return available
 
     def list_providers(self) -> list[dict[str, Any]]:
         output: list[dict[str, Any]] = []
         for provider_id, config in ConfigLoader().get_provider_catalog().items():
             try:
-                protocols = supported_protocols(config)
-                if not protocols:
-                    continue
-                protocol = "images" if protocols[0] == "images_generations" else provider_protocol(config)
+                descriptor = provider_descriptor(provider_id, config)
             except ValueError:
                 continue
-            auth_provider = str(config.get("authProvider") or config.get("type") or "").strip().lower()
-            output.append(
-                {
-                    "id": provider_id,
-                    "model": str(config.get("model") or ""),
-                    "protocol": protocol,
-                    "protocols": list(protocols),
-                    "authProvider": auth_provider,
-                    "kind": "provider",
-                }
-            )
+            if descriptor:
+                output.append(descriptor)
         return sorted(output, key=lambda item: item["id"].lower())
 
     def list_source_errors(self) -> list[dict[str, str]]:
@@ -318,6 +323,7 @@ class PublicGatewayStore:
                 raise ValueError(f"Unsupported Gateway protocol: {protocol!r}.")
             if protocol not in normalized_protocols:
                 normalized_protocols.append(protocol)
+        validate_realtime_route(model_id, normalized_protocols)
         enabled = payload.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("Gateway model enabled must be a boolean.")

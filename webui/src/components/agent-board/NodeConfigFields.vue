@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { voiceFieldChanges, voiceFieldOptions, voiceProviderHint } from '../../voice/voiceSettingsFields'
+import { useGatewayVoiceDiscovery } from '../../voice/useGatewayVoiceDiscovery'
 import type { ProviderInfo } from '../../api'
 import { useNodePromptLibrary } from './useNodePromptLibrary'
 import { ASSET_FIELD_KEYS } from '../../composables/droppedPaths'
@@ -127,7 +128,7 @@ const explicitDirtyKeySet = computed(() => new Set(props.explicitDirtyKeys))
 
 function setField(key: string, value: any, applyMode: NodeConfigFieldApplyMode = 'immediate') {
   if (isPromptLibraryField(key)) clearPromptMessage()
-  const changes = props.typeId === 'agent_node' ? voiceFieldChanges(props.schema, props.fields, key, value) : { [key]: value }
+  const changes = props.typeId === 'agent_node' ? voiceFieldChanges(voiceSchema.value, props.fields, key, value) : { [key]: value }
   // Synchronous changes are persisted together by the form's auto-apply queue.
   for (const [field, next] of Object.entries(changes)) emit('update-field', field, next, applyMode)
 
@@ -265,7 +266,7 @@ function getFieldOptions(key: string) {
     return savedModel ? [{ value: savedModel, label: savedModel }] : []
   }
   if (props.typeId === 'agent_node') {
-    const options = voiceFieldOptions(props.schema, props.fields, key)
+    const options = voiceFieldOptions(voiceSchema.value, props.fields, key, checkingSelected.value)
     if (options) return options
   }
   if (isToolSelectionField(key)) {
@@ -393,6 +394,12 @@ watch(
     resetFieldGroups()
   },
 )
+
+const { schema: voiceSchema, progress: voiceProgress, errors: voiceErrors, checkingSelected } =
+  useGatewayVoiceDiscovery(props, () => (
+    props.typeId === 'agent_node' && !props.forPreset && fieldGroupOpen.value.voice === true
+    && schemaKeys.value.includes('voice_provider_id')
+  ))
 
 watch(
   () => activeSupportModes.value.join('|'),
@@ -670,7 +677,11 @@ watch(
       </div>
 
           <span v-if="getFieldHint(key)" class="field-hint">{{ getFieldHint(key) }}</span>
-          <span v-if="key === 'voice_provider_id'" class="field-hint">{{ voiceProviderHint(schema, fields) }}</span>
+          <template v-if="key === 'voice_provider_id'">
+            <span v-if="voiceProgress" class="field-hint" role="status">{{ voiceProgress }}</span>
+            <span v-for="message in voiceErrors" :key="message" class="field-hint voice-error" role="alert">{{ message }}</span>
+            <span class="field-hint">{{ voiceProviderHint(voiceSchema, fields, !!voiceProgress || !!voiceErrors.length) }}</span>
+          </template>
           <span v-if="isPromptLibraryField(key) && promptLibraryField === key && promptActionMessage" class="field-prompt-message">{{ promptActionMessage }}</span>
           <span v-if="enableAssetDrop && isAssetFieldKey(key)" class="field-drop-hint">{{ t('board.dropAssets') }}</span>
         </component>
@@ -807,6 +818,11 @@ watch(
 
 .field-prompt-message {
   color: var(--accent-green);
+}
+
+.voice-error {
+  color: var(--accent-red);
+  overflow-wrap: anywhere;
 }
 
 .field-drop-target .field-input {

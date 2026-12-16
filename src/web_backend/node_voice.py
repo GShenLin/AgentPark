@@ -77,17 +77,23 @@ class VoiceLease:
     visual_generation: int = 0
     conversation_id: str = DEFAULT_SESSION_ID
 
-    def close(self):
+    def invalidate(self):
         self.screenshots.clear()
         self.screenshot_requests.clear()
         self.visual_generation += 1
         if self.annotations is not None:
             self.annotations.close()
             self.annotations = None
+
+    def close_media(self):
         if self.call is not None and self.call.session is not None:
             self.call.session.close()
         if self.call is not None and self.call.screen is not None:
             self.call.screen.close()
+
+    def close(self):
+        self.invalidate()
+        self.close_media()
 
 
 class NodeVoiceApi:
@@ -203,6 +209,8 @@ class NodeVoiceApi:
         except BaseException:
             if answer.session is not None:
                 await answer.session.aclose()
+            if answer.screen is not None:
+                await asyncio.to_thread(answer.screen.close)
             raise
         return {"session_id": session_id, **answer.connection(), "model": answer.model,
                 "protocol": answer.protocol}
@@ -233,11 +241,7 @@ class NodeVoiceApi:
         with self._lock:
             calls = [lease.call for lease in self._leases.values() if lease.call is not None]
             for lease in self._leases.values():
-                lease.visual_generation += 1
-                lease.screenshots.clear()
-                lease.screenshot_requests.clear()
-                if lease.annotations:
-                    lease.annotations.close()
+                lease.invalidate()
             self._leases.clear()
         await asyncio.gather(*(call.session.aclose() for call in calls if call.session is not None))
         await asyncio.gather(*(asyncio.to_thread(call.screen.close) for call in calls
@@ -358,11 +362,15 @@ class NodeVoiceApi:
                 lease.finished = payload
                 lease.expires = time.monotonic() + 3600
                 self.desktop.close_session(session_id)
-                lease.close()
-            self.core.graph_runtime._log_graph_event(
-                graph_id, "node_voice_recorded", node_id=node_id, record_id=record_id,
-            )
-            return {"ok": True, "record_id": record_id}
+                lease.invalidate()
+        # A gateway-backed screen sink performs network I/O when it closes.
+        # Never keep other nodes waiting on the ordinary hang-up path.
+        if lease is not None:
+            lease.close_media()
+        self.core.graph_runtime._log_graph_event(
+            graph_id, "node_voice_recorded", node_id=node_id, record_id=record_id,
+        )
+        return {"ok": True, "record_id": record_id}
 
     def end(self, node_id: str, session_id: str, request: Request, graph_id: str = "default"):
         graph_id = self.core.graph_runtime._sanitize_graph_id(graph_id)
@@ -370,6 +378,7 @@ class NodeVoiceApi:
             lease = self._lease(session_id, node_id, graph_id, request)
             self._receipts.abandon(node_id, graph_id, session_id, lease.owner)
             self.desktop.close_session(session_id)
-            lease.close()
+            lease.invalidate()
             del self._leases[session_id]
+        lease.close_media()
         return {"ok": True}

@@ -7,7 +7,7 @@ import {
   testGateway,
   updateGatewayKey,
   type GatewayModel,
-  type GatewayProtocol,
+  type GatewayRequestProtocol,
 } from '../../gatewayApi'
 import ActionButton from '../ActionButton.vue'
 import DangerButton from '../DangerButton.vue'
@@ -18,7 +18,7 @@ import { t } from '../../i18n'
 import GatewayAccessPanel from './GatewayAccessPanel.vue'
 import GatewayEgressPanel from './GatewayEgressPanel.vue'
 import GatewayModelsEditor from './GatewayModelsEditor.vue'
-import { gatewayProtocolOptions as protocolOptions } from './gatewayModelEditor'
+import { gatewayProtocolOptions as protocolOptions, isRealtimeRoute } from './gatewayModelEditor'
 import { useGatewaySettingsEditor } from './gatewaySettingsEditor'
 
 const editor = useGatewaySettingsEditor()
@@ -33,22 +33,20 @@ const createdKey = ref('')
 const keyName = ref('')
 const customKey = ref('')
 const testModel = ref('')
-const testProtocol = ref<GatewayProtocol>('responses')
+const testProtocol = ref<GatewayRequestProtocol>('responses')
 const testPrompt = ref('Reply with exactly: AgentPark gateway ready.')
 const testResult = ref('')
 const testImageUrl = ref('')
 const testImages = ref<string[]>([])
 
 const testModelValue = (model: GatewayModel) => JSON.stringify([model.providerId, model.id])
-const selectedModel = computed(() => (
-  settings.value?.models.find((item) => testModelValue(item) === testModel.value) || null
-))
-const enabledModels = computed(() => settings.value?.models.filter((model) => model.enabled) || [])
-const availableTestProtocols = computed(() => selectedModel.value?.protocols || [])
+const testableModels = computed(() => settings.value?.models.filter((model) => model.enabled && !isRealtimeRoute(model)) || [])
+const selectedModel = computed(() => testableModels.value.find((item) => testModelValue(item) === testModel.value))
+const availableTestProtocols = computed(() => selectedModel.value?.protocols.filter(protocol => protocol !== 'realtime_calls') || [])
 const endpointBase = computed(() => `${window.location.origin}/v1`)
 function syncSavedModels() {
-  if (!enabledModels.value.some((model) => testModelValue(model) === testModel.value)) {
-    const firstModel = enabledModels.value[0]
+  if (!selectedModel.value) {
+    const firstModel = testableModels.value[0]
     testModel.value = firstModel ? testModelValue(firstModel) : ''
   }
   testResult.value = ''
@@ -193,7 +191,7 @@ onMounted(load)
         </div>
         <div class="endpoint-row">
           <code>{{ endpointBase }}</code>
-          <span>/models · /responses · /chat/completions · /messages · /images/generations · /images/edits (JSON)</span>
+          <span>/models · /responses · /chat/completions · /messages · /images/generations · /images/edits (JSON) · /realtime/calls (AgentPark JSON)</span>
         </div>
         <div v-if="settings" class="option-row">
           <label><FormCheckbox v-model="enabled" :disabled="loading || saving" /> {{ t('gateway.enable') }}</label>
@@ -207,7 +205,6 @@ onMounted(load)
       <GatewayModelsEditor
         v-if="settings"
         :editor="models"
-        :providers="settings.providers"
         :disabled="loading || saving"
       />
 
@@ -266,9 +263,9 @@ onMounted(load)
             <p>{{ t('gateway.testHelp') }}</p>
           </div>
         </div>
-        <div class="test-form">
+        <div v-if="testableModels.length" class="test-form">
           <FormSelect v-model="testModel" @change="syncTestProtocol">
-            <option v-for="model in enabledModels" :key="testModelValue(model)" :value="testModelValue(model)">
+            <option v-for="model in testableModels" :key="testModelValue(model)" :value="testModelValue(model)">
               {{ model.id }} · {{ model.providerId }}
             </option>
           </FormSelect>

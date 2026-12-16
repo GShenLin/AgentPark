@@ -1,5 +1,6 @@
 """Voice-call fields are independent of the node's inference Provider and modes."""
 from src.providers.voice_registry import provider_voice_catalog
+from src.voice_settings import gateway_voice_candidate
 
 
 VOICE_CONFIG_SCHEMA = {
@@ -32,6 +33,10 @@ def materialize_voice_schema(schema: dict, providers: dict) -> dict:
     result["voice_provider_id"] = {
         **VOICE_CONFIG_SCHEMA["voice_provider_id"],
         "catalogs": catalogs,
+        "gateway_candidates": [
+            key for key, config in sorted(providers.items()) if key not in catalogs
+            and (config.get("gateway_voice_candidate") is True or gateway_voice_candidate(config))
+        ],
         "options": [
             {"value": "", "label": "请选择语音 Provider"},
             *[
