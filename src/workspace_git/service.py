@@ -17,7 +17,7 @@ from .contracts import (
 )
 from .files import get_diff, read_repo_file, write_repo_file
 from .paths import require_repo_root, resolve_git_dir, resolve_repo_root, validate_repo_relative_path
-from .runner import repo_operation_lock, run_git, run_git_raw
+from .runner import repo_operation_lock, run_git, run_git_network, run_git_raw
 from .status_parser import parse_porcelain_v2_z
 
 
@@ -297,7 +297,7 @@ def commit_changes(workspace_path: Path, message: str) -> GitCommandResponse:
 def fetch_remote(workspace_path: Path) -> GitCommandResponse:
     repo_root = require_repo_root(workspace_path)
     with repo_operation_lock(repo_root):
-        output = run_git(repo_root, ["fetch", "--prune"], timeout=NETWORK_TIMEOUT_SECONDS)
+        output = run_git_network(repo_root, ["fetch", "--prune"], timeout=NETWORK_TIMEOUT_SECONDS)
         status = get_status(workspace_path)
     return GitCommandResponse(
         ok=True, action="fetch", summary="Fetched remote updates.", stdout=output.stdout, stderr=output.stderr, status=status
@@ -307,7 +307,7 @@ def fetch_remote(workspace_path: Path) -> GitCommandResponse:
 def pull_remote(workspace_path: Path) -> GitCommandResponse:
     repo_root = require_repo_root(workspace_path)
     with repo_operation_lock(repo_root):
-        output = run_git(repo_root, ["pull"], timeout=NETWORK_TIMEOUT_SECONDS)
+        output = run_git_network(repo_root, ["pull"], timeout=NETWORK_TIMEOUT_SECONDS)
         status = get_status(workspace_path)
     return GitCommandResponse(
         ok=True, action="pull", summary="Pulled remote changes.", stdout=output.stdout, stderr=output.stderr, status=status
@@ -328,7 +328,7 @@ def push_remote(workspace_path: Path) -> GitCommandResponse:
             args = ["push", "--set-upstream", remote_name, current.branch]
         else:
             args = ["push"]
-        output = run_git(repo_root, args, timeout=NETWORK_TIMEOUT_SECONDS)
+        output = run_git_network(repo_root, args, timeout=NETWORK_TIMEOUT_SECONDS)
         status = get_status(workspace_path)
     return GitCommandResponse(
         ok=True, action="push", summary="Pushed commits to remote.", stdout=output.stdout, stderr=output.stderr, status=status

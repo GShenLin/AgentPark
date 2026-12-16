@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+import time
 from typing import Iterator
 
 from .contracts import GitCommandError, GitWorkspaceError
@@ -67,10 +68,14 @@ def run_git(
     check: bool = True,
     input_bytes: bytes | None = None,
     max_output_bytes: int = MAX_GIT_OUTPUT_BYTES,
+    stable_diagnostics: bool = False,
 ) -> GitRunOutput:
     git = _git_executable()
     cmd = [git, "--no-pager", "-c", "core.quotepath=false", *args]
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    env = _git_env()
+    if stable_diagnostics:
+        env.update(LC_ALL="C", LANGUAGE="C")
     try:
         completed = subprocess.run(
             cmd,
@@ -79,7 +84,7 @@ def run_git(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
-            env=_git_env(),
+            env=env,
             creationflags=creationflags,
             check=False,
         )
@@ -109,6 +114,30 @@ def run_git(
             returncode=output.returncode,
         )
     return output
+
+
+def run_git_network(cwd: Path, args: list[str], *, timeout: float) -> GitRunOutput:
+    deadline = time.monotonic() + timeout
+    try:
+        return run_git(cwd, args, timeout=timeout, stable_diagnostics=True)
+    except GitCommandError as exc:
+        remaining = deadline - time.monotonic()
+        lines = exc.stderr.splitlines()
+        if (
+            remaining <= 0
+            or exc.returncode != 128
+            or "remote: Failed to authenticate user" not in lines
+            or not any(
+                line.startswith(("fatal: Authentication failed for 'http://", "fatal: Authentication failed for 'https://"))
+                and line.endswith("'")
+                for line in lines
+            )
+        ):
+            raise
+
+    # Git rejects the failed HTTP credential before exiting. The next command
+    # asks the helper again, allowing GCM to refresh a stale access token.
+    return run_git(cwd, args, timeout=remaining, stable_diagnostics=True)
 
 
 def run_git_raw(
