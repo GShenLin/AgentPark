@@ -11,6 +11,7 @@ from src.harness.contracts import HarnessContext
 from src.harness.process_manager import HarnessProcesses
 from src.harness.reasoning_config import reasoning_options
 from src.message_protocol import build_text_envelope, envelope_text, normalize_envelope
+from src.node_storage.node_message_delivery import GROUP_TASK_SOURCES
 from src.node_stream_protocol import build_node_response_started
 from src.provider_selection_schema import provider_selection_schema
 from src.provider_options import build_provider_options_for_support_modes, provider_options_include_private
@@ -73,6 +74,15 @@ class HarnessNode(BaseNode):
         text = envelope_text(input_message).strip()
         if not text:
             raise ValueError(f"{self.name} node input contains no text or representable resource.")
+        if (self.harness_id == "acp_agent" and ctx.get("source") in GROUP_TASK_SOURCES
+                and isinstance(ctx.get("restart_recovery"), dict)):
+            # ACP resumes native history. Keep the recovery instruction out of
+            # the persisted envelope and retain the input if the first send failed.
+            text = (
+                "AgentPark restart recovery: continue the interrupted group turn. "
+                "The original input follows for context. Check session history and "
+                "resume only unfinished work. Do not repeat completed actions.\n\n" + text
+            )
         explicit = str(ctx.get("node_config_path") or "").strip()
         config_path = os.path.abspath(explicit) if explicit else os.path.join(
             os.path.dirname(self._resolve_memory_path(ctx)), "config.json")

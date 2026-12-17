@@ -83,12 +83,20 @@ def _locations(memory_path: str, messages_path: str) -> list[RecordLocation]:
              for directory in iter_archive_date_dirs(node_dir, reverse=False)]
     paths.append(active_paths(node_dir)["messages_path"])
     result = []
+    inputs: dict[str, dict] = {}
     for path in paths:
         try:
             stat = os.stat(path)
         except FileNotFoundError:
             continue
-        result.extend(_file_index(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        for item in _file_index(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
+            # Older restart checkpoints appended the same input again after tool
+            # progress. Keep its first position and all subsequent turn details.
+            if item.role in USER_ROLES and item.body is not None:
+                if inputs.get(item.record_id) == item.body:
+                    continue
+                inputs[item.record_id] = item.body
+            result.append(item)
     # The assistant and its sidecar can lie on opposite sides of archive rotation.
     copies = dict(item.legacy_tool_reply for item in result if item.legacy_tool_reply is not None)
     for i, item in enumerate(result):
