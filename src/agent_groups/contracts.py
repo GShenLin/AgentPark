@@ -237,6 +237,7 @@ class MoveMember(Contract):
     target_group_id: Identifier | None
     expected_source: Identifier | None
     role: str = Field(default="", max_length=2000)
+    dissolve_if_singleton: bool = False
 
 
 class UpdateMemberRole(Contract):

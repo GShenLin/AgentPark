@@ -254,14 +254,16 @@ def build_companion_mcp(core: object) -> FastMCP:
         member_id: str,
         title: str,
         prompt: str,
+        member_session_id: str | None = None,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Leader only: dispatch an asynchronous task to a group member; results return to your current session."""
+        """Leader only: dispatch an asynchronous task to a group member; pass member_session_id to reuse an existing session or omit to start a fresh one."""
         return await _run_blocking_tool(
             group_tools.dispatch_group_task,
             member_id=member_id,
             title=title,
             prompt=prompt,
+            member_session_id=member_session_id,
             caller=_caller_from_context(ctx),
         )
 

@@ -80,7 +80,7 @@ class GroupMembership:
             return group
 
     def move(self, node_id: str, target_group_id: str | None, *, expected_source: str | None,
-             role: str = "", private: bool = False) -> AgentGroup | None:
+             role: str = "", private: bool = False, dissolve_if_singleton: bool = False) -> AgentGroup | None:
         member = GroupMember(node_id=node_id, role=role)
         with self.repo.transaction() as db:
             row = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
@@ -95,7 +95,7 @@ class GroupMembership:
             if source_id:
                 source = self.repo.read(db, source_id)
                 detach_member(self.repo, db, source, node_id)
-                if source.bounds is None and len(source.members) <= 1:
+                if (dissolve_if_singleton or source.bounds is None) and len(source.members) <= 1:
                     self._dissolve_in_tx(db, source)
             if target:
                 # Membership removal must never publish previously private collaboration history.
@@ -130,7 +130,7 @@ class GroupMembership:
             if source_id is not None:
                 source = self.repo.read(db, source_id)
                 detach_member(self.repo, db, source, member_id)
-                if source.bounds is None and len(source.members) <= 1:
+                if len(source.members) <= 1:
                     self._dissolve_in_tx(db, source)
             if target_group_id is not None:
                 target = self.repo.read(db, target_group_id)

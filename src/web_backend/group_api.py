@@ -197,7 +197,8 @@ class GroupApi:
         private = self.core.node_ops._node_is_private(graph_id, node_id)
         with group_errors():
             group = GroupMembership(repo).move(node_id, payload.target_group_id,
-                expected_source=payload.expected_source, role=payload.role, private=private)
+                expected_source=payload.expected_source, role=payload.role, private=private,
+                dissolve_if_singleton=payload.dissolve_if_singleton)
         return {"group": group}
 
     def update_member_role(self, graph_id: str, group_id: str, node_id: str,

@@ -39,6 +39,7 @@ class CompanionMcpGroupTools:
         member_id: str,
         title: str,
         prompt: str,
+        member_session_id: str | None = None,
         caller: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         graph_id, node_id, session_id, _ = self._require_caller(caller)
@@ -46,6 +47,7 @@ class CompanionMcpGroupTools:
             "member_id": member_id,
             "title": title,
             "prompt": prompt,
+            "member_session_id": member_session_id or None,
         })
         return self._run(lambda: self.core.group_tasks.dispatch_task(graph_id, node_id, session_id, command))
 

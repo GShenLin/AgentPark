@@ -9,10 +9,11 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from src.agent_groups.contracts import GroupPermissionError
+from src.agent_groups.contracts import GroupConflict, GroupPermissionError
 from src.agent_groups.delegation import DispatchGroupTask, ListGroupTasks, ReportGroupTaskResult
 from src.agent_groups.membership import GroupMembership
 from src.agent_groups.repository import GroupRepository
+from src.node_storage.node_session_store import create_session, write_session
 from src.web_backend.companion_mcp_groups import CompanionMcpGroupTools
 from src.web_backend.group_api import register_group_routes
 from src.web_backend.group_task_runtime import GroupTaskRuntime, extract_group_task_meta
@@ -147,6 +148,21 @@ def test_sidebar_assign_creates_boundsless_group_and_auto_dissolves_when_ungroup
     assert removed_last.status_code == 200
     assert client.get("/api/graphs/proj/groups").json()["groups"] == []
 
+    # Removing the last member of a canvas-created (bounds!=None) group from sidebar also dissolves it.
+    bounded = client.post("/api/graphs/proj/groups", json={
+        "name": "Canvas Team",
+        "bounds": {"x": 0, "y": 0, "width": 600, "height": 320},
+        "members": [{"node_id": "leader"}, {"node_id": "coder"}],
+    })
+    assert bounded.status_code == 200
+    removed_from_sidebar = client.put("/api/graphs/proj/group-members/coder", json={
+        "target_group_id": None,
+        "expected_source": bounded.json()["id"],
+        "dissolve_if_singleton": True,
+    })
+    assert removed_from_sidebar.status_code == 200
+    assert client.get("/api/graphs/proj/groups").json()["groups"] == []
+
 
 def test_list_group_exposes_note_tools_skills_and_sanitized_config(tmp_path):
     graph_dir, core, *_ = _build_env(tmp_path)
@@ -279,3 +295,69 @@ def test_companion_mcp_group_tools_bind_caller_session(tmp_path):
     done = mcp_tools.report_group_task_result(summary="MCP 汇报成功", caller=member_caller)
     assert done["ok"] is True
     assert enqueued_feedback[0]["payload"]["session_id"] == "mcp-sess-7"
+
+
+def test_list_group_exposes_recent_sessions_and_dispatch_can_reuse_existing_session(tmp_path):
+    graph_dir, core, enqueued_tasks, enqueued_pending, _, _ = _build_env(tmp_path)
+    repo = GroupRepository(graph_dir)
+    GroupMembership(repo).assign_under("coder", "leader", group_name="MF_Antigravity")
+
+    coder_cfg = str(graph_dir / "coder" / "config.json")
+    active_session = create_session(coder_cfg, "工具边界排查")
+    archived_session = create_session(coder_cfg, "旧归档会话")
+    archived_session["archived"] = True
+    write_session(coder_cfg, archived_session)
+    chat_session = create_session(coder_cfg, "项目群聊", group_chat_id="chat-1")
+
+    listing = core.group_tasks.list_group("proj", "leader")
+    coder = next(m for m in listing["members"] if m["node_id"] == "coder")
+    assert coder["supports_sessions"] is True
+    session_ids = [item["session_id"] for item in coder["recent_sessions"]]
+    assert active_session["id"] in session_ids
+    assert archived_session["id"] not in session_ids
+    assert chat_session["id"] not in session_ids
+
+    # Reusing an active session routes via enqueue_node_instance_pending with explicit session_id.
+    res = core.group_tasks.dispatch_task(
+        "proj", "leader", "leader-sess-1",
+        DispatchGroupTask(
+            member_id="coder",
+            title="补齐空字符串校验",
+            prompt="请在刚才那次修改的基础上补上空字符串校验",
+            member_session_id=active_session["id"],
+        ),
+    )
+    assert res["ok"] is True
+    assert res["reused_session"] is True
+    assert res["task"]["member_session_id"] == active_session["id"]
+    assert enqueued_tasks == []
+    assert len(enqueued_pending) == 1
+    assert enqueued_pending[0]["node_id"] == "coder"
+    assert enqueued_pending[0]["payload"]["session_id"] == active_session["id"]
+    assert enqueued_pending[0]["payload"]["source"] == "group_task"
+
+    # Archived, missing, or group-chat sessions are rejected cleanly.
+    for bad_id in (archived_session["id"], "0" * 32, chat_session["id"]):
+        with pytest.raises(GroupConflict):
+            core.group_tasks.dispatch_task(
+                "proj", "leader", "leader-sess-1",
+                DispatchGroupTask(
+                    member_id="coder",
+                    title="Invalid reuse",
+                    prompt="Should fail",
+                    member_session_id=bad_id,
+                ),
+            )
+
+    # Companion MCP also forwards member_session_id cleanly.
+    mcp_tools = CompanionMcpGroupTools(core)
+    mcp_res = mcp_tools.dispatch_group_task(
+        member_id="coder",
+        title="MCP 续接会话",
+        prompt="继续测试",
+        member_session_id=active_session["id"],
+        caller={"graph_id": "proj", "node_id": "leader", "session_id": "mcp-sess-9"},
+    )
+    assert mcp_res["ok"] is True
+    assert mcp_res["reused_session"] is True
+    assert mcp_res["task"]["member_session_id"] == active_session["id"]

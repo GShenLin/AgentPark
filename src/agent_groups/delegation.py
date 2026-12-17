@@ -9,6 +9,7 @@ from pydantic import Field
 
 from src.node_storage.graph_config_file import read_graph_config
 from src.node_storage.node_config_service import read_node_config_optional
+from src.node_storage.node_session_store import SESSION_NODE_TYPES, list_sessions
 from src.node_storage.node_state_machine import parse_node_state
 from src.web_backend.node_notes import normalize_node_notes
 
@@ -38,6 +39,10 @@ class DispatchGroupTask(Contract):
     member_id: Identifier
     title: Title
     prompt: Text
+    member_session_id: Identifier | None = Field(
+        default=None,
+        description="Optional existing session_id on the member node to continue/follow up in; omit to start a fresh task session.",
+    )
 
 
 class ListGroupTasks(Contract):
@@ -84,6 +89,32 @@ def _sanitize_node_config(raw: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _recent_member_sessions(config_path: Path, type_id: str, *, limit: int = 8) -> list[dict[str, str]]:
+    if type_id not in SESSION_NODE_TYPES or not config_path.is_file():
+        return []
+    try:
+        rows = list_sessions(str(config_path))
+    except Exception:
+        return []
+    active = [
+        row for row in rows
+        if isinstance(row, dict)
+        and not row.get("archived")
+        and not row.get("deleted")
+        and not row.get("group_chat_id")
+    ]
+    active.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    return [
+        {
+            "session_id": str(row.get("id") or ""),
+            "title": str(row.get("title") or ""),
+            "created_at": str(row.get("created_at") or ""),
+        }
+        for row in active[:limit]
+        if str(row.get("id") or "")
+    ]
+
+
 def _read_graph_notes(graph_dir: Path) -> dict[str, str]:
     graph_config_path = graph_dir / "graph.json"
     if not graph_config_path.is_file():
@@ -115,10 +146,11 @@ def inspect_group_members(
         if not isinstance(raw_cfg, dict):
             raw_cfg = {}
         pending = raw_cfg.get("pending")
+        type_id = str(raw_cfg.get("type_id") or "")
         members_payload.append({
             "node_id": member.node_id,
             "name": str(raw_cfg.get("DisplayName") or member.node_id),
-            "type_id": str(raw_cfg.get("type_id") or ""),
+            "type_id": type_id,
             "is_leader": member.node_id == group.leader_id,
             "is_self": member.node_id == actor_id,
             "note": notes.get(member.node_id, ""),
@@ -126,6 +158,8 @@ def inspect_group_members(
             "state": parse_node_state(raw_cfg.get("state")),
             "pending_count": len(pending) if isinstance(pending, list) else 0,
             "active_task_count": active_counts.get(member.node_id, 0),
+            "supports_sessions": type_id in SESSION_NODE_TYPES,
+            "recent_sessions": _recent_member_sessions(config_path, type_id),
             "tools": _string_list(raw_cfg.get("tools")),
             "skills": _string_list(raw_cfg.get("skills")),
             "mcp_servers": _string_list(raw_cfg.get("mcp_servers")),

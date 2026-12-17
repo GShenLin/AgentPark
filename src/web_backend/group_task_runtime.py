@@ -15,7 +15,14 @@ from src.agent_groups.delegation import (
 from src.agent_groups.repository import GroupRepository
 from src.message_protocol import build_text_envelope
 from src.node_storage.node_config_service import read_node_config_optional
-from src.node_storage.node_session_store import DEFAULT_SESSION_ID, SESSION_NODE_TYPES, live_target
+from src.node_storage.node_session_store import (
+    DEFAULT_SESSION_ID,
+    SESSION_NODE_TYPES,
+    SessionArchived,
+    SessionNotFound,
+    live_target,
+    read_session,
+)
 from src.node_storage.node_state_machine import parse_node_state
 
 logger = logging.getLogger(__name__)
@@ -104,6 +111,20 @@ class GroupTaskRuntime:
         group = repo.member_group(leader_id)
         if group is None:
             raise GroupNotFound("current node does not belong to any collaboration group")
+        requested_session = str(command.member_session_id or "").strip()
+        member_cfg_path = graph_dir / command.member_id / "config.json"
+        member_cfg = read_node_config_optional(str(member_cfg_path)) if member_cfg_path.is_file() else {}
+        member_supports_sessions = isinstance(member_cfg, dict) and member_cfg.get("type_id") in SESSION_NODE_TYPES
+        if requested_session and member_supports_sessions:
+            try:
+                target_session = read_session(str(member_cfg_path), requested_session, active=True)
+            except (SessionNotFound, SessionArchived) as exc:
+                raise GroupConflict(
+                    f"target member session {requested_session!r} is unavailable ({exc}); "
+                    "omit member_session_id to start a new session or pick an active session from listGroup."
+                ) from exc
+            if target_session.get("group_chat_id"):
+                raise GroupConflict("cannot dispatch a group task into a group chat session")
         dispatch = delegation.create_dispatch(
             group.id, leader_id, leader_session_id, command, access_role=access_role,
         )
@@ -131,13 +152,22 @@ class GroupTaskRuntime:
             "idempotency_key": f"group-task:{dispatch.id}",
             "_access_role": access_role,
         }
+        reused_session = False
         try:
-            enqueued = self.core.node_ops.enqueue_session_task(
-                dispatch.member_node_id,
-                item,
-                graph_id=graph_id,
-                title=f"组任务：{dispatch.title}"[:120],
-            )
+            if requested_session and member_supports_sessions:
+                enqueued = self.core.node_ops.enqueue_node_instance_pending(
+                    dispatch.member_node_id,
+                    {**item, "session_id": requested_session},
+                    graph_id=graph_id,
+                )
+                reused_session = True
+            else:
+                enqueued = self.core.node_ops.enqueue_session_task(
+                    dispatch.member_node_id,
+                    item,
+                    graph_id=graph_id,
+                    title=f"组任务：{dispatch.title}"[:120],
+                )
         except Exception as exc:
             delegation.record_result(
                 group.id,
@@ -147,13 +177,24 @@ class GroupTaskRuntime:
                 error=f"{type(exc).__name__}: {exc}",
             )
             raise GroupConflict(f"failed to enqueue task to member {dispatch.member_node_id}: {exc}") from exc
-        member_session_id = str((enqueued or {}).get("session_id") or DEFAULT_SESSION_ID)
+        member_session_id = (
+            requested_session
+            if reused_session
+            else str((enqueued or {}).get("session_id") or DEFAULT_SESSION_ID)
+        )
         dispatch = delegation.bind_member_session(dispatch.id, member_session_id)
         self._publish_groups_changed(graph_id)
+        if reused_session:
+            note = f"任务已续发到组员既有会话 ({member_session_id}) 执行；完成后结果会自动反馈到你当前会话。"
+        elif requested_session and not member_supports_sessions:
+            note = "该组员节点为单会话模式，任务已派发至其默认会话执行；完成后结果会自动反馈到你当前会话。"
+        else:
+            note = "任务已派发给组员新建会话异步执行；组员完成后结果会自动反馈到你当前会话，也可以随时调用 listGroupTasks 查看进度。"
         return {
             "ok": True,
+            "reused_session": reused_session,
             "task": dispatch.model_dump(),
-            "note": "任务已派发给组员异步执行；组员完成后结果会自动反馈到你当前会话，也可以随时调用 listGroupTasks 查看进度。",
+            "note": note,
         }
 
     def list_tasks(self, graph_id: str, actor_id: str, command: ListGroupTasks) -> dict[str, Any]:

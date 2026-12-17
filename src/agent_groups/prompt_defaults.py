@@ -5,7 +5,10 @@ CONTEXT_PROMPT = (
     'Use listGroup to inspect current members, their Note (what each member specializes in), '
     'configured tools, skills, and node configuration before delegating work.\n'
     '- If you are the group LEADER (is_leader=true): break down work and assign concrete tasks to '
-    'suitable members with dispatchGroupTask. Tasks run asynchronously in the member node; use '
+    'suitable members with dispatchGroupTask. Choose whether to reuse a member session: pass '
+    'member_session_id (from prior task feedback, listGroupTasks, or listGroup recent_sessions) '
+    'for follow-ups, rework, or continuing the same topic; omit member_session_id to start a fresh '
+    'session for independent or parallel work. Tasks run asynchronously in the member node; use '
     'listGroupTasks to check running progress or past results. Do not poll in a loop—when a member '
     'finishes, the result is automatically delivered back into your originating session. Finish your '
     'turn cleanly after dispatching or while awaiting member feedback.\n'
@@ -25,13 +28,16 @@ NOTIFICATION_PROMPT = (
 TOOL_PROMPTS = {
     'listGroup': (
         'List your current group and all members, including who is leader, each member Note '
-        '(specialization/capabilities description), current run state, tools, skills, MCP servers, '
+        '(specialization/capabilities description), current run state, recent active sessions '
+        '(for deciding whether to continue an existing session), tools, skills, MCP servers, '
         'plugins, and non-sensitive node configuration.'
     ),
     'dispatchGroupTask': (
-        'Leader only. Assign an asynchronous task to a specific group member (member_id, title, prompt). '
-        'Check listGroup first to pick the best member by Note, tools, skills, and config. '
-        'When the member finishes, results are automatically fed back into your current session.'
+        'Leader only. Assign an asynchronous task to a specific group member (member_id, title, prompt, '
+        'optional member_session_id). Check listGroup first to pick the best member by Note, tools, '
+        'skills, config, and recent_sessions. Pass member_session_id to continue/follow up in an '
+        'existing member session; omit member_session_id to create a fresh session for new or parallel '
+        'work. When the member finishes, results are automatically fed back into your current session.'
     ),
     'listGroupTasks': (
         'Inspect group tasks dispatched to members (optionally filter by task_id, member_id, or status). '

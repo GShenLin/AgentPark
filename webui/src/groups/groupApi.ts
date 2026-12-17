@@ -45,7 +45,7 @@ export const groupApi = {
     request<{ ok: boolean }>(groupPath(graph, group, `?expected_revision=${revision}`), 'DELETE'),
   updatePlan: (graph: string, group: string, body: { expected_name: string; expected_objective: string; name: string; objective: string }) =>
     request<AgentGroup>(groupPath(graph, group, '/plan'), 'PATCH', body),
-  move: (graph: string, node: string, body: { target_group_id: string | null; expected_source: string | null; role?: string }) =>
+  move: (graph: string, node: string, body: { target_group_id: string | null; expected_source: string | null; role?: string; dissolve_if_singleton?: boolean }) =>
     request<{ group: AgentGroup | null }>(path(graph, `/group-members/${encodeURIComponent(node)}`), 'PUT', body),
   updateRole: (graph: string, group: string, node: string, body: { expected_role: string; role: string }) =>
     request<AgentGroup>(groupPath(graph, group, `/members/${encodeURIComponent(node)}`), 'PATCH', body),

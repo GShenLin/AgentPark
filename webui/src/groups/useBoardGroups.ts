@@ -95,7 +95,7 @@ export function useBoardGroups(options: {
       checkCurrent()
       const source = current.groups.find(group => group.members.some(member => member.node_id === nodeId)) ?? null
       if (!source) return
-      await groupApi.move(graph, nodeId, { expected_source: source.id, target_group_id: null })
+      await groupApi.move(graph, nodeId, { expected_source: source.id, target_group_id: null, dissolve_if_singleton: true })
     })
   }
 
