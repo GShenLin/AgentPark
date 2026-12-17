@@ -69,7 +69,8 @@ export function useAgentBoard(options: {
     graphId: currentGraphId, nodes, selectedIds: selectedItemIds, grid: gridSettings, ready: options.ready, lastError, board: boardRef,
   })
   const viewport = useBoardViewport({
-    board: boardRef, nodes, grid: gridSettings, groupBounds: () => groups.groups.value.map(group => group.bounds),
+    board: boardRef, nodes, grid: gridSettings,
+    groupBounds: () => groups.groups.value.flatMap(group => group.bounds ? [group.bounds] : []),
   })
   const linkSession = ref<LinkSession | null>(null)
   const dragSession = ref<DragSession>(null)

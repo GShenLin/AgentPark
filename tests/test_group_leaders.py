@@ -96,4 +96,4 @@ def test_upgrade_persists_first_member_once_without_retargeting_old_messages(tea
     membership.set_leader(group.id, expected_leader_id='first', leader_id='second')
     assert GroupRepository(repo.path.parent).get(group.id).leader_id == 'second'
     with repo.connect() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 6
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 7

@@ -147,6 +147,8 @@ def prepare_iteration_state(
     session_id = session_id_for_item(pending_item)
     uses_node_goal = session_id == DEFAULT_SESSION_ID or pending_item.get("uses_node_goal") is True
     context["uses_node_goal"] = uses_node_goal
+    if getattr(runner.core, "group_tasks", None) is not None:
+        context["group_task_runtime"] = runner.core.group_tasks
     bind_node_storage_context(context, config_path, session_id)
     context["consume_pending_user_inputs"] = partial(
         consume_mid_turn_user_inputs,

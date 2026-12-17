@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 
-from .contracts import AgentGroup, GroupConflict
+from .contracts import AgentGroup, GroupConflict, GroupTaskDispatch
 from .repository import GroupRepository, timestamp
 
 
@@ -23,6 +23,17 @@ def detach_member(repo, db, group, node_id: str, *, reason: str = "left"):
         db.execute("DELETE FROM members WHERE node_id=? AND group_id=?", (node_id, group.id))
     db.execute("""UPDATE deliveries SET state='cancelled' WHERE node_id=? AND state='pending'
         AND event_seq IN (SELECT seq FROM events WHERE group_id=?)""", (node_id, group.id))
+    now = timestamp()
+    for row in db.execute(
+        "SELECT document FROM group_dispatches WHERE group_id=? AND member_node_id=? AND status IN ('queued','running')",
+        (group.id, node_id),
+    ).fetchall():
+        dispatch = GroupTaskDispatch.model_validate_json(row["document"])
+        dispatch.status = "cancelled"
+        dispatch.error = f"member left group ({reason})"
+        dispatch.updated_at = now
+        dispatch.completed_at = now
+        repo.save_dispatch(db, dispatch)
     repo.save(db, group)
     repo.event(db, group, "member_left", None,
                {"node_id": node_id, "reason": reason, "released_tasks": released,
@@ -70,7 +81,7 @@ def _rename_references(value, old: str, new: str):
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            if key in {"node_id", "owner_id", "actor_id", "recipient_id", "leader_id"} and item == old:
+            if key in {"node_id", "owner_id", "actor_id", "recipient_id", "leader_id", "leader_node_id", "member_node_id"} and item == old:
                 result[key] = new
             elif key == "recipient_ids" and isinstance(item, list):
                 result[key] = [new if entry == old else entry for entry in item]
@@ -135,6 +146,15 @@ def node_rename(graph_directory: str, old: str, new: str):
                 db.execute("UPDATE message_requests SET actor_key=?,command=? WHERE rowid=?",
                            ("node:" + new if row["actor_key"] == "node:" + old else row["actor_key"],
                             PublishMessage.model_validate(updated).model_dump_json(exclude=excluded), row["rowid"]))
+        for row in db.execute("SELECT id,document FROM group_dispatches").fetchall():
+            before = json.loads(row["document"])
+            after = _rename_references(before, old, new)
+            if before != after:
+                dispatch = GroupTaskDispatch.model_validate(after)
+                db.execute(
+                    "UPDATE group_dispatches SET leader_node_id=?, member_node_id=?, document=? WHERE id=?",
+                    (dispatch.leader_node_id, dispatch.member_node_id, dispatch.model_dump_json(), dispatch.id),
+                )
         for group in changed_current:
             repo.event(db, group, "member_renamed", None, {"old_node_id": old, "node_id": new}, recipients=[])
         yield

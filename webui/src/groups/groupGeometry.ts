@@ -33,7 +33,7 @@ export function containsPoint(bounds: GroupBounds, point: { x: number; y: number
 }
 
 export function groupAtPoint(groups: AgentGroup[], point: { x: number; y: number }) {
-  const matches = groups.filter(group => containsPoint(group.bounds, point))
+  const matches = groups.filter(group => group.bounds && containsPoint(group.bounds, point))
   if (matches.length > 1) throw new Error('组边框重叠，无法确定目标组。请先调整组边框。')
   return matches[0] ?? null
 }
@@ -43,7 +43,8 @@ export function nodeCenter(node: NodeCard, grid: BoardGridSettings) {
   return { x: point.x + nodeCardWidth(node) / 2, y: point.y + nodeCardHeight(node) / 2 }
 }
 
-export function boundsOverlap(a: GroupBounds, b: GroupBounds) {
+export function boundsOverlap(a: GroupBounds | null | undefined, b: GroupBounds | null | undefined) {
+  if (!a || !b) return false
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
 

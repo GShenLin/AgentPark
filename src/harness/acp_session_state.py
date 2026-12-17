@@ -52,6 +52,8 @@ def normalize_pending_tools(raw_tools: object) -> dict[str, dict[str, Any]]:
         entry: dict[str, Any] = {"name": name}
         if "arguments" in raw_info:
             entry["arguments"] = raw_info["arguments"]
+        if raw_info.get("background") is True:
+            entry["background"] = True
         normalized[raw_call_id.strip()] = entry
     return normalized
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from src.agent_groups.contracts import (
-    CreateGroup, CreateGroupChat, CreateTask, GroupConflict, GroupError, GroupNotFound,
+    AssignGroupMember, CreateGroup, CreateGroupChat, CreateTask, GroupConflict, GroupError, GroupNotFound,
     GroupPermissionError, MoveMember, PublishMessage, UpdateGroup, UpdateTask, UpdateMemberRole, UpdatePlan, UpdateLeader,
 )
 from src.agent_groups.membership import GroupMembership
@@ -169,6 +169,25 @@ class GroupApi:
             GroupMembership(repo).dissolve(group_id, expected_revision)
         return {"ok": True}
 
+    def assign_member(self, graph_id: str, payload: AssignGroupMember, request: Request):
+        repo = self.repository(graph_id, request, write=True)
+        self.core.node_ops.require_node_visible(payload.member_id, graph_id, request)
+        self.core.node_ops.require_node_visible(payload.target_id, graph_id, request)
+        member_private = self.core.node_ops._node_is_private(graph_id, payload.member_id)
+        target_private = self.core.node_ops._node_is_private(graph_id, payload.target_id)
+        group_name = payload.group_name
+        if not group_name:
+            labels = self._member_display_labels(graph_id, type("_G", (), {"members": [type("_M", (), {"node_id": payload.target_id})()]})())
+            group_name = labels.get(payload.target_id) or payload.target_id
+        with group_errors():
+            return GroupMembership(repo).assign_under(
+                payload.member_id,
+                payload.target_id,
+                group_name=group_name,
+                member_private=member_private,
+                target_private=target_private,
+            )
+
     def move_member(self, graph_id: str, node_id: str, payload: MoveMember, request: Request):
         repo = self.repository(graph_id, request, write=True)
         self.core.node_ops.require_node_visible(node_id, graph_id, request)
@@ -250,6 +269,7 @@ def register_group_routes(app, core):
     router = APIRouter(prefix="/api/graphs/{graph_id}", tags=["groups"])
     router.add_api_route("/groups", api.list_groups, methods=["GET"])
     router.add_api_route("/groups", api.create_group, methods=["POST"])
+    router.add_api_route("/groups/assign", api.assign_member, methods=["POST"])
     router.add_api_route("/group-chats", api.list_chats, methods=["GET"])
     router.add_api_route("/group-chats", api.create_chat, methods=["POST"])
     router.add_api_route("/groups/{group_id}", api.get_group, methods=["GET"])

@@ -13,6 +13,7 @@ from src.knowledge.skill_contracts import KnowledgeRequest
 
 from .companion_mcp_guidance import COMPANION_MCP_INSTRUCTIONS
 from .companion_mcp_errors import companion_error_from_exception
+from .companion_mcp_groups import CompanionMcpGroupTools
 from .companion_mcp_links import CompanionMcpLinkTools
 from .companion_mcp_tools import CompanionMcpTools
 from .companion_mcp_knowledge import CompanionKnowledgeTools
@@ -59,10 +60,17 @@ def _caller_from_context(ctx: Context | None) -> dict[str, str]:
         except (TypeError, ValueError):
             return ""
 
-    return {
+    caller = {
         "graph_id": header("x-agentpark-graph-id"),
         "node_id": header("x-agentpark-node-id"),
     }
+    session_id = header("x-agentpark-session-id")
+    if session_id:
+        caller["session_id"] = session_id
+    dispatch_id = header("x-agentpark-dispatch-id")
+    if dispatch_id:
+        caller["dispatch_id"] = dispatch_id
+    return caller
 
 
 def build_companion_mcp(core: object) -> FastMCP:
@@ -76,6 +84,7 @@ def build_companion_mcp(core: object) -> FastMCP:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     tools = CompanionMcpTools(core)
+    group_tools = CompanionMcpGroupTools(core)
     link_tools = CompanionMcpLinkTools(core)
     knowledge_tools = CompanionKnowledgeTools(core)
 
@@ -234,6 +243,63 @@ def build_companion_mcp(core: object) -> FastMCP:
     async def get_working_node(graph_id: str = "", ctx: Context | None = None) -> dict[str, Any]:
         """List nodes currently in the working state."""
         return await _run_blocking_tool(tools.get_working_node, graph_id=graph_id, caller=_caller_from_context(ctx))
+
+    @mcp.tool(name="listGroup")
+    async def list_group(ctx: Context | None = None) -> dict[str, Any]:
+        """List your collaboration group and every member's Note, state, tools, skills, and node config."""
+        return await _run_blocking_tool(group_tools.list_group, caller=_caller_from_context(ctx))
+
+    @mcp.tool(name="dispatchGroupTask")
+    async def dispatch_group_task(
+        member_id: str,
+        title: str,
+        prompt: str,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Leader only: dispatch an asynchronous task to a group member; results return to your current session."""
+        return await _run_blocking_tool(
+            group_tools.dispatch_group_task,
+            member_id=member_id,
+            title=title,
+            prompt=prompt,
+            caller=_caller_from_context(ctx),
+        )
+
+    @mcp.tool(name="listGroupTasks")
+    async def list_group_tasks(
+        task_id: str | None = None,
+        member_id: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Inspect dispatched group tasks, live running progress, and completed results."""
+        return await _run_blocking_tool(
+            group_tools.list_group_tasks,
+            task_id=task_id,
+            member_id=member_id,
+            status=status,
+            limit=limit,
+            caller=_caller_from_context(ctx),
+        )
+
+    @mcp.tool(name="reportGroupTaskResult")
+    async def report_group_task_result(
+        summary: str,
+        task_id: str | None = None,
+        status: str = "completed",
+        artifacts: list[str] | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Member only: report the finished result of an assigned group task back to the leader's session."""
+        return await _run_blocking_tool(
+            group_tools.report_group_task_result,
+            summary=summary,
+            task_id=task_id,
+            status=status,
+            artifacts=artifacts,
+            caller=_caller_from_context(ctx),
+        )
 
     return mcp
 

@@ -68,9 +68,9 @@ def test_detail_authorizes_current_membership(tmp_path):
     group = large_board()
     with repo.transaction() as db:
         repo.save(db, group, bump=False)
-    tools = GroupAgentTools(repo, group.id, "outsider")
+    tools = GroupAgentTools(tmp_path, repo, group.id, "outsider")
     with pytest.raises(GroupPermissionError):
-        tools.board_detail(section="task_evidence", item_id="task-0", expected_revision=1)
+        tools.list_group()
 
 
 def test_dependency_pages_do_not_drop_ids():

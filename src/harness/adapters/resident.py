@@ -40,6 +40,7 @@ class ResidentCliAdapter:
             request.auth_mode,
             request.native_model,
             request.connect_agentpark_mcp,
+            request.session_id,
             request.cwd,
             request.state_dir,
             request.instruction,
@@ -48,6 +49,10 @@ class ResidentCliAdapter:
             request.remote_enabled,
             request.remote_worker_id,
             request.remote_working_path,
+            request.session_id,
+            request.active_group_dispatch_id,
+            request.group_graph_dir,
+            request.group_id,
             tuple(argv),
             options,
         )

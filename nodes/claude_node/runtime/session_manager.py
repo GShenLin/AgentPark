@@ -276,6 +276,7 @@ def _agent_options(
         setting_sources=["user", "project", "local"],
         env=env,
         include_partial_messages=True,
+        mcp_servers={name: json.loads(raw) for name, raw in spec.mcp_servers} if spec.mcp_servers else {},
         extra_args={} if spec.inherit_mcp_servers else {"strict-mcp-config": None},
         effort=spec.reasoning_effort or None,  # type: ignore[arg-type]
     )

@@ -16,14 +16,10 @@ Prompt = Annotated[str, StringConstraints(max_length=32000)]
 
 
 class ToolPrompts(Contract):
-    group_board: Prompt = TOOL_PROMPTS["group_board"]
-    group_board_detail: Prompt = TOOL_PROMPTS["group_board_detail"]
-    group_events: Prompt = TOOL_PROMPTS["group_events"]
-    group_send_message: Prompt = TOOL_PROMPTS["group_send_message"]
-    group_post_update: Prompt = TOOL_PROMPTS["group_post_update"]
-    group_broadcast_message: Prompt = TOOL_PROMPTS["group_broadcast_message"]
-    group_create_task: Prompt = TOOL_PROMPTS["group_create_task"]
-    group_update_task: Prompt = TOOL_PROMPTS["group_update_task"]
+    listGroup: Prompt = TOOL_PROMPTS["listGroup"]
+    dispatchGroupTask: Prompt = TOOL_PROMPTS["dispatchGroupTask"]
+    listGroupTasks: Prompt = TOOL_PROMPTS["listGroupTasks"]
+    reportGroupTaskResult: Prompt = TOOL_PROMPTS["reportGroupTaskResult"]
 
 
 class TaskNotifications(Contract):

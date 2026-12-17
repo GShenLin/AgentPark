@@ -34,6 +34,7 @@ class CodexSessionSpec:
     base_instructions: str = ""
     reasoning_effort: str = ""
     web_search: str = "disabled"
+    mcp_servers: tuple[tuple[str, str], ...] = ()
 
     def signature(self) -> str:
         payload = {
@@ -49,6 +50,7 @@ class CodexSessionSpec:
             "base_instructions": self.base_instructions,
             "reasoning_effort": self.reasoning_effort,
             "web_search": self.web_search,
+            "mcp_servers": list(self.mcp_servers),
         }
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
@@ -186,6 +188,7 @@ class CodexSessionManager:
                 reasoning_effort=spec.reasoning_effort,
                 web_search=spec.web_search,
                 resume_thread_id=resume_thread_id,
+                mcp_servers={name: json.loads(raw) for name, raw in spec.mcp_servers} if spec.mcp_servers else None,
             )
             write_selected_thread_id(spec.state_path, thread_id)
             return _ManagedSession(

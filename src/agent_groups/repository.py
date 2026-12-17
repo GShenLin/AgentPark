@@ -8,8 +8,13 @@ from pathlib import Path
 
 from src.sqlite_runtime import connect_sqlite
 
-from .contracts import AgentGroup, GroupConflict, GroupKind, GroupNotFound, GroupPermissionError
-from .migrations import upgrade_task_notifications, upgrade_group_leaders, split_dependency_deliveries
+from .contracts import AgentGroup, GroupConflict, GroupKind, GroupNotFound, GroupPermissionError, GroupTaskDispatch
+from .migrations import (
+    add_group_dispatches_table,
+    split_dependency_deliveries,
+    upgrade_group_leaders,
+    upgrade_task_notifications,
+)
 
 
 def timestamp() -> str:
@@ -33,7 +38,7 @@ class GroupRepository:
             raise GroupNotFound("graph directory does not exist")
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7):
                 raise GroupConflict(f"unsupported group store version: {version}")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS groups (
@@ -71,6 +76,23 @@ class GroupRepository:
                     event_seq INTEGER NOT NULL REFERENCES events(seq),
                     PRIMARY KEY(group_id, actor_key, request_id)
                 );
+                CREATE TABLE IF NOT EXISTS group_dispatches (
+                    id TEXT PRIMARY KEY,
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    leader_node_id TEXT NOT NULL,
+                    leader_session_id TEXT NOT NULL,
+                    member_node_id TEXT NOT NULL,
+                    member_session_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL
+                        CHECK(status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+                    document TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS group_dispatches_by_group
+                    ON group_dispatches(group_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS group_dispatches_by_member
+                    ON group_dispatches(member_node_id, status);
 
             """)
             if version < 2:
@@ -96,6 +118,8 @@ class GroupRepository:
                 upgrade_group_leaders(db)
             if version < 6:
                 split_dependency_deliveries(db)
+            if version < 7:
+                add_group_dispatches_table(db)
 
     @contextmanager
     def connect(self):
@@ -227,3 +251,49 @@ class GroupRepository:
                 WHERE event_seq=? AND node_id=? AND state='pending'""",
                 (error, "pending" if error is not None else "delivered", seq, node_id))
             return result.rowcount == 1
+
+    @staticmethod
+    def save_dispatch(db, dispatch: GroupTaskDispatch) -> GroupTaskDispatch:
+        db.execute("""INSERT INTO group_dispatches(
+                id, group_id, leader_node_id, leader_session_id, member_node_id,
+                member_session_id, status, document, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                member_session_id=excluded.member_session_id,
+                status=excluded.status,
+                document=excluded.document,
+                updated_at=excluded.updated_at""", (
+            dispatch.id, dispatch.group_id, dispatch.leader_node_id, dispatch.leader_session_id,
+            dispatch.member_node_id, dispatch.member_session_id, dispatch.status,
+            dispatch.model_dump_json(), dispatch.created_at, dispatch.updated_at,
+        ))
+        return dispatch
+
+    @staticmethod
+    def read_dispatch(db, dispatch_id: str) -> GroupTaskDispatch:
+        row = db.execute("SELECT document FROM group_dispatches WHERE id=?", (dispatch_id,)).fetchone()
+        if row is None:
+            raise GroupNotFound("group task dispatch not found")
+        return GroupTaskDispatch.model_validate_json(row["document"])
+
+    def list_dispatches(
+        self,
+        group_id: str,
+        *,
+        member_id: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+    ) -> list[GroupTaskDispatch]:
+        clauses = ["group_id=?"]
+        params: list[object] = [group_id]
+        if member_id is not None:
+            clauses.append("member_node_id=?")
+            params.append(member_id)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status)
+        params.append(max(1, min(int(limit), 100)))
+        query = f"SELECT document FROM group_dispatches WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?"
+        with self.connect() as db:
+            rows = db.execute(query, params).fetchall()
+        return [GroupTaskDispatch.model_validate_json(row["document"]) for row in rows]

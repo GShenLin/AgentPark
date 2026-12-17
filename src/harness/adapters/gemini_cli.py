@@ -1,8 +1,10 @@
 """Own an official @google/gemini-cli ACP child with native OAuth or Provider auth."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 
+from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.harness.acp_client import AcpClient
 from src.harness.acp_events import AcpEvents
 from src.harness.acp_turn import run_acp_turn
@@ -64,7 +66,7 @@ class Adapter(ResidentCliAdapter):
         can_load = isinstance(agent_caps, dict) and bool(agent_caps.get("loadSession"))
 
         mcp_servers = (
-            [build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id)]
+            [build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id, session_id=request.session_id)]
             if request.connect_agentpark_mcp
             else []
         )
@@ -94,4 +96,16 @@ class Adapter(ResidentCliAdapter):
         self.session_id = parser.session_id
 
     def turn(self, text, request, events):
-        return run_acp_turn(self.client, self.session_id, text, request, events)
+        group_directive = build_member_group_context_prompt(
+            getattr(request, "group_graph_dir", ""),
+            getattr(request, "group_id", ""),
+            getattr(request, "node_instance_id", ""),
+            session_id=getattr(request, "session_id", "default"),
+            active_dispatch_id=getattr(request, "active_group_dispatch_id", ""),
+            access_role=getattr(request, "access_role", "developer"),
+        )
+        effective_request = request
+        if group_directive:
+            combined = "\n\n".join(filter(None, (group_directive, request.instruction)))
+            effective_request = replace(request, instruction=combined)
+        return run_acp_turn(self.client, self.session_id, text, effective_request, events)

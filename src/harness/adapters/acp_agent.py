@@ -2,7 +2,8 @@
 from dataclasses import replace
 import json
 
-from src.mcp.harness_bridge import build_acp_agentpark_mcp_server, build_acp_remote_workspace_mcp_server
+from src.agent_groups.agent_tools import build_member_group_context_prompt
+from src.mcp.harness_bridge import build_acp_mcp_servers
 
 from ..acp_client import AcpClient
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
@@ -84,13 +85,7 @@ class Adapter(ResidentCliAdapter):
         self.steering_supported = supports_steering(init_info)
         self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
         state = request.state_dir / 'session.json'
-        mcp_servers = []
-        if getattr(request, 'connect_agentpark_mcp', False):
-            mcp_servers.append(build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id))
-        if getattr(request, 'remote_enabled', False):
-            mcp_servers.append(
-                build_acp_remote_workspace_mcp_server(request.remote_worker_id, request.remote_working_path)
-            )
+        mcp_servers = build_acp_mcp_servers(request)
         params = {'cwd': request.cwd, 'mcpServers': mcp_servers}
         if state.exists():
             record = json.loads(state.read_text(encoding='utf-8'))
@@ -99,7 +94,15 @@ class Adapter(ResidentCliAdapter):
         restored_session = record is not None and record['cwd'] == request.cwd
         saved_meta = load_session_meta(request.state_dir)
         if target_id == AGENTPARK_ACP.id:
-            instruction = '\n\n'.join(filter(None, (self.remote_directive, request.instruction)))
+            group_directive = build_member_group_context_prompt(
+                request.group_graph_dir,
+                request.group_id,
+                request.node_instance_id,
+                session_id=getattr(request, 'session_id', 'default'),
+                active_dispatch_id=getattr(request, 'active_group_dispatch_id', ''),
+                access_role=request.access_role,
+            )
+            instruction = '\n\n'.join(filter(None, (self.remote_directive, group_directive, request.instruction)))
             if instruction:
                 params['systemPrompt'] = {'mode': 'append', 'content': [{'type': 'text', 'text': instruction}]}
             # A resumed session may have been edited by another client or
@@ -196,8 +199,16 @@ class Adapter(ResidentCliAdapter):
         if self.host is not None:
             self.host.cancel_source = request.cancel_source
         effective_request = request
-        if self.remote_directive:
-            combined = f'{self.remote_directive}\n\n{request.instruction}' if request.instruction else self.remote_directive
+        group_directive = build_member_group_context_prompt(
+            getattr(request, 'group_graph_dir', ''),
+            getattr(request, 'group_id', ''),
+            getattr(request, 'node_instance_id', ''),
+            session_id=getattr(request, 'session_id', 'default'),
+            active_dispatch_id=getattr(request, 'active_group_dispatch_id', ''),
+            access_role=getattr(request, 'access_role', 'developer'),
+        )
+        combined = '\n\n'.join(filter(None, (self.remote_directive, group_directive, request.instruction)))
+        if combined != request.instruction:
             effective_request = replace(request, instruction=combined)
         permission = NodePermission(effective_request, events, self.client.is_alive)
         if effective_request.approval_mode == 'yolo':

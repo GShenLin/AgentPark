@@ -185,6 +185,17 @@ def finalize_node_turn(
     if st.finish_stop_requested():
         if outcome.group_notification is not None:
             outcome.group_notification.complete(error="Node run cancelled before reply persistence.")
+        if outcome.group_task_meta is not None:
+            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+            if group_tasks_runtime is not None:
+                group_tasks_runtime.complete_turn_fallback(
+                    st.safe_graph_id,
+                    st.entry,
+                    outcome.group_task_meta["group_id"],
+                    outcome.group_task_meta["dispatch_id"],
+                    error="Node run cancelled before reply persistence.",
+                    member_session_id=st.session_id,
+                )
         st.live_store.clear(st.safe_graph_id, st.live_key)
         return
 
@@ -228,11 +239,33 @@ def finalize_node_turn(
         )
         if outcome.group_notification is not None:
             outcome.group_notification.complete(error=f"Reply persistence failed: {memory_error}")
+        if outcome.group_task_meta is not None:
+            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+            if group_tasks_runtime is not None:
+                group_tasks_runtime.complete_turn_fallback(
+                    st.safe_graph_id,
+                    st.entry,
+                    outcome.group_task_meta["group_id"],
+                    outcome.group_task_meta["dispatch_id"],
+                    error=f"Reply persistence failed: {memory_error}",
+                    member_session_id=st.session_id,
+                )
         st.live_store.clear(st.safe_graph_id, st.live_key)
         raise
 
     if outcome.group_notification is not None:
         outcome.group_notification.complete(reply=output_full)
+    if outcome.group_task_meta is not None:
+        group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+        if group_tasks_runtime is not None:
+            group_tasks_runtime.complete_turn_fallback(
+                st.safe_graph_id,
+                st.entry,
+                outcome.group_task_meta["group_id"],
+                outcome.group_task_meta["dispatch_id"],
+                reply_text=output_full,
+                member_session_id=st.session_id,
+            )
 
     duration_ms = int((time.monotonic() - st.started) * 1000)
     output_chars = max(len(output_full), int(st.runtime_event_sink.stream_output_chars or 0))

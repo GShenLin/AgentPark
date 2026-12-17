@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 from nodes.agent_provider_runtime import stream_callback
+from src.agent_groups.agent_tools import build_member_group_context_prompt, resolve_member_group
+from src.mcp.harness_bridge import AGENTPARK_MCP_SERVER_NAME, build_stdio_agentpark_mcp_dict
 from src.runtime_cancellation import raise_if_cancel_requested
 from src.tool.tool_stats_store import ToolCallStatsRecorder
 
@@ -52,6 +56,26 @@ class Adapter:
 
         state_path = os.path.join(node_directory, THREAD_STATE_FILENAME)
         session_key = session_runtime_key(request.graph_id, request.node_id, state_path)
+        session_id = str(ctx.get("session_id") or "default").strip() or "default"
+        active_dispatch_id = str(ctx.get("active_group_dispatch_id") or "").strip()
+        developer_instructions = request.instruction
+        mcp_servers: tuple[tuple[str, str], ...] = ()
+        if not ctx.get("group_chat_id") and config_path:
+            node_root = Path(config_path).resolve().parent
+            resolved_group = resolve_member_group(node_root, request.node_id)
+            if resolved_group is not None:
+                group_directive = build_member_group_context_prompt(
+                    node_root.parent,
+                    resolved_group[1].id,
+                    request.node_id,
+                    session_id=session_id,
+                    active_dispatch_id=active_dispatch_id,
+                )
+                developer_instructions = "\n\n".join(filter(None, (group_directive, developer_instructions)))
+                server_cfg = build_stdio_agentpark_mcp_dict(
+                    request.graph_id, request.node_id, session_id=session_id,
+                )
+                mcp_servers = ((AGENTPARK_MCP_SERVER_NAME, json.dumps(server_cfg, ensure_ascii=False, sort_keys=True)),)
         return request, CodexSessionSpec(
             session_key=session_key,
             provider_id=request.provider_id,
@@ -60,9 +84,10 @@ class Adapter:
             cwd=request.cwd,
             sandbox=sandbox,
             state_path=state_path,
-            developer_instructions=request.instruction,
+            developer_instructions=developer_instructions,
             reasoning_effort=request.reasoning_effort,
             web_search=request.web_search,
+            mcp_servers=mcp_servers,
         )
 
     def run(self, text: str, context: HarnessContext) -> HarnessResult:

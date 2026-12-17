@@ -16,10 +16,39 @@ REMOTE_WORKSPACE_MCP_SERVER_NAME = "remote_workspace"
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
 
+def build_stdio_agentpark_mcp_dict(
+    graph_id: str,
+    node_id: str,
+    *,
+    session_id: str = "default",
+    dispatch_id: str = "",
+    server_url: str | None = None,
+) -> dict[str, Any]:
+    """Build a standard dict-env stdio MCP server definition for Codex / Claude SDK."""
+    endpoint = str(server_url or resolve_local_mcp_endpoint()).strip()
+    env = {
+        "AGENTPARK_MCP_URL": endpoint,
+        "AGENTPARK_GRAPH_ID": str(graph_id or "default").strip() or "default",
+        "AGENTPARK_NODE_ID": str(node_id or "").strip(),
+        "AGENTPARK_SESSION_ID": str(session_id or "default").strip() or "default",
+        "PYTHONPATH": _PROJECT_ROOT,
+    }
+    clean_dispatch = str(dispatch_id or "").strip()
+    if clean_dispatch:
+        env["AGENTPARK_DISPATCH_ID"] = clean_dispatch
+    return {
+        "command": sys.executable,
+        "args": ["-m", "src.mcp.stdio_bridge"],
+        "env": env,
+    }
+
+
 def build_acp_agentpark_mcp_server(
     graph_id: str,
     node_id: str,
     *,
+    session_id: str = "default",
+    dispatch_id: str = "",
     server_url: str | None = None,
 ) -> dict[str, Any]:
     """Build an ACP v1 `McpServerStdio` entry bridging to AgentPark `/mcp`."""
@@ -28,8 +57,12 @@ def build_acp_agentpark_mcp_server(
         {"name": "AGENTPARK_MCP_URL", "value": endpoint},
         {"name": "AGENTPARK_GRAPH_ID", "value": str(graph_id or "default").strip() or "default"},
         {"name": "AGENTPARK_NODE_ID", "value": str(node_id or "").strip()},
+        {"name": "AGENTPARK_SESSION_ID", "value": str(session_id or "default").strip() or "default"},
         {"name": "PYTHONPATH", "value": _PROJECT_ROOT},
     ]
+    clean_dispatch = str(dispatch_id or "").strip()
+    if clean_dispatch:
+        env.append({"name": "AGENTPARK_DISPATCH_ID", "value": clean_dispatch})
     return {
         "name": AGENTPARK_MCP_SERVER_NAME,
         "command": sys.executable,
@@ -64,7 +97,14 @@ def build_acp_mcp_servers(request: Any) -> list[dict[str, Any]]:
     """Return all ACP MCP server definitions required by one CliRunRequest."""
     servers: list[dict[str, Any]] = []
     if getattr(request, "connect_agentpark_mcp", False):
-        servers.append(build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id))
+        servers.append(
+            build_acp_agentpark_mcp_server(
+                request.graph_id,
+                request.node_instance_id,
+                session_id=str(getattr(request, "session_id", "default") or "default"),
+                dispatch_id=str(getattr(request, "active_group_dispatch_id", "") or ""),
+            )
+        )
     if getattr(request, "remote_enabled", False):
         servers.append(
             build_acp_remote_workspace_mcp_server(
@@ -75,7 +115,13 @@ def build_acp_mcp_servers(request: Any) -> list[dict[str, Any]]:
     return servers
 
 
-def _build_remote_mcp_entry(graph_id: str, node_id: str, *, server_url: str | None = None) -> dict[str, Any]:
+def _build_remote_mcp_entry(
+    graph_id: str,
+    node_id: str,
+    *,
+    session_id: str = "default",
+    server_url: str | None = None,
+) -> dict[str, Any]:
     endpoint = str(server_url or resolve_local_mcp_endpoint()).strip()
     headers: dict[str, str] = {}
     encoded_graph = encode_caller_header_value(graph_id or "default")
@@ -84,6 +130,9 @@ def _build_remote_mcp_entry(graph_id: str, node_id: str, *, server_url: str | No
     encoded_node = encode_caller_header_value(node_id)
     if encoded_node:
         headers["x-agentpark-node-id"] = encoded_node
+    encoded_session = encode_caller_header_value(session_id or "default")
+    if encoded_session:
+        headers["x-agentpark-session-id"] = encoded_session
     entry: dict[str, Any] = {"serverUrl": endpoint}
     if headers:
         entry["headers"] = headers
@@ -96,6 +145,7 @@ def sync_workspace_mcp_config(
     enabled: bool,
     graph_id: str,
     node_id: str,
+    session_id: str = "default",
     server_url: str | None = None,
 ) -> Path | None:
     """Non-destructively add or remove the `agentpark` entry in `<cwd>/.agents/mcp_config.json`."""
@@ -124,6 +174,7 @@ def sync_workspace_mcp_config(
     servers[AGENTPARK_MCP_SERVER_NAME] = _build_remote_mcp_entry(
         graph_id=graph_id,
         node_id=node_id,
+        session_id=session_id,
         server_url=server_url,
     )
     data["mcpServers"] = servers
@@ -140,6 +191,10 @@ def _read_mcp_config_object(path: Path) -> dict[str, Any]:
 
 __all__ = [
     "AGENTPARK_MCP_SERVER_NAME",
+    "REMOTE_WORKSPACE_MCP_SERVER_NAME",
     "build_acp_agentpark_mcp_server",
+    "build_acp_mcp_servers",
+    "build_acp_remote_workspace_mcp_server",
+    "build_stdio_agentpark_mcp_dict",
     "sync_workspace_mcp_config",
 ]

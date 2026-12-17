@@ -158,7 +158,8 @@ class HarnessProcesses:
                            "auth_mode", "native_model", "connect_agentpark_mcp", "approval_mode",
                            "working_path", "instruction", "reasoning_effort", "sandbox",
                            "permission_mode", "web_search", "native_mode", "native_auto_approve",
-                           "acp_config", "agent_mode", "inherit_mcp_servers", "command"}})
+                           "acp_config", "agent_mode", "inherit_mcp_servers", "command",
+                           "session_id", "active_group_dispatch_id", "group_chat_id"}})
         source = CombinedCancellationSource((generation,
             context.values.get("cancel_event") or context.values.get("cancel_check")))
         context = replace(context, values={**context.values, "cancel_event": source})

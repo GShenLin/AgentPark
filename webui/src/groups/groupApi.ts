@@ -13,7 +13,7 @@ type GroupDetails = {
   id: string; name: string; objective: string; members: GroupMember[]
   leader_id: string | null; tasks: GroupTask[]; revision: number; private: boolean; dissolved: boolean; created_at: string; updated_at: string
 }
-export type AgentGroup = GroupDetails & { kind?: 'board'; bounds: GroupBounds }
+export type AgentGroup = GroupDetails & { kind?: 'board'; bounds: GroupBounds | null }
 export type AgentGroupChat = GroupDetails & { kind: 'chat'; bounds: null }
 export type GroupEvent = {
   seq: number; group_id: string; kind: string; actor_id: string | null
@@ -31,8 +31,10 @@ function request<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
 export const groupApi = {
   list: (graph: string) => request<{ groups: AgentGroup[] }>(path(graph, '/groups')),
   get: (graph: string, group: string) => request<AgentGroup>(groupPath(graph, group)),
-  create: (graph: string, body: { name: string; objective: string; members: GroupMember[]; bounds: GroupBounds; knowledge_ids?: string[] }) =>
+  create: (graph: string, body: { name: string; objective: string; members: GroupMember[]; bounds?: GroupBounds | null; leader_id?: string | null; knowledge_ids?: string[] }) =>
     request<AgentGroup>(path(graph, '/groups'), 'POST', body),
+  assignMember: (graph: string, body: { member_id: string; target_id: string; group_name?: string }) =>
+    request<AgentGroup>(path(graph, '/groups/assign'), 'POST', body),
   listChats: (graph: string) => request<{ chats: AgentGroupChat[] }>(path(graph, '/group-chats')),
   getChat: (graph: string, group: string) => request<AgentGroupChat>(groupPath(graph, group)),
   createChat: (graph: string, body: { name: string; members: GroupMember[] }) =>

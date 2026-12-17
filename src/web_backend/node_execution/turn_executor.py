@@ -24,6 +24,7 @@ from src.runtime_cancellation import CancellationRequested
 from src.runtime_events.workspace_changes import capture_workspace_snapshot, resolve_local_working_path
 
 from ..group_delivery import GroupNotificationRun
+from ..group_task_runtime import extract_group_task_meta
 from ..node_request_tracking import record_node_request_completion_or_log
 from ..node_runtime_event_sink import NODE_RUNTIME_EVENTS_FILENAME
 from ..node_skill_selection import attach_node_skills
@@ -37,6 +38,7 @@ class TurnOutcome:
     memory_sidecars: list[Any]
     group_notification: GroupNotificationRun | None
     group_reply: str | None
+    group_task_meta: dict[str, str] | None = None
 
 
 def _handle_cancelled(runner: Any, st: IterationState) -> None:
@@ -171,6 +173,7 @@ def _should_capture_workspace_changes(runner: Any, st: IterationState) -> bool:
 
 def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOutcome | None:
     group_notification: GroupNotificationRun | None = None
+    group_task_meta: dict[str, str] | None = None
     restart_recovery_started = False
     group_delivery_error: str | None = None
     group_reply: str | None = None
@@ -183,6 +186,18 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
             and is_direct_user_input(st.pending_item, st.entry, developer_only=True)
         ):
             st.context["attach_requested_skills"] = lambda refs: attach_node_skills(st.config_path, refs)
+        if st.source == "group_task":
+            group_task_meta = extract_group_task_meta(st.pending_message)
+            if group_task_meta is not None:
+                st.context["active_group_dispatch_id"] = group_task_meta["dispatch_id"]
+                group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+                if group_tasks_runtime is not None:
+                    group_tasks_runtime.mark_turn_started(
+                        st.safe_graph_id,
+                        st.entry,
+                        group_task_meta["dispatch_id"],
+                        member_session_id=st.session_id,
+                    )
         if st.source == "group_notice":
             group_notification = GroupNotificationRun(
                 config_path=st.config_path,
@@ -289,6 +304,7 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
             memory_sidecars=memory_sidecars,
             group_notification=group_notification,
             group_reply=group_reply,
+            group_task_meta=group_task_meta,
         )
     except CancellationRequested:
         group_delivery_error = "Node run cancelled before completing notification work."
@@ -305,3 +321,14 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
         runner.core.node_cancellations.end(st.config_path, st.cancel_event)
         if group_notification is not None and (group_delivery_error is not None or group_reply is None):
             group_notification.complete(error=group_delivery_error or "Node run stopped before producing a reply.")
+        if group_task_meta is not None and (group_delivery_error is not None or group_reply is None):
+            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+            if group_tasks_runtime is not None:
+                group_tasks_runtime.complete_turn_fallback(
+                    st.safe_graph_id,
+                    st.entry,
+                    group_task_meta["group_id"],
+                    group_task_meta["dispatch_id"],
+                    error=group_delivery_error or "Node run stopped before producing a reply.",
+                    member_session_id=st.session_id,
+                )

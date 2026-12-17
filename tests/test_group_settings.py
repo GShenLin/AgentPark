@@ -98,12 +98,21 @@ def test_custom_prompts_reach_registered_tools_and_member_context(settings_api, 
         Message=lambda role, text, **kwargs: messages.append(text),
     )
     assert bind_group_tools(agent, node_directory=str(tmp_path / "graph" / "a"), node_id="a", role="system")
-    assert len(tools) == 8
+    assert set(tools) == {"listGroup", "dispatchGroupTask", "listGroupTasks"}
     for name, tool in tools.items():
         assert tool["description"] == data["tool_prompts"][name]
         assert tool["parameters"]["additionalProperties"] is False
     assert messages[0].startswith(data["context_prompt"] + "\n")
     assert json.loads(messages[0].split("\n", 1)[1])["your_node_id"] == "a"
+    member_tools = {}
+    member_agent = SimpleNamespace(
+        tools=SimpleNamespace(register_external_tool=lambda schema, fn: member_tools.update({schema["function"]["name"]: schema["function"]})),
+        Message=lambda role, text, **kwargs: None,
+    )
+    assert bind_group_tools(member_agent, node_directory=str(tmp_path / "graph" / "b"), node_id="b", role="system")
+    assert set(member_tools) == {"listGroup", "reportGroupTaskResult"}
+    for name, tool in member_tools.items():
+        assert tool["description"] == data["tool_prompts"][name]
 
 
 @pytest.mark.parametrize("assignment,dependency", [(False, False), (False, True), (True, False), (True, True)])
@@ -133,7 +142,7 @@ def test_disabling_does_not_cancel_pending_notifications(settings_api, tmp_path)
 
 
 def test_empty_prompts_are_intentional_and_partial_documents_are_normalized(settings_api):
-    result = save(settings_api, {"context_prompt": "", "tool_prompts": {"group_board": ""}})
+    result = save(settings_api, {"context_prompt": "", "tool_prompts": {"listGroup": ""}})
     assert result["data"]["context_prompt"] == ""
-    assert result["data"]["tool_prompts"]["group_board"] == ""
+    assert result["data"]["tool_prompts"]["listGroup"] == ""
     assert result["data"]["task_notifications"]["assignment"] is True

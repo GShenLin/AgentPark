@@ -1,9 +1,13 @@
 """Tests for ACP cross-turn pending tool suspension and resumption."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from src.harness.acp_events import AcpEvents
+from src.harness.acp_session_state import normalize_pending_tools
+from src.harness.acp_turn import run_acp_turn
 from src.harness.events import HarnessEvents
 
 
@@ -231,3 +235,134 @@ def test_acp_late_result_updates_a_known_terminal_call_without_emitting_it_twice
     assert call["status"] == status
     assert call["result_preview"] == "result arrived separately"
     assert call.get("error") == ("result arrived separately" if status == "failed" else None)
+
+
+def test_acp_background_daemon_tool_settles_on_end_turn_and_persists_across_turns():
+    daemon_args = {
+        "CommandLine": "Start-Process UnrealEditor.exe -Wait",
+        "IsDaemon": True,
+        "WaitMsBeforeAsync": 2000,
+    }
+    turn1_emitted: list[dict] = []
+    events1 = HarnessEvents("acp_agent", "acp:native", turn1_emitted.append)
+    parser1 = AcpEvents(events1)
+    parser1.bind("s1")
+    parser1.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_daemon",
+            "name": "run_command",
+            "status": "in_progress",
+            "title": "Launch game daemon",
+            "rawInput": daemon_args,
+        },
+    })
+    parser1.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "游戏已在后台全屏启动。"},
+        },
+    })
+
+    assert parser1.has_suspendable_pending_tools() is True
+    assert parser1.has_pending_question_tools() is False
+    assert parser1.has_unfinished_tools() is False
+
+    result1 = parser1.finish({"stopReason": "end_turn"})
+    assert result1.text == "游戏已在后台全屏启动。"
+    assert parser1.suspended_tools == {
+        "call_daemon": {"name": "run_command", "arguments": daemon_args, "background": True}
+    }
+    assert normalize_pending_tools(parser1.suspended_tools) == parser1.suspended_tools
+    end_events = [e for e in turn1_emitted if e.get("type") == "tool_call_end"]
+    assert len(end_events) == 1
+    assert end_events[0]["call_id"] == "call_daemon"
+    assert end_events[0]["status"] == "running"
+    assert end_events[0]["result_preview"] == AcpEvents.BACKGROUND_RUNNING_MESSAGE
+
+    # Turn 2: daemon stays alive in background with no updates in this turn
+    events2 = HarnessEvents("acp_agent", "acp:native", None)
+    parser2 = AcpEvents(events2, pending_tools=parser1.suspended_tools)
+    parser2.bind("s1")
+    parser2.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "已查看日志，游戏仍在运行。"},
+        },
+    })
+    assert parser2.has_unfinished_tools() is False
+    result2 = parser2.finish({"stopReason": "end_turn"})
+    assert result2.text == "已查看日志，游戏仍在运行。"
+    assert parser2.suspended_tools == parser1.suspended_tools
+
+    # Turn 3: daemon finally exits and emits completed update
+    events3 = HarnessEvents("acp_agent", "acp:native", None)
+    parser3 = AcpEvents(events3, pending_tools=parser2.suspended_tools)
+    parser3.bind("s1")
+    parser3.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_daemon",
+            "status": "completed",
+            "rawOutput": "Game exited with code 0.",
+        },
+    })
+    parser3.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "游戏进程已退出。"},
+        },
+    })
+    result3 = parser3.finish({"stopReason": "end_turn"})
+    assert result3.text == "游戏进程已退出。"
+    assert parser3.suspended_tools == {}
+
+
+def test_acp_turn_does_not_prompt_question_for_background_daemon():
+    daemon_args = {"CommandLine": "dev-server", "IsDaemon": True, "WaitMsBeforeAsync": 1000}
+
+    class FakeClient:
+        def request(self, method, params, **kwargs):
+            assert method == "session/prompt"
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_bg",
+                    "name": "run_command",
+                    "status": "in_progress",
+                    "title": "Run dev server",
+                    "rawInput": daemon_args,
+                },
+            })
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Server started in background."},
+                },
+            })
+            return {"stopReason": "end_turn"}
+
+    published: list[dict] = []
+
+    def fail_on_question(*_args, **_kwargs):
+        raise AssertionError("on_question should not be invoked for background daemon tools")
+
+    result = run_acp_turn(
+        FakeClient(),
+        "s1",
+        "Start server",
+        SimpleNamespace(instruction=""),
+        HarnessEvents("acp_agent", "acp:native", None),
+        on_question=fail_on_question,
+        on_pending_tools_update=published.append,
+        target_id="antigravity",
+    )
+    assert result.text == "Server started in background."
+    assert published == [{"call_bg": {"name": "run_command", "arguments": daemon_args, "background": True}}]

@@ -96,3 +96,34 @@ def split_dependency_deliveries(db):
     except BaseException:
         db.rollback()
         raise
+
+
+def add_group_dispatches_table(db):
+    """Version 7: add leader-to-member task dispatch records."""
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 7:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS group_dispatches (
+                    id TEXT PRIMARY KEY,
+                    group_id TEXT NOT NULL REFERENCES groups(id),
+                    leader_node_id TEXT NOT NULL,
+                    leader_session_id TEXT NOT NULL,
+                    member_node_id TEXT NOT NULL,
+                    member_session_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL
+                        CHECK(status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+                    document TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS group_dispatches_by_group
+                    ON group_dispatches(group_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS group_dispatches_by_member
+                    ON group_dispatches(member_node_id, status);
+            """)
+            db.execute('PRAGMA user_version=7')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

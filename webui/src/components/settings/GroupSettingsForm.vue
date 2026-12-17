@@ -9,14 +9,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:data': [value: Record<string, unknown>] }>()
 const toolFields = [
-  ['group_board', '读取任务看板'], ['group_board_detail', '读取看板详情'],
-  ['group_events', '读取组内动态'], ['group_send_message', '向成员交接工作'],
-  ['group_post_update', '记录进展'], ['group_broadcast_message', '广播行动请求'],
-  ['group_create_task', '创建任务'], ['group_update_task', '更新与完成任务'],
+  ['listGroup', '查看分组与组员信息 (listGroup)'],
+  ['dispatchGroupTask', '组长指派任务 (dispatchGroupTask)'],
+  ['listGroupTasks', '查看组员执行任务 (listGroupTasks)'],
+  ['reportGroupTaskResult', '组员反馈任务结果 (reportGroupTaskResult)'],
 ] as const
 const mainFields = [
-  ['context_prompt', '成员协作提示词', '每次 Agent 执行时注入，指导任务分工、依赖处理、交接和结束本轮工作。'],
-  ['notification_prompt', '通知处理提示词', '智能体收到 Group 通知时使用，指导如何处理任务和消息、如何回复。'],
+  ['context_prompt', '组协作提示词', '每次组内智能体执行时注入，指导组长派发任务、查看进度以及组员反馈结果。'],
+  ['notification_prompt', '通知处理提示词', '智能体收到 Group 通知时使用。'],
 ] as const
 const policy = computed(() => props.data.task_notifications as { assignment: boolean; dependency_ready: boolean })
 const tools = computed(() => props.data.tool_prompts as Record<string, string>)

@@ -9,6 +9,7 @@ Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32000)]
 TaskStatus = Literal["todo", "in_progress", "blocked", "done"]
+DispatchStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 GroupKind = Literal["board", "chat"]
 
 
@@ -76,7 +77,7 @@ class AgentGroup(Contract):
     kind: GroupKind = "board"
     objective: str = Field(default="", max_length=32000)
     knowledge_ids: KnowledgeIds = Field(default_factory=list)
-    bounds: GroupBounds | None
+    bounds: GroupBounds | None = None
     members: list[GroupMember] = Field(default_factory=list)
     leader_id: Identifier | None = None
     tasks: list[GroupTask] = Field(default_factory=list)
@@ -88,8 +89,8 @@ class AgentGroup(Contract):
 
     @model_validator(mode="after")
     def validate_bounds(self):
-        if (self.kind == "board") != (self.bounds is not None):
-            raise ValueError("only board groups have bounds")
+        if self.kind == "chat" and self.bounds is not None:
+            raise ValueError("group chats cannot have bounds")
         return self
 
 
@@ -106,9 +107,51 @@ class GroupParticipants(Contract):
 
 
 class CreateGroup(GroupParticipants):
-    bounds: GroupBounds
+    bounds: GroupBounds | None = None
+    leader_id: Identifier | None = None
     objective: str = Field(default="", max_length=32000)
     knowledge_ids: KnowledgeIds = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_leader(self):
+        if self.leader_id is not None and self.leader_id not in {m.node_id for m in self.members}:
+            raise ValueError("leader_id must be a member of the group")
+        return self
+
+
+class AssignGroupMember(Contract):
+    member_id: Identifier
+    target_id: Identifier
+    group_name: Title | None = None
+
+    @model_validator(mode="after")
+    def reject_self_target(self):
+        if self.member_id == self.target_id:
+            raise ValueError("cannot assign a node under itself")
+        return self
+
+
+class GroupTaskDispatch(Contract):
+    id: Identifier
+    group_id: Identifier
+    leader_node_id: Identifier
+    leader_session_id: str = Field(default="default", min_length=1, max_length=160)
+    member_node_id: Identifier
+    member_session_id: str = Field(default="", max_length=160)
+    title: Title
+    prompt: Text
+    status: DispatchStatus = "queued"
+    result_summary: str = Field(default="", max_length=32000)
+    artifacts: list[str] = Field(default_factory=list, max_length=100)
+    error: str = Field(default="", max_length=8000)
+    reported_by_tool: bool = False
+    feedback_delivered: bool = False
+    feedback_error: str = Field(default="", max_length=8000)
+    access_role: Literal["developer", "nondeveloper"] = "developer"
+    created_at: str
+    started_at: str | None = None
+    updated_at: str
+    completed_at: str | None = None
 
 
 class CreateGroupChat(GroupParticipants):

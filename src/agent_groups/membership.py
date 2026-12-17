@@ -21,8 +21,8 @@ class GroupMembership:
                            objective=command.objective if board else "",
                            knowledge_ids=command.knowledge_ids if board else [],
                            bounds=command.bounds if board else None, members=command.members,
-                           leader_id=command.members[0].node_id if board else None, private=private,
-                           created_at=now, updated_at=now)
+                           leader_id=(command.leader_id or command.members[0].node_id) if board else None,
+                           private=private, created_at=now, updated_at=now)
         with self.repo.transaction() as db:
             if validate_members is not None:
                 group.private = validate_members() or group.private
@@ -95,6 +95,8 @@ class GroupMembership:
             if source_id:
                 source = self.repo.read(db, source_id)
                 detach_member(self.repo, db, source, node_id)
+                if source.bounds is None and len(source.members) <= 1:
+                    self._dissolve_in_tx(db, source)
             if target:
                 # Membership removal must never publish previously private collaboration history.
                 target.private = target.private or private
@@ -105,6 +107,79 @@ class GroupMembership:
                 self.repo.save(db, target)
                 self.repo.event(db, target, "member_joined", None, {"member": member.model_dump()}, recipients=[])
             return target
+
+    def assign_under(
+        self,
+        member_id: str,
+        target_id: str,
+        *,
+        group_name: str,
+        member_private: bool = False,
+        target_private: bool = False,
+    ) -> AgentGroup:
+        """Place member_id into target_id's group, or create a new sidebar group led by target_id."""
+        if member_id == target_id:
+            raise GroupConflict("cannot assign a node under itself")
+        with self.repo.transaction() as db:
+            source_row = db.execute("SELECT group_id FROM members WHERE node_id=?", (member_id,)).fetchone()
+            target_row = db.execute("SELECT group_id FROM members WHERE node_id=?", (target_id,)).fetchone()
+            source_id = source_row[0] if source_row else None
+            target_group_id = target_row[0] if target_row else None
+            if source_id is not None and source_id == target_group_id:
+                return self.repo.read(db, source_id)
+            if source_id is not None:
+                source = self.repo.read(db, source_id)
+                detach_member(self.repo, db, source, member_id)
+                if source.bounds is None and len(source.members) <= 1:
+                    self._dissolve_in_tx(db, source)
+            if target_group_id is not None:
+                target = self.repo.read(db, target_group_id)
+                member = GroupMember(node_id=member_id)
+                target.private = target.private or member_private
+                target.members.append(member)
+                if target.leader_id is None:
+                    target.leader_id = target_id
+                db.execute("INSERT INTO members VALUES(?,?)", (member_id, target.id))
+                self.repo.save(db, target)
+                self.repo.event(db, target, "member_joined", None, {"member": member.model_dump()}, recipients=[])
+                return target
+            now = timestamp()
+            group = AgentGroup(
+                id=uuid.uuid4().hex,
+                name=group_name.strip() or target_id,
+                kind="board",
+                bounds=None,
+                members=[GroupMember(node_id=target_id), GroupMember(node_id=member_id)],
+                leader_id=target_id,
+                private=member_private or target_private,
+                created_at=now,
+                updated_at=now,
+            )
+            self.repo.save(db, group, bump=False)
+            db.executemany("INSERT INTO members VALUES(?,?)", [(target_id, group.id), (member_id, group.id)])
+            self.repo.event(db, group, "group_created", None, {"group": group.model_dump()}, recipients=[])
+            return group
+
+    def _dissolve_in_tx(self, db, group: AgentGroup) -> AgentGroup:
+        group.dissolved = True
+        self.repo.save(db, group)
+        db.execute("DELETE FROM members WHERE group_id=?", (group.id,))
+        db.execute("""UPDATE deliveries SET state='cancelled' WHERE state='pending'
+            AND event_seq IN (SELECT seq FROM events WHERE group_id=?)""", (group.id,))
+        now = timestamp()
+        for row in db.execute(
+            "SELECT document FROM group_dispatches WHERE group_id=? AND status IN ('queued','running')",
+            (group.id,),
+        ).fetchall():
+            from .contracts import GroupTaskDispatch
+            dispatch = GroupTaskDispatch.model_validate_json(row["document"])
+            dispatch.status = "cancelled"
+            dispatch.error = "group dissolved"
+            dispatch.updated_at = now
+            dispatch.completed_at = now
+            self.repo.save_dispatch(db, dispatch)
+        self.repo.event(db, group, "group_dissolved", None, {"name": group.name}, recipients=[])
+        return group
 
     def update_role(self, group_id: str, node_id: str, *, expected_role: str, role: str):
         member = GroupMember(node_id=node_id, role=role)
@@ -142,13 +217,7 @@ class GroupMembership:
             group = self.repo.read(db, group_id)
             if group.revision != expected_revision:
                 raise GroupConflict("group changed; refresh before dissolving")
-            group.dissolved = True
-            self.repo.save(db, group)
-            db.execute("DELETE FROM members WHERE group_id=?", (group_id,))
-            db.execute("""UPDATE deliveries SET state='cancelled' WHERE state='pending'
-                AND event_seq IN (SELECT seq FROM events WHERE group_id=?)""", (group_id,))
-            self.repo.event(db, group, "group_dissolved", None, {"name": group.name}, recipients=[])
-            return group
+            return self._dissolve_in_tx(db, group)
 
     def protect_member_history(self, node_id: str):
         """Keep history private when a member becomes private, even after it leaves."""

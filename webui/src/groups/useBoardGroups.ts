@@ -83,6 +83,32 @@ export function useBoardGroups(options: {
     await perform(async graph => { await groupApi.dissolve(graph, group.id, group.revision) })
   }
 
+  async function assignUnder(memberId: string, targetId: string, groupName?: string) {
+    return perform(async graph => {
+      await groupApi.assignMember(graph, { member_id: memberId, target_id: targetId, ...(groupName ? { group_name: groupName } : {}) })
+    })
+  }
+
+  async function removeMember(nodeId: string) {
+    return perform(async (graph, checkCurrent) => {
+      const current = await groupApi.list(graph)
+      checkCurrent()
+      const source = current.groups.find(group => group.members.some(member => member.node_id === nodeId)) ?? null
+      if (!source) return
+      await groupApi.move(graph, nodeId, { expected_source: source.id, target_group_id: null })
+    })
+  }
+
+  async function setLeader(groupId: string, leaderId: string) {
+    return perform(async (graph, checkCurrent) => {
+      const current = await groupApi.list(graph)
+      checkCurrent()
+      const group = current.groups.find(item => item.id === groupId)
+      if (!group || group.leader_id === leaderId) return
+      await groupApi.setLeader(graph, group.id, { expected_leader_id: group.leader_id, leader_id: leaderId })
+    })
+  }
+
   async function resize(group: AgentGroup, bounds: GroupBounds) {
     return perform(async graph => {
       await groupApi.configure(graph, group.id, { expected_revision: group.revision, bounds })
@@ -133,7 +159,7 @@ export function useBoardGroups(options: {
   }, { immediate: true })
   onMounted(() => window.addEventListener('keydown', onKey))
   onBeforeUnmount(() => { epoch += 1; unsubscribe(); window.removeEventListener('keydown', onKey) })
-  return { groups, activeId, active, busy, refresh, perform, toggleSelection, dissolve, afterNodeDrop, openAt, resize,
+  return { groups, activeId, active, busy, refresh, perform, toggleSelection, dissolve, assignUnder, removeMember, setLeader, afterNodeDrop, openAt, resize,
     graphId: options.graphId, ready: computed(connectionReady) }
 }
 

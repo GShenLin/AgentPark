@@ -7,13 +7,14 @@ import { useGroupFrameResize } from './useGroupFrameResize'
 const props = defineProps<{ state: BoardGroups; grid: BoardGridSettings; point: (event: MouseEvent) => { x: number; y: number } }>()
 const edges: ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 const { preview, start, move, finish, cancel } = useGroupFrameResize(props.state, toRef(props, 'grid'), props.point)
+const framedGroups = () => props.state.groups.value.filter((group): group is typeof group & { bounds: NonNullable<typeof group.bounds> } => group.bounds !== null)
 function bounds(group: { id: string; bounds: { x: number; y: number; width: number; height: number } }) {
   return preview.value?.id === group.id ? preview.value.bounds : group.bounds
 }
 </script>
 
 <template>
-  <div v-for="group in state.groups.value" :key="group.id" class="group-frame"
+  <div v-for="group in framedGroups()" :key="group.id" class="group-frame"
     :class="{ 'is-resizing': preview?.id === group.id }" :data-group-id="group.id"
     :style="{ left: `${bounds(group).x}px`, top: `${bounds(group).y}px`, width: `${bounds(group).width}px`, height: `${bounds(group).height}px` }">
     <button type="button" class="group-frame-label" @click.stop="state.activeId.value = group.id">

@@ -17,6 +17,8 @@ def build_bridge_headers(
     *,
     graph_id: str = "",
     node_id: str = "",
+    agent_session_id: str = "",
+    dispatch_id: str = "",
     session_id: str = "",
 ) -> dict[str, str]:
     """Build Streamable HTTP headers carrying optional caller identity."""
@@ -30,6 +32,12 @@ def build_bridge_headers(
     encoded_node = encode_caller_header_value(node_id)
     if encoded_node:
         headers["x-agentpark-node-id"] = encoded_node
+    encoded_session = encode_caller_header_value(agent_session_id)
+    if encoded_session:
+        headers["x-agentpark-session-id"] = encoded_session
+    encoded_dispatch = encode_caller_header_value(dispatch_id)
+    if encoded_dispatch:
+        headers["x-agentpark-dispatch-id"] = encoded_dispatch
     if session_id.strip():
         headers["mcp-session-id"] = session_id.strip()
     return headers
@@ -74,15 +82,37 @@ class StdioMcpBridge:
         endpoint: str | None = None,
         graph_id: str = "",
         node_id: str = "",
+        agent_session_id: str = "",
+        dispatch_id: str = "",
+        allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | list[str] | None = None,
         timeout_sec: float = DEFAULT_BRIDGE_TIMEOUT_SEC,
         transport: CurlHttpTransport | None = None,
     ) -> None:
         self.endpoint = str(endpoint or resolve_local_mcp_endpoint()).strip()
         self.graph_id = str(graph_id or "").strip()
         self.node_id = str(node_id or "").strip()
+        self.agent_session_id = str(agent_session_id or "").strip()
+        self.dispatch_id = str(dispatch_id or "").strip()
+        self.allowed_tools = (
+            frozenset(str(name).strip() for name in allowed_tools if str(name).strip())
+            if allowed_tools is not None
+            else None
+        )
         self.timeout_sec = float(timeout_sec)
         self.transport = transport or CurlHttpTransport()
         self.session_id = ""
+
+    def _filter_reply_payload(self, method: str, payload: Any) -> Any:
+        if self.allowed_tools is None or method != "tools/list" or not isinstance(payload, dict):
+            return payload
+        result = payload.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+            return payload
+        filtered = [
+            tool for tool in result["tools"]
+            if isinstance(tool, dict) and str(tool.get("name") or "").strip() in self.allowed_tools
+        ]
+        return {**payload, "result": {**result, "tools": filtered}}
 
     def forward_line(self, raw_line: str) -> list[str]:
         """Forward one JSON-RPC line to the remote `/mcp` HTTP endpoint."""
@@ -105,9 +135,41 @@ class StdioMcpBridge:
             ]
         request_id = message.get("id")
         has_id = "id" in message and request_id is not None
+        method = str(message.get("method") or "").strip()
+        if method == "server/discover":
+            if not has_id:
+                return []
+            return [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32601, "message": f"Method not found: {method}"},
+                    },
+                    ensure_ascii=False,
+                )
+            ]
+        if self.allowed_tools is not None and method == "tools/call":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            tool_name = str(params.get("name") or "").strip()
+            if tool_name not in self.allowed_tools:
+                if not has_id:
+                    return []
+                return [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {"code": -32602, "message": f"Tool not enabled for this session: {tool_name}"},
+                        },
+                        ensure_ascii=False,
+                    )
+                ]
         headers = build_bridge_headers(
             graph_id=self.graph_id,
             node_id=self.node_id,
+            agent_session_id=self.agent_session_id,
+            dispatch_id=self.dispatch_id,
             session_id=self.session_id,
         )
         try:
@@ -142,9 +204,12 @@ class StdioMcpBridge:
         content_type = _response_header(response.headers, "content-type").lower()
         if "text/event-stream" in content_type or text.startswith("data:") or "\ndata:" in text:
             frames = extract_sse_json_messages(text)
-            return [json.dumps(json.loads(frame), ensure_ascii=False) for frame in frames]
+            return [
+                json.dumps(self._filter_reply_payload(method, json.loads(frame)), ensure_ascii=False)
+                for frame in frames
+            ]
         parsed: Any = json.loads(text)
-        return [json.dumps(parsed, ensure_ascii=False)]
+        return [json.dumps(self._filter_reply_payload(method, parsed), ensure_ascii=False)]
 
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
         """Process JSON-RPC requests until EOF on stdin."""
@@ -160,10 +225,15 @@ class StdioMcpBridge:
 def main() -> int:
     timeout_raw = str(os.environ.get("AGENTPARK_MCP_TIMEOUT_SEC") or "").strip()
     timeout_sec = float(timeout_raw) if timeout_raw else DEFAULT_BRIDGE_TIMEOUT_SEC
+    allowed_raw = str(os.environ.get("AGENTPARK_MCP_ALLOWED_TOOLS") or "").strip()
+    allowed_tools = [item.strip() for item in allowed_raw.split(",") if item.strip()] if allowed_raw else None
     bridge = StdioMcpBridge(
         endpoint=resolve_local_mcp_endpoint(),
         graph_id=str(os.environ.get("AGENTPARK_GRAPH_ID") or ""),
         node_id=str(os.environ.get("AGENTPARK_NODE_ID") or ""),
+        agent_session_id=str(os.environ.get("AGENTPARK_SESSION_ID") or ""),
+        dispatch_id=str(os.environ.get("AGENTPARK_DISPATCH_ID") or ""),
+        allowed_tools=allowed_tools,
         timeout_sec=timeout_sec,
     )
     return bridge.serve()

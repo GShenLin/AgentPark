@@ -66,3 +66,48 @@ it('places billing, gateway and system settings in order in the desktop personal
     setLocale(previousLocale)
   }
 })
+
+it('renders grouped nodes as a leader tree with indented members while keeping ungrouped nodes at top level', async () => {
+  const previousLocale = useI18n().locale.value
+  try {
+    setLocale('zh-CN')
+    const html = await renderDirectory({
+      currentProjectId: 'team',
+      nodes: {
+        team: [
+          { id: 'leader', name: 'MF_Antigravity' },
+          { id: 'solo', name: 'AP_Antigravity' },
+          { id: 'member', name: '改进编程工具' },
+        ],
+      },
+      nodeNotes: { member: '擅长编程工具开发' },
+      groups: [{
+        id: 'g1',
+        name: 'MF_Antigravity',
+        objective: '',
+        knowledge_ids: [],
+        bounds: null,
+        leader_id: 'leader',
+        members: [{ node_id: 'leader', role: '' }, { node_id: 'member', role: '' }],
+        tasks: [],
+        revision: 1,
+        private: false,
+        dissolved: false,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      }],
+    })
+    expect(html).toContain('data-directory-group-id="g1"')
+    expect(html).toContain('directory-group-members')
+    expect(html).toContain('组长')
+    expect(html).toContain('擅长编程工具开发')
+    const leaderIndex = html.indexOf('MF_Antigravity')
+    const memberIndex = html.indexOf('改进编程工具')
+    const soloIndex = html.indexOf('AP_Antigravity')
+    expect(leaderIndex).toBeGreaterThan(-1)
+    expect(memberIndex).toBeGreaterThan(leaderIndex)
+    expect(soloIndex).toBeGreaterThan(memberIndex)
+  } finally {
+    setLocale(previousLocale)
+  }
+})

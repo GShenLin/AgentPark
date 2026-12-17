@@ -107,11 +107,15 @@ class CodexAppServerClient:
         reasoning_effort: str = "",
         web_search: str = "disabled",
         resume_thread_id: str = "",
+        mcp_servers: dict[str, Any] | None = None,
     ) -> str:
         config_overrides: dict[str, Any] = {f"model_providers.{model_provider}": provider_config}
         if reasoning_effort:
             config_overrides["model_reasoning_effort"] = reasoning_effort
         config_overrides["web_search"] = web_search
+        if mcp_servers:
+            for server_name, server_cfg in mcp_servers.items():
+                config_overrides[f"mcp_servers.{server_name}"] = server_cfg
         params: dict[str, Any] = {
             "model": model,
             "modelProvider": model_provider,

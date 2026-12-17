@@ -22,7 +22,7 @@ def reconcile(repo, db, group: AgentGroup, bounds: GroupBounds, nodes: list[Spat
     for row in db.execute("SELECT document FROM groups"):
         other = AgentGroup.model_validate_json(row[0])
         b = other.bounds
-        if not other.dissolved and other.id != group.id and (
+        if not other.dissolved and other.id != group.id and b is not None and (
             bounds.x < b.x + b.width and bounds.x + bounds.width > b.x
             and bounds.y < b.y + b.height and bounds.y + bounds.height > b.y
         ):

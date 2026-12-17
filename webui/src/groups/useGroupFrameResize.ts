@@ -7,7 +7,7 @@ import type { BoardGroups } from './useBoardGroups'
 export function useGroupFrameResize(state: BoardGroups, grid: Ref<BoardGridSettings>,
   point: (event: MouseEvent) => { x: number; y: number }) {
   const preview = ref<{ id: string; bounds: GroupBounds } | null>(null)
-  let drag: { group: AgentGroup; edge: ResizeEdge; x: number; y: number; pointer: number;
+  let drag: { group: AgentGroup & { bounds: GroupBounds }; edge: ResizeEdge; x: number; y: number; pointer: number;
     element: HTMLElement; grid: BoardGridSettings; moved: boolean } | null = null
   function clear() {
     const previous = drag
@@ -16,14 +16,15 @@ export function useGroupFrameResize(state: BoardGroups, grid: Ref<BoardGridSetti
     preview.value = null
   }
   function start(event: PointerEvent, group: AgentGroup, edge: ResizeEdge) {
-    if (event.button !== 0 || state.busy.value || !state.ready.value) return
+    if (event.button !== 0 || state.busy.value || !state.ready.value || !group.bounds) return
     event.preventDefault()
     clear()
     const p = point(event)
     const element = event.currentTarget as HTMLElement
-    drag = { group: structuredClone(toRaw(group)), edge, ...p, pointer: event.pointerId, element,
+    const snapshot = structuredClone(toRaw(group)) as AgentGroup & { bounds: GroupBounds }
+    drag = { group: snapshot, edge, ...p, pointer: event.pointerId, element,
       grid: { ...grid.value }, moved: false }
-    preview.value = { id: group.id, bounds: { ...group.bounds } }
+    preview.value = { id: group.id, bounds: { ...snapshot.bounds } }
     element.setPointerCapture(event.pointerId)
   }
   function move(event: PointerEvent) {

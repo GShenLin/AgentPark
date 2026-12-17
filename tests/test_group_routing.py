@@ -5,8 +5,10 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from src.agent_groups.agent_tools import GroupAgentTools
-from src.agent_groups.contracts import CreateGroup, CreateTask, GroupConflict, PublishMessage, UpdateTask
+from src.agent_groups.contracts import (
+    BroadcastMessage, CreateGroup, CreateTask, DirectMessage, GroupConflict,
+    MessageContent, PublishMessage, UpdateTask,
+)
 from src.agent_groups.delivery import GroupDelivery
 from src.agent_groups.membership import GroupMembership
 from src.agent_groups.messages import GroupMessages
@@ -24,7 +26,7 @@ class GroupRoutingTests(unittest.TestCase):
             members=[{'node_id': node} for node in ['UI', 'Character', 'Animation', 'PCG', 'VFX', 'Gameplay']],
             bounds={'x': 0, 'y': 0, 'width': 900, 'height': 640}))
         self.tasks = GroupTasks(self.repo)
-        self.tools = GroupAgentTools(self.repo, self.group.id, 'UI')
+        self.messages = GroupMessages(self.repo)
 
     def targets(self):
         revision = self.repo.get(self.group.id).revision
@@ -37,24 +39,28 @@ class GroupRoutingTests(unittest.TestCase):
         return {d['node_id'] for d in self.repo.pending_deliveries() if d['seq'] == latest['seq']}
 
     def test_shared_update_persists_without_any_wakeup(self):
-        event = self.tools.post_update(text='HUD implementation ready; waiting for PIE', request_id='update')
+        update = MessageContent(text='HUD implementation ready; waiting for PIE', request_id='update')
+        event = self.messages.publish(self.group.id, PublishMessage(**update.model_dump(), intent='update'), 'UI')
         self.assertEqual(event['kind'], 'update')
         self.assertEqual(self.targets(), set())
         self.assertIn(event, self.repo.events(self.group.id, 'VFX')['events'])
-        self.assertEqual(self.tools.post_update(text='HUD implementation ready; waiting for PIE', request_id='update'), event)
+        self.assertEqual(self.messages.publish(self.group.id, PublishMessage(**update.model_dump(), intent='update'), 'UI'), event)
         with self.assertRaises(GroupConflict):
-            self.tools.message(text='HUD implementation ready; waiting for PIE', request_id='update', recipient_id='Gameplay')
+            direct = DirectMessage(text='HUD implementation ready; waiting for PIE', request_id='update', recipient_id='Gameplay')
+            self.messages.publish(self.group.id, PublishMessage(**direct.model_dump()), 'UI')
 
     def test_direct_action_and_explicit_broadcast_are_distinct_contracts(self):
         with self.assertRaises(ValidationError):
-            self.tools.message(text='do something', request_id='missing-target')
+            DirectMessage(text='do something', request_id='missing-target')
         with self.assertRaises(GroupConflict):
-            GroupMessages(self.repo).publish(self.group.id, PublishMessage(text='implicit broadcast', request_id='bad'), 'UI')
-        self.tools.message(text='Integrate HUD', recipient_id='Gameplay', request_id='direct')
+            self.messages.publish(self.group.id, PublishMessage(text='implicit broadcast', request_id='bad'), 'UI')
+        direct = DirectMessage(text='Integrate HUD', recipient_id='Gameplay', request_id='direct')
+        self.messages.publish(self.group.id, PublishMessage(**direct.model_dump()), 'UI')
         self.assertEqual(self.targets(), {'Gameplay'})
         with self.assertRaises(ValidationError):
-            self.tools.broadcast(text='Stop editor writes', broadcast_reason=' ', request_id='empty-reason')
-        self.tools.broadcast(text='Stop editor writes', broadcast_reason='Shared editor is restarting; all members must stop writes', request_id='broadcast')
+            BroadcastMessage(text='Stop editor writes', broadcast_reason=' ', request_id='empty-reason')
+        broadcast = BroadcastMessage(text='Stop editor writes', broadcast_reason='Shared editor is restarting; all members must stop writes', request_id='broadcast')
+        self.messages.publish(self.group.id, PublishMessage(**broadcast.model_dump()), 'UI')
         self.assertEqual(self.targets(), {'Character', 'Animation', 'PCG', 'VFX', 'Gameplay'})
 
     def test_note_cannot_smuggle_action_and_user_default_only_reaches_leader(self):

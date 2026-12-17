@@ -19,6 +19,11 @@ Typical workflow:
 5. Call send_message_to_node with wait_until_idle=true for normal delegation. Use clear_history=true only when stale errors or irrelevant context would pollute the run.
 6. If the returned node.wait.timeout is true, the node may still be working. Follow node.wait.next_action: continue get_node_last_message with wait_until_idle=true, or call stop_node if it is stuck.
 7. If node.last_message_truncated is true, or the answer says it is abbreviated, call get_node_memory with pagination when needed for fuller recent context.
+
+Group collaboration workflow (when this node belongs to a group):
+- Call listGroup to inspect group members, their Note (specialization), state, tools, skills, and node configuration.
+- As group leader, use dispatchGroupTask(member_id, title, prompt) to delegate work asynchronously and listGroupTasks to check running progress or results. Member results are automatically fed back into your originating session.
+- As a group member, call reportGroupTaskResult(summary, task_id, status, artifacts) when done so results return to the leader's session.
 """.strip()
 
 

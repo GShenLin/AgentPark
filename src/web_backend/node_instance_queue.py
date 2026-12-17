@@ -49,7 +49,7 @@ class NodeInstanceQueue(HostBoundService):
         request: Request = None,
     ):
         source = str((payload or {}).get("source") or "").strip()
-        if source in {"group_notice", "cron"} and request is not None:
+        if source in {"group_notice", "group_task", "group_task_feedback", "cron"} and request is not None:
             raise HTTPException(422, f"{source} messages require internal dispatch")
         if (payload or {}).get("session_id") is not None and not has_owner_access(request):
             raise HTTPException(403, "node sessions require owner access")

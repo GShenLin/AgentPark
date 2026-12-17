@@ -263,34 +263,40 @@ class GroupBoundaryTests(unittest.TestCase):
         agent.tools = BaseTool(agent)
         builtin = set(agent.tools.function_map)
         self.assertTrue(bind_group_tools(agent, node_directory=str(self.graph / "engine"), node_id="engine", role="system"))
-        self.assertEqual(len(set(agent.tools.function_map) - builtin), 8)
+        self.assertEqual(set(agent.tools.function_map) - builtin, {"listGroup", "dispatchGroupTask", "listGroupTasks"})
         schema = next(item['function']['parameters'] for item in agent.tools.tool_declarations
-                      if item['function']['name'] == 'group_update_task')
-        self.assertEqual(schema['properties']['dependencies']['type'], 'array')
-        self.assertNotIn('dependencies', schema['required'])
-        self.assertNotIn({'type': 'null'}, schema['properties']['status'].get('anyOf', []))
-        self.assertIn({'type': 'null'}, schema['properties']['owner_id']['anyOf'])
+                      if item['function']['name'] == 'dispatchGroupTask')
+        self.assertEqual(set(schema['required']), {'member_id', 'title', 'prompt'})
+        self.assertFalse(schema['additionalProperties'])
         self.assertIn('"your_node_id": "engine"', messages[0][0][1])
         functions = agent.tools.function_map
-        task = invoke_tool_function(functions["group_create_task"], {"title": "Build game"}, agent=agent)
-        claimed = invoke_tool_function(functions["group_update_task"], {
-            "task_id": task["id"], "expected_revision": 1, "owner_id": "engine", "status": "in_progress",
-        }, agent=agent)
-        self.assertEqual(claimed["owner_id"], "engine")
+        info = invoke_tool_function(functions["listGroup"], {}, agent=agent)
+        self.assertTrue(info["is_leader"])
+        self.assertEqual({m["node_id"] for m in info["members"]}, {"engine", "story"})
         with self.assertRaises(ValidationError):
-            invoke_tool_function(functions["group_send_message"], {
-                "text": "spoof", "request_id": "spoof", "actor_id": "story",
+            invoke_tool_function(functions["dispatchGroupTask"], {
+                "member_id": "story", "title": "Spoof", "prompt": "Test", "actor_id": "engine",
             }, agent=agent)
-        sent = invoke_tool_function(functions["group_send_message"], {"text": "Ready", "request_id": "ready", "recipient_id": "story"}, agent=agent)
-        self.assertEqual(sent["actor_id"], "engine")
+        dispatched = invoke_tool_function(functions["dispatchGroupTask"], {
+            "member_id": "story", "title": "Write intro", "prompt": "Draft intro scene",
+        }, agent=agent)
+        self.assertEqual(dispatched["task"]["leader_node_id"], "engine")
+        self.assertEqual(dispatched["task"]["member_node_id"], "story")
         GroupMembership(self.repo).move("engine", None, expected_source=self.group["id"])
-        for name, args in [("group_board", {}), ("group_send_message", {"text": "late", "request_id": "late", "recipient_id": "story"}),
-                           ("group_create_task", {"title": "late"})]:
+        for name, args in [
+            ("listGroup", {}),
+            ("listGroupTasks", {}),
+            ("dispatchGroupTask", {"member_id": "story", "title": "Late", "prompt": "Late"}),
+        ]:
             with self.assertRaises(GroupPermissionError):
                 invoke_tool_function(functions[name], args, agent=agent)
 
     def test_group_tools_preserve_distinct_member_capabilities(self):
         agents = []
+        expected_tools = {
+            "engine": {"listGroup", "dispatchGroupTask", "listGroupTasks"},
+            "story": {"listGroup", "reportGroupTaskResult"},
+        }
         for node, provider, tool_name in [("engine", "provider-engine", "compile_level"),
                                           ("story", "provider-story", "inspect_dialogue")]:
             agent = SimpleNamespace(provider_id=provider, skills=[tool_name], Message=lambda *args, **kwargs: None)
@@ -305,15 +311,22 @@ class GroupBoundaryTests(unittest.TestCase):
             self.assertIs(agent.tools.function_map[tool_name], original)
             self.assertEqual(invoke_tool_function(original, {}, agent=agent), {"capability": tool_name})
             self.assertEqual((agent.provider_id, agent.skills), (provider, [tool_name]))
-            self.assertEqual(len(set(agent.tools.function_map) - existing), 8)
+            self.assertEqual(set(agent.tools.function_map) - existing, expected_tools[node])
             agents.append(agent)
         self.assertNotIn("inspect_dialogue", agents[0].tools.function_map)
         self.assertNotIn("compile_level", agents[1].tools.function_map)
-        # The same collaboration action keeps each caller's own identity.
-        for node, agent in zip(("engine", "story"), agents):
-            event = invoke_tool_function(agent.tools.function_map["group_send_message"],
-                {"text": "Specialist result", "request_id": node + "-result", "recipient_id": "story" if node == "engine" else "engine"}, agent=agent)
-            self.assertEqual(event["actor_id"], node)
+        dispatched = invoke_tool_function(
+            agents[0].tools.function_map["dispatchGroupTask"],
+            {"member_id": "story", "title": "Dialogue", "prompt": "Write opening lines"},
+            agent=agents[0],
+        )
+        reported = invoke_tool_function(
+            agents[1].tools.function_map["reportGroupTaskResult"],
+            {"task_id": dispatched["task"]["id"], "summary": "Opening dialogue ready"},
+            agent=agents[1],
+        )
+        self.assertEqual(reported["task"]["status"], "completed")
+        self.assertEqual(reported["task"]["result_summary"], "Opening dialogue ready")
 
     def test_ungrouped_nodes_do_not_get_tools_or_create_database(self):
         unrelated = self.root / "other" / "node"

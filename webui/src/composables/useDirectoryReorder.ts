@@ -2,11 +2,17 @@ import { onScopeDispose, type Ref } from 'vue'
 import type { DirectorySide } from './useDirectoryArrangement'
 
 const rowSelector = '[data-directory-sort-branch][data-directory-sort-key]'
-type Destination = { element: HTMLElement; side: DirectorySide }
+const ungroupSelector = '[data-directory-ungroup-zone]'
+type DropMode = DirectorySide | 'into' | 'ungroup'
+type Destination = { element: HTMLElement; mode: DropMode }
 
 export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
   enabled: () => boolean
   move: (branch: string, source: string, destination: string, side: DirectorySide) => void
+  allowInto?: (branch: string, source: string, destination: string) => boolean
+  dropInto?: (branch: string, source: string, destination: string) => void
+  dropUngroup?: (branch: string, source: string) => void
+  onDragState?: (state: { branch: string; key: string } | null) => void
 }) {
   let abort: AbortController | undefined
   let suppressClickUntil = 0
@@ -16,9 +22,14 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
     return row && nav.value?.contains(row) ? row : null
   }
 
+  function ungroupZoneAt(target: EventTarget | null) {
+    const zone = target instanceof Element ? target.closest<HTMLElement>(ungroupSelector) : null
+    return zone && nav.value?.contains(zone) ? zone : null
+  }
+
   function onPointerDown(event: PointerEvent) {
     if (!event.isPrimary || event.button !== 0 || !options.enabled() || !(event.target instanceof Element)
-      || event.target.closest('input, textarea, select, button:disabled')) return
+      || event.target.closest('input, textarea, select, button:disabled, [data-directory-no-drag]')) return
     const source = rowAt(event.target)
     if (!source) return
     const branch = source.dataset.directorySortBranch!
@@ -40,17 +51,37 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
       active = true
       source.dataset.directoryDragging = ''
       source.setPointerCapture(event.pointerId)
+      options.onDragState?.({ branch, key })
       frame = requestAnimationFrame(autoScroll)
     }
 
     function markDestination() {
-      const row = rowAt(document.elementFromPoint(x, y))
-      const next = row && row !== source && row.dataset.directorySortBranch === branch ? row : null
-      const rect = next?.getBoundingClientRect()
-      const side = rect && y >= rect.top + rect.height / 2 ? 'after' : 'before'
+      const hit = document.elementFromPoint(x, y)
+      const ungroupZone = options.dropUngroup ? ungroupZoneAt(hit) : null
       target?.element.removeAttribute('data-directory-drop')
-      target = next ? { element: next, side } : null
-      if (target) target.element.dataset.directoryDrop = target.side
+      if (ungroupZone) {
+        target = { element: ungroupZone, mode: 'ungroup' }
+        target.element.dataset.directoryDrop = 'ungroup'
+        return
+      }
+      const row = rowAt(hit)
+      const next = row && row !== source && row.dataset.directorySortBranch === branch ? row : null
+      if (!next) {
+        target = null
+        return
+      }
+      const rect = next.getBoundingClientRect()
+      const destKey = next.dataset.directorySortKey!
+      const canInto = Boolean(options.dropInto && options.allowInto?.(branch, key, destKey))
+      let mode: DropMode
+      if (canInto && rect.height > 0) {
+        const ratio = (y - rect.top) / rect.height
+        mode = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'into'
+      } else {
+        mode = y >= rect.top + rect.height / 2 ? 'after' : 'before'
+      }
+      target = { element: next, mode }
+      target.element.dataset.directoryDrop = target.mode
     }
 
     function autoScroll() {
@@ -72,6 +103,7 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
       cancelAnimationFrame(frame)
       source.removeAttribute('data-directory-dragging')
       target?.element.removeAttribute('data-directory-drop')
+      if (active) options.onDragState?.(null)
       if (source.hasPointerCapture(event.pointerId)) source.releasePointerCapture(event.pointerId)
       if (abort === session) abort = undefined
     }, { once: true })
@@ -100,7 +132,15 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
           x = up.clientX
           y = up.clientY
           markDestination()
-          if (target && options.enabled()) options.move(branch, key, target.element.dataset.directorySortKey!, target.side)
+          if (target && options.enabled()) {
+            if (target.mode === 'ungroup') {
+              options.dropUngroup?.(branch, key)
+            } else if (target.mode === 'into') {
+              options.dropInto?.(branch, key, target.element.dataset.directorySortKey!)
+            } else {
+              options.move(branch, key, target.element.dataset.directorySortKey!, target.mode)
+            }
+          }
         }
       }
       session.abort()
@@ -114,6 +154,7 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
       cancelled = true
       source.removeAttribute('data-directory-dragging')
       target?.element.removeAttribute('data-directory-drop')
+      options.onDragState?.(null)
     }, listener)
   }
 

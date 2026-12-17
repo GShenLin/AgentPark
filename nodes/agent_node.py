@@ -297,9 +297,17 @@ class Node(BaseNode):
                 agent.Message(instruction_role, resolved_instruction, persist=False)
         if capability_mode(run_mode):
             if not ctx.get("group_chat_id"):
-                bind_group_tools(agent, node_directory=os.path.dirname(config_path),
-                                 node_id=run_request.agent_id, role=instruction_role,
-                                 access_role="nondeveloper" if is_nondeveloper_context(ctx) else "developer")
+                bind_group_tools(
+                    agent,
+                    node_directory=os.path.dirname(config_path),
+                    node_id=run_request.agent_id,
+                    role=instruction_role,
+                    graph_id=run_request.graph_id,
+                    session_id=str(ctx.get("session_id") or "default"),
+                    active_dispatch_id=str(ctx.get("active_group_dispatch_id") or ""),
+                    access_role="nondeveloper" if is_nondeveloper_context(ctx) else "developer",
+                    group_runtime=ctx.get("group_task_runtime"),
+                )
             prepare_node_memory(
                 agent, node_dir=agent_dir, graph_id=run_request.graph_id,
                 node_id=run_request.agent_id, role=instruction_role,

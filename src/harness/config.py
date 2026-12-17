@@ -63,11 +63,16 @@ class CliRunRequest:
     acp_config: tuple[str, dict[str, str]] | None = None
     graph_id: str = "default"
     node_instance_id: str = ""
+    session_id: str = "default"
+    active_group_dispatch_id: str = ""
     approval_mode: str = "interactive"
     input_envelope: dict | None = None
     remote_enabled: bool = False
     remote_worker_id: str = ""
     remote_working_path: str = ""
+    group_graph_dir: str = ""
+    group_id: str = ""
+    access_role: str = "developer"
 
     @property
     def provider_label(self) -> str:
@@ -192,6 +197,18 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
     state_dir = resolve_state_directory(harness_dir, previous_binding=previous_binding)
     graph_id = str(values.get("graph_id") or "default").strip() or "default"
     node_instance_id = str(values.get("node_instance_id") or values.get("node_id") or harness_id).strip()
+    session_id = str(context.values.get("session_id") or "default").strip() or "default"
+    active_group_dispatch_id = str(context.values.get("active_group_dispatch_id") or "").strip()
+    access_role = "developer"
+    group_graph_dir = ""
+    group_id = ""
+    if not context.values.get("group_chat_id"):
+        from src.agent_groups.agent_tools import resolve_member_group
+        resolved_group = resolve_member_group(node_root, node_instance_id, access_role=access_role)
+        if resolved_group is not None:
+            group_graph_dir = str(node_root.parent)
+            group_id = resolved_group[1].id
+            connect_mcp = True
     raw_envelope = context.values.get("input_envelope")
     input_envelope = dict(raw_envelope) if isinstance(raw_envelope, dict) else None
     return CliRunRequest(
@@ -212,8 +229,13 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         acp_config=acp_config,
         approval_mode=values.get('approval_mode', 'interactive') if harness_id == 'acp_agent' else 'interactive',
         node_instance_id=node_instance_id,
+        session_id=session_id,
+        active_group_dispatch_id=active_group_dispatch_id,
         input_envelope=input_envelope,
         remote_enabled=remote_enabled,
         remote_worker_id=remote_worker_id,
         remote_working_path=remote_working_path,
+        group_graph_dir=group_graph_dir,
+        group_id=group_id,
+        access_role=access_role,
     )

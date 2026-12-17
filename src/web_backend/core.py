@@ -10,6 +10,7 @@ from .core_node_ops import NodeOpsDomain
 from .core_system_api import SystemApiDomain
 from .graph_event_stream import GraphEventStreamStore
 from .group_delivery import GroupDeliveryService
+from .group_task_runtime import GroupTaskRuntime
 from .cron_service import CronService
 from .mobile_api import MobileApiDomain
 from .node_cancellation import NodeCancellationRegistry
@@ -85,6 +86,7 @@ class BackendCore:
         self.node_voice = NodeVoiceApi(self)
         self.node_windows = NodeWindowApi(self)
         self.group_delivery = GroupDeliveryService(self)
+        self.group_tasks = GroupTaskRuntime(self)
         self.cron_service = CronService(self)
         self.graph_api = GraphApiDomain(self, self.graph_runtime)
         self.profile_api = ProfileApi(self)

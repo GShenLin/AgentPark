@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
 import type { GraphInfo, NodeInstanceState } from '../api'
+import type { AgentGroup } from '../groups/groupApi'
 import { t } from '../i18n'
+import { buildDirectoryNodeTree } from '../composables/directoryNodeTree'
 import { orderDirectoryItems, useDirectoryArrangement, type DirectorySide } from '../composables/useDirectoryArrangement'
 import { useDirectoryReorder } from '../composables/useDirectoryReorder'
 import { workspaceDirectoryFeatures, type DesktopWorkspacePanelId, type WorkspaceDirectoryFeatureId } from '../workspaceDirectoryFeatures'
-import SelectionButton from './SelectionButton.vue'
-import ProcessingSpinner from './ProcessingSpinner.vue'
+import ActionButton from './ActionButton.vue'
+import DesktopDirectoryNodeRow from './DesktopDirectoryNodeRow.vue'
 import FormTextInput from './FormTextInput.vue'
 import ProjectDirectoryMenu from './ProjectDirectoryMenu.vue'
+import SelectionButton from './SelectionButton.vue'
 import WorkspaceDirectoryIcon from './WorkspaceDirectoryIcon.vue'
 import NodeContextMenu from './agent-board/NodeContextMenu.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   projects: GraphInfo[]
   currentProjectId: string | null
   canManage: boolean
@@ -24,6 +27,7 @@ const props = defineProps<{
   nodes: Record<string, { id: string; name: string; readonly?: boolean }[]>
   nodeNotes: Record<string, string>
   nodeStates: Record<string, NodeInstanceState>
+  groups?: AgentGroup[]
   arrangementScope: string
   activateNodeBoard: (graphId: string) => Promise<boolean>
   renameNode: (graphId: string, nodeId: string, name: string) => Promise<void>
@@ -32,14 +36,33 @@ const props = defineProps<{
   openProjectFolder: (project: GraphInfo) => Promise<void>
   toggleProjectPrivacy: (project: GraphInfo) => Promise<void>
   clearProjectMemory: (project: GraphInfo) => Promise<void>
-}>()
+  assignNodeToGroup?: (memberId: string, targetId: string, groupName?: string) => Promise<unknown>
+  removeNodeFromGroup?: (nodeId: string) => Promise<unknown>
+  setGroupLeader?: (groupId: string, leaderId: string) => Promise<unknown>
+  dissolveGroup?: (group: AgentGroup) => Promise<unknown>
+}>(), { groups: () => [] })
+
 const nodeMenu = ref<InstanceType<typeof NodeContextMenu> | null>(null)
 const projectMenu = ref<InstanceType<typeof ProjectDirectoryMenu> | null>(null)
 const directory = ref<HTMLElement | null>(null)
 const collapsed = ref(false)
+const collapsedGroups = ref<Set<string>>(new Set())
+const draggingNode = ref<{ graphId: string; id: string } | null>(null)
+const contextNodeId = ref<string | null>(null)
 const directoryId = useId()
 const { arrangement, error: arrangementError, move } = useDirectoryArrangement(() => props.arrangementScope)
 const nodeKey = (node: { graphId: string; id: string }) => JSON.stringify([node.graphId, node.id])
+
+function parseNodeKey(raw: string): { graphId: string; id: string } | null {
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'string' && typeof parsed[1] === 'string') {
+      return { graphId: parsed[0], id: parsed[1] }
+    }
+  } catch { /* ignore malformed sort key */ }
+  return null
+}
+
 const nodeRows = computed(() => {
   const graphId = props.currentProjectId
   if (!graphId) return []
@@ -51,6 +74,23 @@ const nodeRows = computed(() => {
   })
   return orderDirectoryItems(rows, arrangement.value.nodes, nodeKey)
 })
+
+const groupByNodeId = computed(() => {
+  const map = new Map<string, AgentGroup>()
+  for (const group of props.groups) {
+    if (group.dissolved) continue
+    for (const member of group.members) map.set(member.node_id, group)
+  }
+  return map
+})
+
+const nodeTree = computed(() => buildDirectoryNodeTree(nodeRows.value, props.groups))
+const draggingGroupedNode = computed(() => {
+  const dragged = draggingNode.value
+  return !!dragged && dragged.graphId === props.currentProjectId && groupByNodeId.value.has(dragged.id)
+})
+const contextNodeGroup = computed(() => contextNodeId.value ? groupByNodeId.value.get(contextNodeId.value) ?? null : null)
+
 const defaultShortcuts = ['skills', 'presets', 'schedule'] as const satisfies readonly WorkspaceDirectoryFeatureId[]
 const shortcuts = computed(() => orderDirectoryItems(defaultShortcuts, arrangement.value.shortcuts, id => id))
 const orderedProjects = computed(() => orderDirectoryItems(props.projects, arrangement.value.projects, project => project.id))
@@ -67,12 +107,67 @@ const emit = defineEmits<{
   openFeature: [id: WorkspaceDirectoryFeatureId]; newProject: []
 }>()
 
+function isGroupExpanded(groupId: string) {
+  return !collapsedGroups.value.has(groupId)
+}
+
+function toggleGroupExpanded(groupId: string) {
+  const next = new Set(collapsedGroups.value)
+  if (next.has(groupId)) next.delete(groupId)
+  else next.add(groupId)
+  collapsedGroups.value = next
+}
+
+function allowDropInto(branch: string, sourceKey: string, targetKey: string) {
+  if (branch !== 'nodes' || !props.assignNodeToGroup) return false
+  const source = parseNodeKey(sourceKey)
+  const target = parseNodeKey(targetKey)
+  if (!source || !target || source.graphId !== target.graphId || source.id === target.id) return false
+  const sourceGroup = groupByNodeId.value.get(source.id)
+  const targetGroup = groupByNodeId.value.get(target.id)
+  return !(sourceGroup && targetGroup && sourceGroup.id === targetGroup.id)
+}
+
+function handleDropInto(branch: string, sourceKey: string, targetKey: string) {
+  if (branch !== 'nodes' || !props.assignNodeToGroup) return
+  const source = parseNodeKey(sourceKey)
+  const target = parseNodeKey(targetKey)
+  if (!source || !target || source.id === target.id) return
+  const targetNode = nodeRows.value.find(item => item.id === target.id)
+  void props.assignNodeToGroup(source.id, target.id, targetNode?.name)
+}
+
+function handleDropUngroup(branch: string, sourceKey: string) {
+  if (branch !== 'nodes' || !props.removeNodeFromGroup) return
+  const source = parseNodeKey(sourceKey)
+  if (!source || !groupByNodeId.value.has(source.id)) return
+  void props.removeNodeFromGroup(source.id)
+}
+
 function moveRow(branch: string, from: string, to: string, side: DirectorySide) {
-  if (branch === 'nodes') move('nodes', nodeRows.value.map(nodeKey), from, to, side)
-  else if (branch === 'shortcuts') move('shortcuts', shortcuts.value, from, to, side)
+  if (branch === 'nodes') {
+    move('nodes', nodeRows.value.map(nodeKey), from, to, side)
+    if (props.removeNodeFromGroup) {
+      const source = parseNodeKey(from)
+      const dest = parseNodeKey(to)
+      if (source && dest && groupByNodeId.value.has(source.id) && !groupByNodeId.value.has(dest.id)) {
+        void props.removeNodeFromGroup(source.id)
+      }
+    }
+  } else if (branch === 'shortcuts') move('shortcuts', shortcuts.value, from, to, side)
   else if (branch === 'projects') move('projects', orderedProjects.value.map(project => project.id), from, to, side)
 }
-const sort = useDirectoryReorder(directory, { enabled: () => props.canManage && !props.busy && !editingEntry.value, move: moveRow })
+
+const sort = useDirectoryReorder(directory, {
+  enabled: () => props.canManage && !props.busy && !editingEntry.value,
+  move: moveRow,
+  allowInto: allowDropInto,
+  dropInto: handleDropInto,
+  dropUngroup: handleDropUngroup,
+  onDragState: state => {
+    draggingNode.value = state?.branch === 'nodes' ? parseNodeKey(state.key) : null
+  },
+})
 
 function openProjectMenu(event: MouseEvent | KeyboardEvent, id: string) {
   if (!props.canManage || props.busy) return
@@ -85,10 +180,16 @@ function openProjectMenu(event: MouseEvent | KeyboardEvent, id: string) {
 function openNodeContext(event: MouseEvent | KeyboardEvent, graphId: string, node: { id: string; name: string; readonly?: boolean }) {
   if (!props.canManage || props.busy || node.readonly) return
   event.preventDefault()
+  contextNodeId.value = node.id
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const point = event instanceof MouseEvent && (event.clientX || event.clientY)
     ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom }
   nodeMenu.value?.openAt(point, node.id, { graphId, nodeName: node.name })
+}
+
+function runGroupContextAction(closeMenu: () => void, action: () => Promise<unknown> | void) {
+  closeMenu()
+  void action()
 }
 
 function beginNodeRename(nodeId: string, graphId: string) {
@@ -166,25 +267,71 @@ function onRenameKeydown(event: KeyboardEvent) {
           </svg>
           <span class="directory-label">{{ t('workspace.newNode') }}</span>
         </SelectionButton>
-        <div v-if="nodeRows.length" class="directory-node-list">
-          <div v-for="node in nodeRows" :key="nodeKey(node)" class="directory-node-row"
-            data-directory-sort-branch="nodes" :data-directory-sort-key="nodeKey(node)">
-            <div v-if="editingEntry?.kind === 'node' && editingEntry.graphId === node.graphId && editingEntry.id === node.id" class="directory-rename-editor">
-              <FormTextInput ref="renameInputs" v-model="nameDraft" :readonly="savingName"
-                :aria-label="t('board.renameNode')" :aria-invalid="!!renameError" @keydown="onRenameKeydown" @blur="commitRename" />
-              <p v-if="renameError" class="directory-error" role="alert">{{ renameError }}</p>
+        <div v-if="nodeTree.length" class="directory-node-list">
+          <template v-for="entry in nodeTree" :key="entry.kind === 'group' ? `group:${entry.group.id}` : nodeKey(entry.node)">
+            <div v-if="entry.kind === 'group'" class="directory-group-block" :data-directory-group-id="entry.group.id">
+              <DesktopDirectoryNodeRow
+                :node="entry.leader"
+                :sort-key="nodeKey(entry.leader)"
+                :active="!home && !activeFeature && currentProjectId === entry.leader.graphId && currentNodeId === entry.leader.id"
+                :busy="busy"
+                :can-manage="canManage"
+                :editing="editingEntry?.kind === 'node' && editingEntry.graphId === entry.leader.graphId && editingEntry.id === entry.leader.id"
+                :name-draft="nameDraft"
+                :saving-name="savingName"
+                :rename-error="renameError"
+                is-leader
+                :member-count="entry.members.length"
+                :expanded="isGroupExpanded(entry.group.id)"
+                @toggle-expand="toggleGroupExpanded(entry.group.id)"
+                @open="$emit('openNode', entry.leader.graphId, entry.leader.id, false)"
+                @context="openNodeContext($event, entry.leader.graphId, entry.leader)"
+                @update:name-draft="nameDraft = $event"
+                @rename-keydown="onRenameKeydown"
+                @commit-rename="commitRename"
+              />
+              <div v-if="isGroupExpanded(entry.group.id) && entry.members.length" class="directory-group-members">
+                <DesktopDirectoryNodeRow
+                  v-for="member in entry.members"
+                  :key="nodeKey(member)"
+                  :node="member"
+                  :sort-key="nodeKey(member)"
+                  :active="!home && !activeFeature && currentProjectId === member.graphId && currentNodeId === member.id"
+                  :busy="busy"
+                  :can-manage="canManage"
+                  :editing="editingEntry?.kind === 'node' && editingEntry.graphId === member.graphId && editingEntry.id === member.id"
+                  :name-draft="nameDraft"
+                  :saving-name="savingName"
+                  :rename-error="renameError"
+                  is-member
+                  @open="$emit('openNode', member.graphId, member.id, false)"
+                  @context="openNodeContext($event, member.graphId, member)"
+                  @update:name-draft="nameDraft = $event"
+                  @rename-keydown="onRenameKeydown"
+                  @commit-rename="commitRename"
+                />
+              </div>
             </div>
-            <SelectionButton v-else class="directory-link" :disabled="busy" :stacked="!!node.note"
-              :active="!home && !activeFeature && currentProjectId === node.graphId && currentNodeId === node.id"
-              :aria-label="node.label"
-              :title="canManage && !node.readonly ? `${node.label} · ${t('workspace.nodeSettingsContext')}` : node.label"
-              @click="$emit('openNode', node.graphId, node.id, false)"
-              @contextmenu="openNodeContext($event, node.graphId, node)"
-              @keydown.shift.f10="openNodeContext($event, node.graphId, node)">
-              <span class="directory-label">{{ node.name }}</span>
-              <ProcessingSpinner v-if="node.working" />
-              <template v-if="node.note" #detail>{{ node.note }}</template>
-            </SelectionButton>
+            <DesktopDirectoryNodeRow
+              v-else
+              :node="entry.node"
+              :sort-key="nodeKey(entry.node)"
+              :active="!home && !activeFeature && currentProjectId === entry.node.graphId && currentNodeId === entry.node.id"
+              :busy="busy"
+              :can-manage="canManage"
+              :editing="editingEntry?.kind === 'node' && editingEntry.graphId === entry.node.graphId && editingEntry.id === entry.node.id"
+              :name-draft="nameDraft"
+              :saving-name="savingName"
+              :rename-error="renameError"
+              @open="$emit('openNode', entry.node.graphId, entry.node.id, false)"
+              @context="openNodeContext($event, entry.node.graphId, entry.node)"
+              @update:name-draft="nameDraft = $event"
+              @rename-keydown="onRenameKeydown"
+              @commit-rename="commitRename"
+            />
+          </template>
+          <div v-if="draggingGroupedNode && removeNodeFromGroup" class="directory-ungroup-zone" data-directory-ungroup-zone>
+            {{ t('workspace.groupDropOut') }}
           </div>
         </div>
       </section>
@@ -229,111 +376,37 @@ function onRenameKeydown(event: KeyboardEvent) {
     <div v-show="!collapsed" class="directory-footer" :inert="busy"><slot name="footer" /></div>
     <NodeContextMenu v-if="canManage" ref="nodeMenu" :activate-board="activateNodeBoard"
       @open-settings="(nodeId, graphId) => $emit('openNode', graphId, nodeId, true)" @rename="beginNodeRename"
-      @start-group-chat="(graphId, nodeId) => $emit('startGroupChat', graphId, nodeId)" />
+      @start-group-chat="(graphId, nodeId) => $emit('startGroupChat', graphId, nodeId)">
+      <template #default="{ closeMenu }">
+        <template v-if="contextNodeGroup && contextNodeId">
+          <ActionButton
+            v-if="setGroupLeader && contextNodeGroup.leader_id !== contextNodeId"
+            variant="menu"
+            @click="runGroupContextAction(closeMenu, () => setGroupLeader!(contextNodeGroup!.id, contextNodeId!))"
+          >
+            {{ t('workspace.groupSetLeader') }}
+          </ActionButton>
+          <ActionButton
+            v-if="removeNodeFromGroup"
+            variant="menu"
+            @click="runGroupContextAction(closeMenu, () => removeNodeFromGroup!(contextNodeId!))"
+          >
+            {{ t('workspace.groupRemoveMember') }}
+          </ActionButton>
+          <ActionButton
+            v-if="dissolveGroup"
+            variant="menu"
+            @click="runGroupContextAction(closeMenu, () => dissolveGroup!(contextNodeGroup!))"
+          >
+            {{ t('workspace.groupDissolve') }}
+          </ActionButton>
+        </template>
+      </template>
+    </NodeContextMenu>
     <ProjectDirectoryMenu v-if="canManage" ref="projectMenu" :delete-project="deleteProject" :open-folder="openProjectFolder"
       :toggle-privacy="toggleProjectPrivacy" :clear-memory="clearProjectMemory"
       @rename="beginProjectRename" @open-knowledge="$emit('openProjectKnowledge', $event)" />
   </aside>
 </template>
 
-<style scoped>
-.workspace-directory {
-  --ui-selection-font-size: var(--desktop-control-size);
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: clamp(150px, 18vw, 220px);
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--desktop-ui-font);
-  font-size: var(--desktop-control-size);
-  background-color: color-mix(in srgb, var(--theme-panel-file-panel-background-color, var(--bg-secondary)) 72%, transparent);
-  background-image: linear-gradient(152deg, color-mix(in srgb, var(--bg-primary) 58%, transparent), transparent 72%),
-    var(--theme-panel-file-panel-background-image, none);
-  background-size: auto, var(--theme-panel-file-panel-background-size, cover);
-  background-position: center, var(--theme-panel-file-panel-background-position, center);
-  background-repeat: no-repeat, var(--theme-panel-file-panel-background-repeat, no-repeat);
-  background-blend-mode: normal, var(--theme-panel-file-panel-background-blend-mode, normal);
-  border: 1px solid var(--theme-panel-file-panel-border-color, var(--border-subtle));
-  border-radius: var(--desktop-panel-radius);
-  backdrop-filter: blur(16px);
-  box-shadow: var(--desktop-soft-edge), var(--desktop-workspace-panel-shadow, var(--desktop-panel-shadow));
-}
-.directory-links {
-  display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0 12px 12px;
-  overflow-y: auto;
-}
-.directory-header { display: flex; flex: none; align-items: center; gap: 4px; padding: 16px 12px 0; }
-.directory-header .directory-home-link { flex: 1; min-width: 0; }
-.directory-toggle {
-  display: inline-flex; flex: none; align-items: center; justify-content: center;
-  width: 28px; height: 28px; padding: 2px; border: 0; border-radius: 6px;
-  color: var(--text-secondary); background: transparent; cursor: pointer;
-}
-.directory-toggle:hover { color: var(--text-primary); background: var(--bg-hover); }
-.directory-toggle:focus-visible { outline: 2px solid var(--accent-color, var(--accent-blue)); outline-offset: 2px; }
-.directory-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.workspace-directory.is-collapsed { width: 40px; align-self: flex-start; border-radius: var(--desktop-control-radius); }
-.is-collapsed .directory-header { justify-content: center; padding: 6px; }
-.directory-links h2 { margin: 3px 10px 7px; color: var(--text-secondary); font-size: var(--desktop-caption-size); font-weight: 500; }
-.directory-node-list, .directory-project-rows, .directory-shortcuts { display: grid; align-content: start; gap: 3px; }
-.directory-reorder-enabled [data-directory-sort-key] { touch-action: none; user-select: none; }
-.directory-reorder-enabled [data-directory-sort-branch='nodes'] > .directory-link,
-.directory-reorder-enabled [data-directory-sort-branch='projects'] > .directory-link { cursor: grab; }
-.directory-reorder-enabled [data-directory-dragging] .directory-link { cursor: grabbing; }
-.directory-links [data-directory-dragging] { opacity: .6; cursor: grabbing; }
-.directory-links [data-directory-drop='before'] { box-shadow: inset 0 2px var(--text-accent, #4269c7); }
-.directory-links [data-directory-drop='after'] { box-shadow: inset 0 -2px var(--text-accent, #4269c7); }
-.directory-project-rows, .directory-shortcuts { flex: none; }
-.directory-nodes { margin-block: 10px 4px; }
-.directory-node-list { margin-top: 8px; }
-.directory-node-row { display: flex; align-items: center; min-width: 0; gap: 4px; }
-.directory-node-row > .directory-link {
-  flex: 1; min-width: 0; --ui-selection-height: 31px; --ui-selection-label-weight: 400;
-}
-.directory-node-row :deep(.selection-button__label) { width: 100%; }
-.directory-node-row .directory-label { flex: 1; }
-.directory-node-row :deep(.session-spinner) { color: var(--text-secondary); }
-.directory-project-row { display: flex; min-width: 0; }
-.directory-project-row > .directory-link { flex: 1; min-width: 0; }
-.directory-rename-editor { flex: 1; min-width: 0; --ui-control-height: 31px; }
-.directory-rename-editor .form-text-input { padding-block: 4px; }
-.directory-divider { flex: none; border: 0; border-top: 1px solid var(--border-subtle); margin: 12px 0 10px; }
-.directory-error { margin: 6px 10px; font-size: 12px; color: var(--ui-danger-text); overflow-wrap: anywhere; }
-.directory-link {
-  --ui-selection-radius: var(--desktop-control-radius);
-  --ui-selection-height: 37px;
-  --ui-selection-text: var(--text-primary);
-  --ui-selection-hover-border: transparent;
-  --ui-selection-active-background: var(--bg-primary);
-  --ui-selection-active-border: var(--border-subtle);
-  --ui-selection-active-text: var(--text-primary);
-  font-weight: 400;
-}
-.directory-link :deep(.selection-button__label) { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.directory-link:focus:not(:focus-visible) { outline: none; }
-.directory-symbol, .directory-symbol svg { display: block; width: 16px; height: 16px; flex: 0 0 16px; }
-.directory-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.directory-link.active { font-weight: 500; box-shadow: var(--shadow-sm); }
-.directory-link.directory-home-link,
-.directory-link.directory-home-link.active { font-weight: 600; }
-.directory-create-action {
-  --ui-selection-height: 40px;
-  --ui-selection-radius: 999px;
-  --ui-selection-text: var(--bg-primary);
-  --ui-selection-background: var(--text-primary);
-  --ui-selection-hover-text: var(--bg-primary);
-  --ui-selection-hover-background: color-mix(in srgb, var(--text-primary) 83%, var(--bg-primary));
-  --ui-selection-active-text: var(--bg-primary);
-  --ui-selection-active-background: var(--text-primary);
-  --ui-selection-active-border: transparent;
-  --ui-control-focus: var(--bg-primary);
-  flex: none; justify-content: center; font-weight: 500;
-}
-.directory-create-action + .directory-project-rows { margin-top: 14px; }
-.directory-footer { display: flex; align-items: center; gap: 4px; flex: none; margin: 0 12px; padding: 8px 0; border-top: 1px solid var(--border-subtle); }
-.directory-footer :deep(.personal-trigger) { font-weight: 500; }
-@media (prefers-reduced-transparency: reduce) {
-  .workspace-directory { background-color: var(--theme-panel-file-panel-background-color, var(--bg-secondary)); }
-}
-</style>
+<style scoped src="./DesktopWorkspaceDirectory.css"></style>

@@ -213,7 +213,7 @@ def run_acp_turn(
         if not pending:
             if (
                 result.get("stopReason") == "end_turn"
-                and parser.has_suspendable_pending_tools()
+                and parser.has_pending_question_tools()
                 and on_question is not None
             ):
                 suspended = parser.settle_suspended_tools()
@@ -251,5 +251,5 @@ def run_acp_turn(
             for call_id in list(events.started):
                 events.tool(call_id=call_id, name=events.tools[call_id]["name"], phase="completed",
                             value="Cancelled to apply additional user input.", error=True)
-            _publish_pending({})
+            _publish_pending(parser.preserved_background_tools())
         prompt, current_envelope = _combine_pending(pending)

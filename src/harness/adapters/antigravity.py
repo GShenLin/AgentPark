@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.harness.jsonl_process import JsonlProcess
 from src.harness.antigravity_environment import configure_native_environment
 from src.mcp.harness_bridge import sync_workspace_mcp_config
@@ -38,6 +39,7 @@ class Adapter(ResidentCliAdapter):
             enabled=request.connect_agentpark_mcp,
             graph_id=request.graph_id,
             node_id=request.node_instance_id,
+            session_id=request.session_id,
         )
 
         path = request.state_dir / "session.json"
@@ -76,7 +78,16 @@ class Adapter(ResidentCliAdapter):
             on_init=self.parser.on_init,
         )
         parser.initialized = True
-        prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
+        group_directive = build_member_group_context_prompt(
+            getattr(request, "group_graph_dir", ""),
+            getattr(request, "group_id", ""),
+            getattr(request, "node_instance_id", ""),
+            session_id=getattr(request, "session_id", "default"),
+            active_dispatch_id=getattr(request, "active_group_dispatch_id", ""),
+            access_role=getattr(request, "access_role", "developer"),
+        )
+        prefix = "\n\n".join(filter(None, (group_directive, request.instruction)))
+        prompt = f"{prefix}\n\n{text}" if prefix else text
         self.client.send({"event": "user", "message": {"content": prompt}})
         try:
             while parser.result is None:
