@@ -1,11 +1,59 @@
 """Prompt and notification message formatters for group task delegation and mid-task help."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from src.agent_groups.contracts import GroupHelpRequest, GroupTaskDispatch
 from src.message_protocol import build_text_envelope
-from src.node_storage.node_session_store import DEFAULT_SESSION_ID
+from src.node_storage.node_config_service import read_node_config_optional
+from src.node_storage.node_session_store import DEFAULT_SESSION_ID, live_target
+from src.node_storage.node_state_machine import parse_node_state
+
+
+def extract_group_task_meta(envelope: dict[str, Any] | None) -> dict[str, str] | None:
+    if not isinstance(envelope, dict):
+        return None
+    for part in envelope.get("parts") or []:
+        if not isinstance(part, dict) or part.get("type") != "meta":
+            continue
+        meta = part.get("meta")
+        if isinstance(meta, dict) and isinstance(meta.get("group_task_dispatch"), dict):
+            raw = meta["group_task_dispatch"]
+            group_id = str(raw.get("group_id") or "").strip()
+            dispatch_id = str(raw.get("dispatch_id") or "").strip()
+            if group_id and dispatch_id:
+                return {"group_id": group_id, "dispatch_id": dispatch_id}
+    return None
+
+
+def read_node_display_name(graph_dir: Path, node_id: str) -> str:
+    cfg_path = graph_dir / node_id / "config.json"
+    cfg = read_node_config_optional(str(cfg_path)) if cfg_path.is_file() else {}
+    if isinstance(cfg, dict):
+        name = str(cfg.get("DisplayName") or "").strip()
+        if name:
+            return name
+    return node_id
+
+
+def read_member_live_progress(core: Any, graph_id: str, graph_dir: Path, node_id: str, session_id: str) -> dict[str, Any]:
+    cfg_path = graph_dir / node_id / "config.json"
+    cfg = read_node_config_optional(str(cfg_path)) if cfg_path.is_file() else {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    live_store, live_key = live_target(core, node_id, session_id or DEFAULT_SESSION_ID)
+    live = live_store.get(graph_id, live_key) or {}
+    live_text = str(live.get("text") or "").strip()
+    if len(live_text) > 1500:
+        live_text = "..." + live_text[-1500:]
+    pending = cfg.get("pending")
+    return {
+        "state": parse_node_state(cfg.get("state")),
+        "pending_count": len(pending) if isinstance(pending, list) else 0,
+        "live_output_preview": live_text,
+        "last_run_at": str(cfg.get("last_run_at") or ""),
+    }
 
 
 def format_dispatch_body(dispatch: GroupTaskDispatch, *, leader_name: str) -> str:
@@ -16,10 +64,11 @@ def format_dispatch_body(dispatch: GroupTaskDispatch, *, leader_name: str) -> st
         f"指派组长: {leader_name} ({dispatch.leader_node_id})\n"
         f"回传目标会话: {dispatch.leader_session_id}\n\n"
         f"任务要求:\n{dispatch.prompt}\n\n"
-        f"执行过程中如遇到卡点或需要组长协助，可调用 askGroupLeader(message=..., task_id=\"{dispatch.id}\", "
+        f"执行过程中如遇到卡点、异常需要组长协助，请调用 askGroupLeader(message=..., task_id=\"{dispatch.id}\", "
         f"pause_for_reply=true|false, artifacts=...) 中途向组长求助（不会关闭当前任务）。\n"
-        f"完成后请调用 reportGroupTaskResult(task_id=\"{dispatch.id}\", summary=..., artifacts=...) "
-        f"向组长汇报结果；你的最终回复也会作为兜底反馈自动回传到组长对应会话（除非已调用 askGroupLeader 暂停等待回复）。"
+        f"完成后、测试失败或遇到无法继续的异常时，必须显式调用 reportGroupTaskResult(task_id=\"{dispatch.id}\", "
+        f"status=\"completed\"|\"failed\", summary=..., artifacts=...) 向组长汇报核心结果与异常原因。\n"
+        f"注意：普通聊天回复不会自动转发给组长，只有调用 askGroupLeader 或 reportGroupTaskResult 组长才会收到。"
     )
 
 
@@ -136,18 +185,25 @@ def build_help_queue_item(
     }
 
 
-def build_feedback_queue_item(dispatch: GroupTaskDispatch, *, member_name: str) -> dict[str, Any]:
+def build_feedback_queue_item(
+    dispatch: GroupTaskDispatch,
+    *,
+    member_name: str,
+    report_key: str = "",
+) -> dict[str, Any]:
     body = format_feedback_body(dispatch, member_name=member_name)
     envelope = build_text_envelope(body, role="user")
     envelope["parts"].append({
         "type": "meta",
         "meta": {"group_task_feedback": {"group_id": dispatch.group_id, "dispatch_id": dispatch.id}},
     })
+    suffix = f"-{report_key}" if report_key else ""
+    key_suffix = f":{report_key}" if report_key else ""
     return {
         "payload": envelope,
         "source": "group_task_feedback",
         "from": dispatch.member_node_id,
-        "trace_id": f"group-feedback-{dispatch.id}",
-        "idempotency_key": f"group-task-feedback:{dispatch.id}",
+        "trace_id": f"group-feedback-{dispatch.id}{suffix}",
+        "idempotency_key": f"group-task-feedback:{dispatch.id}{key_suffix}",
         "_access_role": dispatch.access_role,
     }

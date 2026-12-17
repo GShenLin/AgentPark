@@ -308,10 +308,31 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
         )
     except CancellationRequested:
         group_delivery_error = "Node run cancelled before completing notification work."
+        if group_task_meta is not None:
+            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+            if group_tasks_runtime is not None:
+                group_tasks_runtime.handle_turn_cancelled(
+                    st.safe_graph_id,
+                    st.entry,
+                    group_task_meta["group_id"],
+                    group_task_meta["dispatch_id"],
+                    reason="Node run cancelled.",
+                )
         _handle_cancelled(runner, st)
         return None
     except Exception as exc:
         group_delivery_error = f"{type(exc).__name__}: {exc}"
+        if group_task_meta is not None:
+            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+            if group_tasks_runtime is not None:
+                group_tasks_runtime.handle_turn_runtime_error(
+                    st.safe_graph_id,
+                    st.entry,
+                    group_task_meta["group_id"],
+                    group_task_meta["dispatch_id"],
+                    error=group_delivery_error,
+                    member_session_id=st.session_id,
+                )
         _handle_failure(runner, st, exc)
         return None
     finally:
@@ -321,14 +342,3 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
         runner.core.node_cancellations.end(st.config_path, st.cancel_event)
         if group_notification is not None and (group_delivery_error is not None or group_reply is None):
             group_notification.complete(error=group_delivery_error or "Node run stopped before producing a reply.")
-        if group_task_meta is not None and (group_delivery_error is not None or group_reply is None):
-            group_tasks_runtime = getattr(runner.core, "group_tasks", None)
-            if group_tasks_runtime is not None:
-                group_tasks_runtime.complete_turn_fallback(
-                    st.safe_graph_id,
-                    st.entry,
-                    group_task_meta["group_id"],
-                    group_task_meta["dispatch_id"],
-                    error=group_delivery_error or "Node run stopped before producing a reply.",
-                    member_session_id=st.session_id,
-                )

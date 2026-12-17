@@ -22,34 +22,19 @@ from src.node_storage.node_session_store import (
     SESSION_NODE_TYPES,
     SessionArchived,
     SessionNotFound,
-    live_target,
     read_session,
 )
-from src.node_storage.node_state_machine import parse_node_state
 from .group_task_messages import (
     build_feedback_queue_item,
     build_help_queue_item,
+    extract_group_task_meta,
     format_dispatch_body,
     format_leader_reply_body,
+    read_member_live_progress,
+    read_node_display_name,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def extract_group_task_meta(envelope: dict[str, Any] | None) -> dict[str, str] | None:
-    if not isinstance(envelope, dict):
-        return None
-    for part in envelope.get("parts") or []:
-        if not isinstance(part, dict) or part.get("type") != "meta":
-            continue
-        meta = part.get("meta")
-        if isinstance(meta, dict) and isinstance(meta.get("group_task_dispatch"), dict):
-            raw = meta["group_task_dispatch"]
-            group_id = str(raw.get("group_id") or "").strip()
-            dispatch_id = str(raw.get("dispatch_id") or "").strip()
-            if group_id and dispatch_id:
-                return {"group_id": group_id, "dispatch_id": dispatch_id}
-    return None
 
 
 class GroupTaskRuntime:
@@ -73,31 +58,10 @@ class GroupTaskRuntime:
             events.publish(graph_id, {"event": "groups_changed"})
 
     def _node_display_name(self, graph_dir: Path, node_id: str) -> str:
-        cfg_path = graph_dir / node_id / "config.json"
-        cfg = read_node_config_optional(str(cfg_path)) if cfg_path.is_file() else {}
-        if isinstance(cfg, dict):
-            name = str(cfg.get("DisplayName") or "").strip()
-            if name:
-                return name
-        return node_id
+        return read_node_display_name(graph_dir, node_id)
 
     def _live_progress(self, graph_id: str, graph_dir: Path, node_id: str, session_id: str) -> dict[str, Any]:
-        cfg_path = graph_dir / node_id / "config.json"
-        cfg = read_node_config_optional(str(cfg_path)) if cfg_path.is_file() else {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        live_store, live_key = live_target(self.core, node_id, session_id or DEFAULT_SESSION_ID)
-        live = live_store.get(graph_id, live_key) or {}
-        live_text = str(live.get("text") or "").strip()
-        if len(live_text) > 1500:
-            live_text = "..." + live_text[-1500:]
-        pending = cfg.get("pending")
-        return {
-            "state": parse_node_state(cfg.get("state")),
-            "pending_count": len(pending) if isinstance(pending, list) else 0,
-            "live_output_preview": live_text,
-            "last_run_at": str(cfg.get("last_run_at") or ""),
-        }
+        return read_member_live_progress(self.core, graph_id, graph_dir, node_id, session_id)
 
     def list_group(self, graph_id: str, actor_id: str, *, session_id: str = DEFAULT_SESSION_ID) -> dict[str, Any]:
         _, repo, delegation = self._delegation(graph_id)
@@ -256,7 +220,8 @@ class GroupTaskRuntime:
             error=error,
         )
         if should_deliver:
-            self._deliver_feedback_to_leader(graph_id, graph_dir, delegation, dispatch)
+            report_key = f"tool-{uuid.uuid4().hex[:12]}" if reported_by_tool else "runtime-error"
+            self._deliver_feedback_to_leader(graph_id, graph_dir, delegation, dispatch, report_key=report_key)
         self._publish_groups_changed(graph_id)
         return {
             "ok": True,
@@ -358,35 +323,51 @@ class GroupTaskRuntime:
         delegation.mark_running(dispatch_id, member_id, member_session_id=member_session_id)
         self._publish_groups_changed(graph_id)
 
-    def complete_turn_fallback(
+    def handle_turn_cancelled(
         self,
         graph_id: str,
         member_id: str,
         group_id: str,
         dispatch_id: str,
         *,
-        reply_text: str = "",
-        error: str | None = None,
+        reason: str = "Node run cancelled.",
+    ) -> None:
+        _, _, delegation = self._delegation(graph_id)
+        try:
+            delegation.mark_cancelled(group_id, member_id, dispatch_id, reason=reason)
+        except Exception:
+            logger.exception("Group task cancellation mark failed: graph=%s dispatch=%s", graph_id, dispatch_id)
+            return
+        self._publish_groups_changed(graph_id)
+
+    def handle_turn_runtime_error(
+        self,
+        graph_id: str,
+        member_id: str,
+        group_id: str,
+        dispatch_id: str,
+        *,
+        error: str,
         member_session_id: str = "",
     ) -> None:
+        """Report an unhandled runtime crash to the leader only if the member never reported via tool."""
         graph_dir, _, delegation = self._delegation(graph_id)
-        status: Literal["completed", "failed"] = "failed" if error else "completed"
-        summary = (error or reply_text or "组员已完成任务（无附加文本说明）。").strip()[:32000]
+        summary = f"组员执行任务时发生未捕获运行异常，未能完成汇报：{error}".strip()[:32000]
         try:
             dispatch, should_deliver = delegation.record_result(
                 group_id,
                 member_id,
-                ReportGroupTaskResult(task_id=dispatch_id, status=status, summary=summary),
+                ReportGroupTaskResult(task_id=dispatch_id, status="failed", summary=summary),
                 member_session_id=member_session_id,
                 active_dispatch_id=dispatch_id,
                 reported_by_tool=False,
-                error=error or "",
+                error=error,
             )
         except Exception:
-            logger.exception("Group task fallback completion failed: graph=%s dispatch=%s", graph_id, dispatch_id)
+            logger.exception("Group task runtime error reporting failed: graph=%s dispatch=%s", graph_id, dispatch_id)
             return
         if should_deliver:
-            self._deliver_feedback_to_leader(graph_id, graph_dir, delegation, dispatch)
+            self._deliver_feedback_to_leader(graph_id, graph_dir, delegation, dispatch, report_key="runtime-error")
         self._publish_groups_changed(graph_id)
 
     def _deliver_feedback_to_leader(
@@ -395,9 +376,11 @@ class GroupTaskRuntime:
         graph_dir: Path,
         delegation: GroupDelegation,
         dispatch: GroupTaskDispatch,
+        *,
+        report_key: str = "",
     ) -> None:
         member_name = self._node_display_name(graph_dir, dispatch.member_node_id)
-        item = build_feedback_queue_item(dispatch, member_name=member_name)
+        item = build_feedback_queue_item(dispatch, member_name=member_name, report_key=report_key)
         self._attach_leader_session(graph_dir, dispatch.leader_node_id, dispatch.leader_session_id, item)
         try:
             self.core.node_ops.enqueue_node_instance_pending(dispatch.leader_node_id, item, graph_id=graph_id)

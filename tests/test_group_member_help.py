@@ -69,15 +69,7 @@ def test_member_mid_task_help_pauses_fallback_and_leader_reply_resumes_same_task
     assert "火龙在 Zone A 出生点不断秒杀测试角色" in help_text
     assert member_sid in help_text
 
-    # Member finishes its turn while paused for leader help -> fallback must NOT close the task or send feedback!
-    core.group_tasks.complete_turn_fallback(
-        "proj",
-        "coder",
-        dispatched["task"]["group_id"],
-        task_id,
-        reply_text="已向组长求助，等待修复。",
-        member_session_id=member_sid,
-    )
+    # While waiting for leader help (without calling reportGroupTaskResult), task stays running with no feedback sent.
     feedback_deliveries = [item for item in enqueued_pending if item["payload"]["source"] == "group_task_feedback"]
     assert feedback_deliveries == []
     listed = core.group_tasks.list_tasks("proj", "leader", ListGroupTasks(task_id=task_id))
@@ -159,11 +151,12 @@ def test_member_non_blocking_help_and_permissions_and_mcp(tmp_path):
     assert asked["task"]["status"] == "running"
     assert asked["task"]["waiting_for_leader"] is False
 
-    # Because pause_for_reply=False, turn-end fallback still completes the task normally.
-    core.group_tasks.complete_turn_fallback(
-        "proj", "coder", sent["task"]["group_id"], task_id,
-        reply_text="主流程已跑完。", member_session_id=member_sid,
+    # Member explicitly completes the task via reportGroupTaskResult.
+    done = mcp_tools.report_group_task_result(
+        summary="主流程已跑完。",
+        caller=member_caller,
     )
+    assert done["ok"] is True
     listed = core.group_tasks.list_tasks("proj", "leader", ListGroupTasks(task_id=task_id))
     assert listed["tasks"][0]["status"] == "completed"
 

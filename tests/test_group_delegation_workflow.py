@@ -245,33 +245,55 @@ def test_leader_dispatch_progress_and_member_feedback_to_originating_session(tmp
     assert "已完成参数校验并全部通过单测" in text_part
     assert "src/tool/validator.py" in text_part
 
-    # Turn-end fallback does NOT send a duplicate feedback after tool report.
-    core.group_tasks.complete_turn_fallback(
-        "proj", "coder", res["task"]["group_id"], task_id,
-        reply_text="Final assistant reply", member_session_id="member-sess-1",
+    # Follow-up explicit report in the same session (e.g. newly discovered failure) also reaches the leader.
+    followup = core.group_tasks.report_result(
+        "proj", "coder",
+        ReportGroupTaskResult(
+            status="failed",
+            summary="补充复测发现翻滚按键无响应、防御计数未累加。",
+        ),
+        member_session_id="member-sess-1",
     )
-    assert len(enqueued_feedback) == 1
+    assert followup["ok"] is True
+    assert followup["feedback_delivered"] is True
+    assert len(enqueued_feedback) == 2
+    assert enqueued_feedback[1]["payload"]["session_id"] == "leader-sess-abc"
+    assert enqueued_feedback[1]["payload"]["idempotency_key"] != enqueued_feedback[0]["payload"]["idempotency_key"]
+    assert "翻滚按键无响应" in enqueued_feedback[1]["payload"]["payload"]["parts"][0]["text"]
 
 
-def test_turn_end_fallback_delivers_feedback_when_member_skips_report_tool(tmp_path):
+def test_cancellation_stays_quiet_and_only_runtime_crash_auto_reports_to_leader(tmp_path):
     graph_dir, core, _, enqueued_feedback, _, _ = _build_env(tmp_path)
     repo = GroupRepository(graph_dir)
     GroupMembership(repo).assign_under("coder", "leader", group_name="MF_Antigravity")
 
-    res = core.group_tasks.dispatch_task(
-        "proj", "leader", "leader-sess-fallback",
+    # 1. User cancellation marks task cancelled WITHOUT spamming leader with generic cancel text.
+    cancelled_res = core.group_tasks.dispatch_task(
+        "proj", "leader", "leader-sess-cancel",
+        DispatchGroupTask(member_id="coder", title="会被中止的任务", prompt="执行测试"),
+    )
+    t1 = cancelled_res["task"]
+    core.group_tasks.mark_turn_started("proj", "coder", t1["id"], member_session_id=t1["member_session_id"])
+    core.group_tasks.handle_turn_cancelled("proj", "coder", t1["group_id"], t1["id"], reason="Node run cancelled.")
+    listed1 = core.group_tasks.list_tasks("proj", "leader", ListGroupTasks(task_id=t1["id"]))
+    assert listed1["tasks"][0]["status"] == "cancelled"
+    assert enqueued_feedback == []
+
+    # 2. Genuine unhandled runtime exception marks task failed and reports the crash to leader.
+    crash_res = core.group_tasks.dispatch_task(
+        "proj", "leader", "leader-sess-crash",
         DispatchGroupTask(member_id="coder", title="检查日志", prompt="帮我看下最新报错"),
     )
-    task = res["task"]
-    core.group_tasks.mark_turn_started("proj", "coder", task["id"], member_session_id=task["member_session_id"])
-    core.group_tasks.complete_turn_fallback(
-        "proj", "coder", task["group_id"], task["id"],
-        reply_text="日志已排查完毕，无异常。", member_session_id=task["member_session_id"],
+    t2 = crash_res["task"]
+    core.group_tasks.mark_turn_started("proj", "coder", t2["id"], member_session_id=t2["member_session_id"])
+    core.group_tasks.handle_turn_runtime_error(
+        "proj", "coder", t2["group_id"], t2["id"],
+        error="RuntimeError: upstream provider 502", member_session_id=t2["member_session_id"],
     )
     assert len(enqueued_feedback) == 1
     assert enqueued_feedback[0]["node_id"] == "leader"
-    assert enqueued_feedback[0]["payload"]["session_id"] == "leader-sess-fallback"
-    assert "日志已排查完毕，无异常。" in enqueued_feedback[0]["payload"]["payload"]["parts"][0]["text"]
+    assert enqueued_feedback[0]["payload"]["session_id"] == "leader-sess-crash"
+    assert "upstream provider 502" in enqueued_feedback[0]["payload"]["payload"]["parts"][0]["text"]
 
 
 def test_companion_mcp_group_tools_bind_caller_session(tmp_path):

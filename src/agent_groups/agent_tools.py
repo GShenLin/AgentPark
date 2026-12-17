@@ -250,6 +250,19 @@ def build_group_context_message(
     }
     if active_dispatch_id:
         payload["active_task_id"] = active_dispatch_id
+    elif not snapshot["is_leader"]:
+        delegation = GroupDelegation(graph_directory, repository)
+        session_dispatch = (
+            delegation.latest_session_dispatch(group.id, node_id, session_id, active_only=True)
+            or delegation.latest_session_dispatch(group.id, node_id, session_id, active_only=False)
+        )
+        if session_dispatch is not None:
+            payload["session_task"] = {
+                "task_id": session_dispatch.id,
+                "title": session_dispatch.title,
+                "status": session_dispatch.status,
+                "leader_session_id": session_dispatch.leader_session_id,
+            }
     text = resolved_settings.context_prompt + "\n" + json.dumps(payload, ensure_ascii=False)
     return text, snapshot
 
