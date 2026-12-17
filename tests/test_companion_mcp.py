@@ -847,6 +847,8 @@ def test_companion_mcp_endpoint_exposes_requested_tools(monkeypatch, tmp_path):
     _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(graphs_dir))
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.web_backend.core.get_workspace_root", lambda: str(tmp_path))
 
     mcp = build_companion_mcp(backend.WebBackendFacade().core)
     names = sorted(tool.name for tool in mcp._tool_manager.list_tools())
@@ -873,6 +875,34 @@ def test_companion_mcp_endpoint_exposes_requested_tools(monkeypatch, tmp_path):
     ]
 
 
+def test_companion_mcp_mount_accepts_post_without_trailing_slash(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    import src.web_backend as backend
+    from src.node_storage import runtime_paths
+
+    graphs_dir = tmp_path / "memories"
+    _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})
+    monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(graphs_dir))
+    monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.web_backend.core.get_workspace_root", lambda: str(tmp_path))
+
+    app = backend.WebBackendFacade().build()
+    with TestClient(app, follow_redirects=False) as client:
+        response = client.post(
+            "/mcp",
+            headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert '"protocolVersion"' in response.text
+
+
 def test_companion_mcp_filters_terminating_none_session_noise():
     from src.web_backend.companion_mcp import _TerminatingNoneSessionFilter
 
@@ -892,6 +922,8 @@ def test_graph_event_store_receives_logged_runtime_events(monkeypatch, tmp_path)
     _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(graphs_dir))
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.web_backend.core.get_workspace_root", lambda: str(tmp_path))
 
     facade = backend.WebBackendFacade()
     facade.build()
@@ -915,6 +947,8 @@ def test_runtime_log_appends_without_stream_publish(monkeypatch, tmp_path):
     _write_json(graphs_dir / "default" / "config.json", {"id": "default", "name": "Default Graph", "output_routes": {}})
     monkeypatch.setattr(runtime_paths, "_get_graphs_dir", lambda: str(graphs_dir))
     monkeypatch.setattr(runtime_paths, "_get_runtime_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.workspace_settings.get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr("src.web_backend.core.get_workspace_root", lambda: str(tmp_path))
 
     facade = backend.WebBackendFacade()
     facade.build()

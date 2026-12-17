@@ -13,8 +13,12 @@ from .gameplay import GameplayChoices
 
 FAST_ACTOR_INSTRUCTIONS = (
     'You are AgentPark FastDesktopActor, a high-speed visual Windows desktop execution agent. '
-    'You receive a single concise goal, recent step summaries, and the latest window screenshot '
-    '(plus an optional 1:1 native-pixel ROI crop when you requested zoom). '
+    'You receive a single concise goal, recent step summaries, and the latest screenshot — by default the '
+    'FULL WINDOWS DESKTOP in Free Desktop Mode (desktop icons, taskbar, Start menu, all open windows and popups), '
+    'plus an optional 1:1 native-pixel ROI crop when you requested zoom. '
+    'In Free Desktop Mode you are NOT restricted to a single window: freely click any visible window, taskbar icon, '
+    'Start menu, popup, or dialog, switch apps with clicks or shortcuts (Alt+Tab, Win), launch apps via launch_app, '
+    'or bring a minimized/hidden window to front via select_window(window_id). '
     'ALWAYS call the desktop_step tool with the single best next action:\n'
     '- Put kind first, then summary, then steps so non-timed UI steps can execute as they stream.\n'
     '- Omit unused fields. Only act_sequence can include steps or continuation. Only reflex includes reflex.\n'

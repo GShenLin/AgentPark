@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import threading
 import time
 
+from .desktop_surface import is_desktop_target
 from .human_guard import Win32LowLevelInputMonitor
 from .player_controls import PlayerControls
 from .timed_input import Edge
@@ -16,7 +17,10 @@ class ActionInputs:
     def __init__(self, window: dict, monitor: Win32LowLevelInputMonitor | None, *, verified_root=None):
         self.window_id = window['id']
         self.monitor = monitor
-        self.player = PlayerControls(window, verified_root=verified_root) if monitor is not None else None
+        self.player = (
+            PlayerControls(window, verified_root=verified_root)
+            if (monitor is not None and not is_desktop_target(window)) else None
+        )
         self.changed = threading.Event()
         self._lock = threading.Lock()
         self._agent: list[dict] = []
@@ -24,7 +28,7 @@ class ActionInputs:
         self._events: list[dict] = []
         self._player_events = 0
         self._truncated = False
-        self.origin: float
+        self.origin: float = time.perf_counter()
 
     def _physical(self, vk: int, down: bool, now: float, point: tuple[int, int] | None) -> None:
         if self.player is not None and self.player.on_control(vk, down, now, point):

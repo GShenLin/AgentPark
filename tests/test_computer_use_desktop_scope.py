@@ -1,0 +1,413 @@
+"""Tests for Default Free Desktop Mode (full-screen unrestricted cross-window operation)."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+from PIL import Image
+import pytest
+
+from functions import computer_use_tools as cu_tools
+from src.computer_use.action_inputs import ActionInputs
+from src.computer_use.contracts import ComputerUseError, Observation, PointerFeedback, PointerPoint
+from src.computer_use.desktop_surface import (
+    DESKTOP_APP_ID,
+    DESKTOP_WINDOW_ID,
+    act_desktop,
+    desktop_rect,
+    desktop_target,
+    is_desktop_target,
+)
+from src.computer_use.fast_actor import FastActorConfig, FastActorDecision, FastDesktopActor
+from src.computer_use.fast_actor import runtime as fast_runtime
+from src.computer_use.service import ComputerUseService
+from src.computer_use.windows_timed_input import WindowsTimedInput
+
+
+WIN_A = {
+    'id': 101,
+    'pid': 1001,
+    'app': 'notepad.exe',
+    'process_started': '2026-01-01T00:00:00+00:00',
+    'title': 'Notes - Notepad',
+    'is_foreground': True,
+    'enabled': True,
+}
+WIN_B = {
+    'id': 202,
+    'pid': 2002,
+    'app': 'calc.exe',
+    'process_started': '2026-01-01T00:00:00+00:00',
+    'title': 'Calculator',
+    'is_foreground': False,
+    'enabled': True,
+}
+
+
+class FakeDesktopBackend:
+    """Deterministic backend supporting both full-desktop surface and single-window targets."""
+
+    def __init__(self):
+        self.epoch = 1
+        self.windows = [dict(WIN_A), dict(WIN_B)]
+        self.activated: list[int] = []
+        self.launched: list[str] = []
+        self.actions: list[tuple[int, str, dict]] = []
+        self.observed_targets: list[int] = []
+        self._desktop_img = Image.new('RGB', (1280, 720), (30, 60, 90))
+        self._window_img = Image.new('RGB', (640, 480), (90, 40, 30))
+
+    @contextmanager
+    def access(self, cancel):
+        yield
+
+    def current_epoch(self):
+        return self.epoch
+
+    def bump_epoch(self):
+        self.epoch += 1
+        return self.epoch
+
+    def desktop_target(self):
+        fg = next((w for w in self.windows if w.get('is_foreground')), self.windows[0])
+        return desktop_target(foreground_title=fg['title'], foreground_id=fg['id'])
+
+    def list_windows(self):
+        return [dict(w) for w in self.windows]
+
+    def resolve(self, window):
+        if is_desktop_target(window):
+            return self.desktop_target()
+        for item in self.windows:
+            if item['id'] == window.get('id'):
+                return dict(item)
+        raise ComputerUseError(f"Unknown window {window!r}")
+
+    def rectangle(self, window):
+        if is_desktop_target(window):
+            return (0, 0, 1280, 720)
+        return (100, 80, 740, 560)
+
+    def observe(self, window, include_text, max_elements, cancel):
+        self.observed_targets.append(window['id'])
+        return {
+            'accessibility': None,
+            'elements': [],
+            'focus': None,
+            'root_id': None,
+            'native_focus': None,
+            'related_windows': [],
+            'transient_windows': [],
+            'z_order': {window['id']: 0},
+            'pointer_screen': (200, 150),
+        }
+
+    def capture(self, window, rect, cancel):
+        if is_desktop_target(window):
+            return self._desktop_img.copy()
+        return self._window_img.copy()
+
+    def activate(self, window):
+        if is_desktop_target(window):
+            return
+        self.activated.append(window['id'])
+        for item in self.windows:
+            item['is_foreground'] = item['id'] == window['id']
+
+    def launch(self, app):
+        self.launched.append(app)
+        return {'app': app, 'pid': 3003}
+
+    def act(self, action, window, observation, args, cancel):
+        self.actions.append((observation.window['id'], action, dict(args)))
+        # Simulate foreground switching on desktop click to prove desktop mode never blocks cross-window steps.
+        if is_desktop_target(observation.window) and action == 'click':
+            for item in self.windows:
+                item['is_foreground'] = item['id'] == WIN_B['id']
+            return PointerFeedback((PointerPoint('click', int(args['x']), int(args['y'])),))
+        return None
+
+
+class ScriptedVisionClient:
+    def __init__(self, decisions: list[FastActorDecision]):
+        self._decisions = list(decisions)
+        self.prompts: list[str] = []
+
+    def decide(self, *, prompt_text, images, cancel=None, mode='drive', on_step=None):
+        self.prompts.append(prompt_text)
+        decision = self._decisions.pop(0)
+        if on_step is not None and decision.kind == 'act_sequence' and decision.steps:
+            for step in decision.steps:
+                on_step(step)
+        return decision
+
+
+def test_desktop_target_identity():
+    target = desktop_target(foreground_title='Editor', foreground_id=77)
+    assert is_desktop_target(target)
+    assert target['id'] == DESKTOP_WINDOW_ID == 0
+    assert target['app'] == DESKTOP_APP_ID
+    assert target['scope'] == 'desktop'
+    assert target['foreground_id'] == 77
+    assert not is_desktop_target(WIN_A)
+    assert not is_desktop_target(None)
+
+
+def test_service_defaults_to_full_desktop_and_allows_cross_window_sequence():
+    backend = FakeDesktopBackend()
+    service = ComputerUseService(backend=backend)
+
+    obs = service.call('get_window_state', 'agent-1', {}, None)
+    assert obs['capture_scope'] == 'full_desktop_screen'
+    assert is_desktop_target(obs['window'])
+    assert (obs['window_width'], obs['window_height']) == (1280, 720)
+
+    # Omit window on direct tools -> reuses bound desktop observation.
+    click_res = service.call(
+        'click',
+        'agent-1',
+        {'observation_id': obs['observation_id'], 'x': 500, 'y': 680},
+        None,
+    )
+    assert click_res['capture_scope'] == 'full_desktop_screen'
+    assert backend.actions[0][0] == DESKTOP_WINDOW_ID
+    assert backend.actions[0][1] == 'click'
+
+    # Multi-step cross-window sequence succeeds even as foreground flips mid-sequence.
+    seq_res = service.call(
+        'act_sequence',
+        'agent-1',
+        {
+            'observation_id': click_res['observation_id'],
+            'steps': [
+                {'action': 'click', 'x': 200, 'y': 300},
+                {'action': 'type_text', 'text': 'hello'},
+                {'action': 'press_key', 'key': 'enter'},
+            ],
+        },
+        None,
+    )
+    assert seq_res['capture_scope'] == 'full_desktop_screen'
+    assert [a[1] for a in backend.actions[1:]] == ['click', 'type_text', 'press_key']
+
+    # 1:1 native ROI crop works on desktop observation without specifying window.
+    roi_res = service.call(
+        'inspect_region',
+        'agent-1',
+        {'observation_id': seq_res['observation_id'], 'x': 100, 'y': 100, 'width': 200, 'height': 150},
+        None,
+    )
+    assert roi_res['roi']['width'] == 200
+    assert roi_res['roi']['height'] == 150
+
+
+def test_act_desktop_rejects_background_uia_and_element_index(monkeypatch):
+    obs = SimpleNamespace(rect=(0, 0, 1280, 720), window=desktop_target())
+    backend = SimpleNamespace(_desktop_available=lambda: None)
+    monkeypatch.setattr('src.computer_use.desktop_surface.desktop_rect', lambda w=None: (0, 0, 1280, 720))
+
+    with pytest.raises(ComputerUseError, match='Background UIA actions require a specific window'):
+        act_desktop(backend, obs, 'set_value', {'element_index': 1, 'text': 'x'}, None)
+
+    with pytest.raises(ComputerUseError, match='Desktop scope uses visual coordinates'):
+        act_desktop(backend, obs, 'click', {'element_index': 2}, None)
+
+
+def test_act_desktop_offsets_secondary_monitor_coordinates(monkeypatch):
+    clicked: list[tuple[tuple[int, int], bool]] = []
+    mon2 = (1920, 0, 3840, 1080)
+    target = desktop_target(foreground_title='App on Mon 2', foreground_id=55, monitor_rect=mon2)
+    obs = SimpleNamespace(rect=mon2, window=target)
+    backend = SimpleNamespace(_desktop_available=lambda: None)
+
+    monkeypatch.setattr('src.computer_use.desktop_surface._active_monitor_rects', lambda: [(0, 0, 1920, 1080), mon2])
+    monkeypatch.setattr(
+        'src.computer_use.desktop_surface.inputs.click',
+        lambda pt, btn, cnt, cancel, guard, **kw: (guard(pt), clicked.append((pt, bool(kw.get('sample_across_frames'))))),
+    )
+
+    assert desktop_rect(target) == mon2
+    feedback = act_desktop(backend, obs, 'click', {'x': 120, 'y': 340}, None)
+    assert clicked == [((2040, 340), True)]
+    assert feedback is not None and feedback.points[0].screen_x == 2040 and feedback.points[0].screen_y == 340
+
+
+def test_act_desktop_press_key_uses_frame_sampling(monkeypatch):
+    chords: list[tuple[str, bool]] = []
+    target = desktop_target()
+    obs = SimpleNamespace(rect=(0, 0, 1920, 1080), window=target)
+    backend = SimpleNamespace(_desktop_available=lambda: None)
+    monkeypatch.setattr('src.computer_use.desktop_surface.desktop_rect', lambda w=None: (0, 0, 1920, 1080))
+    monkeypatch.setattr(
+        'src.computer_use.desktop_surface.inputs.chord',
+        lambda key, cancel, guard, **kw: (guard(), chords.append((key, bool(kw.get('sample_across_frames'))))),
+    )
+
+    act_desktop(backend, obs, 'press_key', {'key': 'f'}, None)
+    assert chords == [('f', True)]
+
+
+def test_windows_timed_input_supports_desktop_target_without_native_focus(monkeypatch):
+    key_events: list[tuple[int, int]] = []
+    rel_events: list[tuple[int, int]] = []
+    target = desktop_target(monitor_rect=(0, 0, 1920, 1080))
+    obs = Observation(
+        owner='agent-1',
+        window=target,
+        rect=(0, 0, 1920, 1080),
+        elements=[],
+        focus=None,
+        created=0.0,
+        generation=1,
+        has_image=True,
+        native_focus=None,
+        refresh_window=target,
+        options={'capture_mode': 'window'},
+        image_width=1280,
+        image_height=720,
+    )
+    backend = SimpleNamespace(
+        _desktop_available=lambda: None,
+        rectangle=lambda w: (0, 0, 1920, 1080),
+    )
+    monkeypatch.setattr('win32api.GetAsyncKeyState', lambda vk: 0)
+    monkeypatch.setattr('win32gui.GetCursorPos', lambda: (960, 540))
+    monkeypatch.setattr('src.computer_use.windows_timed_input.inputs.key_event', lambda vk=0, flags=0: key_events.append((vk, flags)))
+    monkeypatch.setattr('src.computer_use.windows_timed_input.inputs.move_relative', lambda dx, dy: rel_events.append((dx, dy)))
+
+    timed = WindowsTimedInput(backend, target, obs, {'w'})
+    timed.key('w', True)
+    timed.key('w', False)
+    timed.relative(40, -10)
+    assert key_events == [(ord('W'), 0), (ord('W'), 2)]
+    assert rel_events == [(40, -10)]
+
+    with pytest.raises(ComputerUseError, match='Realtime reflex requires a single-window target'):
+        WindowsTimedInput(backend, target, obs, {'w'}, reflex=True)
+
+
+def test_action_inputs_wait_only_stream_has_origin():
+    inputs = ActionInputs(desktop_target(), None)
+    inputs.completed('wait', 0)
+    receipt = inputs.receipt()
+    assert receipt['input_events'] == []
+    assert receipt['controls']['at_ms'] >= 0
+
+
+def test_fast_actor_defaults_to_free_desktop_mode_and_keeps_desktop_on_select_window():
+    backend = FakeDesktopBackend()
+    service = ComputerUseService(backend=backend)
+    vision = ScriptedVisionClient([
+        FastActorDecision(
+            kind='act_sequence',
+            summary='Click taskbar and type',
+            steps=[{'action': 'click', 'x': 420, 'y': 700}],
+        ),
+        FastActorDecision(
+            kind='select_window',
+            summary='Bring Calculator to front',
+            window_id=WIN_B['id'],
+        ),
+        FastActorDecision(kind='done', summary='Completed across desktop windows'),
+    ])
+    actor = FastDesktopActor(service=service, vision_client=vision, config=FastActorConfig(max_steps=5))
+
+    result = actor.run(goal='Switch to Calculator and verify', owner='agent-1', window_hint='Calculator')
+
+    assert result.status == 'completed'
+    # Hinted non-foreground window was activated, while all observations stayed full desktop.
+    assert WIN_B['id'] in backend.activated
+    assert all(target_id == DESKTOP_WINDOW_ID for target_id in backend.observed_targets)
+    assert 'Free Desktop Mode' in vision.prompts[0]
+    assert 'Calculator' in vision.prompts[0]
+
+
+def test_fast_actor_guide_mode_never_activates_windows():
+    backend = FakeDesktopBackend()
+    service = ComputerUseService(backend=backend)
+    vision = ScriptedVisionClient([
+        FastActorDecision(kind='select_window', summary='Inspect Calculator', window_id=WIN_B['id']),
+        FastActorDecision(kind='done', summary='Guide inspection complete'),
+    ])
+    actor = FastDesktopActor(
+        service=service,
+        vision_client=vision,
+        config=FastActorConfig(max_steps=4, mode='guide'),
+    )
+
+    result = actor.run(goal='Check Calculator state', owner='agent-1', window_hint='Calculator')
+
+    assert result.status == 'completed'
+    assert backend.activated == []
+    assert backend.actions == []
+
+
+def test_fast_actor_explicit_window_scope_and_launch_app_desktop_refresh():
+    backend = FakeDesktopBackend()
+    service = ComputerUseService(backend=backend)
+    vision_win = ScriptedVisionClient([
+        FastActorDecision(kind='done', summary='Scoped to Notepad'),
+    ])
+    actor_win = FastDesktopActor(
+        service=service,
+        vision_client=vision_win,
+        config=FastActorConfig(max_steps=3, scope='window'),
+    )
+    res_win = actor_win.run(goal='Inspect Notepad only', owner='agent-1', window_hint='Notepad')
+    assert res_win.status == 'completed'
+    assert backend.observed_targets == [WIN_A['id']]
+
+    # Desktop scope launch_app immediately refreshes full desktop screenshot.
+    backend2 = FakeDesktopBackend()
+    service2 = ComputerUseService(backend=backend2)
+    vision_launch = ScriptedVisionClient([
+        FastActorDecision(kind='launch_app', summary='Open Paint', app='mspaint.exe'),
+        FastActorDecision(kind='done', summary='Paint opened on desktop'),
+    ])
+    actor_desktop = FastDesktopActor(
+        service=service2,
+        vision_client=vision_launch,
+        config=FastActorConfig(max_steps=4, scope='desktop'),
+    )
+    res_launch = actor_desktop.run(goal='Open Paint', owner='agent-1')
+    assert res_launch.status == 'completed'
+    assert backend2.launched == ['mspaint.exe']
+    assert backend2.observed_targets == [DESKTOP_WINDOW_ID, DESKTOP_WINDOW_ID]
+
+
+def test_dispatch_fast_task_defaults_desktop_and_forces_window_for_background(monkeypatch):
+    seen_configs: list[FastActorConfig] = []
+
+    class _StubActor:
+        def __init__(self, service, vision_client, *, config):
+            seen_configs.append(config)
+
+        def run(self, **kwargs):
+            return SimpleNamespace(to_tool_payload=lambda: {'status': 'completed', 'summary': 'ok'})
+
+    monkeypatch.setattr(fast_runtime, 'FastDesktopActor', _StubActor)
+    monkeypatch.setattr(fast_runtime, 'OpenAIResponsesFastVisionClient', lambda config: object())
+    monkeypatch.setattr(fast_runtime, 'get_service', lambda: SimpleNamespace(backend=FakeDesktopBackend(), call=lambda *a, **k: {'windows': []}))
+    monkeypatch.setattr(fast_runtime, 'current_tool_task', lambda: object())
+    monkeypatch.setattr(fast_runtime, 'owner_for_agent', lambda agent: 'u1')
+    monkeypatch.setattr(fast_runtime, 'cancel_source_from_agent', lambda agent: None)
+    monkeypatch.setattr(fast_runtime, 'report_tool_progress', lambda *a, **k: None)
+
+    agent = object()
+    fast_runtime.dispatch_fast_task(goal='Free desktop', agent=agent)
+    fast_runtime.dispatch_fast_task(goal='Explicit window', scope='window', agent=agent)
+    fast_runtime.dispatch_fast_task(goal='Bg UIA', mode='background', scope='desktop', agent=agent)
+
+    assert [c.scope for c in seen_configs] == ['desktop', 'window', 'window']
+
+
+def test_tool_declarations_expose_free_desktop_defaults():
+    start_props = cu_tools.start_desktop_task_declaration['function']['parameters']['properties']
+    assert start_props['scope']['enum'] == ['desktop', 'window']
+    assert start_props['scope']['default'] == 'desktop'
+    assert start_props['controls']['maxItems'] == 40
+
+    for name in ('get_window_state', 'click', 'drag', 'scroll', 'press_key', 'type_text'):
+        decl = getattr(cu_tools, f'{name}_declaration')
+        req = decl['function']['parameters'].get('required', [])
+        assert 'window' not in req

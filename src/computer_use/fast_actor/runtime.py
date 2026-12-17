@@ -147,6 +147,7 @@ def dispatch_fast_task(
     provider_id: str = '',
     model: str = '',
     mode: str = 'drive',
+    scope: str = 'desktop',
     gameplay: dict | None = None,
     agent: Any = None,
 ) -> str:
@@ -157,12 +158,14 @@ def dispatch_fast_task(
             raise ComputerUseError('goal must be a non-empty string.')
         if mode not in ('drive', 'background', 'guide'):
             raise ComputerUseError('mode must be one of drive, background, or guide.')
+        if scope not in ('desktop', 'window'):
+            raise ComputerUseError('scope must be desktop or window.')
         if current_tool_task() is None:
             raise ComputerUseError('start_desktop_task requires an agent-owned background tool task.')
         owner = owner_for_agent(agent)
         service = get_service()
         cancel = cancel_source_from_agent(agent)
-        scope, remaining_hint = _resolve_gameplay(
+        gameplay_scope, remaining_hint = _resolve_gameplay(
             service=service,
             owner=owner,
             cancel=cancel,
@@ -174,14 +177,16 @@ def dispatch_fast_task(
             anchor=anchor,
             status_region=status_region,
         )
-        if scope and mode != 'drive':
+        if gameplay_scope and mode != 'drive':
             raise ComputerUseError('Gameplay controls require drive mode.')
+        effective_scope = 'window' if (mode == 'background' or gameplay_scope is not None) else scope
         cfg = FastActorConfig(
             provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
             model=(model or DEFAULT_FAST_MODEL).strip(),
-            max_steps=(None if scope and scope.live else 12) if max_steps is None else max(1, int(max_steps)),
+            max_steps=(None if gameplay_scope and gameplay_scope.live else 12) if max_steps is None else max(1, int(max_steps)),
             timeout_sec=max(10, int(timeout_sec)),
             mode=mode,
+            scope=effective_scope,
         )
         client = OpenAIResponsesFastVisionClient(cfg)
         actor = FastDesktopActor(service, client, config=cfg)
@@ -196,7 +201,7 @@ def dispatch_fast_task(
                 upstream_cancel=cancel,
                 interrupt_token=run.token,
                 steering_queue=run.steering,
-                **({'gameplay': scope} if scope else {}),
+                **({'gameplay': gameplay_scope} if gameplay_scope else {}),
             )
         finally:
             unregister_active_run(owner, run)

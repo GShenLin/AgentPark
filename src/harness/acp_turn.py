@@ -61,11 +61,14 @@ def run_acp_turn(
     host=None,
     steering_supported: bool = False,
     target_id: str | None = None,
+    tool_calls: dict[str, dict] | None = None,
+    resumed_tools: dict[str, dict] | None = None,
 ):
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
     active_pending_tools: dict[str, dict] = dict(pending_tools or {})
-    tool_calls: dict[str, dict] = {}
+    shared_tool_calls: dict[str, dict] = tool_calls if tool_calls is not None else {}
+    shared_resumed_tools: dict[str, dict] = resumed_tools if resumed_tools is not None else {}
     continued_after_not_found = False
     has_live_inputs = (
         callable(getattr(request, "consume_user_envelopes", None))
@@ -84,7 +87,8 @@ def run_acp_turn(
             artifacts_dir=artifacts_dir,
             on_state_update=on_state_update,
             pending_tools=active_pending_tools,
-            tool_calls=tool_calls,
+            tool_calls=shared_tool_calls,
+            resumed_tools=shared_resumed_tools,
         )
         parser.bind(session_id)
         client.on_update = parser.handle

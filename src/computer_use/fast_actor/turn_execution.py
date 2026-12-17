@@ -8,7 +8,36 @@ from typing import Any
 from ..contracts import ComputerUseError
 from ..step_schema import check_actor_steps, check_background_steps
 from .contracts import FastActorConfig, FastActorDecision, FastActorTurnTiming
+from .prompt import _match_window
 from .telemetry import TurnClocks
+
+
+def resolve_initial_target(
+    service: Any,
+    config: FastActorConfig,
+    owner: str,
+    window_hint: str,
+    cancel: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Select free desktop scope by default on desktop-capable backends, or a matched single window."""
+    windows = service.call('list_windows', owner, {}, cancel)['windows']
+    desktop_fn = getattr(service.backend, 'desktop_target', None)
+    if config.mode != 'background' and config.scope == 'desktop' and callable(desktop_fn):
+        if window_hint and config.mode == 'drive':
+            hinted = _match_window(windows, window_hint)
+            if hinted is not None and not hinted.get('is_foreground'):
+                service.call('activate_window', owner, {
+                    'window': hinted,
+                    'refresh_desktop': True,
+                    'include_screenshot': False,
+                    'include_related': False,
+                    'include_text': False,
+                    'settle_mode': 'none',
+                    'settle_ms': 0,
+                }, cancel)
+                windows = service.call('list_windows', owner, {}, cancel)['windows']
+        return windows, desktop_fn()
+    return windows, _match_window(windows, window_hint)
 
 
 def supports_kwarg(fn: Any, name: str) -> bool:
@@ -151,12 +180,25 @@ def execute_navigation_decision(
     trace: list[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, tuple[str, str, str] | None, bool]:
     """Handle launch_app, select_window, and inspect_region. Returns (windows, obs, roi, observed_new)."""
+    desktop_fn = getattr(service.backend, 'desktop_target', None)
+    use_desktop = config.mode != 'background' and config.scope == 'desktop' and callable(desktop_fn)
+
     if decision.kind == 'launch_app':
         if not decision.app:
             raise ComputerUseError('launch_app decision missing app identifier.')
         service.call('launch_app', owner, {'app': decision.app}, cancel)
         trace.append(f'launch_app({decision.app}): {decision.summary}')
         new_windows = service.call('list_windows', owner, {}, cancel)['windows']
+        if use_desktop:
+            obs = service.call('get_window_state', owner, {
+                'window': desktop_fn(),
+                'image_profile': config.image_profile,
+                'settle_mode': 'fixed',
+                'settle_ms': max(300, config.settle_ms),
+                'include_related': False,
+                'include_text': False,
+            }, cancel)
+            return new_windows, obs, None, True
         return new_windows, None, None, False
 
     if decision.kind == 'select_window':
@@ -167,6 +209,18 @@ def execute_navigation_decision(
         if target is None:
             trace.append(f'select_window({decision.window_id}) not found')
             return new_windows, None, None, False
+        if use_desktop and config.mode != 'guide':
+            obs = service.call('activate_window', owner, {
+                'window': target,
+                'refresh_desktop': True,
+                'image_profile': config.image_profile,
+                'settle_mode': config.settle_mode,
+                'settle_ms': config.settle_ms,
+                'include_related': False,
+                'include_text': False,
+            }, cancel)
+            trace.append(f'select_window({target["id"]} {target.get("title", "")[:24]} -> desktop)')
+            return new_windows, obs, None, True
         obs = service.call('get_window_state', owner, {
             'window': target,
             'image_profile': config.image_profile,

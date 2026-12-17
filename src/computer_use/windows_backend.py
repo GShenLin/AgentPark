@@ -15,6 +15,14 @@ from .contracts import ComputerUseError, PointerFeedback, PointerPoint, integer
 from . import windows_input as inputs
 from . import windows_uia as uia
 from . import windows_state as native
+from .desktop_surface import (
+    act_desktop,
+    capture_desktop_rect,
+    desktop_rect,
+    is_desktop_target,
+    observe_desktop,
+    resolve_desktop_target,
+)
 from .windows_capture import capture_window, _win32_apis
 from .windows_session import require_input_desktop
 
@@ -105,7 +113,13 @@ class WindowsBackend:
             apps[app_id] = {'id': app_id, 'displayName': item['Name'], 'windows': []}
         return list(apps.values())
 
+    def desktop_target(self, preferred_window=None):
+        hwnd = preferred_window.get('id', 0) if isinstance(preferred_window, dict) else 0
+        return resolve_desktop_target(preferred_hwnd=hwnd)
+
     def resolve(self, window):
+        if is_desktop_target(window):
+            return resolve_desktop_target(keep_monitor_rect=window.get('monitor_rect'))
         if not isinstance(window, dict):
             raise ComputerUseError('window must be an object returned by list_windows/get_window')
         current = self._window(integer(window.get('id'), 'window.id', 1))
@@ -125,6 +139,8 @@ class WindowsBackend:
         return current
 
     def rectangle(self, window):
+        if is_desktop_target(window):
+            return desktop_rect(window)
         rect = wintypes.RECT()
         result = _win32_apis()[2].DwmGetWindowAttribute(
             wintypes.HWND(window['id']), 9, ctypes.byref(rect), ctypes.sizeof(rect))
@@ -135,6 +151,8 @@ class WindowsBackend:
     _desktop_available = staticmethod(require_input_desktop)
 
     def observe(self, window, include_text, max_elements, cancel):
+        if is_desktop_target(window):
+            return observe_desktop(self)
         self._desktop_available()
         state = uia.observe(window['id'], include_text, max_elements, cancel)
         state['native_focus'] = native.input_state(window['id'])
@@ -153,6 +171,9 @@ class WindowsBackend:
         return state
 
     def capture(self, window, cancel, mode):
+        if is_desktop_target(window):
+            self._desktop_available()
+            return capture_desktop_rect(desktop_rect(window), cancel)
         import win32gui
         self._desktop_available()
         if not win32gui.IsWindowVisible(window['id']):
@@ -167,6 +188,8 @@ class WindowsBackend:
 
     def activate(self, window):
         self._desktop_available()
+        if is_desktop_target(window):
+            return
         native.activate(window['id'])
 
     def timed_device(self, window, observation, keys):
@@ -190,6 +213,8 @@ class WindowsBackend:
             raise ComputerUseError('Use an installed aumid: identifier from list_apps or process:<absolute.exe>.')
 
     def act(self, action, window, observation, args, cancel):
+        if is_desktop_target(window):
+            return act_desktop(self, observation, action, args, cancel)
         import win32api
         import win32gui
         raise_if_cancel_requested(cancel)

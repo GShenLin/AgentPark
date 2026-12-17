@@ -61,6 +61,7 @@ def test_stdio_bridge_forwards_json_sse_and_caller_headers(monkeypatch):
     assert len(lines) == 2
     assert lines[0]["id"] == 1
     assert lines[1]["result"] == {"tools": []}
+    assert captured[0][0] == "http://127.0.0.1:8766/mcp/"
     assert captured[0][2]["x-agentpark-graph-id"].startswith("utf8b64:")
     assert captured[2][2]["mcp-session-id"] == "sess-xyz"
 

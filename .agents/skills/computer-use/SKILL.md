@@ -14,11 +14,11 @@ Call `deactivate_skill("computer-use")` when desktop work is done. Reading this 
 
 所有多步桌面控制和实时游戏控制统一走**唯一异步入口 `start_desktop_task`**（始终在后台运行，返回 `task_id`，用 `wait_tool_task` 等待、用 `steer_desktop_task` 中途纠偏、用 `stop_tool_task` 或双击 Esc 停止）：
 
+- **自由桌面模式（默认，`scope="desktop"`，跨窗口/任务栏/弹窗/游戏内 UI 均不受限）**：
+  直接调用 `start_desktop_task(goal=..., window_hint=...)`（省略 `controls`）。默认以整块 Windows 桌面为视野，**可以自由点击桌面图标、任务栏、开始菜单、任意窗口和弹窗，自由跨应用切换**（也可使用 `get_window_state()` 省略 `window` 直接截整屏，再调用 `click`/`act_sequence`/`press_key`/`type_text` 自由操作）。仅在需要单窗口隐私隔离时传 `scope="window"`，或在无需抢焦点后台填表时传 `mode="background"`。
 - **实时 3D / 动作游戏（WASD、鼠标镜头旋转、攻击、技能、物品、采集、工作台交互）**：
   直接调用 `start_desktop_task(goal=..., controls=[...])`（只填用户实际授权的按键，例如 `["w","a","s","d","space","shift","e","f","i","u","1","2","3","4","move_relative","mouse_left"]`；务必带上 `move_relative` 开启 125Hz 镜头锁定与攻击自动转身）。
-  **无需手工先拼 `observation_id`、`area`、`anchor`** —— 省略时会自动观测前景游戏窗口并启动「多秒异步视觉审查线程 + 125Hz 独立双轴视野/移动/攻击转身控制线程」分离架构。
-- **游戏内弹窗 UI / 制作台 / 职业面板 / 普通桌面 UI 任务**：
-  当游戏中按 `F`/`Esc`/`Tab` 等打开了制作台、仓库、职业执照等鼠标可点 UI 界面，或需要操作浏览器/编辑器按钮时，调用 `start_desktop_task(goal=..., window_hint=..., mode="drive"|"background"|"guide")`，**省略 `controls`**（让视觉点击器直接点选配方、点击制作/领取奖励、关闭面板），关闭 UI 后再调用带 `controls` 的 `start_desktop_task` 恢复 3D 实时操控。
+  **无需手工先拼 `observation_id`、`area`、`anchor`** —— 省略时会自动观测前景或 `window_hint` 匹配的游戏窗口（并在嵌入式编辑器下自动裁剪 3D 视口），启动「双帧时序视觉审查 + 125Hz 独立双轴视野/移动/攻击转身/60fps 区域突变反射」分离架构。当游戏中按 `F`/`Esc`/`I` 弹出制作台、背包、职业执照等可点 UI 时，切回省略 `controls` 的自由桌面模式点选操作，关闭后再恢复带 `controls` 的实时操控。
 
 The main model takes seconds per turn. Preserve the user's end condition across retries: for a defeat goal a hit, damage number, or temporary disappearance alone is insufficient. Wait on the running `task_id` or steer it. Do not issue competing batches or repeat clicks on stale images.
 

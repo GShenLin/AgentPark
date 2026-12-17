@@ -200,6 +200,16 @@ class WebBackendFacade:
         self.companion_mcp_app = self.companion_mcp.streamable_http_app()
         self.app.mount("/mcp", self.companion_mcp_app, name="companion-mcp")
 
+        # Starlette's Mount("/mcp", ...) responds 307 -> /mcp/ when hit at exact /mcp,
+        # which breaks POST clients that do not preserve method across redirects.
+        @self.app.middleware("http")
+        async def _normalize_mcp_mount_path(request, call_next):
+            if request.scope.get("path") == "/mcp":
+                request.scope["path"] = "/mcp/"
+                if request.scope.get("raw_path") == b"/mcp":
+                    request.scope["raw_path"] = b"/mcp/"
+            return await call_next(request)
+
         memories_dir = runtime_paths._get_graphs_dir()
         os.makedirs(memories_dir, exist_ok=True)
 

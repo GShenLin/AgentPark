@@ -7,6 +7,7 @@ import uuid
 from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
 from .action_overlay import annotate_action
 from .contracts import ComputerUseError, Observation, RegionOriginError, integer
+from .desktop_surface import is_desktop_target
 from .frame_diff import (
     IMAGE_PROFILES,
     render_roi_crop,
@@ -120,7 +121,10 @@ def collect_observations(
             'accessibility': state.get('accessibility'),
             'native_focus': state.get('native_focus'),
             'expires_in_seconds': ttl,
-            'capture_scope': 'selected_window_only' if mode == 'window' else 'visible_screen_region',
+            'capture_scope': (
+                'full_desktop_screen' if is_desktop_target(current)
+                else ('selected_window_only' if mode == 'window' else 'visible_screen_region')
+            ),
             'image_profile': image_profile,
         }
         img_w = 0

@@ -366,3 +366,103 @@ def test_acp_turn_does_not_prompt_question_for_background_daemon():
     )
     assert result.text == "Server started in background."
     assert published == [{"call_bg": {"name": "run_command", "arguments": daemon_args, "background": True}}]
+
+
+def test_acp_live_cancel_keeps_resumed_daemon_for_late_update_in_reprompt():
+    daemon_a = {"CommandLine": "daemon-a", "IsDaemon": True, "WaitMsBeforeAsync": 1000}
+    daemon_b = {"CommandLine": "daemon-b", "IsDaemon": True, "WaitMsBeforeAsync": 1000}
+    pending_tools = {
+        "call_a": {"name": "run_command", "arguments": daemon_a, "background": True},
+        "call_b": {"name": "run_command", "arguments": daemon_b, "background": True},
+    }
+
+    class CancelAndLateAmendClient:
+        def __init__(self):
+            self.turn = 0
+            self.cancelled = False
+
+        def notify(self, method, params):
+            if method == "session/cancel":
+                self.cancelled = True
+
+        def request(self, method, params, **kwargs):
+            assert method == "session/prompt"
+            self.turn += 1
+            on_poll = kwargs.get("on_poll")
+            if self.turn == 1:
+                assert on_poll is not None and on_poll() is True
+                assert self.cancelled is True
+                # Daemon A fails during cancel with empty output first.
+                self.on_update({
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call_a",
+                        "status": "failed",
+                    },
+                })
+                return {"stopReason": "cancelled"}
+            # Reprompt iteration receives late rawOutput amendment for already-failed call_a.
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_a",
+                    "rawOutput": "Command was terminated by signal or canceled.",
+                },
+            })
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "已暂停。"},
+                },
+            })
+            return {"stopReason": "end_turn"}
+
+    queued = iter([["先停一下"], [], []])
+    published: list[dict] = []
+    emitted: list[dict] = []
+    resumed_tools: dict[str, dict] = {}
+    tool_calls: dict[str, dict] = {}
+
+    result = run_acp_turn(
+        CancelAndLateAmendClient(),
+        "s1",
+        "Check logs",
+        SimpleNamespace(instruction="", consume_user_inputs=lambda: next(queued, [])),
+        HarnessEvents("acp_agent", "acp:native", emitted.append),
+        pending_tools=pending_tools,
+        on_pending_tools_update=published.append,
+        target_id="antigravity",
+        tool_calls=tool_calls,
+        resumed_tools=resumed_tools,
+    )
+
+    assert result.text == "已暂停。"
+    # Daemon B stayed alive and was preserved; failed daemon A was removed from pending_tools.
+    assert published[-1] == {"call_b": {"name": "run_command", "arguments": daemon_b, "background": True}}
+    # Late rawOutput amended the resumed failure summary without emitting a duplicate tool_call_end.
+    resumed_ends = [e for e in emitted if e.get("type") == "tool_call_end" and e.get("call_id") == "call_a:resumed"]
+    assert len(resumed_ends) == 1
+    amended = [c for c in result.metadata["response_metadata"]["runtime_tool_calls"] if c["call_id"] == "call_a:resumed"]
+    assert len(amended) == 1
+    assert amended[0]["error"] == "Command was terminated by signal or canceled."
+
+    # Even in a subsequent turn with a fresh HarnessEvents, another late amendment for call_a does not crash.
+    next_events = HarnessEvents("acp_agent", "acp:native", None)
+    next_parser = AcpEvents(next_events, pending_tools=published[-1], tool_calls=tool_calls, resumed_tools=resumed_tools)
+    next_parser.bind("s1")
+    next_parser.handle({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_a",
+            "rawOutput": "Late cleanup output.",
+        },
+    })
+    next_parser.handle({
+        "sessionId": "s1",
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "继续。"}},
+    })
+    assert next_parser.finish({"stopReason": "end_turn"}).text == "继续。"

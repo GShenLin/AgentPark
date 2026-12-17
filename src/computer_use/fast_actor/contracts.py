@@ -18,6 +18,7 @@ from .telemetry import summarize_timings
 DEFAULT_FAST_PROVIDER = 'GPT_GSL'
 DEFAULT_FAST_MODEL = 'gpt-6.1-terra'
 ActorMode = Literal['drive', 'background', 'guide']
+ActorScope = Literal['desktop', 'window']
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class FastActorConfig:
     enable_hud: bool = True
     enable_human_guard: bool = True
     mode: ActorMode = 'drive'
+    scope: ActorScope = 'desktop'
     use_websocket: bool = True
     stream_steps: bool = True
 

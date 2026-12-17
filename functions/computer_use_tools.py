@@ -33,7 +33,7 @@ def activate_window(window, agent=None):
     return dispatch('activate_window', {'window': window}, agent)
 
 
-def get_window_state(window, include_screenshot=True, include_text=False, max_elements=200, capture_mode='window',
+def get_window_state(window=None, include_screenshot=True, include_text=False, max_elements=200, capture_mode='window',
                      include_related=True, settle_ms=200, settle_mode='smart', image_profile='fast', agent=None):
     return dispatch('get_window_state', {
         'window': window, 'include_screenshot': include_screenshot, 'include_text': include_text,
@@ -70,7 +70,7 @@ def act_sequence(window=None, observation_id=None, steps=None, stop_on_window_ch
     return dispatch('act_sequence', payload, agent)
 
 
-def click(window, observation_id, x=None, y=None, element_index=None, mouse_button='left', click_count=1,
+def click(window=None, observation_id=None, x=None, y=None, element_index=None, mouse_button='left', click_count=1,
           coordinate_space='image_pixels', screenshotId=None, agent=None):
     return dispatch('click', {
         'window': window, 'observation_id': observation_id, 'x': x, 'y': y,
@@ -79,7 +79,7 @@ def click(window, observation_id, x=None, y=None, element_index=None, mouse_butt
     }, agent)
 
 
-def drag(window, observation_id, from_x, from_y, to_x, to_y, duration_ms=250,
+def drag(window=None, observation_id=None, from_x=None, from_y=None, to_x=None, to_y=None, duration_ms=250,
          coordinate_space='image_pixels', screenshotId=None, agent=None):
     return dispatch('drag', {
         'window': window, 'observation_id': observation_id,
@@ -88,7 +88,7 @@ def drag(window, observation_id, from_x, from_y, to_x, to_y, duration_ms=250,
     }, agent)
 
 
-def scroll(window, observation_id, x, y, scrollY=0, scrollX=0,
+def scroll(window=None, observation_id=None, x=None, y=None, scrollY=0, scrollX=0,
            coordinate_space='image_pixels', screenshotId=None, agent=None):
     return dispatch('scroll', {
         'window': window, 'observation_id': observation_id, 'x': x, 'y': y,
@@ -97,11 +97,11 @@ def scroll(window, observation_id, x, y, scrollY=0, scrollX=0,
     }, agent)
 
 
-def press_key(window, observation_id, key, agent=None):
+def press_key(window=None, observation_id=None, key=None, agent=None):
     return dispatch('press_key', {'window': window, 'observation_id': observation_id, 'key': key}, agent)
 
 
-def type_text(window, observation_id, text, agent=None):
+def type_text(window=None, observation_id=None, text=None, agent=None):
     return dispatch('type_text', {'window': window, 'observation_id': observation_id, 'text': text}, agent)
 
 
@@ -128,6 +128,7 @@ def start_desktop_task(
     provider_id='',
     model='',
     mode='drive',
+    scope='desktop',
     gameplay=None,
     agent=None,
 ):
@@ -144,6 +145,7 @@ def start_desktop_task(
         provider_id=provider_id,
         model=model,
         mode=mode,
+        scope=scope,
         gameplay=gameplay,
         agent=agent,
     )
@@ -184,17 +186,17 @@ launch_app_declaration = _declaration('launch_app', 'Launch an installed app id 
                                     {'app': {'type': 'string'}}, ['app'])
 activate_window_declaration = _declaration('activate_window', 'Activate or restore the selected window and return a fresh screenshot/state. Inspect it before acting.', {'window': _WINDOW}, ['window'])
 get_window_state_declaration = _declaration('get_window_state',
-    'Observe a selected window and related transient windows, each with its own image, window identity and observation_id. Defaults to image_profile="fast" (max 1280px JPEG) and settle_mode="smart" (adaptive frame-diff settling). Use inspect_region for 1:1 native-pixel zoom on dense or custom-drawn UI.',
+    'Observe the full Windows desktop (Free Desktop Mode when window is omitted) OR a specific window from list_windows. Defaults to image_profile="fast" (max 1280px JPEG) and settle_mode="smart". Use inspect_region for 1:1 native-pixel zoom on dense UI.',
     {'window': _WINDOW, 'include_screenshot': {'type': 'boolean', 'default': True},
      'capture_mode': {'type': 'string', 'enum': ['window', 'visible_region'], 'default': 'window',
-                      'description': 'window captures this HWND. For tool windows/popups unsupported by PrintWindow, explicitly select visible_region.'},
+                      'description': 'window captures this HWND (or full desktop when window is omitted). For tool windows/popups unsupported by PrintWindow, select visible_region.'},
      'include_related': {'oneOf': [{'type': 'boolean'}, {'type': 'string', 'enum': ['new_only']}], 'default': True,
-                         'description': 'True captures up to 3 transient windows; "new_only" captures only newly appeared popups after actions; False captures only the primary window.'},
+                         'description': 'True captures up to 3 transient windows; "new_only" captures only newly appeared popups after actions; False captures only the primary target.'},
      'settle_ms': {'type': 'integer', 'minimum': 0, 'maximum': 3000, 'default': 200,
                    'description': 'Max settle budget in ms (adaptive early exit in smart mode; fixed delay in fixed mode).'},
      'settle_mode': _SETTLE_MODE,
      'image_profile': _IMAGE_PROFILE,
-     'include_text': {'type': 'boolean', 'default': False}, 'max_elements': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 200}}, ['window'])
+     'include_text': {'type': 'boolean', 'default': False}, 'max_elements': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 200}}, [])
 inspect_region_declaration = _declaration('inspect_region',
     'Capture a 1:1 native-pixel lossless PNG crop of a sub-region (max 640x640) with a window-pixel grid. Omit window when using observation_id. Does NOT consume observation_id. Use for small details.',
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE,
@@ -215,24 +217,24 @@ act_sequence_declaration = _declaration('act_sequence',
      'include_related': {'oneOf': [{'type': 'boolean'}, {'type': 'string', 'enum': ['new_only']}]},
      'screenshotId': _IMAGE_ID},
     ['observation_id', 'steps'])
-click_declaration = _declaration('click', 'Click one current control by element_index or an observed screenshot coordinate. Choose exactly one targeting form.' + _VERIFY,
+click_declaration = _declaration('click', 'Click at an observed coordinate (full desktop or window) or element_index. Omit window to act on the bound observation.' + _VERIFY,
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE, 'element_index': _INDEX,
      'mouse_button': {'type': 'string', 'enum': ['left', 'right', 'middle'], 'default': 'left'},
      'click_count': {'type': 'integer', 'minimum': 1, 'maximum': 3, 'default': 1},
-     'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID}, ['window', 'observation_id'])
-drag_declaration = _declaration('drag', 'Drag inside the selected window with the left button; cancellation releases the button.' + _VERIFY,
+     'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID}, ['observation_id'])
+drag_declaration = _declaration('drag', 'Drag across the observed desktop or window with the left button; cancellation releases the button.' + _VERIFY,
     {**_INPUT, 'from_x': _COORDINATE, 'from_y': _COORDINATE, 'to_x': _COORDINATE, 'to_y': _COORDINATE,
      'duration_ms': {'type': 'integer', 'minimum': 50, 'default': 250},
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
-    ['window', 'observation_id', 'from_x', 'from_y', 'to_x', 'to_y'])
-scroll_declaration = _declaration('scroll', 'Scroll at a point in the window. Deltas are Windows wheel units (120 = one notch); positive Y is down, positive X is right.' + _VERIFY,
+    ['observation_id', 'from_x', 'from_y', 'to_x', 'to_y'])
+scroll_declaration = _declaration('scroll', 'Scroll at a point on the observed desktop or window. Positive Y is down, positive X is right.' + _VERIFY,
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE, 'scrollY': {'type': 'integer', 'default': 0},
      'scrollX': {'type': 'integer', 'default': 0}, 'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
-    ['window', 'observation_id', 'x', 'y'])
-press_key_declaration = _declaration('press_key', 'Press a key or chord such as Return, Tab, Control_L+a or Control_L+Shift_L+s. Requires unchanged observed keyboard focus.' + _VERIFY,
-    {**_INPUT, 'key': {'type': 'string'}}, ['window', 'observation_id', 'key'])
-type_text_declaration = _declaration('type_text', 'Type literal Unicode text (including Chinese) into the unchanged observed focus. Select the editor, observe focus, then type; no shortcut parsing.' + _VERIFY,
-    {**_INPUT, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}, ['window', 'observation_id', 'text'])
+    ['observation_id', 'x', 'y'])
+press_key_declaration = _declaration('press_key', 'Press a key or chord such as Return, Tab, Alt+Tab, Control_L+a. Omit window to act on the bound desktop/window observation.' + _VERIFY,
+    {**_INPUT, 'key': {'type': 'string'}}, ['observation_id', 'key'])
+type_text_declaration = _declaration('type_text', 'Type literal Unicode text (including Chinese) into the active focus. Omit window to act on the bound desktop/window observation.' + _VERIFY,
+    {**_INPUT, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000}}, ['observation_id', 'text'])
 set_value_declaration = _declaration('set_value', 'Replace an observed editable control value using UI Automation and verify its value. Set no_activate=true to operate without stealing foreground focus or moving the cursor.' + _VERIFY,
     {**_INPUT, 'element_index': _INDEX, 'value': {'type': 'string', 'maxLength': 4000},
      'no_activate': {'type': 'boolean', 'default': False, 'description': 'Operate on a visible background window via UIA without stealing focus or moving the pointer.'}},
@@ -247,24 +249,26 @@ _GAMEPLAY['description'] = (
     'Optional explicit gameplay envelope for calibrated E/F cues or custom thresholds. '
     'For normal live 3D/action games simply pass top-level controls=[...] instead.')
 start_desktop_task_declaration = _declaration('start_desktop_task',
-    'Unified asynchronous controller for BOTH live 3D/action games and multi-step desktop UI tasks. '
+    'Unified asynchronous controller for BOTH unrestricted Free Desktop operation (default) and live 3D/action games. '
     'Always runs in the background and returns a steerable task_id (wait with wait_tool_task, steer with steer_desktop_task, stop with stop_tool_task or Double-Esc). '
-    'For live games (WASD, mouse camera, real-time combat), pass the user-authorized controls '
-    '(e.g. controls=["w","a","s","d","move_relative","mouse_left"]) to immediately launch the independent 125Hz async camera-tracking & movement controller decoupled from multi-second vision reviews — observation_id, area, and anchor are optional and auto-resolved from the foreground/hinted game window. '
-    'For desktop UI apps, omit controls and choose mode="drive" (streaming foreground steps), mode="background" (non-intrusive UIA), or mode="guide" (read-only guidance).',
+    'By default (controls omitted, scope="desktop"), runs in Free Desktop Mode over the full Windows screen — freely clicking anywhere, switching between any windows/apps, using taskbar/Start/popups without single-window lock (pass scope="window" or mode="background" only when single-window isolation is desired). '
+    'For live 3D/action games (WASD, mouse camera, real-time combat), pass authorized controls '
+    '(e.g. controls=["w","a","s","d","move_relative","mouse_left"]) to launch the 125Hz decoupled async camera-tracking & movement controller.',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
-     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 20, 'uniqueItems': True,
+     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 40, 'uniqueItems': True,
                   'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)},
-                  'description': 'For live games, pass authorized controls (e.g. ["w","a","s","d","space","shift","e","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the 125Hz async game controller in one step. Omit for desktop UI tasks.'},
-     'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring (used when observation_id is omitted).'},
+                  'description': 'For live games, pass authorized controls (e.g. ["w","a","s","d","space","shift","e","f","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the 125Hz async game controller in one step. Omit for free desktop / UI tasks.'},
+     'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to bring to front first (still stays in Free Desktop Mode unless scope="window" or controls is set).'},
+     'scope': {'type': 'string', 'enum': ['desktop', 'window'], 'default': 'desktop',
+               'description': 'desktop=default Free Desktop Mode (full screen, unrestricted cross-window switching); window=restrict to a single window.'},
      'observation_id': _OBSERVATION,
-     'area': {**_GAMEPLAY['properties']['area'], 'description': 'Optional verified game viewport in screenshot pixels (auto-selected below top chrome when omitted).'},
-     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Optional static titlebar/toolbar anchor in screenshot pixels (auto-picked outside 3D viewport when omitted).'},
+     'area': {**_GAMEPLAY['properties']['area'], 'description': 'Optional verified game viewport in screenshot pixels (auto-selected when omitted).'},
+     'anchor': {**_GAMEPLAY['properties']['anchor'], 'description': 'Optional static anchor in screenshot pixels.'},
      'status_region': {**_GAMEPLAY['properties']['area'], 'description': 'Optional fixed HUD status indicator inside area (screenshot pixels).'},
      'mode': {'type': 'string', 'enum': ['drive', 'background', 'guide'], 'default': 'drive',
-              'description': 'drive=foreground input (default), background=UIA-only without moving cursor or stealing focus, guide=read-only guidance.'},
+              'description': 'drive=foreground input (default), background=UIA-only single-window without moving cursor or stealing focus, guide=read-only guidance.'},
      'gameplay': _GAMEPLAY,
-     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play until goal or timeout; UI tasks default to 12.'},
+     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play until goal or timeout; desktop tasks default to 12.'},
      'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 120},
      'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
      'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (defaults to gpt-6.1-terra).'}},

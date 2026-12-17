@@ -88,7 +88,10 @@ class StdioMcpBridge:
         timeout_sec: float = DEFAULT_BRIDGE_TIMEOUT_SEC,
         transport: CurlHttpTransport | None = None,
     ) -> None:
-        self.endpoint = str(endpoint or resolve_local_mcp_endpoint()).strip()
+        raw_endpoint = str(endpoint or resolve_local_mcp_endpoint()).strip()
+        if raw_endpoint.endswith("/mcp"):
+            raw_endpoint += "/"
+        self.endpoint = raw_endpoint
         self.graph_id = str(graph_id or "").strip()
         self.node_id = str(node_id or "").strip()
         self.agent_session_id = str(agent_session_id or "").strip()

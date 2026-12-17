@@ -41,8 +41,12 @@ class Adapter(ResidentCliAdapter):
         self.steering_supported = False
         self.state_dir = None
         self.remote_directive = ''
+        self._known_tool_calls: dict[str, dict] = {}
+        self._known_resumed_tools: dict[str, dict] = {}
 
     def open(self, request, argv, env, options, events):
+        self._known_tool_calls = {}
+        self._known_resumed_tools = {}
         target_id, selections = options
         TARGETS[target_id].configure_env(env)
         self.state_dir = request.state_dir
@@ -245,4 +249,6 @@ class Adapter(ResidentCliAdapter):
             host=self.host,
             steering_supported=self.steering_supported,
             target_id=self.session_state.target_id if self.session_state is not None else None,
+            tool_calls=self._known_tool_calls,
+            resumed_tools=self._known_resumed_tools,
         )

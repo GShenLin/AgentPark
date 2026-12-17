@@ -27,6 +27,7 @@ from .turn_execution import (
     call_vision_decision,
     execute_navigation_decision,
     finish_streamed_sequence,
+    resolve_initial_target,
     validate_mode_decision,
 )
 from .vision_client import FastVisionClient
@@ -131,8 +132,7 @@ class FastDesktopActor:
                     view = GameplayView(gameplay, reference, cues=self.service.cues)
                     windows = []
                 else:
-                    windows = self.service.call('list_windows', owner, {}, run)['windows']
-                    selected = _match_window(windows, window_hint)
+                    windows, selected = resolve_initial_target(self.service, self.config, owner, window_hint, run)
                 turn = 0
                 limit = self.config.max_steps if self.config.max_steps is not None else float('inf')
                 while turn < limit:
@@ -198,9 +198,10 @@ class FastDesktopActor:
                             prompt_text = view.prompt(goal, active_steering[-4:], trace[-8:], turn, self.config.max_steps)
                         else:
                             images = _collect_turn_images(last_observation, pending_roi)
+                            is_desk = bool(last_observation and last_observation.get('capture_scope') == 'full_desktop_screen')
                             prompt_text = _build_turn_prompt(
                                 goal=goal, window_hint=window_hint, steering=active_steering[-4:], trace=trace[-8:],
-                                windows=windows if last_observation is None else None,
+                                windows=windows if (last_observation is None or is_desk) else None,
                                 observation=last_observation, turn=turn, max_steps=self.config.max_steps)
                         pending_roi = None
 

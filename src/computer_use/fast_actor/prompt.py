@@ -56,12 +56,26 @@ def _build_turn_prompt(
             lines.append('Shared timeline (ms; player=physical, agent=dispatched, not outcomes): ' + json.dumps(observation['input_events']))
         if 'controls' in observation:
             lines.append('Input at end of action: ' + json.dumps(observation['controls']))
-        lines.append(
-            f"Active window: id={w['id']} title={w.get('title', '')!r} "
-            f"image={observation.get('width')}x{observation.get('height')} "
-            f"window={observation.get('window_width')}x{observation.get('window_height')} "
-            f"settled_by={observation.get('settled_by')}"
-        )
+        is_desktop = observation.get('capture_scope') == 'full_desktop_screen'
+        if is_desktop:
+            lines.append(
+                f"Free Desktop Mode (full screen {observation.get('width')}x{observation.get('height')}, "
+                f"native {observation.get('window_width')}x{observation.get('window_height')}, "
+                f"{w.get('title', 'Desktop')!r}, settled_by={observation.get('settled_by')}): "
+                "you can click anywhere on the desktop, taskbar, Start menu, or any window, and switch apps freely."
+            )
+            if windows:
+                compact = [{'id': win['id'], 'title': win.get('title', ''), 'fg': win.get('is_foreground', False)}
+                           for win in windows[:18] if win.get('title')]
+                lines.append('Open windows (use select_window to restore/focus a hidden or minimized window): '
+                             + json.dumps(compact, ensure_ascii=False))
+        else:
+            lines.append(
+                f"Active window: id={w['id']} title={w.get('title', '')!r} "
+                f"image={observation.get('width')}x{observation.get('height')} "
+                f"window={observation.get('window_width')}x{observation.get('window_height')} "
+                f"settled_by={observation.get('settled_by')}"
+            )
         accessibility = observation.get('accessibility')
         tree = accessibility.get('tree') if isinstance(accessibility, dict) else None
         if isinstance(tree, str) and tree.strip():

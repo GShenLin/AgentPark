@@ -221,8 +221,13 @@ class ComputerUseService:
                 if len(candidates) != 1:
                     raise ComputerUseError('Window is unavailable; call list_windows again.')
                 return {'window': candidates[0]}
-            if method in ('act_sequence', 'inspect_region') and args.get('window') is None:
-                # Resolve the exact observed process again, never infer from foreground.
+            if method == 'get_window_state' and args.get('window') is None:
+                desktop_fn = getattr(self.backend, 'desktop_target', None)
+                if not callable(desktop_fn):
+                    raise ComputerUseError('window is required on this backend.')
+                window = self.backend.resolve(desktop_fn())
+            elif method in ('act_sequence', 'inspect_region', 'click', 'drag', 'scroll', 'press_key', 'type_text') and args.get('window') is None:
+                # Resolve the exact observed target (window or desktop screen) again.
                 window = self.backend.resolve(self._store.bound_window(owner, args))
             else:
                 window = self.backend.resolve(args['window'])
@@ -231,7 +236,21 @@ class ComputerUseService:
             if method == 'activate_window':
                 self._store.invalidate()
                 self.backend.activate(window)
-                return self._store.refresh(owner, window, window, method, {}, cancel)
+                refresh_window = window
+                refresh_args = {}
+                if args.get('refresh_desktop'):
+                    desktop_fn = getattr(self.backend, 'desktop_target', None)
+                    if callable(desktop_fn):
+                        try:
+                            target = desktop_fn(window)
+                        except TypeError:
+                            target = desktop_fn()
+                        refresh_window = self.backend.resolve(target)
+                        refresh_args = {
+                            k: v for k, v in args.items()
+                            if k not in ('window', 'refresh_desktop')
+                        }
+                return self._store.refresh(owner, refresh_window, refresh_window, method, refresh_args, cancel)
             if method == 'inspect_region':
                 return inspect_region(self.backend, window, self._store.require(owner, window, args), args, cancel)
 

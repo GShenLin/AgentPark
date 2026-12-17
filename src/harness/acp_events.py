@@ -34,6 +34,7 @@ class AcpEvents:
         on_state_update: Callable[[str, dict], None] | None = None,
         pending_tools: dict[str, dict] | None = None,
         tool_calls: dict[str, dict] | None = None,
+        resumed_tools: dict[str, dict] | None = None,
     ):
         self.events = events
         self.artifacts_dir = artifacts_dir
@@ -46,7 +47,7 @@ class AcpEvents:
             for call_id, info in (pending_tools or {}).items()
             if isinstance(call_id, str) and call_id and isinstance(info, dict)
         }
-        self.resumed_tools: dict[str, dict] = {}
+        self.resumed_tools: dict[str, dict] = resumed_tools if resumed_tools is not None else {}
         self.resumed_active: set[str] = set()
         self.suspended_tools: dict[str, dict] = {}
         self.message_id: str | None = None
@@ -208,7 +209,7 @@ class AcpEvents:
         if update.get("status") not in (None, status):
             raise ValueError(f"ACP tool {call_id!r} changed terminal status {status!r} to {update['status']!r}.")
         tool.update({key: value for key, value in update.items() if value is not None})
-        if projection_id is not None:
+        if projection_id is not None and projection_id in self.events.tools:
             self.events.amend_tool_result(
                 projection_id, name=tool["name"], arguments=tool.get("rawInput", tool.get("arguments")),
                 value=self._extract_tool_output(tool),
@@ -253,8 +254,11 @@ class AcpEvents:
             return
         elif call_id in self.resumed_tools:
             tool = self.resumed_tools[call_id]
-            projection_id = f"{call_id}:resumed" if tool["status"] == "failed" else None
-            self._amend_terminal_tool(call_id, tool, update, projection_id=projection_id)
+            if tool.get("status") in TERMINAL_TOOL_STATUSES:
+                projection_id = f"{call_id}:resumed" if tool.get("status") == "failed" else None
+                self._amend_terminal_tool(call_id, tool, update, projection_id=projection_id)
+            else:
+                logger.debug("Received a late ACP update for locally cancelled resumed tool %s", call_id)
             return
         elif call_id in self.tools:
             tool = self.tools[call_id]
@@ -282,62 +286,37 @@ class AcpEvents:
                 error=status == "failed",
             )
 
+    def _active_tool_pairs(self) -> list[tuple[dict, object]]:
+        return [
+            *((self.tools.get(cid, {}), self.events.tools.get(cid, {}).get("arguments")) for cid in self.events.started),
+            *((self.resumed_tools.get(cid, {}), self.resumed_tools.get(cid, {}).get("arguments")) for cid in self.resumed_active),
+        ]
+
     def has_unfinished_tools(self) -> bool:
-        return (
-            any(
-                not self._is_daemon_tool(self.tools.get(cid, {}), self.events.tools.get(cid, {}).get("arguments"))
-                for cid in self.events.started
-            )
-            or any(
-                not self._is_daemon_tool(self.resumed_tools.get(cid, {}), self.resumed_tools.get(cid, {}).get("arguments"))
-                for cid in self.resumed_active
-            )
-            or any(
-                not self._is_daemon_tool(info, info.get("arguments"))
-                for info in self.resumable_tools.values()
-            )
-        )
+        pairs = [*self._active_tool_pairs(), *((info, info.get("arguments")) for info in self.resumable_tools.values())]
+        return any(not self._is_daemon_tool(tool, args) for tool, args in pairs)
 
     def has_suspendable_pending_tools(self) -> bool:
-        if not self.events.started and not self.resumed_active:
-            return False
-        if not self.reply_text.strip() and not self.all_parts:
-            return False
-        return (
-            all(
-                self._tool_can_suspend(self.tools.get(cid, {}), self.events.tools.get(cid, {}).get("arguments"))
-                for cid in self.events.started
-            )
-            and all(
-                self._tool_can_suspend(self.resumed_tools.get(cid, {}), self.resumed_tools.get(cid, {}).get("arguments"))
-                for cid in self.resumed_active
-            )
+        pairs = self._active_tool_pairs()
+        return bool(pairs) and bool(self.reply_text.strip() or self.all_parts) and all(
+            self._tool_can_suspend(tool, args) for tool, args in pairs
         )
 
     def has_pending_question_tools(self) -> bool:
-        if not self.has_suspendable_pending_tools():
-            return False
-        return (
-            any(
-                self._tool_awaits_user_reply(self.tools.get(cid, {}), self.events.tools.get(cid, {}).get("arguments"))
-                for cid in self.events.started
-            )
-            or any(
-                self._tool_awaits_user_reply(self.resumed_tools.get(cid, {}), self.resumed_tools.get(cid, {}).get("arguments"))
-                for cid in self.resumed_active
-            )
+        return self.has_suspendable_pending_tools() and any(
+            self._tool_awaits_user_reply(tool, args) for tool, args in self._active_tool_pairs()
         )
 
     def preserved_background_tools(self) -> dict[str, dict]:
-        preserved: dict[str, dict] = {}
-        for call_id, info in self.resumable_tools.items():
-            if self._is_daemon_tool(info, info.get("arguments")):
-                preserved[call_id] = {
-                    "name": info["name"],
-                    "arguments": info.get("arguments"),
-                    "background": True,
-                }
-        return preserved
+        sources = [
+            *self.resumable_tools.items(),
+            *((cid, self.resumed_tools.get(cid, {})) for cid in self.resumed_active),
+        ]
+        return {
+            cid: {"name": info["name"], "arguments": info.get("arguments"), "background": True}
+            for cid, info in sources
+            if info.get("name") and self._is_daemon_tool(info, info.get("arguments"))
+        }
 
     def settle_suspended_tools(self) -> dict[str, dict]:
         if not self.events.started and not self.resumed_active:

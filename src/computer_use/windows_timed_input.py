@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from . import windows_input as inputs, windows_state as native, windows_uia as uia
 from .contracts import ComputerUseError, Observation, PointerAreaError
+from .desktop_surface import is_desktop_target
 
 
 def _vk(key: str) -> int:
@@ -22,21 +23,27 @@ class WindowsTimedInput:
         self.window = window
         self.observation = observation
         self.hwnd = window['id']
-        if not observation.native_focus or observation.native_focus['foreground_id'] != self.hwnd:
-            raise ComputerUseError('Timed input requires a fresh foreground observation.')
-        if observation.native_focus['in_menu_mode'] or observation.native_focus['menu_owner_id']:
-            raise ComputerUseError('Cannot dispatch timed input to a menu.')
+        self._desktop = is_desktop_target(window)
         self.held_buttons = {}
         self._agent_ctrl = False
         self._verified_button = None
         self.pointer_area = None
-        self.check()
-        uia.verify_focus(observation)
-        if reflex or any(k.startswith('mouse_') for k in keys):
-            root_id = uia._get_runtime().call(lambda client: client.runtime_id(client.window(self.hwnd)))
-            if not root_id or root_id != observation.focus:
-                raise ComputerUseError('Realtime input requires focus on the verified window surface.')
-            self.verified_root = tuple(root_id)
+        if self._desktop:
+            if reflex:
+                raise ComputerUseError('Realtime reflex requires a single-window target.')
+            self.check()
+        else:
+            if not observation.native_focus or observation.native_focus['foreground_id'] != self.hwnd:
+                raise ComputerUseError('Timed input requires a fresh foreground observation.')
+            if observation.native_focus['in_menu_mode'] or observation.native_focus['menu_owner_id']:
+                raise ComputerUseError('Cannot dispatch timed input to a menu.')
+            self.check()
+            uia.verify_focus(observation)
+            if reflex or any(k.startswith('mouse_') for k in keys):
+                root_id = uia._get_runtime().call(lambda client: client.runtime_id(client.window(self.hwnd)))
+                if not root_id or root_id != observation.focus:
+                    raise ComputerUseError('Realtime input requires focus on the verified window surface.')
+                self.verified_root = tuple(root_id)
         if reflex:
             # Continuous sampling owns no physical keys. Check contention at each down edge instead.
             return
@@ -45,8 +52,14 @@ class WindowsTimedInput:
                 raise ComputerUseError('Requested key already down or Ctrl/Alt/Win shortcut active; no input sent.')
 
     def check(self) -> None:
-        import win32gui
         self.backend._desktop_available()
+        if self._desktop:
+            if self.backend.rectangle(self.window) != self.observation.rect:
+                raise ComputerUseError('Desktop resolution changed; observe again.')
+            for area in self.held_buttons.values():
+                self._check_pointer(area)
+            return
+        import win32gui
         foreground = win32gui.GetForegroundWindow()
         if foreground != self.hwnd:
             raise ComputerUseError(f'Foreground changed from {self.hwnd} to {foreground}; input stopped.')
@@ -81,6 +94,9 @@ class WindowsTimedInput:
         self.pointer_area = area
 
     def _owns_point(self, win32gui, point) -> bool:
+        if self._desktop:
+            left, top, right, bottom = self.observation.rect
+            return left <= point[0] < right and top <= point[1] < bottom
         hit = win32gui.WindowFromPoint(point)
         if hit == self.hwnd:
             return True
