@@ -22,14 +22,14 @@ class CameraServo2D:
     def __init__(
         self,
         *,
-        base_yaw_gain: float = 1500.0,
-        base_pitch_gain: float = 600.0,
-        deadzone_x: float = 0.05,
-        deadzone_y: float = 0.09,
+        base_yaw_gain: float = 2200.0,
+        base_pitch_gain: float = 320.0,
+        deadzone_x: float = 0.035,
+        deadzone_y: float = 0.16,
         d_gain: float = 0.12,
         lead_sec: float = 0.08,
-        max_yaw_rate: float = 3600.0,
-        max_pitch_rate: float = 1400.0,
+        max_yaw_rate: float = 5200.0,
+        max_pitch_rate: float = 600.0,
     ):
         self.base_yaw_gain = base_yaw_gain
         self.base_pitch_gain = base_pitch_gain
@@ -50,9 +50,9 @@ class CameraServo2D:
 
     def apply_calibration(self, scale_x: float | None, scale_y: float | None) -> None:
         if scale_x is not None:
-            self.calibrated_yaw_gain = float(np.clip(scale_x, 900.0, 3200.0))
+            self.calibrated_yaw_gain = float(np.clip(scale_x, 1200.0, 4800.0))
         if scale_y is not None:
-            self.calibrated_pitch_gain = float(np.clip(scale_y, 350.0, 1400.0))
+            self.calibrated_pitch_gain = float(np.clip(scale_y, 200.0, 550.0))
 
     def compute(
         self,

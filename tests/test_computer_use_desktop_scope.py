@@ -294,6 +294,138 @@ def test_action_inputs_wait_only_stream_has_origin():
     assert receipt['controls']['at_ms'] >= 0
 
 
+def test_fast_wide_turn_and_area_optional_hold_mouse():
+    from src.computer_use.timed_input import compile_timeline
+    edges = compile_timeline(
+        [
+            {'action': 'move_relative', 'dx': 1200, 'dy': 0},
+            {'action': 'hold_mouse', 'mouse_button': 'right', 'duration_ms': 600, 'at_ms': 0},
+        ],
+        image_size=(1280, 720),
+    )
+    motion = [e for e in edges if e.key is None]
+    assert sum(e.dx for e in motion) == 1200
+    # Default ~2000 counts/sec brisk turn: 1200 counts finishes in 600ms (4x faster than legacy 2400ms).
+    assert motion[-1].at_ms == 600
+    mouse_edges = [e for e in edges if e.key == 'mouse_right']
+    assert len(mouse_edges) == 2 and mouse_edges[0].area is not None
+    assert (mouse_edges[0].area.width, mouse_edges[0].area.height) == (1280, 720)
+
+
+def test_desktop_timed_relative_allows_large_turns_near_edge(monkeypatch):
+    rel_events: list[tuple[int, int]] = []
+    target = desktop_target(monitor_rect=(0, 0, 1920, 1080))
+    obs = Observation(
+        owner='agent-1',
+        window=target,
+        rect=(0, 0, 1920, 1080),
+        elements=[],
+        focus=None,
+        created=0.0,
+        generation=1,
+        has_image=True,
+        native_focus=None,
+        refresh_window=target,
+        options={'capture_mode': 'window'},
+        image_width=1280,
+        image_height=720,
+    )
+    backend = SimpleNamespace(
+        _desktop_available=lambda: None,
+        rectangle=lambda w: (0, 0, 1920, 1080),
+    )
+    monkeypatch.setattr('win32api.GetAsyncKeyState', lambda vk: 0)
+    monkeypatch.setattr('win32gui.GetCursorPos', lambda: (1900, 540))
+    monkeypatch.setattr('src.computer_use.windows_timed_input.inputs.move_relative', lambda dx, dy: rel_events.append((dx, dy)))
+
+    timed = WindowsTimedInput(backend, target, obs, set())
+    timed.relative(300, 0)
+    assert rel_events == [(300, 0)]
+
+
+def test_act_desktop_move_crosses_dual_monitors_and_supports_win_key(monkeypatch):
+    from src.computer_use import windows_input as wi
+
+    moved_points: list[tuple[int, int]] = []
+    target = desktop_target(monitor_rect=(0, 0, 1920, 1080))
+    obs = SimpleNamespace(rect=(0, 0, 1920, 1080), window=target)
+    backend = SimpleNamespace(_desktop_available=lambda: None)
+    monkeypatch.setattr(
+        'src.computer_use.desktop_surface._active_monitor_rects',
+        lambda: [(0, 0, 1920, 1080), (1920, 0, 3840, 1080)],
+    )
+    monkeypatch.setattr('win32gui.GetCursorPos', lambda: (2800, 600))
+    monkeypatch.setattr('src.computer_use.windows_input.move_cursor', lambda pt: moved_points.append(pt))
+
+    act_desktop(backend, obs, 'move', {'x': 400, 'y': 500, 'duration_ms': 60}, None)
+    assert moved_points and moved_points[-1] == (400, 500)
+
+    pressed_vks: list[tuple[int, int]] = []
+    monkeypatch.setattr('src.computer_use.windows_input.key_event', lambda vk=0, scan=0, flags=0: pressed_vks.append((vk, flags)))
+    wi.chord('win+tab', None, lambda: None)
+    assert pressed_vks == [(0x5B, 0), (9, 0), (9, 2), (0x5B, 2)]
+
+
+def test_combat_aim_gate_and_pitch_cap_and_transient_fg0(monkeypatch):
+    from src.computer_use.realtime.drive_contracts import (
+        Drive,
+        DriveMatch,
+        MAX_POLICY_PITCH_COUNTS,
+        select_attack_button,
+    )
+    from src.computer_use.realtime.policy import Box
+
+    assert MAX_POLICY_PITCH_COUNTS <= 180.0
+    d = Drive(view='track', keys=[], target=Box(x=10, y=10, width=40, height=40), button='mouse_left')
+    # Reject firing when target is >24% off-center; allow once centered within 24%.
+    off_center = DriveMatch(
+        score=0.9, x=100, y=100, scale=1.0, anchor_score=0.95,
+        generation=1, offset=0.35, box_norm=(0.1, 0.1, 0.2, 0.2),
+    )
+    centered = DriveMatch(
+        score=0.9, x=100, y=100, scale=1.0, anchor_score=0.95,
+        generation=1, offset=0.18, box_norm=(0.1, 0.1, 0.2, 0.2),
+    )
+    assert select_attack_button(d, off_center, found=True, confirmed=True, down=set()) is None
+    assert select_attack_button(d, centered, found=True, confirmed=True, down=set()) == 'mouse_left'
+
+    # WindowsTimedInput.check() tolerates a brief transient HWND=0 transition.
+    fg_seq = iter([0, 0, 101])
+    win = dict(WIN_A, thread_id=77)
+    obs = Observation(
+        owner='agent-1', window=win, rect=(0, 0, 800, 600), elements=[], focus=(1, 2),
+        created=0.0, generation=1, has_image=True,
+        native_focus={'foreground_id': 101, 'in_menu_mode': False, 'menu_owner_id': 0},
+        refresh_window=win, options={'capture_mode': 'window'}, image_width=800, image_height=600,
+    )
+    backend = SimpleNamespace(_desktop_available=lambda: None, rectangle=lambda w: (0, 0, 800, 600))
+    monkeypatch.setattr('win32gui.GetForegroundWindow', lambda: next(fg_seq, 101))
+    monkeypatch.setattr('win32gui.IsWindowEnabled', lambda h: True)
+    monkeypatch.setattr('win32gui.IsWindowVisible', lambda h: True)
+    monkeypatch.setattr('win32gui.IsIconic', lambda h: False)
+    monkeypatch.setattr('win32process.GetWindowThreadProcessId', lambda h: (77, 1001))
+    monkeypatch.setattr('src.computer_use.windows_timed_input.native.verify_keyboard', lambda h, nf: None)
+    monkeypatch.setattr('src.computer_use.windows_timed_input.uia.verify_focus', lambda o: None)
+    monkeypatch.setattr('win32api.GetAsyncKeyState', lambda vk: 0)
+
+    timed = WindowsTimedInput(backend, win, obs, {'w'})
+    assert timed.hwnd == 101
+
+
+def test_drive_snapshot_exposes_consecutive_searches_and_arrived():
+    from src.computer_use.realtime.drive import DriveScheduler
+    from src.computer_use.realtime.drive_contracts import Drive, SEARCH_STEP_COUNTS, SEARCH_SWEEP_RATE
+
+    assert SEARCH_SWEEP_RATE >= 2400.0 and SEARCH_STEP_COUNTS >= 1800.0
+    scope = SimpleNamespace(controls=('w', 'move_relative'), max_ms=None)
+    sched = DriveScheduler(SimpleNamespace(), SimpleNamespace(), 0.0, scope)
+    sched._consecutive_searches = 2
+    sched._arrived = True
+    snap = sched.state_snapshot()
+    assert snap['consecutive_searches'] == 2
+    assert snap['arrived'] is True
+
+
 def test_fast_actor_defaults_to_free_desktop_mode_and_keeps_desktop_on_select_window():
     backend = FakeDesktopBackend()
     service = ComputerUseService(backend=backend)

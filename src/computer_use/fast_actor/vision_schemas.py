@@ -48,13 +48,16 @@ FAST_ACTOR_INSTRUCTIONS = (
     'Example: steps=[{"action":"hold_key","key":"w","duration_ms":2800}], '
     'continuation={"anchor":{"x":20,"y":20,"width":36,"height":32},"controls":["w"],'
     '"review_at_ms":350,"max_ms":4800}. Pick the actual anchor and timing from the scene.\n'
-    '- For a known stretch use a single timed batch. '
-    'Overlap steering, jumps and permitted button pulses, not a wait between taps. Use duration_ms '
-    'on move_relative to spread the total delta over a turn; never overlap two turns. In 3D games, if '
-    'the target is not visible in front or the player is facing away / toward a ledge, turn the camera first '
-    'with move_relative (e.g. dx=300..450, duration_ms=300..450) instead of walking forward or attacking air. '
-    'Stop before unknown terrain or UI changes. Never use hold_mouse for UI, text or unknown bindings. '
+    '- For a known stretch use a single timed batch — NEVER crawl with tiny 300ms steps across many turns! '
+    'Overlap steering, jumps, interaction keys and permitted button holds (hold_mouse can omit area on desktop/fullscreen) in ONE timeline. '
+    'move_relative supports dx/dy up to ±2400 (default ~2000 counts/s smooth turn); for a 90-180 deg 3D camera turn use '
+    'dx=600..1500 with duration_ms=220..450 (never split a turn into multiple slow turns!). '
+    'In 3D games, if the target is not visible in front or the player is facing away / toward a ledge, turn the camera '
+    'briskly with move_relative first instead of walking forward or attacking air. '
+    'For multi-line dialogue or repetitive menus, batch multiple click/space steps with short waits (250-400ms) in ONE act_sequence! '
+    'Stop before unknown terrain or uncertain irreversible actions. Never use hold_mouse for UI, text or unknown bindings. '
     'Example: [{"action":"hold_key","key":"w","duration_ms":2800},'
+    '{"action":"move_relative","dx":650,"dy":0,"duration_ms":260},'
     '{"action":"hold_key","key":"space","at_ms":800,"duration_ms":140}].\n' + TIMED_HELP
 )
 

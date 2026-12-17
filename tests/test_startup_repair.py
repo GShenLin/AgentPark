@@ -195,6 +195,42 @@ def test_batch_server_launch_preserves_workspace_paths_with_spaces(tmp_path):
         (root / "finish").touch()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows background launcher option")
+def test_windows_server_launcher_omits_open_workspace_on_restart(tmp_path):
+    from scripts import launch_windows_server
+
+    captured = {}
+
+    class _Proc:
+        pid = 4321
+
+    def _fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        return _Proc()
+
+    orig_popen = launch_windows_server.subprocess.Popen
+    orig_env = dict(os.environ)
+    try:
+        launch_windows_server.subprocess.Popen = _fake_popen
+        os.environ.update({
+            "AGENTPARK_PYTHON_EXE": sys.executable,
+            "AGENTPARK_WORKSPACE_ROOT": str(tmp_path),
+            "AGENTPARK_WEB_STDOUT": str(tmp_path / "out.log"),
+            "AGENTPARK_WEB_STDERR": str(tmp_path / "err.log"),
+            "AGENTPARK_STARTED_PROCESS_FILE": str(tmp_path / "started.pid"),
+            "AGENTPARK_NO_OPEN_WORKSPACE": "1",
+        })
+        launch_windows_server.main()
+    finally:
+        launch_windows_server.subprocess.Popen = orig_popen
+        os.environ.clear()
+        os.environ.update(orig_env)
+
+    assert captured["cmd"] == [sys.executable, "-m", "src.fast_api", "--workspace-root", str(tmp_path)]
+    assert "AGENTPARK_NO_OPEN_WORKSPACE" not in captured["env"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows canonical build failure integration")
 @pytest.mark.parametrize('runtime_exit,repair_exit,expected_exit', [(0, 0, 42), (9, 0, 1), (0, 78, 42)])
 def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runtime_exit, repair_exit, expected_exit):

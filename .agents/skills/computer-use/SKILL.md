@@ -10,17 +10,22 @@ metadata:
 Call `activate_skill("computer-use")` to activate desktop tools for the current user turn.
 Call `deactivate_skill("computer-use")` when desktop work is done. Reading this file does not activate it.
 
-## Unified Asynchronous Controller (`start_desktop_task`)
+## Unified Asynchronous Controller (`start_desktop_task`) — 默认必走极速路径
 
-所有多步桌面控制和实时游戏控制统一走**唯一异步入口 `start_desktop_task`**（始终在后台运行，返回 `task_id`，用 `wait_tool_task` 等待、用 `steer_desktop_task` 中途纠偏、用 `stop_tool_task` 或双击 Esc 停止）：
+主模型每次思考需要 3–15 秒，**严禁用主模型循环调用 `act_sequence`/`click`/`press_key` 一小步一小步走路、转视角或逐句点对话**！所有 3D 游戏操控与多步桌面/UI 操作统一走 **唯一异步高速入口 `start_desktop_task`**（后台运行返回 `task_id`，用 `wait_tool_task` 等待、`steer_desktop_task` 中途纠偏、`stop_tool_task` 或双击 Esc 停止）：
 
-- **自由桌面模式（默认，`scope="desktop"`，跨窗口/任务栏/弹窗/游戏内 UI 均不受限）**：
-  直接调用 `start_desktop_task(goal=..., window_hint=...)`（省略 `controls`）。默认以整块 Windows 桌面为视野，**可以自由点击桌面图标、任务栏、开始菜单、任意窗口和弹窗，自由跨应用切换**（也可使用 `get_window_state()` 省略 `window` 直接截整屏，再调用 `click`/`act_sequence`/`press_key`/`type_text` 自由操作）。仅在需要单窗口隐私隔离时传 `scope="window"`，或在无需抢焦点后台填表时传 `mode="background"`。
-- **实时 3D / 动作游戏（WASD、鼠标镜头旋转、攻击、技能、物品、采集、工作台交互）**：
-  直接调用 `start_desktop_task(goal=..., controls=[...])`（只填用户实际授权的按键，例如 `["w","a","s","d","space","shift","e","f","i","u","1","2","3","4","move_relative","mouse_left"]`；务必带上 `move_relative` 开启 125Hz 镜头锁定与攻击自动转身）。
-  **无需手工先拼 `observation_id`、`area`、`anchor`** —— 省略时会自动观测前景或 `window_hint` 匹配的游戏窗口（并在嵌入式编辑器下自动裁剪 3D 视口），启动「双帧时序视觉审查 + 125Hz 独立双轴视野/移动/攻击转身/60fps 区域突变反射」分离架构。当游戏中按 `F`/`Esc`/`I` 弹出制作台、背包、职业执照等可点 UI 时，切回省略 `controls` 的自由桌面模式点选操作，关闭后再恢复带 `controls` 的实时操控。
+1. **实时 3D / 动作游戏（任何移动、转视角、找目标、跑图、攻击、防御、翻滚、技能、采集、骑乘）**：
+   **必须调用 `start_desktop_task(goal=..., controls=[...])`**（把当前任务授权的全部按键一次性传入，例如 `["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]`；**务必包含 `move_relative`** 以开启 125Hz 高速双轴 PID 镜头锁定、快速环顾扫视、攻击自动转身与自动刹车）。
+   - **无需先手工拼 `observation_id`/`area`/`anchor`** —— 省略时会自动锁定游戏画面并启动「60fps 视觉跟踪 + 125Hz 零停顿连续操控」引擎，在视觉决策间隙持续流畅行走与甩头，比主模型手操快 100 倍。
+   - **千万不要在 3D 走位/转视角时省略 `controls`**（省略会退化为慢速回合制）。
+2. **多步桌面/游戏 UI（默认自由桌面模式 `scope="desktop"`：对话推进、选项点击、捏脸保存、背包/制作台/职业面板、跨窗口切换）**：
+   **直接调用 `start_desktop_task(goal=..., window_hint=...)`（省略 `controls`）**。默认以整块 Windows 桌面为视野，采用流式抢跑批量执行（点击、连点推进对话、输入、切窗口一回合搞定），**可自由点击桌面图标、任务栏、开始菜单、任意窗口和弹窗**。仅在需要单窗口隐私隔离时传 `scope="window"`，或在无需抢焦点后台填表时传 `mode="background"`。
+   - 游戏内从 3D 走位进入对话/捏脸/背包 UI 时，调用一次省略 `controls` 的 `start_desktop_task(goal=...)` 一口气点完整个 UI 流程；关闭 UI 回到 3D 场景后，立刻恢复带 `controls=[...]` 的 `start_desktop_task`。
+3. **单步精确观测/微调（仅限 1–2 步确认，禁止循环使用）**：
+   - 使用 `get_window_state()` 时**始终保持默认 `image_profile="fast"`**（不要传 `"crisp"`，1080p 无损 PNG 会粘性继承并把每步拖慢 3–5 倍；看小字请用 `inspect_region`）。
+   - 单次 `act_sequence` 支持大角度快速甩头（`move_relative` 的 `dx`/`dy` 支持 `±2400`，默认 ~2000 counts/s 高速平滑旋转）和同时叠加按键/长按鼠标（`hold_mouse` 可省略 `area`，例如按住右键防御 `{"action":"hold_mouse","mouse_button":"right","duration_ms":600}`）。
 
-The main model takes seconds per turn. Preserve the user's end condition across retries: for a defeat goal a hit, damage number, or temporary disappearance alone is insufficient. Wait on the running `task_id` or steer it. Do not issue competing batches or repeat clicks on stale images.
+Preserve the user's end condition across retries: for a defeat goal a hit, damage number, or temporary disappearance alone is insufficient. Wait on the running `task_id` or steer it. Do not issue competing batches or repeat clicks on stale images.
 
 - For a visible cue or repeated conditional input use `start_realtime_session` with a verified anchor
   and the local policy below. Let it react to frames. Do not poll screenshots to time inputs.

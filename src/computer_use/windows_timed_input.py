@@ -1,6 +1,8 @@
 """Foreground-only timed input. Never activate, repair focus, or wait for UIA with keys held."""
 from __future__ import annotations
 
+import time
+
 from . import windows_input as inputs, windows_state as native, windows_uia as uia
 from .contracts import ComputerUseError, Observation, PointerAreaError
 from .desktop_surface import is_desktop_target
@@ -61,6 +63,12 @@ class WindowsTimedInput:
             return
         import win32gui
         foreground = win32gui.GetForegroundWindow()
+        if foreground == 0:
+            # Windows briefly reports HWND 0 during window/UI focus transitions; tolerate <=80ms before aborting.
+            deadline = time.perf_counter() + 0.080
+            while foreground == 0 and time.perf_counter() < deadline:
+                time.sleep(0.010)
+                foreground = win32gui.GetForegroundWindow()
         if foreground != self.hwnd:
             raise ComputerUseError(f'Foreground changed from {self.hwnd} to {foreground}; input stopped.')
         if (not win32gui.IsWindowEnabled(self.hwnd)
@@ -210,7 +218,8 @@ class WindowsTimedInput:
             if not self._owns_point(win32gui, point):
                 raise ComputerUseError('Relative input requires the cursor over the target.')
             point = self._recenter_for_relative(win32gui, point, dx, dy)
-        left, top, right, bottom = self.observation.rect
-        if not (left <= point[0] + dx < right and top <= point[1] + dy < bottom):
-            raise ComputerUseError('Requested relative displacement leaves the window.')
+        if not self._desktop:
+            left, top, right, bottom = self.observation.rect
+            if not (left <= point[0] + dx < right and top <= point[1] + dy < bottom):
+                raise ComputerUseError('Requested relative displacement leaves the window.')
         inputs.move_relative(dx, dy)

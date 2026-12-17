@@ -236,11 +236,22 @@ def act_desktop(backend, observation, action: str, args: dict, cancel) -> Pointe
     rect = desktop_rect(observation.window)
     if rect != observation.rect:
         raise ComputerUseError('Desktop resolution changed; observe again.')
+    allowed_rects = [rect]
+    if os.name == 'nt':
+        try:
+            active = _active_monitor_rects()
+            if active:
+                allowed_rects = active
+        except Exception:
+            allowed_rects = [rect]
 
     def guard(point=None):
         raise_if_cancel_requested(cancel)
         backend._desktop_available()
-        if point is not None and not (rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]):
+        if point is not None and not any(
+            r[0] <= point[0] < r[2] and r[1] <= point[1] < r[3]
+            for r in allowed_rects
+        ):
             raise ComputerUseError('Input point is outside desktop bounds.')
 
     def point(x_key='x', y_key='y'):

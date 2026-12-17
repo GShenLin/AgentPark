@@ -53,7 +53,7 @@ def batch_schema(*, allow_elements: bool):
     at = TIMED_FIELDS['at_ms']
     timed = [
         *movement_steps(HOLD_KEYS, allow_turn=True),
-        _step('hold_mouse', ('mouse_button', 'duration_ms', 'area'), at_ms=at,
+        _step('hold_mouse', ('mouse_button', 'duration_ms'), at_ms=at,
               mouse_button={'type': 'string', 'enum': ['left', 'right']}, duration_ms=duration,
               area={'type': 'object', 'additionalProperties': False,
                     'properties': dict(x=coord, y=coord, width=_int(12, 2048), height=_int(12, 2048)),

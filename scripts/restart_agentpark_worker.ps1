@@ -16,6 +16,7 @@ $stopScript = Join-Path $root 'scripts\restart_agentpark.ps1'
 $buildScript = Join-Path $root 'build_and_run.bat'
 $powershellPath = Join-Path $PSHOME 'powershell.exe'
 $env:AGENTPARK_NO_PAUSE = '1'
+$env:AGENTPARK_NO_OPEN_WORKSPACE = '1'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $logInitialized = $false

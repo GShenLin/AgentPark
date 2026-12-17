@@ -100,9 +100,11 @@ def _resolve_gameplay(
             raise ComputerUseError(
                 f'No visible window matched {window_hint!r}.' if window_hint else 'No foreground target window found.'
             )
-        if window_hint and not target.get('is_foreground'):
+        activated = False
+        if not target.get('is_foreground'):
             service.call('activate_window', owner, {'window': target}, cancel)
             target = dict(target, is_foreground=True)
+            activated = True
         state = service.call(
             'get_window_state',
             owner,
@@ -111,8 +113,8 @@ def _resolve_gameplay(
                 'include_screenshot': True,
                 'capture_mode': 'window',
                 'include_related': False,
-                'settle_mode': 'none',
-                'settle_ms': 0,
+                'settle_mode': 'fixed' if activated else 'none',
+                'settle_ms': 80 if activated else 0,
                 'image_profile': 'fast',
             },
             cancel,

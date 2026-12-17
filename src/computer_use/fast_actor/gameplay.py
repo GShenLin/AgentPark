@@ -202,7 +202,7 @@ class GameplayView:
                 )
         area = self.scope.area
         crop = area.crop(pixels)
-        ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 75])
         if not ok:
             raise ComputerUseError('Failed to encode the authorized viewport.')
         label = f'Gameplay viewport {area.width}x{area.height} px, local origin (0,0)'

@@ -18,12 +18,12 @@ LIVE_EDGE_MAX_AGE = 0.180
 LIVE_FRAME_GAP_TOLERANCE = 0.350
 LIVE_START_TIMEOUT = 3.0
 TRACKING_LOSS_TIMEOUT = 0.35
-# Stationary search uses Step-and-Hold (~55 deg in ~0.95s, then holds steady while vision decides)
-# so the camera never spins past a spotted target during a 3s visual review.
-SEARCH_SWEEP_RATE = 1400.0
-SEARCH_STEP_COUNTS = 1350.0
-MAX_SEARCH_YAW_RATE = 1800.0
-MAX_POLICY_PITCH_COUNTS = 450.0
+# Stationary search uses brisk ~90 deg Step-and-Hold (~0.71s per step, full 360 in 4 steps)
+# so the camera scans rapidly without spinning past a spotted target during visual review.
+SEARCH_SWEEP_RATE = 2800.0
+SEARCH_STEP_COUNTS = 2000.0
+MAX_SEARCH_YAW_RATE = 3600.0
+MAX_POLICY_PITCH_COUNTS = 160.0
 MAX_TRACK_RUNAWAY_COUNTS = 2200.0
 FACING_ALIGN_HOLD_SEC = 0.34
 FACING_YAW_THRESHOLD = 150.0
@@ -89,7 +89,9 @@ def select_attack_button(d: Drive, match: DriveMatch, *, found: bool, confirmed:
         return d.button
     box_h = match.box_norm[3] if match.box_norm is not None else 1.0
     in_melee = 'w' not in d.keys or d.button in down or box_h >= 0.12 or match.scale_ratio >= 1.35
-    return d.button if found and confirmed and match.offset is not None and abs(match.offset) <= 0.42 and in_melee else None
+    # Stationary melee waits for tighter center aim (<=0.24) to avoid whiffing sideways; moving chase allows <=0.38.
+    aim_limit = 0.38 if 'w' in d.keys else 0.24
+    return d.button if found and confirmed and match.offset is not None and abs(match.offset) <= aim_limit and in_melee else None
 
 
 def resolve_wanted_controls(
@@ -184,6 +186,8 @@ def build_drive_snapshot(scheduler) -> dict:
         reflex_triggers=scheduler.chunks.reflex_triggers,
         calibrated_yaw_gain=round(scheduler.servo.calibrated_yaw_gain),
         watch_triggered=getattr(scheduler, '_watch_fired', False),
+        consecutive_searches=getattr(scheduler, '_consecutive_searches', 0),
+        arrived=getattr(scheduler, '_arrived', False),
         policy_elapsed_s=round(max(0.0, scheduler.clock() - scheduler._policy_started_at), 1)
         if getattr(scheduler, '_policy_started_at', 0.0) else 0.0,
     )

@@ -186,7 +186,7 @@ launch_app_declaration = _declaration('launch_app', 'Launch an installed app id 
                                     {'app': {'type': 'string'}}, ['app'])
 activate_window_declaration = _declaration('activate_window', 'Activate or restore the selected window and return a fresh screenshot/state. Inspect it before acting.', {'window': _WINDOW}, ['window'])
 get_window_state_declaration = _declaration('get_window_state',
-    'Observe the full Windows desktop (Free Desktop Mode when window is omitted) OR a specific window from list_windows. Defaults to image_profile="fast" (max 1280px JPEG) and settle_mode="smart". Use inspect_region for 1:1 native-pixel zoom on dense UI.',
+    'Observe the full Windows desktop (Free Desktop Mode when window is omitted) OR a specific window from list_windows. Keep default image_profile="fast" (do NOT use "crisp" routinely — PNG is 3-5x slower and sticks to subsequent actions; use inspect_region for tiny text). For multi-step UI or 3D gameplay, call start_desktop_task directly instead of polling screenshots.',
     {'window': _WINDOW, 'include_screenshot': {'type': 'boolean', 'default': True},
      'capture_mode': {'type': 'string', 'enum': ['window', 'visible_region'], 'default': 'window',
                       'description': 'window captures this HWND (or full desktop when window is omitted). For tool windows/popups unsupported by PrintWindow, select visible_region.'},
@@ -206,7 +206,7 @@ inspect_region_declaration = _declaration('inspect_region',
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Fixed timeline only. For moving subjects or interruptions use start_desktop_task with controls. Batch steps with focus guards and double-Esc stop. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
+    'Single fixed-timeline batch ONLY. Do NOT call act_sequence in a loop for 3D walking/turning or multi-step dialogue/UI — use start_desktop_task (with controls=[...] for 3D games) for 100x smoother continuous 125Hz control. Supports dx/dy up to ±2400 for fast full turns and optional area on hold_mouse. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
      'steps': batch_schema(allow_elements=True),
      'include_history': {'type': 'boolean', 'default': False,
@@ -217,7 +217,7 @@ act_sequence_declaration = _declaration('act_sequence',
      'include_related': {'oneOf': [{'type': 'boolean'}, {'type': 'string', 'enum': ['new_only']}]},
      'screenshotId': _IMAGE_ID},
     ['observation_id', 'steps'])
-click_declaration = _declaration('click', 'Click at an observed coordinate (full desktop or window) or element_index. Omit window to act on the bound observation.' + _VERIFY,
+click_declaration = _declaration('click', 'One-off click at an observed coordinate or element_index (omit window for bound observation). For multi-step UI/dialogue sequences use start_desktop_task instead of repeated slow single clicks.' + _VERIFY,
     {**_INPUT, 'x': _COORDINATE, 'y': _COORDINATE, 'element_index': _INDEX,
      'mouse_button': {'type': 'string', 'enum': ['left', 'right', 'middle'], 'default': 'left'},
      'click_count': {'type': 'integer', 'minimum': 1, 'maximum': 3, 'default': 1},
@@ -249,11 +249,10 @@ _GAMEPLAY['description'] = (
     'Optional explicit gameplay envelope for calibrated E/F cues or custom thresholds. '
     'For normal live 3D/action games simply pass top-level controls=[...] instead.')
 start_desktop_task_declaration = _declaration('start_desktop_task',
-    'Unified asynchronous controller for BOTH unrestricted Free Desktop operation (default) and live 3D/action games. '
+    'PRIMARY high-speed asynchronous controller for BOTH live 3D/action games and multi-step Free Desktop/UI tasks (always prefer this over slow turn-by-turn click/act_sequence loops!). '
     'Always runs in the background and returns a steerable task_id (wait with wait_tool_task, steer with steer_desktop_task, stop with stop_tool_task or Double-Esc). '
-    'By default (controls omitted, scope="desktop"), runs in Free Desktop Mode over the full Windows screen — freely clicking anywhere, switching between any windows/apps, using taskbar/Start/popups without single-window lock (pass scope="window" or mode="background" only when single-window isolation is desired). '
-    'For live 3D/action games (WASD, mouse camera, real-time combat), pass authorized controls '
-    '(e.g. controls=["w","a","s","d","move_relative","mouse_left"]) to launch the 125Hz decoupled async camera-tracking & movement controller.',
+    '1) LIVE 3D GAMES (movement, camera turning, combat, defense, dodge, skills, gathering): ALWAYS pass authorized controls (e.g. controls=["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the zero-pause 60fps vision-tracking + 125Hz high-speed PID camera & movement engine — NEVER omit controls for 3D walking/turning! '
+    '2) MULTI-STEP FREE DESKTOP / IN-GAME UI (dialogue progression, character creator, menus, taskbar, cross-window workflows): omit controls (default scope="desktop") for unrestricted full-screen streaming batched UI execution (pass scope="window" or mode="background" only when single-window isolation is desired).',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
      'controls': {'type': 'array', 'minItems': 1, 'maxItems': 40, 'uniqueItems': True,
                   'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)},

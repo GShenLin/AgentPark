@@ -75,7 +75,7 @@ def observe(service):
 @pytest.mark.parametrize('step', [hold('w', 300, 50), hold('a', 300, -1), hold('shift+w'),
                                    hold('esc'), hold('a', 30), hold('a', True), hold('a', 60, -1),
                                    dict(action='press_key', key='x'), dict(action='move_relative', dx=0, dy=0),
-                                   dict(action='move_relative', dx=-501, dy=0), dict(hold('a'), extra=2)])
+                                   dict(action='move_relative', dx=-2401, dy=0), dict(hold('a'), extra=2)])
 def test_reject_entire_batch_before_input(step):
     scene = Scene()
     service = ComputerUseService(scene)
@@ -302,9 +302,9 @@ def test_deepseek_pan_uses_walk_duration_without_waiting_for_images():
         motion = [e for e in edges if e.key is None]
         assert len(motion) == 250 and sum(e.dx for e in motion) == 320
         assert all(0 < e.dx <= 2 and e.at_ms == i*8 for i,e in enumerate(motion, 1))
-    edges = compile_timeline([dict(turn, dx=-440), dict(turn, dx=-440, at_ms=880)])
-    assert len(edges) == 220 and all(e.dx == -4 for e in edges)
-    assert edges[-1].at_ms == 1760
+    edges = compile_timeline([dict(turn, dx=-440), dict(turn, dx=-440, at_ms=220)])
+    assert sum(e.dx for e in edges) == -880 and all(e.dx < 0 for e in edges)
+    assert edges[-1].at_ms == 440
 
 
 def test_capture_does_not_gate_button_or_camera_dispatch():

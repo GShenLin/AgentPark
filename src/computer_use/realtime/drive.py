@@ -40,7 +40,8 @@ class DriveScheduler:
         self._policy_pitch_spent = 0.0
         self._yaw_since_move = self._track_runaway_yaw = self._facing_align_until = 0.0
         self._policy_started_at = 0.0
-        self._watch_fired = False
+        self._watch_fired = self._arrived = False
+        self._consecutive_searches = 0
         self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
         self.visible = False
         self.coasting = False
@@ -71,7 +72,7 @@ class DriveScheduler:
         d = self.drive
         return bool(
             d is not None and d.view == 'search' and not d.keys and self.scan_until is None
-            and abs(self._policy_yaw_spent) < SEARCH_STEP_COUNTS
+            and abs(self._policy_yaw_spent) < SEARCH_STEP_COUNTS * 0.65
         )
 
     def _record(self, key, down=False, dx=0, dy=0):
@@ -200,7 +201,10 @@ class DriveScheduler:
             self.lost_at = self.scan_until = None
             self._policy_yaw_spent = self._policy_pitch_spent = self._track_runaway_yaw = 0.0
             self._policy_started_at = now
-            self._watch_fired = False
+            self._watch_fired = self._arrived = False
+            self._consecutive_searches = (
+                self._consecutive_searches + 1 if (self.drive and self.drive.view == 'search' and not self.drive.keys) else 0
+            )
             if not self.drive or not self.drive.button or self.drive.view == 'search':
                 self._facing_align_until = 0.0
             self.servo.reset()
@@ -308,6 +312,7 @@ class DriveScheduler:
             yaw_since_move=self._yaw_since_move, facing_align_until=self._facing_align_until,
             next_press=self.next_press, release_at=self.release_at, now=now, match=match,
         )
+        self._arrived = bool(d.view == 'track' and d.button is None and 'w' in d.keys and 'w' not in wanted and not suppress_move)
 
         for key in sorted(self.down.difference(wanted)):
             self._up(key)

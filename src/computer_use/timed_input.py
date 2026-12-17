@@ -15,8 +15,8 @@ TIMED_ACTIONS = ('hold_key', 'move_relative', 'hold_mouse')
 TIMED_FIELDS = {
     'at_ms': {'type': 'integer', 'minimum': 0},
     'duration_ms': {'type': 'integer', 'minimum': 50},
-    'dx': {'type': 'integer', 'minimum': -500, 'maximum': 500},
-    'dy': {'type': 'integer', 'minimum': -500, 'maximum': 500},
+    'dx': {'type': 'integer', 'minimum': -2400, 'maximum': 2400},
+    'dy': {'type': 'integer', 'minimum': -2400, 'maximum': 2400},
 }
 TIMED_HELP = ('For foreground timed input use a separate batch of hold_key(key,duration_ms), '
               'move_relative(dx,dy,duration_ms for sustained steering), hold_mouse(mouse_button,duration_ms,area) only. '
@@ -57,17 +57,17 @@ class Edge:
 
 def _turn(step: dict, at: int, idx: int, available: int | None, movement_ms: int) -> list[Edge]:
     """Sample a linear turn at up to 125 Hz. Round cumulative positions, not individual deltas."""
-    dx, dy = (integer(step[k], k, -500, 500) for k in ('dx', 'dy'))
+    dx, dy = (integer(step[k], k, -2400, 2400) for k in ('dx', 'dy'))
     if not dx and not dy:
         raise ComputerUseError('Relative movement cannot be zero.')
     distance = max(abs(dx), abs(dy))
     if 'duration_ms' in step:
         duration = integer(step['duration_ms'], 'duration_ms', 50)
-    elif distance <= 10:
+    elif distance <= 40:
         return [Edge(at, idx, None, dx=dx, dy=dy)]
     else:
-        # A missing duration used to turn an entire pan into one SendInput.
-        duration = movement_ms or max(50, 2 * distance)
+        # Smooth 125Hz camera turn (~2000 counts/sec default, or matched to simultaneous WASD hold).
+        duration = movement_ms or max(50, round(0.5 * distance))
         if available is not None:
             duration = min(available, duration)
         if duration < 16:
@@ -108,13 +108,16 @@ def compile_timeline(steps: list[dict], *, image_size: tuple[int, int] | None = 
             if not isinstance(key, str) or key.lower() not in HOLD_KEYS:
                 raise ComputerUseError('hold_key requires one supported key per step.')
             key = key.lower()
-        elif action == 'hold_mouse' and fields == {'mouse_button', 'duration_ms', 'area'}:
+        elif action == 'hold_mouse' and fields in ({'mouse_button', 'duration_ms', 'area'}, {'mouse_button', 'duration_ms'}):
             if step['mouse_button'] not in ('left', 'right') or image_size is None:
                 raise ComputerUseError('hold_mouse requires a left/right button and screenshot dimensions.')
-            try:
-                area = Box.model_validate(step['area'])
-            except ValueError as exc:
-                raise ComputerUseError('Invalid hold_mouse area; expected x,y,width,height in image pixels.') from exc
+            if 'area' in step:
+                try:
+                    area = Box.model_validate(step['area'])
+                except ValueError as exc:
+                    raise ComputerUseError('Invalid hold_mouse area; expected x,y,width,height in image pixels.') from exc
+            else:
+                area = Box(x=0, y=0, width=image_size[0], height=image_size[1])
             if area.x + area.width > image_size[0] or area.y + area.height > image_size[1]:
                 raise ComputerUseError(f'hold_mouse area exceeds {image_size[0]}x{image_size[1]} image pixels.')
             key = 'mouse_' + step['mouse_button']

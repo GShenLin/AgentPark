@@ -43,7 +43,7 @@ def smart_settle_capture(
     *,
     pre_thumbnail: bytes | None,
     max_settle_ms: int,
-    poll_ms: int = 35,
+    poll_ms: int = 25,
     change_threshold: float = 0.25,
     stable_threshold: float = 0.12,
     clock: Callable[[], float] = time.perf_counter,
@@ -56,7 +56,7 @@ def smart_settle_capture(
         return image, 'immediate', 0
 
     deadline = started + max_settle_ms / 1000.0
-    react_deadline = started + min(180, max_settle_ms) / 1000.0
+    react_deadline = started + min(110, max_settle_ms) / 1000.0
     prev_thumb = downscale_luma(image)
     reacted = pre_thumbnail is None or mean_abs_diff(pre_thumbnail, prev_thumb) >= change_threshold
     stable_count = 0
@@ -98,7 +98,8 @@ def prepare_display_image(image, profile: str):
     if max_edge is not None and (prepared.width > max_edge or prepared.height > max_edge):
         from PIL import Image
         prepared = prepared.copy()
-        prepared.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        resampling = Image.Resampling.BILINEAR if profile == 'fast' else Image.Resampling.LANCZOS
+        prepared.thumbnail((max_edge, max_edge), resampling)
     return prepared, spec['mime_type']
 
 
@@ -109,7 +110,7 @@ def encode_prepared_image(image, profile: str) -> tuple[str, str]:
         raise ComputerUseError(f'image_profile must be one of {sorted(IMAGE_PROFILES)}')
     stream = io.BytesIO()
     if spec['format'] == 'JPEG':
-        image.convert('RGB').save(stream, format='JPEG', quality=spec['quality'], optimize=True)
+        image.convert('RGB').save(stream, format='JPEG', quality=spec['quality'])
     else:
         image.save(stream, format='PNG', compress_level=spec['compress_level'])
     return spec['mime_type'], base64.b64encode(stream.getvalue()).decode('ascii')

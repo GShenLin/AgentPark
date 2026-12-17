@@ -30,7 +30,7 @@ class FastActorConfig:
     timeout_sec: int = 90
     image_profile: str = 'fast'
     settle_mode: str = 'smart'
-    settle_ms: int = 300
+    settle_ms: int = 150
     stalled_limit: int = 3
     enable_hud: bool = True
     enable_human_guard: bool = True
