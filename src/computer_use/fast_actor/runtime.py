@@ -93,6 +93,15 @@ def _resolve_gameplay(
         'continuous': True,
         'status_region': status_region,
     }
+    if raw.get('observation_id') and gameplay is None:
+        # Top-level controls=[...] shortcut tolerates stale/non-foreground observation_id or co-passed window_hint
+        # by gracefully refreshing the target window instead of aborting on startup.
+        try:
+            service.actor_reference(owner, raw, cancel)
+            window_hint = ''
+        except ComputerUseError:
+            raw['observation_id'] = None
+
     if not raw.get('observation_id'):
         windows = service.call('list_windows', owner, {}, cancel)['windows']
         target = _match_window(windows, window_hint)

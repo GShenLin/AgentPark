@@ -11,8 +11,8 @@ from .camera_servo import CameraServo2D, SensitivityCalibrator
 from .chunk_runner import ChunkRunner
 from .drive_contracts import (
     Drive, DriveMatch, LIVE_EDGE_MAX_AGE, LIVE_FRAME_GAP_TOLERANCE, LIVE_START_TIMEOUT,
-    MAX_POLICY_PITCH_COUNTS, MAX_SEARCH_YAW_RATE, SEARCH_STEP_COUNTS, SEARCH_SWEEP_RATE,
-    TRACKING_LOSS_TIMEOUT, build_drive_snapshot, build_drive_stats,
+    MAX_POLICY_PITCH_COUNTS, MAX_SEARCH_YAW_RATE, NAV_TRACKING_LOSS_TIMEOUT, SEARCH_STEP_COUNTS,
+    SEARCH_SWEEP_RATE, TRACKING_LOSS_TIMEOUT, build_drive_snapshot, build_drive_stats,
     resolve_wanted_controls, select_attack_button, update_track_runaway,
 )
 
@@ -29,35 +29,22 @@ class DriveScheduler:
         self.calibrator = SensitivityCalibrator()
         self.chunks = ChunkRunner()
 
-        self.stop_reason = self.next_deadline = self.started = self.onset = None
-        self.pending = self.drive = None
+        self.stop_reason = self.next_deadline = self.started = self.onset = self.pending = self.drive = None
         self.generation = self.applied_seq = self.last_seq = 0
         self.down: set[str] = set()
         self.direction = 1
-        self.last_tick = self.next_press = self.release_at = 0.0
-        self.x = self.y = 0.0
-        self._policy_yaw_spent = 0.0
-        self._policy_pitch_spent = 0.0
+        self.last_tick = self.next_press = self.release_at = self.x = self.y = 0.0
+        self._policy_yaw_spent = self._policy_pitch_spent = self._policy_started_at = 0.0
         self._yaw_since_move = self._track_runaway_yaw = self._facing_align_until = 0.0
-        self._policy_started_at = 0.0
-        self._watch_fired = self._arrived = False
-        self._consecutive_searches = 0
-        self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
-        self.visible = False
-        self.coasting = False
-        self.searching = False
-        self.last_turn = None
+        self._watch_fired = self._arrived = self.visible = self.coasting = self.searching = False
+        self._consecutive_searches = self.seen = self.turns = self.overlap = self.pulses = self.losses = self.recovered = 0
+        self.last_turn = self.paused_at = self.lost_at = self.scan_until = self.last_interrupt = None
         self.invalidated = Event()
-        self.paused_at = self.lost_at = self.scan_until = None
-        self.resume_after = 0.0
-        self.status_revision = self.interrupts = self.reviews_discarded = 0
-        self.last_interrupt = None
-        self.max_pause = 0.0
+        self.resume_after = self.max_pause = self._tracker_ms_sum = 0.0
+        self.status_revision = self.interrupts = self.reviews_discarded = self._tracker_ms_count = 0
         self.max_turn_gap = self.max_age = self.active_time = self.turn_time = self.idle = self.max_idle = 0.0
         self.hit_events = self.threat_events = self.stuck_events = 0
         self.last_match: DriveMatch | None = None
-        self._tracker_ms_sum = 0.0
-        self._tracker_ms_count = 0
 
     @property
     def finished(self):
@@ -72,7 +59,7 @@ class DriveScheduler:
         d = self.drive
         return bool(
             d is not None and d.view == 'search' and not d.keys and self.scan_until is None
-            and abs(self._policy_yaw_spent) < SEARCH_STEP_COUNTS * 0.65
+            and abs(self._policy_yaw_spent) < SEARCH_STEP_COUNTS * 0.55
         )
 
     def _record(self, key, down=False, dx=0, dy=0):
@@ -249,7 +236,10 @@ class DriveScheduler:
         coasting = match.coasting if d.view == 'track' else False
         has_aim = d.view == 'track' and offset_x is not None
         found = has_aim and not coasting
-        searching = (d.view == 'search') or (d.view == 'track' and not has_aim)
+        nav_running = d.view == 'track' and 'w' in d.keys and d.button is None
+        # During non-combat forward run, brief occlusion behind a tree/prop holds heading steady
+        # instead of jerking the camera sideways at SEARCH_SWEEP_RATE.
+        searching = (d.view == 'search') or (d.view == 'track' and not has_aim and not nav_running)
         if match.watch_triggered and not self._watch_fired and d.watch is not None:
             self._watch_fired = True
             self.chunks.trigger_reflex(
@@ -262,8 +252,14 @@ class DriveScheduler:
         if d.view == 'track' and not has_aim:
             if self.lost_at is None:
                 self.lost_at = now
-            elif now - self.lost_at >= TRACKING_LOSS_TIMEOUT:
-                self._interrupt(now, 'tracking_lost')
+            elif now - self.lost_at >= (NAV_TRACKING_LOSS_TIMEOUT if nav_running else TRACKING_LOSS_TIMEOUT):
+                if not nav_running:
+                    self._interrupt(now, 'tracking_lost')
+                else:
+                    # Non-combat occlusion: stop walking cleanly without discarding the in-flight visual review.
+                    self.release()
+                    self.drive = Drive(view='pan', keys=[])
+                    self.lost_at = None
                 return
         else:
             self.lost_at = None

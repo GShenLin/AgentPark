@@ -250,7 +250,8 @@ _GAMEPLAY['description'] = (
     'For normal live 3D/action games simply pass top-level controls=[...] instead.')
 start_desktop_task_declaration = _declaration('start_desktop_task',
     'PRIMARY high-speed asynchronous controller for BOTH live 3D/action games and multi-step Free Desktop/UI tasks (always prefer this over slow turn-by-turn click/act_sequence loops!). '
-    'Always runs in the background and returns a steerable task_id (wait with wait_tool_task, steer with steer_desktop_task, stop with stop_tool_task or Double-Esc). '
+    'Always runs in the background and returns a steerable task_id (call wait_tool_task with wait_seconds=timeout_sec+10 to wait cleanly in one call; steer with steer_desktop_task; stop with stop_tool_task or Double-Esc). '
+    'Zero-overhead rule: when window_hint is known, call start_desktop_task directly WITHOUT calling list_windows/get_window_state first; when it finishes, use its returned final screenshot directly WITHOUT calling get_window_state again! '
     '1) LIVE 3D GAMES (movement, camera turning, combat, defense, dodge, skills, gathering): ALWAYS pass authorized controls (e.g. controls=["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the zero-pause 60fps vision-tracking + 125Hz high-speed PID camera & movement engine — NEVER omit controls for 3D walking/turning! '
     '2) MULTI-STEP FREE DESKTOP / IN-GAME UI (dialogue progression, character creator, menus, taskbar, cross-window workflows): omit controls (default scope="desktop") for unrestricted full-screen streaming batched UI execution (pass scope="window" or mode="background" only when single-window isolation is desired).',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},

@@ -80,11 +80,7 @@ class FastDesktopActor:
         repeat_guard = RepeatActionGuard(limit=max(4, self.config.stalled_limit + 1))
         correcting_batch = False
         last_observation: dict[str, Any] | None = None
-        public_observation = None
-        gameplay_image = None
-        pending_roi: tuple[str, str, str] | None = None
-        last_thumb: bytes | None = None
-
+        public_observation = gameplay_image = pending_roi = last_thumb = None
         timings = []
 
         def finish(status, summary, **extra):
@@ -157,8 +153,8 @@ class FastDesktopActor:
                             with measure(timing, 'observation_ms'):
                                 options = view.options if view else {
                                     'image_profile': self.config.image_profile,
-                                    'settle_mode': self.config.settle_mode,
-                                    'settle_ms': self.config.settle_ms,
+                                    'settle_mode': 'none' if turn == 1 else self.config.settle_mode,
+                                    'settle_ms': 0 if turn == 1 else self.config.settle_ms,
                                     'include_related': 'new_only',
                                     'include_text': self.config.mode == 'background',
                                 }
@@ -184,6 +180,8 @@ class FastDesktopActor:
                                     timing.reflex = plan.metrics
                                     llm_turns += plan.calls
                                     turn += max(0, plan.calls-1)
+                                    if public_observation is None and plan.last_evidence is not None:
+                                        public_observation = plan.last_evidence
                                 steps_executed += plan.completed
                                 timing.outcome = plan.outcome
                                 if not result.get('observation_available'):

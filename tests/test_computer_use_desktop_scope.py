@@ -426,6 +426,51 @@ def test_drive_snapshot_exposes_consecutive_searches_and_arrived():
     assert snap['arrived'] is True
 
 
+def test_local_obstacle_sidestep_when_stuck_running_forward():
+    from src.computer_use.realtime.drive_contracts import Drive, DriveMatch, resolve_wanted_controls
+
+    d = Drive(view='pan', keys=['w'])
+    stuck_match = DriveMatch(
+        score=0.9, x=50, y=50, scale=1.0, anchor_score=0.95,
+        generation=1, offset=0.1, stuck=True,
+    )
+    wanted, _ = resolve_wanted_controls(
+        d, button=None, chunk_controls=set(), suppress_move=False,
+        found=True, is_reflex_chunk=False, down={'w'},
+        scope_controls=('w', 'a', 's', 'd', 'move_relative'),
+        yaw_since_move=0.0, facing_align_until=0.0,
+        next_press=0.0, release_at=0.0, now=1.0, match=stuck_match,
+    )
+    assert 'w' in wanted and 'd' in wanted
+
+
+def test_live_gameplay_view_builds_final_frame_evidence():
+    import cv2
+    import numpy as np
+    from src.computer_use.fast_actor.gameplay import Gameplay, GameplayView
+    from src.computer_use.realtime.capture import Frame
+
+    img = np.full((120, 160, 3), 80, dtype=np.uint8)
+    ok, png = cv2.imencode('.png', img)
+    assert ok
+    obs = Observation(
+        owner='a', window=WIN_A, rect=(0, 0, 160, 120), elements=[], focus=None,
+        created=0.0, generation=1, has_image=True, native_focus=None,
+        refresh_window=WIN_A, options={'image_profile': 'fast', 'capture_mode': 'window'},
+        image_width=160, image_height=120, reference_image=png.tobytes(),
+    )
+    gp = Gameplay(
+        window=WIN_A, observation_id='obs-1',
+        area={'x': 10, 'y': 10, 'width': 100, 'height': 80},
+        controls=['w', 'move_relative'], continuous=True,
+    )
+    view = GameplayView(gp, obs)
+    frame = Frame(seq=42, captured=1.0, arrived=1.01, pixels=np.full((120, 160, 4), 120, dtype=np.uint8))
+    ev = view.live_evidence(frame, 12)
+    assert ev is not None and ev['window'] == {'id': WIN_A['id']}
+    assert ev['screenshots'][0]['seq'] == 42 and ev['screenshots'][0]['base64_image']
+
+
 def test_fast_actor_defaults_to_free_desktop_mode_and_keeps_desktop_on_select_window():
     backend = FakeDesktopBackend()
     service = ComputerUseService(backend=backend)

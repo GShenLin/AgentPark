@@ -233,6 +233,17 @@ class GameplayView:
             pixels = cv2.resize(pixels, self.size, interpolation=cv2.INTER_LINEAR)
         return self._image(pixels)
 
+    def live_evidence(self, frame, elapsed_ms: int) -> dict | None:
+        """Build a cropped final-frame evidence payload directly from the last verified WGC frame."""
+        try:
+            _, mime, data = self.live_image(frame)
+        except Exception:
+            return None
+        window = {'id': self.window['id']}
+        shot = dict(id=f'gameplay-live-{frame.seq}', image_order=0, historical=True, window=window,
+                    seq=frame.seq, at_ms=elapsed_ms, mime_type=mime, base64_image=data)
+        return dict(screenshots=[shot], window=window, observation_id=None)
+
     def prompt(self, goal, steering, trace, turn, max_steps):
         a, b = self.scope.area, self.scope.anchor
         if b is None:

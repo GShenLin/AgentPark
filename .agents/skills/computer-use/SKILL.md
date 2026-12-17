@@ -21,7 +21,11 @@ Call `deactivate_skill("computer-use")` when desktop work is done. Reading this 
 2. **多步桌面/游戏 UI（默认自由桌面模式 `scope="desktop"`：对话推进、选项点击、捏脸保存、背包/制作台/职业面板、跨窗口切换）**：
    **直接调用 `start_desktop_task(goal=..., window_hint=...)`（省略 `controls`）**。默认以整块 Windows 桌面为视野，采用流式抢跑批量执行（点击、连点推进对话、输入、切窗口一回合搞定），**可自由点击桌面图标、任务栏、开始菜单、任意窗口和弹窗**。仅在需要单窗口隐私隔离时传 `scope="window"`，或在无需抢焦点后台填表时传 `mode="background"`。
    - 游戏内从 3D 走位进入对话/捏脸/背包 UI 时，调用一次省略 `controls` 的 `start_desktop_task(goal=...)` 一口气点完整个 UI 流程；关闭 UI 回到 3D 场景后，立刻恢复带 `controls=[...]` 的 `start_desktop_task`。
-3. **单步精确观测/微调（仅限 1–2 步确认，禁止循环使用）**：
+3. **零冗余外层反应链（每段切换立省 6–8 秒）**：
+   - 已知目标窗口标题（如 `window_hint="MF [调试游戏]"`）时，**直接调用 `start_desktop_task`**，无需先调 `list_windows` 和 `get_window_state`！
+   - 启动后紧接着调 `wait_tool_task(task_id=..., wait_seconds=timeout_sec + 10)` **一次等到任务结束**，不要设很短的 `wait_seconds` 或中途插 `read_tool_task`。
+   - `start_desktop_task` 结束时返回值**已自带最新最终截图**，直接根据该截图规划下一步，**严禁结束后再重复调一次 `get_window_state`**！
+4. **单步精确观测/微调（仅限 1–2 步确认，禁止循环使用）**：
    - 使用 `get_window_state()` 时**始终保持默认 `image_profile="fast"`**（不要传 `"crisp"`，1080p 无损 PNG 会粘性继承并把每步拖慢 3–5 倍；看小字请用 `inspect_region`）。
    - 单次 `act_sequence` 支持大角度快速甩头（`move_relative` 的 `dx`/`dy` 支持 `±2400`，默认 ~2000 counts/s 高速平滑旋转）和同时叠加按键/长按鼠标（`hold_mouse` 可省略 `area`，例如按住右键防御 `{"action":"hold_mouse","mouse_button":"right","duration_ms":600}`）。
 

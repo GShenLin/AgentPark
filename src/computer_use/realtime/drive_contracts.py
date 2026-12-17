@@ -18,6 +18,7 @@ LIVE_EDGE_MAX_AGE = 0.180
 LIVE_FRAME_GAP_TOLERANCE = 0.350
 LIVE_START_TIMEOUT = 3.0
 TRACKING_LOSS_TIMEOUT = 0.35
+NAV_TRACKING_LOSS_TIMEOUT = 0.85
 # Stationary search uses brisk ~90 deg Step-and-Hold (~0.71s per step, full 360 in 4 steps)
 # so the camera scans rapidly without spinning past a spotted target during visual review.
 SEARCH_SWEEP_RATE = 2800.0
@@ -123,6 +124,18 @@ def resolve_wanted_controls(
     )
     if not suppress_move:
         wanted.extend(k for k in d.keys if not (arrived and k == 'w'))
+        # 125Hz local obstacle sidestep: when running straight forward ('w') into a tree trunk or prop
+        # (stuck=True, not arrived, no explicit strafe), glide around its edge instead of pushing blindly.
+        if (
+            not arrived and match is not None and match.stuck and 'w' in wanted
+            and d.view != 'search' and d.yaw == 0
+            and not {'a', 'd'}.intersection(wanted)
+        ):
+            sidestep = 'a' if (match.offset is not None and match.offset < 0) else 'd'
+            if sidestep in scope_controls:
+                wanted.append(sidestep)
+            elif ('d' if sidestep == 'a' else 'a') in scope_controls:
+                wanted.append('d' if sidestep == 'a' else 'a')
     can_align = (
         not suppress_move and not {'w', 'a', 's', 'd'}.intersection(d.keys)
         and 'w' in scope_controls and d.view != 'search' and d.button is not None

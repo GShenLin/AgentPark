@@ -93,10 +93,13 @@ INSTRUCTIONS = (
     'your character on every swing. Use drive.chunk for one-shot skills (1/2/3/4/r), heal (e), jump (space), or '
     'interact (f). Never swing into empty air; if enemy is offscreen, use view=search with keys=[] immediately.\n'
     '2) NAVIGATION, GATHERING & WORKBENCHES: When the goal target is not visible, scan with view=search and keys=[] '
-    '(brisk ~90 deg step-and-hold; never hold w while blind-searching). ANTI-STALL RULE: if your view is obstructed '
-    'by foliage/bushes/walls OR consecutive_searches >= 2 without spotting the target, STOP spinning in place! Walk '
-    'out into open ground with keys=["w"] (or keys=["s"] to back out of a bush/wall) to a clear vantage point before '
-    'scanning again. '
+    '(brisk ~90 deg step-and-hold; never hold w while blind-searching). ANTI-STALL & WATER/PIT ESCAPE: '
+    '(a) Steer around sunken blue/cyan water pools instead of running straight in. If you fall into a sunken pool/water '
+    '(blue-cyan water tint or pit walls around you), face the lowest rim/open floor and hold keys=["w"] while tapping '
+    'space via drive.chunk={"steps":[{"control":"space","at_ms":0,"duration_ms":140},{"control":"space","at_ms":600,"duration_ms":140}],"repeat":true} '
+    'to swim/jump out — NEVER keep pressing s backward inside a pit! '
+    '(b) If foliage/bushes/walls block your view OR consecutive_searches >= 2 without spotting the target, STOP spinning '
+    'in place and walk out to open floor with keys=["w"] (or ["s"] out of a bush) before scanning again. '
     'SMOOTH CONTINUOUS APPROACH: whenever the target is >2m away (no [F] prompt yet), ALWAYS use view=track + keys=["w"] '
     'to run smoothly in ONE continuous stretch — the 125Hz local controller auto-brakes (arrived=true) right in front of '
     'the target! Do NOT crawl with repeated 450ms chunks from 4-6m away; use a short 450ms w chunk ONLY for final <1.5m '
@@ -124,7 +127,7 @@ class LivePlan:
         self.prompt = (f'Goal: {goal}\nUser steering: {steering}\n'
                        f'Authorized: {view.scope.controls}. Stay inside the authorized game window.')
         self.completed = self.calls = 0
-        self.metrics = self.failure = None
+        self.metrics = self.failure = self.last_evidence = None
         self.status, self.summary = 'blocked', 'Continuous control stopped before visual confirmation.'
         self.inference_ms = []
 
@@ -145,7 +148,7 @@ class LivePlan:
                         and frame.seq > max(previous, writer.applied_seq)
                         and perf_counter()-frame.captured <= LIVE_FRAME_GAP_TOLERANCE):
                     return frame, writer.invalidated, writer.state_snapshot()
-                engine.condition.wait(.02)
+                engine.condition.wait(.008)
         raise CancellationRequested('Session ended.')
 
     def _review(self, engine, detector):
@@ -249,6 +252,10 @@ class LivePlan:
                 lambda inputs, origin: DriveScheduler(device, inputs, origin, scope, detector=detector),
                 workers=(('game-review', lambda: self._worker(engine, detector)),), finish_on_cap=True)
         finally:
+            if engine.latest_frame is not None and hasattr(self.view, 'live_evidence'):
+                self.last_evidence = self.view.live_evidence(
+                    engine.latest_frame, round((perf_counter() - engine.latest_frame.captured) * 1000)
+                )
             if engine.scheduler:
                 stats = engine.scheduler.stats()
                 self.completed = stats['policies']
