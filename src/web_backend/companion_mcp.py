@@ -285,6 +285,24 @@ def build_companion_mcp(core: object) -> FastMCP:
             caller=_caller_from_context(ctx),
         )
 
+    @mcp.tool(name="askGroupLeader")
+    async def ask_group_leader(
+        message: str,
+        task_id: str | None = None,
+        pause_for_reply: bool = True,
+        artifacts: list[str] | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Member only: send a mid-task help request or blocker update to the group leader without closing the task."""
+        return await _run_blocking_tool(
+            group_tools.ask_group_leader,
+            message=message,
+            task_id=task_id,
+            pause_for_reply=pause_for_reply,
+            artifacts=artifacts,
+            caller=_caller_from_context(ctx),
+        )
+
     @mcp.tool(name="reportGroupTaskResult")
     async def report_group_task_result(
         summary: str,

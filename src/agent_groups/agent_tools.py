@@ -11,6 +11,7 @@ from typing import Any
 
 from .contracts import Contract
 from .delegation import (
+    AskGroupLeader,
     DispatchGroupTask,
     GroupDelegation,
     ListGroupTasks,
@@ -102,6 +103,31 @@ class GroupAgentTools:
         )
         return {"ok": True, "task": dispatch.model_dump(), "feedback_delivered": should_deliver}
 
+    def ask_group_leader(self, **arguments):
+        command = AskGroupLeader.model_validate(arguments)
+        if self.runtime is not None:
+            return self.runtime.ask_leader(
+                self.graph_id,
+                self.node_id,
+                command,
+                member_session_id=self.session_id,
+                active_dispatch_id=self.active_dispatch_id,
+            )
+        group, dispatch, help_request = self.delegation.record_help_request(
+            self.group_id,
+            self.node_id,
+            command,
+            member_session_id=self.session_id,
+            active_dispatch_id=self.active_dispatch_id,
+        )
+        return {
+            "ok": True,
+            "leader_id": group.leader_id,
+            "help_request": help_request.model_dump(),
+            "task": dispatch.model_dump() if dispatch is not None else None,
+            "delivered": False,
+        }
+
     def tool_definitions(self, *, is_leader: bool | None = None, settings: GroupSettings | None = None):
         resolved_settings = settings if settings is not None else read_group_settings()
         if is_leader is None:
@@ -116,6 +142,7 @@ class GroupAgentTools:
         else:
             items = [
                 ("listGroup", ListGroup, self.list_group),
+                ("askGroupLeader", AskGroupLeader, self.ask_group_leader),
                 ("reportGroupTaskResult", ReportGroupTaskResult, self.report_group_task_result),
             ]
         return [

@@ -854,6 +854,7 @@ def test_companion_mcp_endpoint_exposes_requested_tools(monkeypatch, tmp_path):
     names = sorted(tool.name for tool in mcp._tool_manager.list_tools())
 
     assert names == [
+        "askGroupLeader",
         "change_node_config",
         "connect_node",
         "disconnect_node",

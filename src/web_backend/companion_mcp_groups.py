@@ -1,10 +1,10 @@
-"""Companion MCP facade for group leader/member tools (listGroup, dispatchGroupTask, listGroupTasks, reportGroupTaskResult)."""
+"""Companion MCP facade for group leader/member tools (listGroup, dispatchGroupTask, listGroupTasks, askGroupLeader, reportGroupTaskResult)."""
 from __future__ import annotations
 
 from typing import Any
 
 from src.agent_groups.contracts import GroupError
-from src.agent_groups.delegation import DispatchGroupTask, ListGroupTasks, ReportGroupTaskResult
+from src.agent_groups.delegation import AskGroupLeader, DispatchGroupTask, ListGroupTasks, ReportGroupTaskResult
 from .companion_mcp_errors import CompanionError
 
 
@@ -93,6 +93,32 @@ class CompanionMcpGroupTools:
                 member_session_id=session_id,
                 active_dispatch_id=dispatch_id,
                 reported_by_tool=True,
+            )
+        )
+
+    def ask_group_leader(
+        self,
+        *,
+        message: str,
+        task_id: str | None = None,
+        pause_for_reply: bool = True,
+        artifacts: list[str] | None = None,
+        caller: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        graph_id, node_id, session_id, dispatch_id = self._require_caller(caller)
+        command = AskGroupLeader.model_validate({
+            "message": message,
+            "task_id": task_id or None,
+            "pause_for_reply": pause_for_reply,
+            "artifacts": list(artifacts or []),
+        })
+        return self._run(
+            lambda: self.core.group_tasks.ask_leader(
+                graph_id,
+                node_id,
+                command,
+                member_session_id=session_id,
+                active_dispatch_id=dispatch_id,
             )
         )
 

@@ -131,6 +131,16 @@ class AssignGroupMember(Contract):
         return self
 
 
+class GroupHelpRequest(Contract):
+    id: Identifier
+    message: Text
+    artifacts: list[str] = Field(default_factory=list, max_length=50)
+    pause_for_reply: bool = True
+    created_at: str
+    leader_reply: str = Field(default="", max_length=32000)
+    replied_at: str | None = None
+
+
 class GroupTaskDispatch(Contract):
     id: Identifier
     group_id: Identifier
@@ -141,6 +151,8 @@ class GroupTaskDispatch(Contract):
     title: Title
     prompt: Text
     status: DispatchStatus = "queued"
+    waiting_for_leader: bool = False
+    help_requests: list[GroupHelpRequest] = Field(default_factory=list, max_length=50)
     result_summary: str = Field(default="", max_length=32000)
     artifacts: list[str] = Field(default_factory=list, max_length=100)
     error: str = Field(default="", max_length=8000)

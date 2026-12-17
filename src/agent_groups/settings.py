@@ -20,6 +20,7 @@ class ToolPrompts(Contract):
     dispatchGroupTask: Prompt = TOOL_PROMPTS["dispatchGroupTask"]
     listGroupTasks: Prompt = TOOL_PROMPTS["listGroupTasks"]
     reportGroupTaskResult: Prompt = TOOL_PROMPTS["reportGroupTaskResult"]
+    askGroupLeader: Prompt = TOOL_PROMPTS["askGroupLeader"]
 
 
 class TaskNotifications(Contract):

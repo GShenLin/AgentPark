@@ -4,9 +4,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Any, Literal
+import uuid
 
-from src.agent_groups.contracts import GroupConflict, GroupNotFound, GroupTaskDispatch
+from src.agent_groups.contracts import GroupConflict, GroupHelpRequest, GroupNotFound, GroupTaskDispatch
 from src.agent_groups.delegation import (
+    AskGroupLeader,
     DispatchGroupTask,
     GroupDelegation,
     ListGroupTasks,
@@ -24,6 +26,12 @@ from src.node_storage.node_session_store import (
     read_session,
 )
 from src.node_storage.node_state_machine import parse_node_state
+from .group_task_messages import (
+    build_feedback_queue_item,
+    build_help_queue_item,
+    format_dispatch_body,
+    format_leader_reply_body,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,20 +133,29 @@ class GroupTaskRuntime:
                 ) from exc
             if target_session.get("group_chat_id"):
                 raise GroupConflict("cannot dispatch a group task into a group chat session")
-        dispatch = delegation.create_dispatch(
-            group.id, leader_id, leader_session_id, command, access_role=access_role,
-        )
         leader_name = self._node_display_name(graph_dir, leader_id)
-        body = (
-            f"[组长任务指派]\n"
-            f"任务 ID: {dispatch.id}\n"
-            f"任务标题: {dispatch.title}\n"
-            f"指派组长: {leader_name} ({leader_id})\n"
-            f"回传目标会话: {dispatch.leader_session_id}\n\n"
-            f"任务要求:\n{dispatch.prompt}\n\n"
-            f"完成后请调用 reportGroupTaskResult(task_id=\"{dispatch.id}\", summary=..., artifacts=...) "
-            f"向组长汇报结果；你的最终回复也会作为兜底反馈自动回传到组长对应会话。"
-        )
+        resumed_waiting = False
+        dispatch: GroupTaskDispatch | None = None
+        if requested_session and member_supports_sessions:
+            dispatch = delegation.resume_waiting_dispatch(
+                group.id, leader_id, leader_session_id,
+                command.member_id, requested_session, command.prompt,
+            )
+            resumed_waiting = dispatch is not None
+        if dispatch is None:
+            dispatch = delegation.create_dispatch(
+                group.id, leader_id, leader_session_id, command, access_role=access_role,
+            )
+            body = format_dispatch_body(dispatch, leader_name=leader_name)
+            trace_id = f"group-task-{dispatch.id}"
+            idempotency_key = f"group-task:{dispatch.id}"
+        else:
+            body = format_leader_reply_body(
+                dispatch, leader_name=leader_name, title=command.title, prompt=command.prompt,
+            )
+            resume_token = uuid.uuid4().hex[:8]
+            trace_id = f"group-task-resume-{dispatch.id}-{resume_token}"
+            idempotency_key = f"group-task-resume:{dispatch.id}:{resume_token}"
         envelope = build_text_envelope(body, role="user")
         envelope["parts"].append({
             "type": "meta",
@@ -148,8 +165,8 @@ class GroupTaskRuntime:
             "payload": envelope,
             "source": "group_task",
             "from": leader_id,
-            "trace_id": f"group-task-{dispatch.id}",
-            "idempotency_key": f"group-task:{dispatch.id}",
+            "trace_id": trace_id,
+            "idempotency_key": idempotency_key,
             "_access_role": access_role,
         }
         reused_session = False
@@ -169,22 +186,26 @@ class GroupTaskRuntime:
                     title=f"组任务：{dispatch.title}"[:120],
                 )
         except Exception as exc:
-            delegation.record_result(
-                group.id,
-                dispatch.member_node_id,
-                ReportGroupTaskResult(task_id=dispatch.id, status="failed", summary=f"派发失败: {exc}"),
-                reported_by_tool=False,
-                error=f"{type(exc).__name__}: {exc}",
-            )
+            if not resumed_waiting:
+                delegation.record_result(
+                    group.id,
+                    dispatch.member_node_id,
+                    ReportGroupTaskResult(task_id=dispatch.id, status="failed", summary=f"派发失败: {exc}"),
+                    reported_by_tool=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
             raise GroupConflict(f"failed to enqueue task to member {dispatch.member_node_id}: {exc}") from exc
         member_session_id = (
             requested_session
             if reused_session
             else str((enqueued or {}).get("session_id") or DEFAULT_SESSION_ID)
         )
-        dispatch = delegation.bind_member_session(dispatch.id, member_session_id)
+        if not resumed_waiting:
+            dispatch = delegation.bind_member_session(dispatch.id, member_session_id)
         self._publish_groups_changed(graph_id)
-        if reused_session:
+        if resumed_waiting:
+            note = f"协助回复已送达组员既有会话 ({member_session_id})，原任务 ({dispatch.id}) 已恢复继续执行。"
+        elif reused_session:
             note = f"任务已续发到组员既有会话 ({member_session_id}) 执行；完成后结果会自动反馈到你当前会话。"
         elif requested_session and not member_supports_sessions:
             note = "该组员节点为单会话模式，任务已派发至其默认会话执行；完成后结果会自动反馈到你当前会话。"
@@ -193,6 +214,7 @@ class GroupTaskRuntime:
         return {
             "ok": True,
             "reused_session": reused_session,
+            "resumed_task": resumed_waiting,
             "task": dispatch.model_dump(),
             "note": note,
         }
@@ -242,6 +264,95 @@ class GroupTaskRuntime:
             "feedback_delivered": should_deliver,
         }
 
+    def ask_leader(
+        self,
+        graph_id: str,
+        member_id: str,
+        command: AskGroupLeader,
+        *,
+        member_session_id: str = "",
+        active_dispatch_id: str = "",
+    ) -> dict[str, Any]:
+        graph_dir, repo, delegation = self._delegation(graph_id)
+        group = repo.member_group(member_id)
+        if group is None:
+            raise GroupNotFound("current node does not belong to any collaboration group")
+        group, dispatch, help_request = delegation.record_help_request(
+            group.id,
+            member_id,
+            command,
+            member_session_id=member_session_id,
+            active_dispatch_id=active_dispatch_id,
+        )
+        leader_id = str(group.leader_id or "").strip()
+        leader_session_id = (dispatch.leader_session_id if dispatch is not None else "") or DEFAULT_SESSION_ID
+        resolved_member_session = member_session_id or (dispatch.member_session_id if dispatch is not None else "") or DEFAULT_SESSION_ID
+        delivered = self._deliver_help_to_leader(
+            graph_id=graph_id,
+            graph_dir=graph_dir,
+            group_id=group.id,
+            leader_id=leader_id,
+            leader_session_id=leader_session_id,
+            member_id=member_id,
+            member_session_id=resolved_member_session,
+            help_request=help_request,
+            dispatch=dispatch,
+        )
+        self._publish_groups_changed(graph_id)
+        note = (
+            "求助消息已发送给组长；当前任务保持进行中并等待组长回复，你可以直接结束本轮，组长回复会自动送到你当前会话。"
+            if command.pause_for_reply
+            else "求助消息已异步发送给组长；当前任务继续进行，你可以先处理其他步骤。"
+        )
+        return {
+            "ok": True,
+            "leader_id": leader_id,
+            "leader_session_id": leader_session_id,
+            "delivered": delivered,
+            "help_request": help_request.model_dump(),
+            "task": dispatch.model_dump() if dispatch is not None else None,
+            "note": note,
+        }
+
+    def _attach_leader_session(self, graph_dir: Path, leader_id: str, leader_session_id: str, item: dict[str, Any]) -> None:
+        leader_cfg_path = graph_dir / leader_id / "config.json"
+        leader_cfg = read_node_config_optional(str(leader_cfg_path)) if leader_cfg_path.is_file() else {}
+        if isinstance(leader_cfg, dict) and leader_cfg.get("type_id") in SESSION_NODE_TYPES:
+            item["session_id"] = leader_session_id or DEFAULT_SESSION_ID
+
+    def _deliver_help_to_leader(
+        self,
+        *,
+        graph_id: str,
+        graph_dir: Path,
+        group_id: str,
+        leader_id: str,
+        leader_session_id: str,
+        member_id: str,
+        member_session_id: str,
+        help_request: GroupHelpRequest,
+        dispatch: GroupTaskDispatch | None,
+    ) -> bool:
+        member_name = self._node_display_name(graph_dir, member_id)
+        item = build_help_queue_item(
+            group_id=group_id,
+            member_name=member_name,
+            member_id=member_id,
+            member_session_id=member_session_id,
+            help_request=help_request,
+            dispatch=dispatch,
+        )
+        self._attach_leader_session(graph_dir, leader_id, leader_session_id, item)
+        try:
+            self.core.node_ops.enqueue_node_instance_pending(leader_id, item, graph_id=graph_id)
+        except Exception:
+            logger.exception(
+                "Failed to deliver group help request to leader: graph=%s leader=%s session=%s help=%s",
+                graph_id, leader_id, leader_session_id, help_request.id,
+            )
+            return False
+        return True
+
     def mark_turn_started(self, graph_id: str, member_id: str, dispatch_id: str, *, member_session_id: str = "") -> None:
         _, _, delegation = self._delegation(graph_id)
         delegation.mark_running(dispatch_id, member_id, member_session_id=member_session_id)
@@ -286,43 +397,10 @@ class GroupTaskRuntime:
         dispatch: GroupTaskDispatch,
     ) -> None:
         member_name = self._node_display_name(graph_dir, dispatch.member_node_id)
-        artifacts_block = ""
-        if dispatch.artifacts:
-            artifacts_block = "\n产物列表:\n" + "\n".join(f"- {item}" for item in dispatch.artifacts)
-        status_label = "已完成" if dispatch.status == "completed" else "执行失败"
-        body = (
-            f"[组员任务结果反馈]\n"
-            f"任务 ID: {dispatch.id}\n"
-            f"任务标题: {dispatch.title}\n"
-            f"执行组员: {member_name} ({dispatch.member_node_id})\n"
-            f"组员会话: {dispatch.member_session_id or DEFAULT_SESSION_ID}\n"
-            f"执行状态: {status_label} ({dispatch.status})\n\n"
-            f"结果说明:\n{dispatch.result_summary}"
-            f"{artifacts_block}"
-        )
-        envelope = build_text_envelope(body, role="user")
-        envelope["parts"].append({
-            "type": "meta",
-            "meta": {"group_task_feedback": {"group_id": dispatch.group_id, "dispatch_id": dispatch.id}},
-        })
-        item: dict[str, Any] = {
-            "payload": envelope,
-            "source": "group_task_feedback",
-            "from": dispatch.member_node_id,
-            "trace_id": f"group-feedback-{dispatch.id}",
-            "idempotency_key": f"group-task-feedback:{dispatch.id}",
-            "_access_role": dispatch.access_role,
-        }
-        leader_cfg_path = graph_dir / dispatch.leader_node_id / "config.json"
-        leader_cfg = read_node_config_optional(str(leader_cfg_path)) if leader_cfg_path.is_file() else {}
-        if isinstance(leader_cfg, dict) and leader_cfg.get("type_id") in SESSION_NODE_TYPES:
-            item["session_id"] = dispatch.leader_session_id or DEFAULT_SESSION_ID
+        item = build_feedback_queue_item(dispatch, member_name=member_name)
+        self._attach_leader_session(graph_dir, dispatch.leader_node_id, dispatch.leader_session_id, item)
         try:
-            self.core.node_ops.enqueue_node_instance_pending(
-                dispatch.leader_node_id,
-                item,
-                graph_id=graph_id,
-            )
+            self.core.node_ops.enqueue_node_instance_pending(dispatch.leader_node_id, item, graph_id=graph_id)
         except Exception as exc:
             logger.exception(
                 "Failed to deliver group task feedback to leader session: graph=%s leader=%s session=%s dispatch=%s",

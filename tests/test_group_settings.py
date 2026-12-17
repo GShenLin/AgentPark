@@ -110,7 +110,7 @@ def test_custom_prompts_reach_registered_tools_and_member_context(settings_api, 
         Message=lambda role, text, **kwargs: None,
     )
     assert bind_group_tools(member_agent, node_directory=str(tmp_path / "graph" / "b"), node_id="b", role="system")
-    assert set(member_tools) == {"listGroup", "reportGroupTaskResult"}
+    assert set(member_tools) == {"listGroup", "askGroupLeader", "reportGroupTaskResult"}
     for name, tool in member_tools.items():
         assert tool["description"] == data["tool_prompts"][name]
 

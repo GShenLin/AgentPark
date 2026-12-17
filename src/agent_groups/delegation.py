@@ -24,6 +24,7 @@ from .contracts import (
     Text,
     Title,
 )
+from .delegation_help import AskGroupLeader, record_help_request, resume_waiting_dispatch
 from .repository import GroupRepository, timestamp
 
 _SENSITIVE_KEY_FRAGMENTS = ("token", "secret", "password", "api_key", "apikey", "cookie", "credential", "private_key")
@@ -324,10 +325,13 @@ class GroupDelegation:
                 dispatch = candidates[0]
             if dispatch.member_node_id != member_id:
                 raise GroupPermissionError("only the assigned member can report this task's result")
+            if not reported_by_tool and not error and dispatch.waiting_for_leader and dispatch.status in ("queued", "running"):
+                return dispatch, False
             if not reported_by_tool and dispatch.reported_by_tool and dispatch.feedback_delivered:
                 return dispatch, False
             now = timestamp()
             dispatch.status = command.status
+            dispatch.waiting_for_leader = False
             dispatch.result_summary = command.summary
             dispatch.artifacts = [item.strip() for item in command.artifacts if isinstance(item, str) and item.strip()]
             if error:
@@ -358,3 +362,16 @@ class GroupDelegation:
             dispatch.feedback_error = error[:8000] if error else ""
             dispatch.updated_at = timestamp()
             return self.repo.save_dispatch(db, dispatch)
+
+    def record_help_request(self, group_id: str, member_id: str, command: AskGroupLeader, *,
+                            member_session_id: str = "", active_dispatch_id: str = ""):
+        return record_help_request(
+            self.repo, group_id, member_id, command,
+            member_session_id=member_session_id, active_dispatch_id=active_dispatch_id,
+        )
+
+    def resume_waiting_dispatch(self, group_id: str, leader_id: str, leader_session_id: str,
+                                member_id: str, member_session_id: str, reply_prompt: str):
+        return resume_waiting_dispatch(
+            self.repo, group_id, leader_id, leader_session_id, member_id, member_session_id, reply_prompt,
+        )

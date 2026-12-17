@@ -12,6 +12,7 @@ const toolFields = [
   ['listGroup', '查看分组与组员信息 (listGroup)'],
   ['dispatchGroupTask', '组长指派任务 (dispatchGroupTask)'],
   ['listGroupTasks', '查看组员执行任务 (listGroupTasks)'],
+  ['askGroupLeader', '组员中途求助组长 (askGroupLeader)'],
   ['reportGroupTaskResult', '组员反馈任务结果 (reportGroupTaskResult)'],
 ] as const
 const mainFields = [

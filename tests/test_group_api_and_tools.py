@@ -295,7 +295,7 @@ class GroupBoundaryTests(unittest.TestCase):
         agents = []
         expected_tools = {
             "engine": {"listGroup", "dispatchGroupTask", "listGroupTasks"},
-            "story": {"listGroup", "reportGroupTaskResult"},
+            "story": {"listGroup", "askGroupLeader", "reportGroupTaskResult"},
         }
         for node, provider, tool_name in [("engine", "provider-engine", "compile_level"),
                                           ("story", "provider-story", "inspect_dialogue")]:

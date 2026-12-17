@@ -23,7 +23,7 @@ Typical workflow:
 Group collaboration workflow (when this node belongs to a group):
 - Call listGroup to inspect group members, their Note (specialization), state, recent_sessions, tools, skills, and node configuration.
 - As group leader, use dispatchGroupTask(member_id, title, prompt, member_session_id?) to delegate work asynchronously and listGroupTasks to check running progress or results. Pass member_session_id to continue/rework in an existing member session, or omit it to start a fresh session for independent/parallel tasks. Member results are automatically fed back into your originating session.
-- As a group member, call reportGroupTaskResult(summary, task_id, status, artifacts) when done so results return to the leader's session.
+- As a group member, call askGroupLeader(message, task_id?, pause_for_reply?, artifacts?) when blocked or needing leader help mid-task without closing the task, and call reportGroupTaskResult(summary, task_id, status, artifacts) when done so results return to the leader's session.
 """.strip()
 
 
