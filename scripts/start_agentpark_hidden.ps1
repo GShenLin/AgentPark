@@ -10,6 +10,7 @@ if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
     throw "build_and_run.bat not found: $buildScript"
 }
 
+$env:AGENTPARK_HIDDEN_LAUNCH = "1"
 $command = 'call "' + $buildScript.Replace('"', '""') + '"'
 $process = Start-Process `
     -FilePath $env:ComSpec `

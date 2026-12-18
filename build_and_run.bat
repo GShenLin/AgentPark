@@ -9,6 +9,19 @@ if not "%~1"=="" (
     echo [ERROR] build_and_run.bat does not accept arguments.
     exit /b 2
 )
+rem Request standard Windows UAC Administrator elevation by default so AgentPark and
+rem computer-use can operate on elevated Windows system dialogs without UIPI blocks.
+if /i "%AGENTPARK_NO_ELEVATE%"=="1" goto elevation_ready
+if defined PYTEST_CURRENT_TEST goto elevation_ready
+if defined AGENTPARK_RESTART_PREPARED goto elevation_ready
+if defined AGENTPARK_RESTART_LISTENER goto elevation_ready
+fltmc >nul 2>&1
+if not errorlevel 1 goto elevation_ready
+echo [INFO] Requesting Administrator privileges via Windows UAC...
+set "AGENTPARK_SELF=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $bat = $env:AGENTPARK_SELF; $wd = $env:AGENTPARK_WORKSPACE_ROOT; $cmd = '/d /c \"\"' + $bat + '\"\"'; $ws = if ($env:AGENTPARK_HIDDEN_LAUNCH -eq '1') { 'Hidden' } else { 'Normal' }; Start-Process -FilePath $env:ComSpec -ArgumentList $cmd -WorkingDirectory $wd -WindowStyle $ws -Verb RunAs; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }"
+exit /b %errorlevel%
+:elevation_ready
 rem This entry point owns recovery for both direct launches and Restart.bat.
 if not exist "%AGENTPARK_WORKSPACE_ROOT%\.runtime" mkdir "%AGENTPARK_WORKSPACE_ROOT%\.runtime"
 rem cmd holds this exclusive handle only through readiness, never during interactive chat.

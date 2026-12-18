@@ -117,3 +117,27 @@ exit /b 0
             assert later.returncode == 0 and b"interactive" in later.stdout
         finally:
             first.communicate(b"done\r\n", timeout=5)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows UAC elevation entry points")
+def test_launchers_request_uac_elevation_by_default_and_honor_opt_out(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    build_src = (root / "build_and_run.bat").read_text(encoding="utf-8")
+    restart_src = (root / "Restart.bat").read_text(encoding="utf-8")
+    for src in (build_src, restart_src):
+        assert "fltmc >nul 2>&1" in src
+        assert "-Verb RunAs" in src
+        assert "AGENTPARK_NO_ELEVATE" in src
+
+    script = tmp_path / "build_and_run.bat"
+    script.write_text(
+        build_src[:build_src.index("\n:prepare_startup")]
+        + "\n:prepare_startup\nexit /b 0\n:run_companion\necho opt_out_ok\nexit /b 0\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "AGENTPARK_NO_ELEVATE": "1", "AGENTPARK_NO_PAUSE": "1"}
+    env.pop("PYTEST_CURRENT_TEST", None)
+    result = subprocess.run(["cmd.exe", "/d", "/c", str(script)], cwd=tmp_path, env=env, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace")
+    assert b"opt_out_ok" in result.stdout
+
