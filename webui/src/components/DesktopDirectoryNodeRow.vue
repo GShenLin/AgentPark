@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { t } from '../i18n'
 import FormTextInput from './FormTextInput.vue'
 import ProcessingSpinner from './ProcessingSpinner.vue'
@@ -33,6 +33,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   open: []
+  rename: []
   context: [event: MouseEvent | KeyboardEvent]
   toggleExpand: []
   'update:nameDraft': [value: string]
@@ -41,6 +42,14 @@ const emit = defineEmits<{
 }>()
 
 const renameInput = ref<InstanceType<typeof FormTextInput> | null>(null)
+const canRename = computed(() => props.canManage && !props.busy && !props.node.readonly)
+
+function requestRename(event: MouseEvent | KeyboardEvent) {
+  if (!canRename.value) return
+  if ('button' in event && event.button !== 0) return
+  event.preventDefault()
+  emit('rename')
+}
 
 watch(() => props.editing, async editing => {
   if (!editing) return
@@ -92,8 +101,11 @@ watch(() => props.editing, async editing => {
       :stacked="!!node.note"
       :active="active"
       :aria-label="node.label"
-      :title="canManage && !node.readonly ? `${node.label} · ${t('workspace.nodeSettingsContext')}` : node.label"
+      :aria-keyshortcuts="canRename ? 'F2' : undefined"
+      :title="canManage && !node.readonly ? `${node.label} · ${t('workspace.nodeRenameHint')} · ${t('workspace.nodeSettingsContext')}` : node.label"
       @click="emit('open')"
+      @dblclick="requestRename"
+      @keydown.f2="requestRename"
       @contextmenu="emit('context', $event)"
       @keydown.shift.f10="emit('context', $event)"
     >

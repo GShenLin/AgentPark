@@ -9,6 +9,7 @@ const workspaceUi = [
   'tests/workspacePersonalAvatar.test.ts',
   'tests/mentionPicker.test.ts',
   'tests/gatewayAccountDeviceBilling.test.ts',
+  'tests/desktopDirectoryRename.test.ts',
 ]
 export default mergeConfig(sharedConfig, defineConfig({
   test: {

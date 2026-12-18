@@ -193,6 +193,7 @@ function runGroupContextAction(closeMenu: () => void, action: () => Promise<unkn
 }
 
 function beginNodeRename(nodeId: string, graphId: string) {
+  if (!props.canManage || props.busy) return
   const node = nodeRows.value.find(item => item.graphId === graphId && item.id === nodeId)
   if (!node || node.readonly) return
   void beginRename({ ...node, kind: 'node' })
@@ -285,6 +286,7 @@ function onRenameKeydown(event: KeyboardEvent) {
                 :expanded="isGroupExpanded(entry.group.id)"
                 @toggle-expand="toggleGroupExpanded(entry.group.id)"
                 @open="$emit('openNode', entry.leader.graphId, entry.leader.id, false)"
+                @rename="beginNodeRename(entry.leader.id, entry.leader.graphId)"
                 @context="openNodeContext($event, entry.leader.graphId, entry.leader)"
                 @update:name-draft="nameDraft = $event"
                 @rename-keydown="onRenameKeydown"
@@ -305,6 +307,7 @@ function onRenameKeydown(event: KeyboardEvent) {
                   :rename-error="renameError"
                   is-member
                   @open="$emit('openNode', member.graphId, member.id, false)"
+                  @rename="beginNodeRename(member.id, member.graphId)"
                   @context="openNodeContext($event, member.graphId, member)"
                   @update:name-draft="nameDraft = $event"
                   @rename-keydown="onRenameKeydown"
@@ -324,6 +327,7 @@ function onRenameKeydown(event: KeyboardEvent) {
               :saving-name="savingName"
               :rename-error="renameError"
               @open="$emit('openNode', entry.node.graphId, entry.node.id, false)"
+              @rename="beginNodeRename(entry.node.id, entry.node.graphId)"
               @context="openNodeContext($event, entry.node.graphId, entry.node)"
               @update:name-draft="nameDraft = $event"
               @rename-keydown="onRenameKeydown"

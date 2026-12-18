@@ -189,6 +189,7 @@ const zhCN: LocaleDefinition = {
     'workspace.nodeManagement': '智能体管理',
     'workspace.projectManagement': '项目管理',
     'workspace.newNode': '新建智能体',
+    'workspace.nodeRenameHint': '双击或按 F2 重命名',
     'workspace.nodeSettingsContext': '右键打开智能体配置',
     'workspace.groupLeader': '组长',
     'workspace.groupMemberCount': '{count} 名组员',

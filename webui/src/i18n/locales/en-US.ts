@@ -189,6 +189,7 @@ const enUS: LocaleDefinition = {
     'workspace.nodeManagement': 'Agent management',
     'workspace.projectManagement': 'Project management',
     'workspace.newNode': 'New agent',
+    'workspace.nodeRenameHint': 'Double-click or press F2 to rename',
     'workspace.nodeSettingsContext': 'Right-click for agent configuration',
     'workspace.groupLeader': 'Leader',
     'workspace.groupMemberCount': '{count} members',
