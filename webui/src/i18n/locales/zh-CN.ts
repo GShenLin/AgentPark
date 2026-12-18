@@ -166,7 +166,6 @@ const zhCN: LocaleDefinition = {
     'workspace.githubCloneTargetPreview': '将拉取到：{path}',
     'workspace.cloneAndCreateProject': '拉取并创建',
     'workspace.cloningProject': '正在拉取...',
-    'workspace.starterPresetMissing': '缺少 Agent 专家预设，无法创建初始 Agent。',
     'workspace.projectAlreadyHasNodes': '这个项目已有智能体，请在对应智能体的设置中指定文件夹。',
     'workspace.scheduleSelectAgent': '选择 Agent',
     'workspace.scheduleNoAgent': '这个项目还没有可执行定时任务的 Agent。',

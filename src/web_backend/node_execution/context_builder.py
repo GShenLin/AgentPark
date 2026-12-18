@@ -27,6 +27,7 @@ from src.node_storage.state_store import (
 from src.runtime_cancellation import CancellationRequested
 from src.runtime_events.workspace_changes import WorkspaceSnapshot
 
+from ..group_task_runtime import extract_group_task_meta
 from ..node_runtime_event_sink import NodeRuntimeEventSink
 
 
@@ -150,12 +151,30 @@ def prepare_iteration_state(
     if getattr(runner.core, "group_tasks", None) is not None:
         context["group_task_runtime"] = runner.core.group_tasks
     bind_node_storage_context(context, config_path, session_id)
-    context["consume_pending_user_inputs"] = partial(
+    raw_consume_pending = partial(
         consume_mid_turn_user_inputs,
         context["node_config_path"],
         session_id=session_id,
         developer_only=type_id in HARNESS_NODE_TYPES and context["access_role"] != "nondeveloper",
     )
+
+    def consume_pending_inputs() -> list[dict[str, Any]]:
+        items = raw_consume_pending()
+        group_tasks_runtime = getattr(runner.core, "group_tasks", None)
+        if group_tasks_runtime is not None:
+            for queued_item in items:
+                if queued_item.get("source") == "group_task":
+                    meta = extract_group_task_meta(queued_item.get("payload"))
+                    if meta is not None:
+                        group_tasks_runtime.mark_turn_started(
+                            safe_graph_id,
+                            entry,
+                            meta["dispatch_id"],
+                            member_session_id=session_id,
+                        )
+        return items
+
+    context["consume_pending_user_inputs"] = consume_pending_inputs
     memory_path, messages_path = context["memory_path"], context["messages_path"]
     live_store, live_key = live_target(runner.core, entry, session_id)
 

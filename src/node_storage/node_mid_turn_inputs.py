@@ -2,7 +2,7 @@
 from .node_event_sequence import bump_node_event_seq
 from .node_state_machine import parse_node_state
 from .runtime_state_memory_store import runtime_state_memory_store
-from .node_message_delivery import persist_delivered_message
+from .node_message_delivery import GROUP_TASK_SOURCES, persist_delivered_message
 from .node_session_store import DEFAULT_SESSION_ID, session_id_for_item
 from .node_session_turns import inflight_sessions
 
@@ -27,7 +27,7 @@ def consume_mid_turn_user_inputs(config_path: str, limit: int = 16, *, developer
         for item in pending:
             if (len(consumed) < max_items and isinstance(item, dict) and item.get("delivery") != "queue"
                     and session_id_for_item(item) == session_id
-                    and is_direct_user_input(item, node_id, developer_only=developer_only)):
+                    and is_mid_turn_input(item, node_id, developer_only=developer_only)):
                 persist_delivered_message(config_path, item)
                 consumed.append(item)
             else:
@@ -39,6 +39,19 @@ def consume_mid_turn_user_inputs(config_path: str, limit: int = 16, *, developer
 
     runtime_state_memory_store.update(config_path, mutate)
     return consumed
+
+
+def is_mid_turn_input(item: object, node_id: str, *, developer_only: bool) -> bool:
+    if is_direct_user_input(item, node_id, developer_only=developer_only):
+        return True
+    if not isinstance(item, dict) or str(item.get("source") or "").strip() not in GROUP_TASK_SOURCES:
+        return False
+    if item.get("delivery") != "immediate":
+        return False
+    if developer_only and item.get("_access_role") == "nondeveloper":
+        return False
+    payload = item.get("payload")
+    return isinstance(payload, dict) and str(payload.get("role") or "").strip().lower() == "user"
 
 
 def is_direct_user_input(item: object, node_id: str, *, developer_only: bool) -> bool:

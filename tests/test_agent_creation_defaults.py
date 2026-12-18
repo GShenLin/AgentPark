@@ -93,3 +93,42 @@ def test_all_builtin_fields_validate_and_selections_are_copied():
     result = validate_agent_creation_defaults({'agentNode': {'creationDefaults': AGENT_CONFIG_DEFAULTS}})
     result['tools'].append('test')
     assert AGENT_CONFIG_DEFAULTS['tools'] == []
+
+
+def test_project_starter_agent_uses_creation_defaults_without_agent_preset(workspace):
+    from src.web_backend import create_app
+    from src.node_storage.node_config_service import read_node_config_strict
+
+    fields = {
+        'provider_id': 'preferred',
+        'model': 'model-b',
+        'instruction': '项目默认 Agent 提示词',
+        'tools': ['system_tools'],
+        'skills': [],
+        'thinking': 'enabled',
+        'remote_enabled': True,
+        'remote_worker_id': 'worker-1',
+    }
+    save_defaults(fields)
+    assert not (workspace / 'agent' / 'Agent.json').exists()
+
+    client = TestClient(create_app(), client=("127.0.0.1", 12345))
+    created = client.post(
+        '/api/nodes/instances',
+        json={'node_id': 'Agent', 'type_id': 'agent_node', 'name': 'Agent', 'graph_id': 'starter-proj'},
+    )
+    assert created.status_code == 200, created.text
+    updated = client.post(
+        '/api/nodes/instances/Agent/config?graph_id=starter-proj',
+        json={'fields': {'working_path': str(workspace), 'remote_enabled': False, 'remote_worker_id': ''}},
+    )
+    assert updated.status_code == 200, updated.text
+    config = read_node_config_strict(created.json()['config_path'])
+    assert config['provider_id'] == 'preferred'
+    assert config['model'] == 'model-b'
+    assert config['instruction'] == '项目默认 Agent 提示词'
+    assert config['tools'] == ['system_tools']
+    assert config['thinking'] == 'enabled'
+    assert config['working_path'] == str(workspace)
+    assert config['remote_enabled'] is False
+    assert config['remote_worker_id'] == ''

@@ -1,5 +1,5 @@
 import {
-  createNodeFromAgentProfile, listAgentProfiles, listNodeInstanceConfigs, loadGraph, saveGraph,
+  createNodeInstance, listNodeInstanceConfigs, loadGraph, saveGraph,
   updateNodeInstanceConfig, type GraphConfig,
 } from './api'
 import { t } from './i18n'
@@ -22,19 +22,14 @@ export function createEmptyProject(name: string, folder: string) {
 
 async function prepareProjectAgent(pending: StarterDraft, workingPath: string) {
   if (pending.nodeFolder === workingPath) return
-  const profiles = await listAgentProfiles()
-  const profile = profiles.find(entry => entry.id === 'Agent' && entry.node_type_id === 'agent_node')
-  if (!profile) throw new Error(t('workspace.starterPresetMissing'))
   if (pending.existingId && !pending.nodeStarted) {
     const { nodes } = await listNodeInstanceConfigs(pending.id)
     if (nodes.length > 0) throw new Error(t('workspace.projectAlreadyHasNodes'))
   }
   const nodeId = 'Agent'
   if (!pending.nodeStarted) {
-    // Starter projects copy tools from the Agent preset and use its local model.
-    await createNodeFromAgentProfile(profile.id, {
-      node_id: nodeId, graph_id: pending.id, name: nodeId, project_starter: true,
-    })
+    // Starter agents use Project Settings' agentNode.creationDefaults via createNodeInstance.
+    await createNodeInstance(nodeId, 'agent_node', nodeId, pending.id)
     pending.nodeStarted = true
   }
   const result = await updateNodeInstanceConfig(nodeId, {

@@ -166,7 +166,6 @@ const enUS: LocaleDefinition = {
     'workspace.githubCloneTargetPreview': 'Will clone into: {path}',
     'workspace.cloneAndCreateProject': 'Clone & create',
     'workspace.cloningProject': 'Cloning...',
-    'workspace.starterPresetMissing': 'The Agent preset is required to create the initial Agent.',
     'workspace.projectAlreadyHasNodes': 'This project already has agents. Set a working folder in the settings of the relevant agent.',
     'workspace.scheduleSelectAgent': 'Select an Agent',
     'workspace.scheduleNoAgent': 'This project has no Agent that can run scheduled tasks.',

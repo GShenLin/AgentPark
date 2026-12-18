@@ -6,8 +6,8 @@ import { useNewGraph } from './useNewGraph'
 
 const api = vi.hoisted(() => ({
   saveGraph: vi.fn(), listGraphs: vi.fn(), setStartupGraphConfig: vi.fn(),
-  createNodeInstance: vi.fn(), listAgentProfiles: vi.fn(), listNodeInstanceConfigs: vi.fn(),
-  updateNodeInstanceConfig: vi.fn(), loadGraph: vi.fn(),
+  createNodeInstance: vi.fn(), createNodeFromAgentProfile: vi.fn(), listAgentProfiles: vi.fn(),
+  listNodeInstanceConfigs: vi.fn(), updateNodeInstanceConfig: vi.fn(), loadGraph: vi.fn(),
 }))
 vi.mock('../../api', () => api)
 
@@ -36,7 +36,6 @@ beforeEach(() => {
   api.saveGraph.mockImplementation(async (id: string) => ({ id, name: id }))
   api.listGraphs.mockResolvedValue([])
   api.setStartupGraphConfig.mockResolvedValue({})
-  api.listAgentProfiles.mockResolvedValue([{ id: 'Agent', node_type_id: 'agent_node', fields: { provider_id: 'provider', model: 'model', tools: ['system_tools'] } }])
   api.listNodeInstanceConfigs.mockResolvedValue({ nodes: [] })
   api.updateNodeInstanceConfig.mockImplementation(async (_nodeId, payload) => ({ after: payload.fields }))
 })
@@ -94,14 +93,15 @@ describe('NewGraph creation', () => {
     expect(browser.creating.value).toBe(false)
   })
 
-  it('creates the conversation Agent and verifies its folder before publishing the project', async () => {
+  it('creates the conversation Agent from creation defaults and verifies its folder before publishing the project', async () => {
     const browser = setup()
     const result = await browser.createNewGraph('产品规划', 'C:/Projects/Planning')
     const id = result?.graph.id
+    expect(api.listAgentProfiles).not.toHaveBeenCalled()
+    expect(api.createNodeFromAgentProfile).not.toHaveBeenCalled()
     expect(api.createNodeInstance).toHaveBeenCalledExactlyOnceWith('Agent', 'agent_node', 'Agent', id)
     expect(api.updateNodeInstanceConfig).toHaveBeenCalledExactlyOnceWith('Agent', { fields: {
-      provider_id: 'provider', model: 'model', tools: ['system_tools'], working_path: 'C:/Projects/Planning',
-      remote_enabled: false, remote_worker_id: '',
+      working_path: 'C:/Projects/Planning', remote_enabled: false, remote_worker_id: '',
     } }, id)
     expect(api.updateNodeInstanceConfig.mock.invocationCallOrder[0]).toBeLessThan(api.saveGraph.mock.invocationCallOrder[0]!)
     expect(result?.graph.working_path).toBe('C:/Projects/Planning')

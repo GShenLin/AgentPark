@@ -144,12 +144,6 @@ class AgentProfileApi:
             raise self._profile_error(exc)
         if profile is None:
             raise HTTPException(status_code=404, detail="agent profile not found")
-        if payload.get("project_starter") is True:
-            if draft is not None or profile.get("node_type_id") != "agent_node":
-                raise HTTPException(400, "Project starters require a saved Agent preset")
-            # Starter agents inherit creation defaults except the preset's tools and local model.
-            fields = profile["fields"]
-            profile = {**profile, "fields": {key: fields[key] for key in ("tools",) if key in fields}, "event_rules": {}}
         if draft is not None:
             try:
                 profile = profile_from_editor_payload(safe_profile_id, profile, draft)

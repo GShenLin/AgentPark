@@ -703,3 +703,79 @@ def test_voice_uses_selected_conversation_for_history_delegation_and_transcript(
     assert [entry["id"] for entry in history].count(result.json()["record_id"]) == 1
     original = restarted.get(f"{node}/sessions/default/history", params=graph).json()["messages"]
     assert "Scoped transcript" not in json.dumps(original)
+
+
+def test_group_feedback_and_help_enter_same_message_queue_and_support_send_now(queue_app):
+    client, app, path = queue_app
+    core = app.state.test_core
+
+    # Member sends mid-task help and task feedback while leader session is busy.
+    help_env = build_text_envelope("[组员中途求助]\n任务 ID: d1\n需要协助", role="user")
+    help_env["parts"].append({"type": "meta", "meta": {"group_task_help": {"group_id": "g1", "dispatch_id": "d1"}}})
+    core.node_ops.enqueue_node_instance_pending(
+        "node",
+        {
+            "payload": help_env,
+            "source": "group_task_help",
+            "from": "member1",
+            "trace_id": "group-help-1",
+            "idempotency_key": "group-task-help:1",
+            "_access_role": "developer",
+            "session_id": "default",
+        },
+        graph_id="work",
+    )
+    feedback_env = build_text_envelope("[组员任务结果反馈]\n任务 ID: d1\n全部通过", role="user")
+    feedback_env["parts"].append({"type": "meta", "meta": {"group_task_feedback": {"group_id": "g1", "dispatch_id": "d1"}}})
+    core.node_ops.enqueue_node_instance_pending(
+        "node",
+        {
+            "payload": feedback_env,
+            "source": "group_task_feedback",
+            "from": "member1",
+            "trace_id": "group-feedback-1",
+            "idempotency_key": "group-task-feedback:1",
+            "_access_role": "developer",
+            "session_id": "default",
+        },
+        graph_id="work",
+    )
+
+    # Both appear in the leader's message queue UI alongside user messages, in arrival order.
+    user_item = submit(client, "用户随后补充的消息")
+    items = read(client)["items"]
+    assert len(items) == 3
+    assert [item["delivery"] for item in items] == ["queue", "queue", "queue"]
+    assert "[组员中途求助]" in items[0]["message"]["parts"][0]["text"]
+    assert "[组员任务结果反馈]" in items[1]["message"]["parts"][0]["text"]
+    assert items[2]["id"] == user_item["id"]
+
+    # While still queued, none of them interrupt the running turn.
+    assert consume_mid_turn_user_inputs(path) == []
+
+    # Non-owner remote users cannot see internal group messages in the queue.
+    remote = TestClient(
+        app,
+        client=("10.0.0.9", 12345),
+        headers={"X-AgentPark-Client-Id": "remote-1", "X-AgentPark-Username": "Remote"},
+    )
+    assert remote.get(QUEUE_URL, params={"graph_id": "work"}).json()["items"] == []
+
+    # Releasing a group message via send_now delivers it mid-turn just like a user message.
+    released = change(client, items[0], "send_now")
+    assert released.status_code == 200, released.text
+    delivered = consume_mid_turn_user_inputs(path)
+    assert len(delivered) == 1
+    assert delivered[0]["queue_id"] == items[0]["id"]
+    assert delivered[0]["source"] == "group_task_help"
+    assert [entry["id"] for entry in read(client)["items"]] == [items[1]["id"], user_item["id"]]
+    history = Path(path).with_name("messages.jsonl").read_text(encoding="utf-8")
+    assert "[组员中途求助]" in history and "[组员任务结果反馈]" not in history
+
+    # Group messages can also be deleted or edited in the queue without losing meta parts.
+    edited = change(client, items[1], "edit", text="修改后的组员反馈")
+    assert edited.status_code == 200, edited.text
+    edited_item = next(entry for entry in edited.json()["items"] if entry["id"] == items[1]["id"])
+    assert edited_item["message"]["parts"][0]["text"] == "修改后的组员反馈"
+    assert any(part.get("type") == "meta" and "group_task_feedback" in part.get("meta", {}) for part in edited_item["message"]["parts"])
+

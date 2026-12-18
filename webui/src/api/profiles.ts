@@ -53,7 +53,6 @@ export async function createNodeFromAgentProfile(
     graph_id: string
     node_id: string
     name?: string
-    project_starter?: boolean
     ui?: { grid_x: number; grid_y: number; width?: number; height?: number }
   },
   draft?: AgentProfileEditorPayload,

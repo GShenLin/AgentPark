@@ -19,7 +19,7 @@ from .shared import (
 )
 from src.node_storage.state_store import NodeDeletingError
 from src.node_storage.node_mid_turn_inputs import is_direct_user_input
-from src.node_storage.node_message_delivery import prepare_queued_message
+from src.node_storage.node_message_delivery import GROUP_TASK_SOURCES, prepare_queued_message
 from src.node_storage.node_session_store import SESSION_NODE_TYPES, SessionArchived, SessionNotFound, session_id_for_item
 from .node_skill_selection import read_skill_selection, validate_skill_selection
 from .request_access import has_owner_access
@@ -109,6 +109,7 @@ class NodeInstanceQueue(HostBoundService):
         if isinstance((payload or {}).get("idempotency_key"), str) and str((payload or {}).get("idempotency_key")).strip():
             item["idempotency_key"] = str((payload or {}).get("idempotency_key")).strip()
         direct_input = is_direct_user_input(item, safe_node_id, developer_only=False)
+        queue_managed = direct_input or item.get("source") in GROUP_TASK_SOURCES
         names = read_skill_selection(message)
         if names:
             self.core.node_ops.require_node_visible(safe_node_id, safe_graph_id, request)
@@ -116,7 +117,7 @@ class NodeInstanceQueue(HostBoundService):
             validate_skill_selection(names, type_id=config.get("type_id"), access_role=item.get("_access_role"))
             if not direct_input:
                 raise HTTPException(422, "Skill selection requires direct user input.")
-        if direct_input:
+        if queue_managed:
             message["trace_id"] = trace_id
             prepare_queued_message(item)
         try:
@@ -147,7 +148,7 @@ class NodeInstanceQueue(HostBoundService):
             trace_id=trace_id,
             node_id=safe_node_id,
             session_id=session_id_for_item(item),
-            **({"at_epoch_ms": item["_enqueued_at_epoch_ms"], "message_id": item["queue_id"]} if direct_input else {}),
+            **({"at_epoch_ms": item["_enqueued_at_epoch_ms"], "message_id": item["queue_id"]} if queue_managed else {}),
             admission_ms=admission_ms,
             depth=item.get("depth"),
             link_id=item.get("link_id"),
