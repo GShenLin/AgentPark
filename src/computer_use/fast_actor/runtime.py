@@ -5,6 +5,7 @@ import json
 import threading
 from typing import Any
 
+from src.config_loader import ConfigLoader
 from src.runtime_cancellation import cancel_source_from_agent
 from src.tool_contracts import current_tool_task, report_tool_progress
 from ..contracts import ComputerUseError
@@ -144,6 +145,24 @@ def _resolve_gameplay(
     return Gameplay.model_validate(raw), window_hint
 
 
+def resolve_default_fast_vision() -> tuple[str, str]:
+    """Select the lowest-latency configured vision provider/model when caller omits overrides."""
+    try:
+        providers = ConfigLoader().get_all_providers()
+    except Exception:
+        return DEFAULT_FAST_PROVIDER, DEFAULT_FAST_MODEL
+    if isinstance(providers, dict):
+        for pid, cfg in providers.items():
+            if not isinstance(cfg, dict):
+                continue
+            if str(cfg.get('type') or cfg.get('provider') or '').strip().lower() != 'deepseek':
+                continue
+            models = cfg.get('models') if isinstance(cfg.get('models'), (list, tuple)) else ()
+            if cfg.get('model') == 'deepseek-flash' or 'deepseek-flash' in models:
+                return str(pid), 'deepseek-flash'
+    return DEFAULT_FAST_PROVIDER, DEFAULT_FAST_MODEL
+
+
 def dispatch_fast_task(
     *,
     goal: str,
@@ -191,9 +210,13 @@ def dispatch_fast_task(
         if gameplay_scope and mode != 'drive':
             raise ComputerUseError('Gameplay controls require drive mode.')
         effective_scope = 'window' if (mode == 'background' or gameplay_scope is not None) else scope
+        resolved_provider, resolved_model = (
+            resolve_default_fast_vision() if not provider_id.strip() and not model.strip()
+            else ((provider_id or DEFAULT_FAST_PROVIDER).strip(), (model or DEFAULT_FAST_MODEL).strip())
+        )
         cfg = FastActorConfig(
-            provider_id=(provider_id or DEFAULT_FAST_PROVIDER).strip(),
-            model=(model or DEFAULT_FAST_MODEL).strip(),
+            provider_id=resolved_provider,
+            model=resolved_model,
             max_steps=(None if gameplay_scope and gameplay_scope.live else 12) if max_steps is None else max(1, int(max_steps)),
             timeout_sec=max(10, int(timeout_sec)),
             mode=mode,

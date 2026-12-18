@@ -16,9 +16,29 @@ def uses_chat_completions_api(provider_cfg: dict[str, Any]) -> bool:
     api_style = str(provider_cfg.get('apiStyle') or provider_cfg.get('api_style') or '').strip().lower()
     if api_style in {'chat_completions', 'chat', 'openai_chat'}:
         return True
-    provider_type = str(provider_cfg.get('type') or provider_cfg.get('provider') or '').strip().lower()
     auth_mode = str(provider_cfg.get('authMode') or '').strip().lower()
-    return provider_type == 'openai_chat' and auth_mode not in {'codex', 'chatgpt_plan'}
+    if auth_mode in {'codex', 'chatgpt_plan'}:
+        return False
+    provider_type = str(provider_cfg.get('type') or provider_cfg.get('provider') or '').strip().lower()
+    if provider_type in {'openai_chat', 'deepseek'}:
+        return True
+    features = provider_cfg.get('features')
+    responses_api = features.get('responses_api') if isinstance(features, dict) else None
+    return isinstance(responses_api, dict) and responses_api.get('supported') is False
+
+
+def chat_completions_thinking_disabled(provider_cfg: dict[str, Any]) -> bool:
+    """Return True when a Chat Completions provider supports disabling thinking for low-latency visual reflexes."""
+    provider_type = str(provider_cfg.get('type') or provider_cfg.get('provider') or '').strip().lower()
+    if provider_type == 'deepseek':
+        return True
+    features = provider_cfg.get('features')
+    thinking = features.get('thinking') if isinstance(features, dict) else None
+    if not isinstance(thinking, dict) or thinking.get('supported') is not True:
+        return False
+    transport = str(thinking.get('transport') or '').strip().lower()
+    values = thinking.get('values')
+    return transport == 'chat_completions' and isinstance(values, (list, tuple)) and 'disabled' in values
 
 
 def _build_chat_payload(
@@ -29,13 +49,14 @@ def _build_chat_payload(
     prompt_text: str,
     images: list[tuple[str, str, str]],
     stream: bool,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
     user_content: list[dict[str, Any]] = [{'type': 'text', 'text': prompt_text}]
     for label, mime_type, b64 in images:
         user_content.append({'type': 'text', 'text': label})
         user_content.append({'type': 'image_url', 'image_url': {'url': f'data:{mime_type};base64,{b64}'}})
     fn_name = tool['name']
-    return {
+    payload: dict[str, Any] = {
         'model': model,
         'messages': [
             {'role': 'system', 'content': instructions},
@@ -53,6 +74,9 @@ def _build_chat_payload(
         'parallel_tool_calls': False,
         'stream': stream,
     }
+    if disable_thinking:
+        payload['thinking'] = {'type': 'disabled'}
+    return payload
 
 
 def request_chat_completions_function(
@@ -68,6 +92,7 @@ def request_chat_completions_function(
     images: list[tuple[str, str, str]],
     cancel: Any,
     on_delta: Callable[[str], None] | None = None,
+    disable_thinking: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Call /chat/completions via CurlHttpTransport with unsent handshake retry and optional delta streaming."""
     raise_if_cancel_requested(cancel)
@@ -81,6 +106,7 @@ def request_chat_completions_function(
         prompt_text=prompt_text,
         images=images,
         stream=stream,
+        disable_thinking=disable_thinking,
     )
     payload_json = json.dumps(payload, ensure_ascii=False)
     req_headers = dict(headers)

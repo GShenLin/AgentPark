@@ -10,7 +10,10 @@ import pytest
 from src.computer_use.diagnostics import diagnose_desktop_environment
 from src.computer_use.fast_actor import FastActorConfig, FastActorDecision, FastDesktopActor, vision_client
 from src.computer_use.fast_actor.safety_gate import RepeatActionGuard, classify_step_risk
-from src.computer_use.fast_actor.vision_chat_compat import uses_chat_completions_api
+from src.computer_use.fast_actor.vision_chat_compat import (
+    chat_completions_thinking_disabled,
+    uses_chat_completions_api,
+)
 from src.computer_use.human_guard import Win32LowLevelInputMonitor
 from src.computer_use.service import ComputerUseService
 from src.providers.curl_types import CurlResponse
@@ -213,6 +216,74 @@ def test_chat_completions_adapter_supports_any_openai_compatible_vision_endpoint
     assert decision.kind == 'done' and decision.summary == 'local model verified'
     assert seen_urls == ['http://127.0.0.1:11434/v1/chat/completions']
     assert client.last_call_metrics['transport_kind'] == 'http_chat'
+
+
+def test_deepseek_flash_chat_completions_disables_thinking_and_auto_selects(monkeypatch):
+    from src.computer_use.fast_actor import runtime as fast_runtime
+
+    ds_cfg = {
+        'type': 'deepseek',
+        'model': 'deepseek-flash',
+        'models': ['deepseek-flash', 'deepseek-v4-pro'],
+        'authMode': 'oauth',
+        'baseUrl': 'https://api.deepseek.com',
+        'features': {
+            'responses_api': {'supported': False},
+            'thinking': {'supported': True, 'values': ['enabled', 'disabled'], 'transport': 'chat_completions'},
+        },
+    }
+    assert uses_chat_completions_api(ds_cfg) is True
+    assert chat_completions_thinking_disabled(ds_cfg) is True
+    assert chat_completions_thinking_disabled({'type': 'openai_chat'}) is False
+
+    cfg = FastActorConfig(provider_id='MyDeepSeek', model='deepseek-flash', use_websocket=False)
+    client = vision_client.OpenAIResponsesFastVisionClient(cfg, provider_config=ds_cfg)
+    monkeypatch.setattr(
+        vision_client,
+        'resolve_provider_request_credentials',
+        lambda _cfg: SimpleNamespace(base_url='https://api.deepseek.com', headers={'Authorization': 'Bearer tok'}),
+    )
+    sent_payloads = []
+
+    def fake_request(**kwargs):
+        sent_payloads.append(json.loads(kwargs['body'].decode('utf-8')))
+        body = json.dumps({
+            'choices': [{
+                'message': {
+                    'tool_calls': [{
+                        'type': 'function',
+                        'function': {
+                            'name': 'desktop_step',
+                            'arguments': json.dumps({'kind': 'done', 'summary': 'sub-second flash ok'}),
+                        },
+                    }],
+                },
+            }],
+        })
+        return CurlResponse(body=body, status_code=200)
+
+    monkeypatch.setattr(client._transport, 'request', fake_request)
+    decision = client.decide(prompt_text='check', images=[('shot', 'image/jpeg', 'AAAA')])
+    assert decision.kind == 'done'
+    assert sent_payloads[0]['thinking'] == {'type': 'disabled'}
+    assert sent_payloads[0]['model'] == 'deepseek-flash'
+
+    monkeypatch.setattr(
+        fast_runtime.ConfigLoader,
+        'get_all_providers',
+        lambda self: {'GPT_GSL': {'type': 'openai', 'model': 'gpt-6.1-terra'}, 'MyDeepSeek': ds_cfg},
+    )
+    assert fast_runtime.resolve_default_fast_vision() == ('MyDeepSeek', 'deepseek-flash')
+
+    monkeypatch.setattr(
+        fast_runtime.ConfigLoader,
+        'get_all_providers',
+        lambda self: {'GPT_GSL': {'type': 'openai', 'model': 'gpt-6.1-terra'}},
+    )
+    assert fast_runtime.resolve_default_fast_vision() == (
+        fast_runtime.DEFAULT_FAST_PROVIDER,
+        fast_runtime.DEFAULT_FAST_MODEL,
+    )
 
 
 def test_diagnose_desktop_environment_never_exposes_secrets(monkeypatch):

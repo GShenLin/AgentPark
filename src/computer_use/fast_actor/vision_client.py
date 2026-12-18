@@ -18,7 +18,11 @@ from .contracts import ActorMode, FastActorConfig, FastActorDecision
 from .gameplay import GameplayChoices
 from .review import TEMPORAL_REVIEW_INSTRUCTIONS, TemporalReviewResult, check_frame_ids, temporal_review_tool_schema
 from .stream_steps import IncrementalStepParser
-from .vision_chat_compat import request_chat_completions_function, uses_chat_completions_api
+from .vision_chat_compat import (
+    chat_completions_thinking_disabled,
+    request_chat_completions_function,
+    uses_chat_completions_api,
+)
 from .vision_response import (
     _completed_function_arguments,
     _structured_error_message,
@@ -241,6 +245,7 @@ class OpenAIResponsesFastVisionClient:
                 images=images,
                 cancel=cancel,
                 on_delta=on_delta,
+                disable_thinking=chat_completions_thinking_disabled(provider_cfg),
             )
             self.last_call_metrics = metrics
             return arguments

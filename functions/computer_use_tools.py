@@ -270,8 +270,8 @@ start_desktop_task_declaration = _declaration('start_desktop_task',
      'gameplay': _GAMEPLAY,
      'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play until goal or timeout; desktop tasks default to 12.'},
      'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 120},
-     'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (defaults to GPT_GSL).'},
-     'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (defaults to gpt-6.1-terra).'}},
+     'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (auto-selects lowest-latency configured vision provider when omitted).'},
+     'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (auto-selected when omitted).'}},
     ['goal'])
 
 for _tool in (list_windows, list_apps, get_window, launch_app, activate_window, get_window_state,

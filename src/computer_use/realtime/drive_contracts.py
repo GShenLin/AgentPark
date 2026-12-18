@@ -41,9 +41,14 @@ class WatchTrigger(Contract):
 
 
 class Drive(Contract):
-    view: Literal['search', 'track', 'pan']
+    view: Literal['search', 'track', 'pan'] = Field(
+        description='search=sweep for target (omit target); track=lock onto visible target (MUST provide target box); pan=fixed or manual yaw/pitch (omit target).',
+    )
     keys: list[LiveDispatchControl]
-    target: Box | None = None
+    target: Box | None = Field(
+        default=None,
+        description='REQUIRED when view="track" (visible box x,y,width,height >=12x12 inside viewport); MUST be omitted when view="pan" or "search".',
+    )
     yaw: int = Field(default=0, ge=-4000, le=4000)
     pitch: int = Field(default=0, ge=-4000, le=4000)
     pitch_enabled: bool = False
