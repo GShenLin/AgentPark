@@ -1,25 +1,25 @@
 [CmdletBinding()]
 param(
-    [string]$WorkspaceRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$WorkspaceRoot,
     [string]$OutputExe
 )
 
 $ErrorActionPreference = 'Stop'
 
+if (-not $WorkspaceRoot) {
+    $WorkspaceRoot = Split-Path -Parent $PSScriptRoot
+}
 $WorkspaceRoot = (Resolve-Path -LiteralPath $WorkspaceRoot).Path
 $crateDir = Join-Path $WorkspaceRoot 'desktop\updater'
 if (-not $OutputExe) {
     $OutputExe = Join-Path $WorkspaceRoot 'dist\AgentParkUpdater.exe'
 }
 
-$cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
-if (-not $cargoCmd) {
-    $userCargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
-    if (Test-Path -LiteralPath $userCargo) {
-        $env:Path = "$(Join-Path $env:USERPROFILE '.cargo\bin');$env:Path"
-        $cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
-    }
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+if (Test-Path -LiteralPath $cargoBin -PathType Container) {
+    $env:Path = "$cargoBin;$env:Path"
 }
+$cargoCmd = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $cargoCmd) {
     throw 'Rust cargo toolchain is required to build AgentParkUpdater.exe.'
 }
@@ -27,6 +27,10 @@ if (-not $cargoCmd) {
 Write-Host "[INFO] Building native Rust AgentParkUpdater.exe ($crateDir)"
 Push-Location $crateDir
 try {
+    & $cargoCmd.Source --version
+    if ($LASTEXITCODE -ne 0) {
+        throw "Cannot query Cargo version at $($cargoCmd.Source)"
+    }
     & $cargoCmd.Source build --release
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release failed with exit code $LASTEXITCODE"
