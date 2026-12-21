@@ -87,6 +87,11 @@ def payload(source, tree, scratch):
     target_exe = tree / DESKTOP_HOST_BIN
     target_exe.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(built_exe, target_exe)
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+         str(source / "scripts/build_native_rust.ps1"), "-WorkspaceRoot", str(source), "-PythonExe", sys.executable],
+        cwd=source, check=True,
+    )
     for name in ("SOUL.md", "IDENTITY.md", "config/modelProvider.README.md"):
         shutil.copyfile(source / name, tree / name)
     config = json.loads((source / PUBLIC_CONFIG).read_bytes())

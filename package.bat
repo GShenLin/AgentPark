@@ -23,10 +23,8 @@ if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 if not exist "dist\AgentPark.exe" goto :fail
 
-echo [INFO] Packaging the Windows updater...
-"%PYTHON_EXE%" -c "import tkinter, psutil, pydantic, cryptography, yaml"
-if errorlevel 1 goto :fail
-"%PYTHON_EXE%" -m PyInstaller --noconfirm AgentParkUpdater.spec
+echo [INFO] Packaging the native Windows updater...
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_updater.ps1 -WorkspaceRoot "%CD%" -OutputExe "%CD%\dist\AgentParkUpdater.exe"
 if errorlevel 1 goto :fail
 if not exist "dist\AgentParkUpdater.exe" goto :fail
 

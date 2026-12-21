@@ -1,9 +1,10 @@
-import re
 from functools import lru_cache
+
+from src.runtime_environment import is_android_runtime
 
 
 @lru_cache(maxsize=1)
-def tokenizer():
+def _android_tokenizer():
     import jieba
     instance = jieba.Tokenizer()
     instance.initialize()
@@ -11,8 +12,14 @@ def tokenizer():
 
 
 def tokens(text: str) -> str:
-    return " ".join(part.casefold() for part in tokenizer().cut_for_search(text, HMM=False)
-                    if any(char.isalnum() for char in part))
+    if is_android_runtime():
+        return " ".join(
+            part.casefold()
+            for part in _android_tokenizer().cut_for_search(text, HMM=False)
+            if any(char.isalnum() for char in part)
+        )
+    from src.native import _agentpark_native as _native
+    return _native.tokenize_search(text)
 
 
 def match_query(query: str) -> str:

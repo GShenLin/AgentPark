@@ -64,25 +64,66 @@ def _input_api():
     return api
 
 
-def send(item):
+def _default_send(item):
     if _input_api().SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) != 1:
         raise ComputerUseError('Windows rejected input (check target elevation and desktop access).')
 
 
+send = _default_send
+
+
+def _native_input():
+    if send is not _default_send:
+        return None
+    try:
+        from src.native import computer_use as native_cu
+        return native_cu
+    except ImportError:
+        return None
+
+
 def key_event(vk=0, scan=0, flags=0):
+    native_cu = _native_input()
+    if native_cu is not None and native_cu.send_key_event is not None:
+        try:
+            native_cu.send_key_event(int(vk), int(scan), int(flags))
+            return
+        except RuntimeError as exc:
+            raise ComputerUseError(str(exc)) from exc
     send(INPUT(1, INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
 def mouse_event(flags, data=0):
+    native_cu = _native_input()
+    if native_cu is not None and native_cu.send_mouse_event is not None:
+        try:
+            native_cu.send_mouse_event(int(flags), int(data) & 0xFFFFFFFF)
+            return
+        except RuntimeError as exc:
+            raise ComputerUseError(str(exc)) from exc
     send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
 def move_relative(dx: int, dy: int) -> None:
+    native_cu = _native_input()
+    if native_cu is not None and native_cu.send_move_relative is not None:
+        try:
+            native_cu.send_move_relative(int(dx), int(dy))
+            return
+        except RuntimeError as exc:
+            raise ComputerUseError(str(exc)) from exc
     send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, _MOUSEEVENTF_MOVE, 0, AGENTPARK_INPUT_SIGNATURE))))
 
 
 def move_cursor(point):
     """Move cursor to physical screen (x, y) via signed SendInput to distinguish it from physical input."""
+    native_cu = _native_input()
+    if native_cu is not None and native_cu.send_move_cursor is not None:
+        try:
+            native_cu.send_move_cursor(int(point[0]), int(point[1]))
+            return
+        except RuntimeError as exc:
+            raise ComputerUseError(str(exc)) from exc
     user32 = _input_api()
     vx = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
     vy = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)

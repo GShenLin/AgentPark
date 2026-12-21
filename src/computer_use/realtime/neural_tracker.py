@@ -230,17 +230,20 @@ class VitTrackOnnxEngine:
 
 
 class MultiScaleCorrelationTracker:
-    """Upgraded 2D multi-scale normalized cross-correlation tracker (no ONNX required)."""
+    """Upgraded 2D multi-scale normalized cross-correlation tracker (Rust FFT+Rayon accelerated)."""
 
     backend_name = 'correlation_2d'
-    provider = 'CPU'
+    provider = 'RustCPU'
 
     def __init__(self, *, score_threshold: float = 0.55):
         self.score_threshold = score_threshold
         self._patches: tuple[tuple[np.ndarray, float], ...] = ()
         self._base_size: tuple[float, float] = (16.0, 16.0)
+        self._native = None
 
     def init(self, bgr: np.ndarray, box: tuple[float, float, float, float]) -> None:
+        from src.native import computer_use as native_cu
+
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         gh, gw = gray.shape
         x, y, w, h = (round(v) for v in box)
@@ -254,14 +257,18 @@ class MultiScaleCorrelationTracker:
         ph, pw = patch.shape
         for scale in _TRACK_SCALES:
             if scale == 1.0:
-                patches.append((patch, 1.0))
+                patches.append((np.ascontiguousarray(patch, dtype=np.uint8), 1.0))
                 continue
             nh, nw = round(ph * scale), round(pw * scale)
             if nh < 8 or nw < 8 or nh > gh or nw > gw:
                 continue
             interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-            patches.append((cv2.resize(patch, (nw, nh), interpolation=interp), scale))
+            resized = np.ascontiguousarray(cv2.resize(patch, (nw, nh), interpolation=interp), dtype=np.uint8)
+            patches.append((resized, scale))
         self._patches = tuple(patches)
+        tracker = native_cu.NativeNccTracker(float(self.score_threshold))
+        tracker.set_templates(gh, gw, [(p, p.shape[0], p.shape[1]) for p, _ in self._patches])
+        self._native = tracker
 
     def update(
         self,
@@ -269,33 +276,18 @@ class MultiScaleCorrelationTracker:
         *,
         suppress_rect: tuple[int, int, int, int] | None = None,
     ) -> tuple[bool, float, tuple[float, float, float, float], float]:
-        if not self._patches:
+        if not self._patches or self._native is None:
             return False, 0.0, (0.0, 0.0, 0.0, 0.0), 0.0
-        started = perf_counter()
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        gh, gw = gray.shape
-        best: tuple[float, float, float, float, float] | None = None
-        for patch, _scale in self._patches:
-            ph, pw = patch.shape
-            if ph > gh or pw > gw:
-                continue
-            response = cv2.matchTemplate(gray, patch, cv2.TM_CCOEFF_NORMED)
-            if suppress_rect is not None:
-                ax0, ay0, ax1, ay1 = suppress_rect
-                ry0 = max(0, int(ay0 - ph / 2))
-                ry1 = min(response.shape[0], max(0, round(ay1 - ph / 2)))
-                rx0 = max(0, int(ax0 - pw / 2))
-                rx1 = min(response.shape[1], max(0, round(ax1 - pw / 2)))
-                if ry0 < ry1 and rx0 < rx1:
-                    response[ry0:ry1, rx0:rx1] = -1.0
-            _, score, _, (mx, my) = cv2.minMaxLoc(response)
-            if best is None or score > best[0]:
-                best = (float(score), float(mx), float(my), float(pw), float(ph))
-        latency_ms = (perf_counter() - started) * 1000.0
-        if best is None:
-            return False, 0.0, (0.0, 0.0, 0.0, 0.0), latency_ms
-        score, mx, my, pw, ph = best
-        return score >= self.score_threshold, score, (mx, my, pw, ph), latency_ms
+        arr = np.asarray(bgr, dtype=np.uint8)
+        if not arr.flags.c_contiguous:
+            arr = np.ascontiguousarray(arr)
+        if arr.ndim == 2:
+            gh, gw = arr.shape
+            ch = 1
+        else:
+            gh, gw, ch = arr.shape
+        found, score, mx, my, pw, ph, latency_ms = self._native.update(arr, gh, gw, ch, suppress_rect)
+        return bool(found), float(score), (float(mx), float(my), float(pw), float(ph)), float(latency_ms)
 
 
 class VisualTargetTracker:

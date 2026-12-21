@@ -34,9 +34,7 @@ try {
     } finally { Pop-Location }
     & $Python -m PyInstaller --noconfirm --workpath "$stage/build" --distpath "$stage/binaries" AgentPark.spec
     if ($LASTEXITCODE) { throw 'AgentPark build failed' }
-    & $UpdaterPython -c 'import tkinter, psutil, pydantic, cryptography, yaml'
-    if ($LASTEXITCODE) { throw 'Install updater build dependencies in UpdaterPython' }
-    & $UpdaterPython -m PyInstaller --noconfirm --workpath "$stage/build" --distpath "$stage/binaries" AgentParkUpdater.spec
+    & (Join-Path $PSScriptRoot 'build_windows_updater.ps1') -WorkspaceRoot $repo -OutputExe "$stage/binaries/AgentParkUpdater.exe"
     if ($LASTEXITCODE) { throw 'Updater build failed' }
     $publishArgs = @('--baseline-zip', $BaselineZip, '--baseline-version', $BaselineVersion,
                      '--binaries', "$stage/binaries", '--output', $output, '--key', $Key,

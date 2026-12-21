@@ -1,0 +1,29 @@
+[package]
+name = "agentpark-native"
+version = "0.1.0"
+description = "Native Rust core for AgentPark Computer Use, local vector search, and Chinese tokenization"
+edition = "2021"
+
+[lib]
+name = "_agentpark_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+jieba-rs = "0.7"
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py311"] }
+rayon = "1.10"
+rustfft = "6.2"
+realfft = "3.4"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

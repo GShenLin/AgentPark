@@ -28,6 +28,8 @@ hiddenimports += collect_submodules("functions")
 datas = _collect_tree("functions") + _collect_tree("nodes")
 binaries = []
 
+hiddenimports += ["src.native._agentpark_native"]
+
 if sys.platform == "win32":
     hiddenimports += ["cv2", "windows_capture.windows_capture"]
     pkg_datas, pkg_binaries, pkg_imports = collect_all("comtypes")
@@ -35,25 +37,11 @@ if sys.platform == "win32":
     binaries += pkg_binaries
     hiddenimports += pkg_imports
 
-for package in ("lancedb", "pyarrow", "pypdfium2"):
+for package in ("pypdfium2",):
     pkg_datas, pkg_binaries, pkg_imports = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_imports
-
-_jieba_excluded = ("lac_small", "posseg", "analyse")
-jieba_datas, jieba_binaries, jieba_imports = collect_all("jieba")
-datas += [
-    entry
-    for entry in jieba_datas
-    if not any(part in entry[1].replace("\\", "/").split("/") for part in _jieba_excluded)
-]
-binaries += jieba_binaries
-hiddenimports += [
-    mod
-    for mod in jieba_imports
-    if not any(mod == f"jieba.{part}" or mod.startswith(f"jieba.{part}.") for part in _jieba_excluded)
-]
 
 a = Analysis(
     ["scripts/agentpark_acp.py"],
@@ -69,9 +57,9 @@ a = Analysis(
         "pywinauto",
         "win32ui",
         "claude_agent_sdk",
-        "jieba.lac_small",
-        "jieba.posseg",
-        "jieba.analyse",
+        "lancedb",
+        "pyarrow",
+        "jieba",
     ],
     noarchive=False,
     optimize=0,

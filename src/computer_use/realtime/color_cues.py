@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from pydantic import Field, model_validator
 
+from src.native import computer_use as native_cu
 from .action_space import ActionChunk, ChunkAction, LiveDispatchControl
 from .bar_state import BarTrack, Depletion
 from .cue_diagnostics import CueDiagnostics
@@ -281,17 +282,11 @@ class ColorOnsets:
                     self.diag.items[index].auto_raised_threshold = old_stat.auto_raised_threshold
                 break
 
-    def _confirmed(self, index: int, mask: np.ndarray, confirmed_ms: int = 0) -> CueEdge:
+    def _confirmed(self, index: int, centroid: tuple[float, float] | None, confirmed_ms: int = 0) -> CueEdge:
         damped = self.diag.items[index].spam_dampings > 0
         if not self.cues[index].position_switch:
             return CueEdge(index, confirmed_ms, damped=damped)
-        # A confirmed area rise always contains pixels. Use pixel centers in this
-        # crop, so the split is independent of the capture and analysis scales.
-        m = cv2.moments(mask.view(np.uint8), binaryImage=True)
-        height, width = mask.shape
-        x = (m['m10'] / m['m00'] + .5) / width
-        y = (m['m01'] / m['m00'] + .5) / height
-        return CueEdge(index, confirmed_ms, (x, y), damped=damped)
+        return CueEdge(index, confirmed_ms, centroid, damped=damped)
 
     def _crossed(self, index: int, cue: ColorCue, fraction: float) -> bool:
         if fraction == 0. and not cue.anchored:
@@ -316,15 +311,25 @@ class ColorOnsets:
     def observe(self, bgr: np.ndarray, now: float | None = None, *, gauge_visible=False) -> int | None:
         timestamp = perf_counter() if now is None else now
         self.edges.clear()
+        img_h, img_w = bgr.shape[:2]
         for index, (cue, region, samples) in enumerate(zip(self.cues, self.regions, self.history)):
             stat = self.diag.items[index]
             gauge_blocked = cue.during_gauge and not gauge_visible
             present = not gauge_blocked
             requires_blocked = False
             if present and cue.requires:
-                marker = cv2.cvtColor(bgr[self.markers[index]], cv2.COLOR_BGR2HSV)
-                coverage = color_fraction(marker, cue.requires, color_mask(marker, cue.requires), self.radius)
-                present = coverage >= cue.requires.min_fraction
+                m_ys, m_xs = self.markers[index]
+                mx0, mx1 = max(0, m_xs.start), min(img_w, m_xs.stop)
+                my0, my1 = max(0, m_ys.start), min(img_h, m_ys.stop)
+                req = cue.requires
+                coverage, _ = native_cu.probe_color_region(
+                    bgr, x0=mx0, y0=my0, x1=mx1, y1=my1,
+                    hue=req.hue, tolerance=req.tolerance,
+                    min_saturation=req.min_saturation, max_saturation=req.max_saturation,
+                    min_value=req.min_value, max_value=req.max_value,
+                    pattern=req.pattern, radius=self.radius, compute_centroid=False,
+                )
+                present = coverage >= req.min_fraction
                 requires_blocked = not present
             if not present:
                 stat.record_gated(gauge=gauge_blocked, requires=requires_blocked)
@@ -337,9 +342,17 @@ class ColorOnsets:
                 self.levels.pop(index, None)
                 self.response_levels.pop(index, None)
                 continue
-            hsv = cv2.cvtColor(bgr[region], cv2.COLOR_BGR2HSV)
-            mask = color_mask(hsv, cue)
-            fraction = color_fraction(hsv, cue, mask, self.radius)
+            ys, xs = region
+            rx0, rx1 = max(0, xs.start), min(img_w, xs.stop)
+            ry0, ry1 = max(0, ys.start), min(img_h, ys.stop)
+            fraction, centroid = native_cu.probe_color_region(
+                bgr, x0=rx0, y0=ry0, x1=rx1, y1=ry1,
+                hue=cue.hue, tolerance=cue.tolerance,
+                min_saturation=cue.min_saturation, max_saturation=cue.max_saturation,
+                min_value=cue.min_value, max_value=cue.max_value,
+                pattern=cue.pattern, radius=self.radius,
+                compute_centroid=bool(cue.position_switch),
+            )
             if cue.end_when or cue.recheck_below_ms or cue.retry_below:
                 self.response_levels[index] = fraction
             if cue.pattern == 'left_bar':
@@ -374,11 +387,11 @@ class ColorOnsets:
                 self.candidates[index] = pending
                 if pending and not self.active[index] and (timestamp - pending[0])*1000 >= cue.sustain_ms:
                     self.active[index] = True
-                    self.edges.append(self._confirmed(index, mask, round((timestamp - pending[0])*1000)))
+                    self.edges.append(self._confirmed(index, centroid, round((timestamp - pending[0])*1000)))
                     fired = True
             else:
                 if above and not self.active[index]:
-                    self.edges.append(self._confirmed(index, mask))
+                    self.edges.append(self._confirmed(index, centroid))
                     fired = True
                 self.active[index] = bool(cue.window_ms and above)
             if fired:

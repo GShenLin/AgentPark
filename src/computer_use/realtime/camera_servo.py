@@ -9,6 +9,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
+from src.native import computer_use as native_cu
 from .travel import STILLNESS_SECONDS
 
 
@@ -216,12 +217,14 @@ class CombatTelemetryAnalyzer:
 
     def observe_status(self, crop: np.ndarray) -> tuple[int, bool]:
         """Detect persistent status-bar changes (e.g. HP drop) without misreading 1-frame VFX flashes."""
-        sample = cv2.resize(crop[:, :, :3], (32, 12), interpolation=cv2.INTER_AREA)
+        h, w = crop.shape[:2]
+        sample, ratio = native_cu.crop_resize_diff_ratio(
+            self._status_ref, crop, crop_x=0, crop_y=0, crop_w=w, crop_h=h, dst_w=32, dst_h=12, threshold=32
+        )
         if self._status_ref is None:
             self._status_ref = sample
             return self._status_revision, False
-        delta = cv2.absdiff(self._status_ref, sample).max(axis=2)
-        if (delta >= 32).mean() >= 0.08:
+        if ratio >= 0.08:
             self._status_changed += 1
         else:
             self._status_changed = 0
@@ -354,16 +357,10 @@ class CombatTelemetryAnalyzer:
                 y0 = max(0, int((ty - pad_y) * h))
                 x1 = min(w, int((tx + tw + pad_x) * w))
                 y1 = min(h, int((ty + th + pad_y) * h))
-                roi = bgr[y0:y1, x0:x1]
             else:
-                roi = bgr[h // 5: 4 * h // 5, w // 5: 4 * w // 5]
-            if roi.size > 0:
-                small_roi = cv2.resize(roi, (64, 64), interpolation=cv2.INTER_AREA)
-                hsv = cv2.cvtColor(small_roi, cv2.COLOR_BGR2HSV)
-                hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-                # High-saturation bright red / crimson / golden-amber attack telegraph flash.
-                hot_mask = (sat >= 165) & (val >= 190) & ((hue <= 28) | (hue >= 165))
-                ratio = float(hot_mask.mean())
+                x0, y0, x1, y1 = w // 5, h // 5, 4 * w // 5, 4 * h // 5
+            if x1 > x0 and y1 > y0:
+                ratio = native_cu.threat_flash_ratio(bgr, x0=x0, y0=y0, x1=x1, y1=y1)
                 spike = ratio - self._prev_threat_ratio
                 self._prev_threat_ratio = 0.7 * self._prev_threat_ratio + 0.3 * ratio
                 threat_score = round(max(0.0, spike), 4)

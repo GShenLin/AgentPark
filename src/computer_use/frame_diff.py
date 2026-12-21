@@ -22,19 +22,25 @@ MAX_ROI_EDGE = 640
 
 def downscale_luma(image) -> bytes:
     """Produce a tiny grayscale fingerprint for fast frame-diff comparison."""
-    from PIL import Image
-    return image.convert('L').resize(_THUMB_SIZE, Image.Resampling.BILINEAR).tobytes()
+    import numpy as np
+    from src.native import computer_use as native_cu
+
+    if isinstance(image, np.ndarray):
+        return native_cu.downscale_luma_array(image, is_bgr=True, dst_w=_THUMB_SIZE[0], dst_h=_THUMB_SIZE[1])
+    mode = getattr(image, 'mode', None)
+    if mode in ('RGB', 'RGBA', 'L'):
+        arr = np.asarray(image, dtype=np.uint8)
+        return native_cu.downscale_luma_array(arr, is_bgr=False, dst_w=_THUMB_SIZE[0], dst_h=_THUMB_SIZE[1])
+    arr = np.asarray(image.convert('RGB'), dtype=np.uint8)
+    return native_cu.downscale_luma_array(arr, is_bgr=False, dst_w=_THUMB_SIZE[0], dst_h=_THUMB_SIZE[1])
 
 
 def mean_abs_diff(first: bytes, second: bytes) -> float:
     """Average absolute luma difference (0..255) between two equal-sized thumbnails."""
     if len(first) != len(second) or not first:
         return 255.0
-    from PIL import Image, ImageChops, ImageStat
-    img_a = Image.frombytes('L', _THUMB_SIZE, first)
-    img_b = Image.frombytes('L', _THUMB_SIZE, second)
-    diff = ImageChops.difference(img_a, img_b)
-    return float(ImageStat.Stat(diff).mean[0])
+    from src.native import computer_use as native_cu
+    return native_cu.mean_abs_diff_u8(first, second)
 
 
 def smart_settle_capture(

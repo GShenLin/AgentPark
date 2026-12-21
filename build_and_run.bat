@@ -137,6 +137,14 @@ if errorlevel 1 (
 )
 echo [INFO] Using Python: %PYTHON_EXE%
 
+echo [INFO] Checking native Rust Computer Use extension...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\build_native_rust.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%" -PythonExe "%PYTHON_EXE%"
+if errorlevel 1 (
+    echo [ERROR] Failed to build native Rust Computer Use extension.
+    call :maybe_pause
+    exit /b 1
+)
+
 echo [INFO] Checking node window runtime dependencies...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\ensure_node_window_runtime.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%"
 if errorlevel 1 (

@@ -110,7 +110,11 @@ config/
 *.pfx
 *.sqlite3
 
-# Tauri desktop host build artifacts
+# Tauri desktop host, native updater & Rust extension build artifacts
 /desktop/tauri-host/target/
 /desktop/tauri-host/bin/
+/desktop/updater/target/
+/native/*/target/
+/src/native/_agentpark_native.pyd
+
 

@@ -8,6 +8,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
+from src.native import computer_use as native_cu
 from .action_space import CombatReflex, TrackerConfig
 from .camera_servo import CombatTelemetryAnalyzer
 from .color_cues import ColorOnsets
@@ -33,11 +34,14 @@ class StatusMonitor:
     def observe(self, crop):
         # Compare to the last accepted state, so gradual changes also accumulate.
         # Ignore isolated flashes and small differences from rendering noise.
-        sample = cv2.resize(crop[:, :, :3], (32, 12), interpolation=cv2.INTER_AREA)
+        h, w = crop.shape[:2]
+        sample, ratio = native_cu.crop_resize_diff_ratio(
+            self.reference, crop, crop_x=0, crop_y=0, crop_w=w, crop_h=h, dst_w=32, dst_h=12, threshold=32
+        )
         if self.reference is None:
             self.reference = sample
-        delta = cv2.absdiff(self.reference, sample).max(axis=2)
-        self.changed = self.changed + 1 if (delta >= 32).mean() >= 0.08 else 0
+            return self.revision
+        self.changed = self.changed + 1 if ratio >= 0.08 else 0
         if self.changed >= 2:
             self.revision += 1
             self.changed = 0
@@ -73,15 +77,15 @@ class RegionWatchDetector:
         x, y, bw, bh = self.box
         x0, y0 = min(x, max(0, w - 4)), min(y, max(0, h - 4))
         x1, y1 = min(w, x0 + bw), min(h, y0 + bh)
-        crop = bgr[y0:y1, x0:x1]
-        if crop.size == 0:
+        if x1 <= x0 or y1 <= y0:
             return False
-        sample = cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA)
+        sample, ratio = native_cu.crop_resize_diff_ratio(
+            self.baseline, bgr, crop_x=x0, crop_y=y0, crop_w=x1 - x0, crop_h=y1 - y0,
+            dst_w=48, dst_h=48, threshold=28,
+        )
         if self.baseline is None:
             self.baseline = sample
             return False
-        delta = cv2.absdiff(self.baseline, sample).max(axis=2)
-        ratio = float((delta >= 28).mean())
         self.streak = self.streak + 1 if ratio >= self.threshold else 0
         if self.streak >= 2:
             self.triggered = True
@@ -161,11 +165,26 @@ class DriveDetector(Reference):
         return crop
 
     def viewport(self, pixels):
+        transform = self.maps.get(self.area)
+        if transform is None:
+            dst_w = max(1, round(self.area.width * self.scale)) if self.scale < 1.0 else self.area.width
+            dst_h = max(1, round(self.area.height * self.scale)) if self.scale < 1.0 else self.area.height
+            return native_cu.crop_resize_bgr(
+                pixels,
+                crop_x=self.area.x,
+                crop_y=self.area.y,
+                crop_w=self.area.width,
+                crop_h=self.area.height,
+                dst_w=dst_w,
+                dst_h=dst_h,
+            )
         crop = self._sample(pixels, self.area)
-        bgr = cv2.cvtColor(crop, cv2.COLOR_BGRA2BGR) if crop.shape[2] == 4 else crop
-        if self.scale < 1.0:
-            bgr = cv2.resize(bgr, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
-        return bgr
+        ch, cw = crop.shape[:2]
+        dst_w = max(1, round(cw * self.scale)) if self.scale < 1.0 else cw
+        dst_h = max(1, round(ch * self.scale)) if self.scale < 1.0 else ch
+        return native_cu.crop_resize_bgr(
+            crop, crop_x=0, crop_y=0, crop_w=cw, crop_h=ch, dst_w=dst_w, dst_h=dst_h
+        )
 
     def _excluded_hud(self):
         # A user-specified fixed HUD patch can duplicate the moving target.
