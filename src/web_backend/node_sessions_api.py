@@ -12,7 +12,7 @@ from src.harness.process_manager import HarnessProcesses
 from src.node_storage.node_execution_context import resolve_node_storage_paths
 from .node_live_payload import build_live_output_payload
 from .node_knowledge_deposit import NodeKnowledgeDeposit
-from .node_session_copy import SessionBranchUnsupportedError, copy_session
+from .node_session_copy import copy_session
 from src.node_storage.session_snapshot import SessionMessageNotFound
 from .node_session_deletion import SessionMessageSelection, SessionTurnSelection, delete_session_records
 from src.node_storage.node_event_sequence import bump_node_event_seq
@@ -153,7 +153,7 @@ class NodeSessionsApi(HostBoundService):
             runtime_state_memory_store.update(path, copy)
         except SessionMessageNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
-        except (AcpSessionUnsupportedError, SessionBranchUnsupportedError) as exc:
+        except AcpSessionUnsupportedError as exc:
             raise HTTPException(422, str(exc)) from exc
         except (RuntimeError, OSError, ValueError) as exc:
             raise HTTPException(500, f"{'分支' if up_to_message_id else '复制'}会话失败：{exc}") from exc

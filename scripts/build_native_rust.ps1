@@ -80,5 +80,14 @@ if (-not (Test-Path -LiteralPath $builtDll -PathType Leaf)) {
 
 $targetDir = Split-Path -Parent $targetPyd
 New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-Copy-Item -LiteralPath $builtDll -Destination $targetPyd -Force
+try {
+    Copy-Item -LiteralPath $builtDll -Destination $targetPyd -Force
+} catch [System.IO.IOException] {
+    $cacheDir = Join-Path $root '.cache'
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $stalePath = Join-Path $cacheDir ("_agentpark_native.pyd.stale-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    Move-Item -LiteralPath $targetPyd -Destination $stalePath -Force
+    Copy-Item -LiteralPath $builtDll -Destination $targetPyd -Force
+    Write-Host "[INFO] Moved locked previous extension to $stalePath"
+}
 Write-Host "[INFO] Native Rust extension ready: $targetPyd"

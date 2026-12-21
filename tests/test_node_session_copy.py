@@ -268,14 +268,23 @@ def test_branch_validation_and_native_codex_mid_history_rejection(queue_app, mon
     monkeypatch.setattr("nodes.codex_node.runtime.app_server_client.CodexAppServerClient", Client)
     monkeypatch.setattr("src.harness.install_manager.resolve_command", lambda *_: "test-codex")
 
-    # Mid-history branch is explicitly rejected with 422 without invoking Codex fork.
+    # Mid-history branch creates a fresh unattached Codex session seeded with truncated history.
+    from src.harness.branch_context import build_branch_context_prompt, has_branch_context_seed
     mid = copy(client, source, up_to_message_id="assistant-1")
-    assert mid.status_code == 422
+    assert mid.status_code == 200, mid.text
     assert not calls
-    assert set(source_dir.parent.iterdir()) == before_dirs
+    mid_dir = session_directory(path, mid.json()["id"])
+    assert not (mid_dir / THREAD_STATE_FILENAME).exists()
+    assert has_branch_context_seed(mid_dir)
+    seed_prompt = build_branch_context_prompt(mid_dir)
+    assert "cats original user 1" in seed_prompt
+    assert "cats original assistant 1" in seed_prompt
+    assert "cats original user 2" not in seed_prompt
+    assert "cats original assistant 2" not in seed_prompt
 
-    # Tail branch (even with trailing attached metadata) succeeds via native fork.
+    # Tail branch (even with trailing attached metadata) still succeeds via native fork.
     tail = copy(client, source, up_to_message_id="assistant-2")
     assert tail.status_code == 200, tail.text
     assert tail.json()["title"] == "Branch validation（分支）"
     assert read_selected_thread_id(str(session_directory(path, tail.json()["id"]) / THREAD_STATE_FILENAME)) == "forked-tail-thread"
+    assert not has_branch_context_seed(session_directory(path, tail.json()["id"]))

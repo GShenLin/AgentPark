@@ -9,6 +9,7 @@ from typing import Any
 
 from src.file_transaction import append_text
 from src.file_transaction import atomic_write_text
+from src.native import jsonl as _native_jsonl
 
 from .node_memory_markdown import render_memory_markdown_entry
 from src.message_protocol import normalize_envelope
@@ -67,6 +68,13 @@ _JSON_ROLE_PATTERN = re.compile(rb'\A\s*\{\s*"id"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*
 
 def read_jsonl_records_for_roles(path: str, roles: set[str]) -> Iterator[dict[str, Any]]:
     """Read chronological dialogue without materializing unrelated audit records."""
+    if _native_jsonl.is_available():
+        normalized = {str(role or "").strip().lower() for role in roles}
+        for line in _native_jsonl.scan_jsonl_lines_for_roles(path, normalized):
+            record = parse_record_line(line, line_number=0)
+            if record is not None and record["role"] in roles:
+                yield record
+        return
     with open(path, "rb") as handle:
         for line_number, raw in enumerate(handle, start=1):
             if (role := _sniff_json_role(raw)) and role not in roles:
@@ -175,6 +183,10 @@ def _decode_record_line(line: str, *, line_number: int) -> dict[str, Any] | None
 
 
 def read_record_ids(path: str) -> set[str]:
+    if not path or not os.path.exists(path):
+        return set()
+    if _native_jsonl.is_available():
+        return set(_native_jsonl.scan_record_ids(path))
     ids: set[str] = set()
     for record in _iter_jsonl_objects(path):
         record_id = str(record.get("id") or "").strip()

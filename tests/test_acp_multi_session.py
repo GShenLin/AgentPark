@@ -94,8 +94,20 @@ def test_acp_session_crud_copy_rejected_and_archive_reclaims_process(tmp_path, m
     with pytest.raises(AcpSessionUnsupportedError, match="session/fork"):
         copy_session(config_path, {"id": sid, "title": "Second"}, config)
 
-    # Branching from an earlier message on an active native ACP session is rejected with 422 before spawning ACP.
+    # Branching from an earlier message on an active native ACP session succeeds via a fresh
+    # seeded session, preserving control selections without binding the old native session_id.
+    from src.harness.acp_session_state import SESSION_META_FILENAME
+    from src.harness.acp_sessions import load_acp_branch_selections
+    from src.harness.branch_context import has_branch_context_seed
     from tests.test_node_knowledge_deposit import append_turn
+
+    (req.state_dir / SESSION_META_FILENAME).write_text(json.dumps({
+        "target_id": "antigravity",
+        "session_id": "native-1",
+        "selections": {"model": "gemini-4-neon", "thought_level": "high"},
+        "node_selections": {},
+        "pending_tools": {"old-tool": {"name": "wait"}},
+    }), encoding="utf-8")
     sess_dir_for_branch = session_directory(config_path, sid)
     append_turn(sess_dir_for_branch, 1)
     append_turn(sess_dir_for_branch, 2)
@@ -103,8 +115,71 @@ def test_acp_session_crud_copy_rejected_and_archive_reclaims_process(tmp_path, m
         f"/api/nodes/instances/{node_id}/sessions/{sid}/copy?graph_id=default",
         json={"up_to_message_id": "assistant-1"},
     )
-    assert mid_branch_resp.status_code == 422
-    assert "历史中间消息分支" in mid_branch_resp.json()["detail"]
+    assert mid_branch_resp.status_code == 200, mid_branch_resp.text
+    branched_id = mid_branch_resp.json()["id"]
+    assert mid_branch_resp.json()["title"] == "Second（分支）"
+    branched_dir = session_directory(config_path, branched_id)
+    branched_req = load_cli_request("acp_agent", HarnessContext(config_path, str(branched_dir), {"access_role": "developer"}))
+    assert not (branched_req.state_dir / "session.json").exists()
+    assert not (branched_req.state_dir / SESSION_META_FILENAME).exists()
+    assert load_acp_branch_selections(branched_req.state_dir) == {
+        "selections": {"model": "gemini-4-neon", "thought_level": "high"},
+        "node_selections": {},
+    }
+    assert has_branch_context_seed(branched_dir)
+
+    # First turn injects the truncated branch context once, then consumes the seed.
+    seen_prompts: list[str] = []
+
+    class _RecordingAdapter:
+        def is_alive(self):
+            return True
+
+        def prepare(self, context):
+            return SimpleNamespace()
+
+        def run(self, text, context):
+            seen_prompts.append(text)
+            return HarnessResult(text="branched-reply", metadata={})
+
+        def close(self):
+            pass
+
+    temp_manager = HarnessProcesses()
+    monkeypatch.setattr(HarnessProcesses, "_instance", temp_manager)
+    monkeypatch.setattr("src.harness.process_manager.create_adapter", lambda _hid: _RecordingAdapter())
+    monkeypatch.setattr("src.harness.install_manager.install_root", lambda hid: tmp_path / "inst-branch" / hid)
+    (tmp_path / "inst-branch").mkdir(parents=True, exist_ok=True)
+    acp_runner = AcpNode()
+    turn_ctx = {
+        "node_config_path": config_path,
+        "session_id": branched_id,
+        "memory_path": str(branched_dir / "memory.md"),
+        "messages_path": str(branched_dir / "messages.jsonl"),
+        "access_role": "developer",
+    }
+    acp_runner.on_input({"id": "new-u1", "role": "user", "text": "try option B"}, turn_ctx)
+    assert len(seen_prompts) == 1
+    assert "<branched_conversation_context>" in seen_prompts[0]
+    assert "cats original user 1" in seen_prompts[0]
+    assert "cats original assistant 1" in seen_prompts[0]
+    assert "cats original user 2" not in seen_prompts[0]
+    assert seen_prompts[0].endswith("try option B")
+    assert not has_branch_context_seed(branched_dir)
+
+    acp_runner.on_input({"id": "new-u2", "role": "user", "text": "follow up"}, turn_ctx)
+    assert seen_prompts[1] == "follow up"
+
+    # Re-branching a seeded session before its first turn carries the seed forward,
+    # and clear_harness_memory removes any pending seed file.
+    rebranched = copy_session(config_path, {"id": sid, "title": "Second"}, config, up_to_message_id="user-1")
+    rebranched_dir = session_directory(config_path, rebranched["id"])
+    assert has_branch_context_seed(rebranched_dir)
+    copied_seed = copy_session(config_path, rebranched, config)
+    copied_seed_dir = session_directory(config_path, copied_seed["id"])
+    assert has_branch_context_seed(copied_seed_dir)
+    clear_harness_memory(str(copied_seed_dir), config)
+    assert not has_branch_context_seed(copied_seed_dir)
 
     # Register a fake resident process under the session directory and verify archive reclaims it.
     manager = HarnessProcesses.instance()

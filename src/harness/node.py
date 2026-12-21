@@ -7,6 +7,7 @@ from nodes.agent_message_adapter import append_channel_meta, build_response_meta
 from nodes.base_node import BaseNode
 from nodes.agent_provider_runtime import stream_callback
 from src.config_loader import ConfigLoader
+from src.harness.branch_context import build_branch_context_prompt, clear_branch_context_seed
 from src.harness.contracts import HarnessContext
 from src.harness.process_manager import HarnessProcesses
 from src.harness.reasoning_config import reasoning_options
@@ -117,15 +118,22 @@ class HarnessNode(BaseNode):
         directory = node_directory
         if ctx.get("session_id") not in (None, "default"):
             directory = os.path.dirname(ctx["messages_path"])
+        branch_prefix = build_branch_context_prompt(
+            directory,
+            exclude_message_id=str(input_message.get("id") or ""),
+        )
+        effective_text = f"{branch_prefix}\n\n{text}" if branch_prefix else text
         try:
             response = manager.execute(
                 self.harness_id,
                 HarnessContext(config_path, directory, {**ctx, "input_envelope": input_message}),
-                text,
+                effective_text,
             )
         finally:
             if directory != node_directory and (self.harness_id != "acp_agent" or ctx.get("group_chat_id")):
                 manager.forget(directory)
+        if branch_prefix:
+            clear_branch_context_seed(directory)
         output_parts = response.metadata.get("output_parts")
         if isinstance(output_parts, list) and output_parts:
             parts = [*([{"type": "text", "text": response.text}] if response.text else []), *output_parts]

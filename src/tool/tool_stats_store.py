@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import threading
 from datetime import datetime
 from typing import Any
 
+from src.native import jsonl as _native_jsonl
 from src.tool.tool_execution_result import TERMINAL_ERROR_STATUSES
 from src.workspace_settings import get_workspace_cache_dir
 
@@ -23,6 +25,7 @@ DEFAULT_RECENT_TOOL_CALL_LIMIT = 50
 DEFAULT_FAILURE_ANALYSIS_LIMIT = 2000
 
 _LOCK = threading.Lock()
+_SUMMARY_CACHE: tuple[str, int, int, int, dict[str, Any]] | None = None
 
 
 def get_tool_stats_dir() -> str:
@@ -150,11 +153,13 @@ def append_tool_call_stat(record: dict[str, Any]) -> None:
 
 def load_tool_stats_summary() -> dict[str, Any]:
     with _LOCK:
-        return _load_summary_unlocked()
+        return copy.deepcopy(_load_summary_unlocked())
 
 
 def clear_tool_stats() -> str:
+    global _SUMMARY_CACHE
     with _LOCK:
+        _SUMMARY_CACHE = None
         for path in (get_tool_calls_log_path(), get_tool_stats_summary_path(), get_tool_stats_error_log_path()):
             try:
                 os.remove(path)
@@ -210,11 +215,22 @@ def _load_tool_call_records(*, limit: int | None) -> list[dict[str, Any]]:
     if not os.path.isfile(path):
         return []
 
+    if limit is not None and _native_jsonl.is_available():
+        with _LOCK:
+            tail_lines = _native_jsonl.read_jsonl_tail_lines(path, limit)
+        records: list[dict[str, Any]] = []
+        for text in tail_lines:
+            payload = json.loads(text)
+            if not isinstance(payload, dict):
+                raise ValueError("tool call log record must contain an object")
+            records.append(payload)
+        return records
+
     with _LOCK:
         with open(path, "r", encoding="utf-8") as handle:
             lines = handle.readlines()
 
-    records: list[dict[str, Any]] = []
+    records = []
     selected_lines = lines if limit is None else lines[-limit:]
     for line in selected_lines:
         text = line.strip()
@@ -229,13 +245,27 @@ def _load_tool_call_records(*, limit: int | None) -> list[dict[str, Any]]:
 
 
 def _load_summary_unlocked() -> dict[str, Any]:
+    global _SUMMARY_CACHE
     path = get_tool_stats_summary_path()
-    if not os.path.isfile(path):
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        _SUMMARY_CACHE = None
         return {"providers": {}}
+    norm_path = os.path.normcase(os.path.abspath(path))
+    if (
+        _SUMMARY_CACHE is not None
+        and _SUMMARY_CACHE[0] == norm_path
+        and _SUMMARY_CACHE[1] == stat.st_size
+        and _SUMMARY_CACHE[2] == stat.st_mtime_ns
+        and _SUMMARY_CACHE[3] == stat.st_ctime_ns
+    ):
+        return _SUMMARY_CACHE[4]
     with open(path, "r", encoding="utf-8") as handle:
         try:
             payload = json.load(handle)
         except json.JSONDecodeError as exc:
+            _SUMMARY_CACHE = None
             archive_path = _preserve_corrupt_summary_unlocked(path, exc)
             _write_tool_stats_error_unlocked(
                 "summary_recovery",
@@ -248,12 +278,20 @@ def _load_summary_unlocked() -> dict[str, Any]:
     providers = payload.get("providers")
     if not isinstance(providers, dict):
         payload["providers"] = {}
+    _SUMMARY_CACHE = (norm_path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, payload)
     return payload
 
 
 def _write_summary_unlocked(summary: dict[str, Any]) -> None:
+    global _SUMMARY_CACHE
     path = get_tool_stats_summary_path()
     _write_json_file_unlocked(path, summary)
+    try:
+        stat = os.stat(path)
+        norm_path = os.path.normcase(os.path.abspath(path))
+        _SUMMARY_CACHE = (norm_path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, summary)
+    except OSError:
+        _SUMMARY_CACHE = None
 
 
 def _write_json_file_unlocked(path: str, payload: dict[str, Any]) -> None:

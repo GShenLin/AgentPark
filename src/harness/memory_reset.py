@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 
+from .branch_context import clear_branch_context_seed
 from .file_lock import file_lease
 
 
@@ -69,6 +70,9 @@ def clear_harness_memory(node_directory: str, config: dict) -> tuple[str, ...]:
         cleared.extend(_clear_session_root(root, node))
     cleared.extend(_clear_acp_agent_memory(node))
     cleared.extend(_clear_managed_session(node, config))
+    removed_seed = clear_branch_context_seed(node)
+    if removed_seed:
+        cleared.append(removed_seed)
     return tuple(cleared)
 
 

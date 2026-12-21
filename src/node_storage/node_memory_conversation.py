@@ -9,8 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections import OrderedDict
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from threading import Lock
+
+from src.native import jsonl as _native_jsonl
 
 from .node_memory_paths import active_paths, iter_archive_date_dirs, node_memory_dir
 from .node_memory_records import parse_record_line
@@ -21,6 +24,7 @@ USER_ROLES = {"user", "human"}
 FINAL_ROLES = {"assistant", "agent", "system"}
 DIALOGUE_ROLES = FINAL_ROLES | {"assistant_progress"}
 ASSISTANT_ROLES = {"assistant", "agent", "assistant_progress"}
+BODY_ROLES = USER_ROLES | DIALOGUE_ROLES | {"voice"}
 
 
 @dataclass(frozen=True)
@@ -55,26 +59,104 @@ def _legacy_tool_reply(record: dict) -> tuple[str, bytes] | None:
     return None
 
 
-@lru_cache(maxsize=128)
-def _file_index(path: str, size: int, mtime_ns: int, ctime_ns: int) -> tuple[RecordLocation, ...]:
-    records = []
-    with open(path, "rb") as handle:
+@dataclass(frozen=True)
+class _CachedFileIndex:
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    line_count: int
+    head: bytes
+    tail: bytes
+    records: tuple[RecordLocation, ...]
+
+
+class _IncrementalFileIndex:
+    def __init__(self, maxsize: int = 128) -> None:
+        self._maxsize = maxsize
+        self._entries: OrderedDict[str, _CachedFileIndex] = OrderedDict()
+        self._lock = Lock()
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __call__(self, path: str, size: int, mtime_ns: int, ctime_ns: int) -> tuple[RecordLocation, ...]:
+        key = os.path.normcase(os.path.abspath(path))
+        with self._lock:
+            prev = self._entries.get(key)
+            if prev is not None and prev.size == size and prev.mtime_ns == mtime_ns and prev.ctime_ns == ctime_ns:
+                self._entries.move_to_end(key)
+                return prev.records
+
+        if _native_jsonl.is_available():
+            entry = self._scan_native(path, size, mtime_ns, ctime_ns, prev)
+        else:
+            entry = self._scan_python(path, size, mtime_ns, ctime_ns)
+
+        with self._lock:
+            self._entries[key] = entry
+            self._entries.move_to_end(key)
+            if len(self._entries) > self._maxsize:
+                self._entries.popitem(last=False)
+        return entry.records
+
+    def _scan_native(
+        self, path: str, size: int, mtime_ns: int, ctime_ns: int, prev: _CachedFileIndex | None,
+    ) -> _CachedFileIndex:
+        can_append = prev is not None and prev.ctime_ns == ctime_ns and size > prev.size
+        incremental, _, line_count, head, tail, raw_rows = _native_jsonl.index_messages_jsonl_incremental(
+            path,
+            size,
+            prev.size if can_append else 0,
+            prev.line_count if can_append else 0,
+            prev.head if can_append else None,
+            prev.tail if can_append else None,
+        )
+        new_records: list[RecordLocation] = []
+        for offset, length, role, record_id, digest, tool_count, dialogue_json, legacy_json, needs_python_id in raw_rows:
+            body: dict | None = None
+            legacy: tuple[str, bytes] | None = None
+            if dialogue_json is not None:
+                parsed = parse_record_line(dialogue_json, line_number=0)
+                if parsed is None:
+                    continue
+                role = parsed["role"]
+                record_id = parsed["id"]
+                body = parsed if role in BODY_ROLES else None
+                if legacy_json is not None:
+                    legacy = _legacy_tool_reply(parsed)
+            elif legacy_json is not None:
+                parsed = parse_record_line(legacy_json, line_number=0)
+                if parsed is not None:
+                    legacy = _legacy_tool_reply(parsed)
+            new_records.append(
+                RecordLocation(path, offset, length, role, record_id, digest, tool_count, body, legacy)
+            )
+        combined = (prev.records + tuple(new_records)) if (incremental and prev is not None) else tuple(new_records)
+        return _CachedFileIndex(size, mtime_ns, ctime_ns, line_count, bytes(head), bytes(tail), combined)
+
+    def _scan_python(self, path: str, size: int, mtime_ns: int, ctime_ns: int) -> _CachedFileIndex:
+        records = []
         line_number = 0
-        while handle.tell() < size:
-            offset = handle.tell()
-            raw = handle.readline(size - offset)
-            line_number += 1
-            record = parse_record_line(raw.decode("utf-8"), line_number=line_number)
-            if record is None:
-                continue
-            role = record["role"]
-            records.append(RecordLocation(
-                path, offset, len(raw), role, record["id"], hashlib.sha256(raw).hexdigest(),
-                sum(1 for part in record["parts"] if part.get("type") == "tool_call"),
-                record if role in USER_ROLES | DIALOGUE_ROLES | {"voice"} else None,
-                _legacy_tool_reply(record),
-            ))
-    return tuple(records)
+        with open(path, "rb") as handle:
+            while handle.tell() < size:
+                offset = handle.tell()
+                raw = handle.readline(size - offset)
+                line_number += 1
+                record = parse_record_line(raw.decode("utf-8"), line_number=line_number)
+                if record is None:
+                    continue
+                role = record["role"]
+                records.append(RecordLocation(
+                    path, offset, len(raw), role, record["id"], hashlib.sha256(raw).hexdigest(),
+                    sum(1 for part in record["parts"] if part.get("type") == "tool_call"),
+                    record if role in BODY_ROLES else None,
+                    _legacy_tool_reply(record),
+                ))
+        return _CachedFileIndex(size, mtime_ns, ctime_ns, line_number, b"", b"", tuple(records))
+
+
+_file_index = _IncrementalFileIndex(maxsize=128)
 
 
 def _locations(memory_path: str, messages_path: str) -> list[RecordLocation]:

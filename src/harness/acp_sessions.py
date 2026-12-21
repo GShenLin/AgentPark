@@ -14,6 +14,8 @@ from .acp_content import acp_content_to_output
 from .acp_controls import controls, initialize, supports_steering
 from .acp_events import AcpEvents
 from .acp_session_state import AcpSessionState, SESSION_META_FILENAME, load_session_meta
+
+BRANCH_SELECTIONS_FILENAME = "branch_selections.json"
 from .acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
 from .adapters.cli_session import string_field, write_json
 from .config import load_cli_request
@@ -76,14 +78,35 @@ def _mcp_servers_for(req: Any, *, mcp_capabilities: dict | None = None) -> list[
     return build_acp_mcp_servers(req, mcp_capabilities=mcp_capabilities)
 
 
-def fork_acp_session(
-    config_path: str,
-    config: dict,
-    source_dir: Path,
-    destination: Path,
-    *,
-    truncated: bool = False,
-) -> None:
+def load_acp_branch_selections(state_dir: Path) -> dict[str, Any]:
+    path = Path(state_dir) / BRANCH_SELECTIONS_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def prepare_acp_branched_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:
+    """Carry over per-session ACP control selections for a fresh mid-history branched session."""
+    raw_acp_config = config.get("acp_config")
+    if raw_acp_config is None or raw_acp_config == DEFAULT_CONFIG:
+        return
+    source_req = _build_acp_request(config_path, config, source_dir)
+    meta = load_acp_branch_selections(source_req.state_dir) or load_session_meta(source_req.state_dir)
+    selections = meta.get("selections")
+    node_selections = meta.get("node_selections")
+    if not isinstance(selections, dict) or not isinstance(node_selections, dict):
+        return
+    dest_req = _build_acp_request(config_path, config, destination)
+    dest_req.state_dir.mkdir(parents=True, exist_ok=True)
+    write_json(
+        dest_req.state_dir / BRANCH_SELECTIONS_FILENAME,
+        {"selections": dict(selections), "node_selections": dict(node_selections)},
+    )
+
+
+def fork_acp_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:
     """Fork an active ACP native session into a copied AgentPark session directory."""
     raw_acp_config = config.get("acp_config")
     if raw_acp_config is None or raw_acp_config == DEFAULT_CONFIG:
@@ -97,10 +120,6 @@ def fork_acp_session(
     source_sid = string_field({"type": "session", **record}, "session_id")
     target_id, _ = source_req.acp_config
     target = TARGETS[target_id]
-    if truncated:
-        raise AcpSessionUnsupportedError(
-            f"当前 ACP 目标（{target.label}）暂不支持从历史中间消息分支；请从末尾消息分支或复制完整会话"
-        )
 
     with runtime_lease(target.installation):
         client = _open_short_lived_client(source_req, on_update=lambda _: None)

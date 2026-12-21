@@ -13,6 +13,7 @@ from ..acp_permission import NodePermission
 from ..acp_question import NodeQuestion
 from ..acp_remote_host import RemoteAcpHostCapabilities, build_remote_acp_directive, inspect_remote_acp_workspace
 from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pending_tools
+from ..acp_sessions import BRANCH_SELECTIONS_FILENAME, load_acp_branch_selections
 from ..acp_targets import TARGETS
 from ..acp_turn import run_acp_turn
 from ..install_manager import command_argv
@@ -117,17 +118,24 @@ class Adapter(ResidentCliAdapter):
                 raise ValueError('Missing AgentPark ACP node selections in session metadata.')
             changed = bool(saved_meta) and saved_meta['node_selections'] != selections
             if not restored_session or changed:
-                params['_meta'] = {'agentpark': {'selections': selections}}
-                effective_selections = selections
+                seed_meta = {} if restored_session else load_acp_branch_selections(request.state_dir)
+                seed_selections = (
+                    dict(seed_meta['selections'])
+                    if isinstance(seed_meta.get('selections'), dict) and seed_meta.get('node_selections') == selections
+                    else selections
+                )
+                params['_meta'] = {'agentpark': {'selections': seed_selections}}
+                effective_selections = seed_selections
             else:
                 effective_selections = {}
         else:
             # Preserve per-session control overrides while node defaults are unchanged;
             # apply the current node config whenever the session is new, its node config
             # changed, or persisted metadata predates node_selections tracking.
-            saved_node_selections = saved_meta.get('node_selections')
+            meta_for_selections = saved_meta if restored_session else load_acp_branch_selections(request.state_dir)
+            saved_node_selections = meta_for_selections.get('node_selections')
             if isinstance(saved_node_selections, dict) and saved_node_selections == selections:
-                saved_selections = saved_meta.get('selections')
+                saved_selections = meta_for_selections.get('selections')
                 effective_selections = dict(saved_selections) if isinstance(saved_selections, dict) else dict(selections)
             else:
                 effective_selections = dict(selections)
@@ -173,6 +181,7 @@ class Adapter(ResidentCliAdapter):
             client.on_update = parser.handle
         write_json(state, {'session_id': sid, 'cwd': request.cwd})
         self.session_state.save(request.state_dir)
+        (request.state_dir / BRANCH_SELECTIONS_FILENAME).unlink(missing_ok=True)
 
     @staticmethod
     def _replay_state_only(sid: str, params: dict, updates: list[tuple[str, dict]]) -> None:
