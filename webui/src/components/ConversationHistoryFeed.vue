@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { MessageEnvelope } from '../api'
 import type { ClipboardMessage } from '../messageClipboard'
 import { onScopeDispose, ref } from 'vue'
 import type { ConversationFeedContent } from './conversationFeedContent'
@@ -14,7 +15,7 @@ const props = defineProps<{
   scrollPosition: SessionScrollPosition
   historyReady: boolean
 }>()
-const emit = defineEmits<{ save: [string]; copy: [ClipboardMessage]; delete: [ConversationDeletion] }>()
+const emit = defineEmits<{ save: [string]; copy: [ClipboardMessage]; branch: [MessageEnvelope]; delete: [ConversationDeletion] }>()
 const feed = ref<HTMLElement | null>(null)
 const messageFeed = ref<InstanceType<typeof MemoryMessageFeed> | null>(null)
 const rendering = createDeferredHistoryRendering()
@@ -37,7 +38,7 @@ defineExpose({ scrollToBottom })
     <div ref="feed" class="session-feed chat-appearance" @scroll.passive="rememberPosition">
       <slot />
       <MemoryMessageFeed ref="messageFeed" v-bind="content" :scroll-element="feed" :scroll-position="scrollPosition"
-        @save-message="emit('save', $event)" @copy-message="emit('copy', $event)" @delete-message="emit('delete', $event)" />
+        @save-message="emit('save', $event)" @copy-message="emit('copy', $event)" @branch-message="emit('branch', $event)" @delete-message="emit('delete', $event)" />
     </div>
     <MemoryTurnNavigation v-if="feed && messageFeed?.turns.length" :container="feed" :turns="messageFeed.turns"
       :scroll-top="scrollPosition.top" :rendered-rows="messageFeed.virtualRows" :jump-to-virtual-turn="messageFeed.jumpToVirtualTurn" />

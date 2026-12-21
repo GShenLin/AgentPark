@@ -14,4 +14,7 @@ export interface ConversationFeedContent {
   graphId?: string
   wordWrap?: boolean
   compact?: boolean
+  canBranch?: boolean
+  branchDisabled?: boolean
+  branchTitle?: string
 }

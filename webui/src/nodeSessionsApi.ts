@@ -58,8 +58,11 @@ export function createNodeSession(target: SessionTarget) {
   return sessionRequest<NodeSession>(target, '', jsonRequest('POST', {}))
 }
 
-export function copyNodeSession(target: SessionTarget, id: string) {
-  return sessionRequest<NodeSession>(target, `/${encodeURIComponent(id)}/copy`, { method: 'POST' })
+export function copyNodeSession(target: SessionTarget, id: string, upToMessageId?: string) {
+  const init: RequestInit = upToMessageId
+    ? jsonRequest('POST', { up_to_message_id: upToMessageId })
+    : { method: 'POST' }
+  return sessionRequest<NodeSession>(target, `/${encodeURIComponent(id)}/copy`, init)
 }
 
 export function moveNodeSession(target: SessionTarget, id: string, anchorId: string, position: 'before' | 'after') {

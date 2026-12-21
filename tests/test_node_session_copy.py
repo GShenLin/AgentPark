@@ -18,8 +18,10 @@ from tests.test_node_message_queue import queue_app
 from tests.test_node_session_management import GRAPH, URL, archive, create
 
 
-def copy(client, source):
-    return client.post(f"{URL}/{source}/copy", params=GRAPH)
+def copy(client, source, *, up_to_message_id: str | None = None):
+    if up_to_message_id is None:
+        return client.post(f"{URL}/{source}/copy", params=GRAPH)
+    return client.post(f"{URL}/{source}/copy", params=GRAPH, json={"up_to_message_id": up_to_message_id})
 
 
 def history(client, session):
@@ -136,3 +138,144 @@ def test_codex_fork_uses_a_new_native_thread_and_failure_does_not_publish_sessio
     empty_copy = copy(client, empty).raise_for_status().json()["id"]
     assert not calls
     assert not (session_directory(path, empty_copy) / THREAD_STATE_FILENAME).exists()
+
+
+def test_branch_truncates_history_preserves_metadata_and_handles_checkpoints_and_archives(queue_app):
+    from src.conversation_context.checkpoint import FILENAME as CHECKPOINT_FILENAME
+    from src.node_storage.node_memory_store import append_node_memory_entry
+
+    client, _, path = queue_app
+    runtime_state_memory_store.replace(path, {"state": "idle"})
+    source = create(client, "Design thread")
+    source_dir = session_directory(path, source)
+    archive_dir = source_dir / "archive" / "2026-10-28"
+    archive_dir.mkdir(parents=True)
+    append_turn(archive_dir, 1)
+    append_turn(source_dir, 2)
+    append_node_memory_entry(
+        str(source_dir / "memory.md"),
+        str(source_dir / "messages.jsonl"),
+        "metadata",
+        {
+            "id": "meta-2",
+            "role": "metadata",
+            "parts": [{
+                "type": "structured",
+                "data": {
+                    "kind": "response_metadata",
+                    "scope": "final_assistant",
+                    "target": {"type": "message", "message_id": "assistant-2"},
+                    "response_metadata": {"model": "test"},
+                },
+            }],
+        },
+    )
+    append_turn(source_dir, 3)
+
+    records = load_recent_node_memory_records(str(source_dir / "memory.md"), str(source_dir / "messages.jsonl"), limit=None)
+    dialogue = [item for item in records if item["role"] in {"user", "assistant"}]
+    prefix = [{"id": item["id"], "record": encode({key: item.get(key) for key in ("role", "parts", "trace_id")})}
+              for item in dialogue[:2]]
+    save_checkpoint(source_dir, prefix, "Turn 1 summary")
+    before_source = history(client, source)
+
+    # Branch at assistant-2 (keeps turn 1 archive, turn 2 + meta-2, and valid checkpoint; drops turn 3).
+    branched = copy(client, source, up_to_message_id="assistant-2").raise_for_status().json()
+    assert branched["title"] == "Design thread（分支）"
+    branch_dir = session_directory(path, branched["id"])
+    branch_records = load_recent_node_memory_records(
+        str(branch_dir / "memory.md"), str(branch_dir / "messages.jsonl"), limit=None,
+    )
+    assert [item["id"] for item in branch_records] == ["user-1", "assistant-1", "user-2", "assistant-2", "meta-2"]
+    assert (branch_dir / CHECKPOINT_FILENAME).is_file()
+    context = load_agent_history_messages(
+        memory_path=str(branch_dir / "memory.md"), messages_path=str(branch_dir / "messages.jsonl"),
+        current_message=None, provider_id="test", public_base_url=None, settings=ConversationSettings(),
+    )
+    assert [(item["role"], item["content"]) for item in context] == [
+        ("assistant", CHECKPOINT_PREFIX + "Turn 1 summary"),
+        ("user", "cats original user 2"),
+        ("assistant", "cats original assistant 2"),
+    ]
+
+    # Branch at user-1 inside the archive dir (drops assistant-1, active messages, and stale checkpoint).
+    early = copy(client, source, up_to_message_id="user-1").raise_for_status().json()
+    early_dir = session_directory(path, early["id"])
+    early_records = load_recent_node_memory_records(
+        str(early_dir / "memory.md"), str(early_dir / "messages.jsonl"), limit=None,
+    )
+    assert [item["id"] for item in early_records] == ["user-1"]
+    assert not (early_dir / "messages.jsonl").exists()
+    assert not (early_dir / CHECKPOINT_FILENAME).exists()
+    assert "cats original user 1" in (early_dir / "archive" / "2026-10-28" / "memory.md").read_text(encoding="utf-8")
+    assert "cats original assistant 1" not in (early_dir / "archive" / "2026-10-28" / "memory.md").read_text(encoding="utf-8")
+
+    # Source session remains untouched.
+    assert history(client, source) == before_source
+
+
+def test_branch_validation_and_native_codex_mid_history_rejection(queue_app, monkeypatch):
+    from src.node_storage.node_memory_store import append_node_memory_entry
+
+    client, _, path = queue_app
+    runtime_state_memory_store.replace(path, {"state": "idle"})
+    source = create(client, "Branch validation")
+    source_dir = session_directory(path, source)
+    append_turn(source_dir, 1)
+    append_turn(source_dir, 2)
+    append_node_memory_entry(
+        str(source_dir / "memory.md"),
+        str(source_dir / "messages.jsonl"),
+        "metadata",
+        {
+            "id": "meta-tail",
+            "role": "metadata",
+            "parts": [{
+                "type": "structured",
+                "data": {
+                    "kind": "response_metadata",
+                    "scope": "final_assistant",
+                    "target": {"type": "message", "message_id": "assistant-2"},
+                    "response_metadata": {"model": "test"},
+                },
+            }],
+        },
+    )
+
+    before_dirs = set(source_dir.parent.iterdir())
+    assert copy(client, source, up_to_message_id="missing-id").status_code == 404
+    assert client.post(f"{URL}/{source}/copy", params=GRAPH, json={"up_to_message_id": "   "}).status_code == 422
+    assert client.post(f"{URL}/{source}/copy", params=GRAPH, json={"up_to_message_id": "user-1", "extra": 1}).status_code == 422
+    assert set(source_dir.parent.iterdir()) == before_dirs
+
+    # Switch node to codex_node with a native thread.
+    config = Path(path)
+    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8")), "type_id": "codex_node"}), encoding="utf-8")
+    write_selected_thread_id(str(source_dir / THREAD_STATE_FILENAME), "source-thread")
+    calls = []
+
+    class Client(CodexAppServerClient):
+        def __init__(self, command):
+            calls.append(command)
+
+        def request(self, method, params, **kwargs):
+            calls.append((method, params))
+            return {"thread": {"id": "forked-tail-thread"}}
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr("nodes.codex_node.runtime.app_server_client.CodexAppServerClient", Client)
+    monkeypatch.setattr("src.harness.install_manager.resolve_command", lambda *_: "test-codex")
+
+    # Mid-history branch is explicitly rejected with 422 without invoking Codex fork.
+    mid = copy(client, source, up_to_message_id="assistant-1")
+    assert mid.status_code == 422
+    assert not calls
+    assert set(source_dir.parent.iterdir()) == before_dirs
+
+    # Tail branch (even with trailing attached metadata) succeeds via native fork.
+    tail = copy(client, source, up_to_message_id="assistant-2")
+    assert tail.status_code == 200, tail.text
+    assert tail.json()["title"] == "Branch validation（分支）"
+    assert read_selected_thread_id(str(session_directory(path, tail.json()["id"]) / THREAD_STATE_FILENAME)) == "forked-tail-thread"

@@ -39,11 +39,12 @@ const props = defineProps<{
   requestedReadCompletionId: string | null
   voiceEnabled: boolean
   windowPaste: boolean
+  branchDisabled?: boolean
   nodeType?: string
   onHistory?: (target: SessionTarget, session: NodeSession, messages: MessageEnvelope[]) => void
   sendMessage: (sessionId: string, revision: string, timing: MessageSendTiming) => Promise<string>
 }>()
-const emit = defineEmits<{ completionRead: []; openSession: [id: string] }>()
+const emit = defineEmits<{ completionRead: []; openSession: [id: string]; branchMessage: [messageId: string] }>()
 const { lastError } = useGlobalState()
 const isDefaultSession = props.session.id === 'default'
 const report = (message: string) => { lastError.value = message }
@@ -143,6 +144,17 @@ async function sendDraft() {
   }
 }
 
+const isBranchDisabled = computed(() => !props.active || !!props.branchDisabled || props.session.processing || running.value)
+const branchTitle = computed(() => (props.session.processing || running.value)
+  ? t('memory.branchDisabledWhileProcessing')
+  : t('memory.branchSession'))
+
+function branchMessage(message: MessageEnvelope) {
+  const messageId = String(message.id || '').trim()
+  if (!messageId || isBranchDisabled.value) return
+  emit('branchMessage', messageId)
+}
+
 async function deleteMessage(target: ConversationDeletion) {
   if (!props.active) return
   try {
@@ -160,11 +172,12 @@ async function deleteMessage(target: ConversationDeletion) {
     :session-label="cliSessionLabel" :active-session-id="cliSessionState?.active_session_id ?? ''"
     :is-new-session="cliSessionState?.is_new_session ?? false" :loading="cliSessionLoading"
     @select="chooseCliSession" @refresh="refreshCliSessions" />
-  <ConversationHistoryFeed v-memo="[messages, activeLive, responseState, loading, problem, active]" :history-ready="!loading && !problem && active" :scroll-position="scrollPosition"
+  <ConversationHistoryFeed v-memo="[messages, activeLive, responseState, loading, problem, active, isBranchDisabled, branchTitle]" :history-ready="!loading && !problem && active" :scroll-position="scrollPosition"
     :content="{ messages, loadTurnDetails, markdownPreview: true, nodeId: target.nodeId, graphId: target.graphId,
+      canBranch: true, branchDisabled: isBranchDisabled, branchTitle,
       liveMessage: activeLive?.live_message, thinkingMessage: activeLive?.thinking_message,
       activityBlocks: activeLive?.activity_blocks, responseState }"
-    @copy="copyMessage" @save="openSaveMessageDialog" @delete="deleteMessage"
+    @copy="copyMessage" @save="openSaveMessageDialog" @branch="branchMessage" @delete="deleteMessage"
     @pointerdown.capture="requestRenderedCompletionRead" @wheel.passive.capture="requestRenderedCompletionRead"
     @keydown.capture="requestRenderedCompletionRead">
     <p v-if="loading" class="session-note" role="status">正在加载会话…</p>

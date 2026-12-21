@@ -26,6 +26,9 @@ const props = withDefaults(defineProps<{
   message: MessageEnvelope
   markdownPreview: boolean
   showActions?: boolean
+  showBranch?: boolean
+  branchDisabled?: boolean
+  branchTitle?: string
   deleteTitle?: string
   timeBelow?: boolean
   metadataDisclosure?: boolean
@@ -33,6 +36,8 @@ const props = withDefaults(defineProps<{
   ensureMetadata?: () => Promise<void>
 }>(), {
   showActions: true,
+  showBranch: false,
+  branchDisabled: false,
   metadataDisclosure: true,
   metadataDeferred: false,
 })
@@ -40,6 +45,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (event: 'save', text: string): void
   (event: 'copy', message: ClipboardMessage): void
+  (event: 'branch', message: MessageEnvelope): void
   (event: 'delete', message: MessageEnvelope | MessageEnvelope[]): void
 }>()
 
@@ -89,6 +95,8 @@ const canCopy = computed(() => !!copyContent.value.text || copyContent.value.att
 function canDelete() {
   return !!String((props.message as any)?.id || '').trim()
 }
+
+const canBranch = computed(() => props.showBranch && canDelete())
 
 function deletableMessages() {
   const associated = (props.message as any)?.__associatedMetadataMessages
@@ -172,15 +180,19 @@ void renderFeedMarkdown
       </div>
     </div>
     <MemoryMessageActions
-      v-if="(showActions && (canCopy || canDelete())) || (timeBelow && message.created_at)"
+      v-if="(showActions && (canCopy || canDelete() || canBranch)) || (timeBelow && message.created_at)"
       class="feed-actions"
       :show-save="showActions && !!copyContent.text"
       :show-copy="showActions && canCopy"
+      :show-branch="showActions && canBranch"
+      :branch-disabled="branchDisabled"
+      :branch-title="branchTitle"
       :show-delete="showActions && canDelete()"
       :delete-title="deleteTitle"
       :created-at="timeBelow ? message.created_at : undefined"
       @save="emit('save', copyContent.text)"
       @copy="emit('copy', copyContent)"
+      @branch="emit('branch', props.message)"
       @delete="emit('delete', deletableMessages())"
     />
     <MarkdownInteractionDialogs :interaction="markdownInteractions" />

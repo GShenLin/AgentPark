@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { MessageEnvelope } from '../api'
 import type { ClipboardMessage } from '../messageClipboard'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { computed, markRaw, onBeforeUnmount, toRef } from 'vue'
@@ -25,6 +26,7 @@ const props = withDefaults(defineProps<ConversationFeedContent & {
 const emit = defineEmits<{
   (event: 'saveMessage', text: string): void
   (event: 'copyMessage', message: ClipboardMessage): void
+  (event: 'branchMessage', message: MessageEnvelope): void
   (event: 'deleteMessage', target: ConversationDeletion): void
 }>()
 const feedEntries = useMemoryTurnEntries(toRef(props, 'messages'))
@@ -191,9 +193,13 @@ function ownedLiveResponses(entry: typeof feedEntries.value[number]): LiveRespon
               <MemoryMessageParts
                 :message="entry.message"
                 :markdown-preview="markdownPreview"
+                :show-branch="canBranch"
+                :branch-disabled="branchDisabled"
+                :branch-title="branchTitle"
                 time-below
                 @save="emit('saveMessage', $event)"
                 @copy="emit('copyMessage', $event)"
+                @branch="emit('branchMessage', $event)"
                 @delete="emit('deleteMessage', $event)"
               />
             </div>
@@ -203,10 +209,14 @@ function ownedLiveResponses(entry: typeof feedEntries.value[number]): LiveRespon
             :entry="entry"
             :network-retry="networkRetry?.userMessageId === entry.userMessage.id ? networkRetry : null"
             :compact="compact"
+            :show-branch="canBranch"
+            :branch-disabled="branchDisabled"
+            :branch-title="branchTitle"
             :load-turn-details="loadTurnDetails"
             :markdown-preview="markdownPreview"
             @save="emit('saveMessage', $event)"
             @copy="emit('copyMessage', $event)"
+            @branch="emit('branchMessage', $event)"
             @delete="emit('deleteMessage', $event)"
           />
           <MemoryLiveMessage
@@ -236,9 +246,13 @@ function ownedLiveResponses(entry: typeof feedEntries.value[number]): LiveRespon
         <MemoryMessageParts
           :message="entry.message"
           :markdown-preview="markdownPreview"
+          :show-branch="canBranch"
+          :branch-disabled="branchDisabled"
+          :branch-title="branchTitle"
           time-below
           @save="emit('saveMessage', $event)"
           @copy="emit('copyMessage', $event)"
+          @branch="emit('branchMessage', $event)"
           @delete="emit('deleteMessage', $event)"
         />
       </div>
@@ -248,10 +262,14 @@ function ownedLiveResponses(entry: typeof feedEntries.value[number]): LiveRespon
         :entry="entry"
         :network-retry="networkRetry?.userMessageId === entry.userMessage.id ? networkRetry : null"
         :compact="compact"
+        :show-branch="canBranch"
+        :branch-disabled="branchDisabled"
+        :branch-title="branchTitle"
         :load-turn-details="loadTurnDetails"
         :markdown-preview="markdownPreview"
         @save="emit('saveMessage', $event)"
         @copy="emit('copyMessage', $event)"
+        @branch="emit('branchMessage', $event)"
         @delete="emit('deleteMessage', $event)"
       />
       <MemoryLiveMessage

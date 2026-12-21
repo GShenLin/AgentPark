@@ -19,7 +19,7 @@ const composable = readFileSync(new URL('../src/composables/useNodeSessionChat.t
 describe('large node session input performance', () => {
   it('keeps immutable history shallow and skips the feed when only the draft changes', () => {
     expect(composable).toContain('const messages = shallowRef<MessageEnvelope[]>([])')
-    expect(chat).toContain('<ConversationHistoryFeed v-memo="[messages, activeLive, responseState, loading, problem, active]"')
+    expect(chat).toContain('<ConversationHistoryFeed v-memo="[messages, activeLive, responseState, loading, problem, active, isBranchDisabled, branchTitle]"')
   })
 
   it('wakes on its own session events and shows first text before history finishes', async () => {

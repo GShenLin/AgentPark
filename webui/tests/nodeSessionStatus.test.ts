@@ -146,6 +146,38 @@ test.each([false, true])('copy opens an independent session (source archived: %s
   expect(focus).not.toHaveBeenCalled()
 })
 
+test('branch button on a message copies up to that message, opens the new session, and focuses composer', async () => {
+  vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true,
+    querySelector: () => null, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  const storage = { getItem: () => 'source', setItem: vi.fn() }
+  vi.stubGlobal('localStorage', storage)
+  const source = { ...base, id: 'source', title: '原始会话' }
+  const branched = { ...base, id: 'branch-1', title: '原始会话（分支）' }
+  let sessions = [source]
+  vi.mocked(listNodeSessions).mockImplementation(async () => ({ sessions: [...sessions] }))
+  vi.mocked(copyNodeSession).mockImplementation(async () => { sessions = [branched, ...sessions]; return branched })
+  vi.mocked(readSessionLive).mockResolvedValue(idle)
+  vi.mocked(readSessionHistory).mockResolvedValue([
+    { id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'first question' }] },
+    { id: 'assistant-1', role: 'assistant', parts: [{ type: 'text', text: 'first answer' }] },
+  ])
+  const root = element()
+  const app = renderer.createApp(NodeSessionsPanel, { ...target, nodeType: 'agent_node' })
+  app.mount(root); unmount = () => app.unmount()
+  await flush()
+
+  const branchButtons = walk(root).filter(node => node.props['aria-label'] === t('memory.branchSession'))
+  expect(branchButtons).toHaveLength(2)
+  ;(branchButtons[1]!.props.onClick as (event: object) => void)({ stopPropagation() {} })
+  await flush()
+
+  expect(copyNodeSession).toHaveBeenCalledExactlyOnceWith(target, source.id, 'assistant-1')
+  expect(walk(root).find(node => node.props['aria-current'] === 'true')?.props['aria-label']).toBe(branched.title)
+  expect(storage.setItem).toHaveBeenLastCalledWith(expect.any(String), branched.id)
+  expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+})
+
 test('double-click renames the chosen desktop session inline without a toolbar command', async () => {
   vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true,

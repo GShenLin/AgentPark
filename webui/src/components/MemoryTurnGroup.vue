@@ -24,15 +24,21 @@ const props = withDefaults(defineProps<{
   entry: FeedTurnEntry
   markdownPreview: boolean
   compact?: boolean
+  showBranch?: boolean
+  branchDisabled?: boolean
+  branchTitle?: string
   networkRetry?: NetworkRetry | null
   loadTurnDetails: LoadMemoryTurnDetails
 }>(), {
   compact: false,
+  showBranch: false,
+  branchDisabled: false,
 })
 
 const emit = defineEmits<{
   (event: 'save', text: string): void
   (event: 'copy', message: ClipboardMessage): void
+  (event: 'branch', message: MessageEnvelope): void
   (event: 'delete', target: MessageEnvelope | MessageEnvelope[] | { kind: 'turn'; userMessage: MessageEnvelope }): void
 }>()
 
@@ -60,12 +66,16 @@ const ensureMetadata = details.load
         <MemoryMessageParts
           :message="displayEntry.userMessage"
           :markdown-preview="markdownPreview"
+          :show-branch="showBranch"
+          :branch-disabled="branchDisabled"
+          :branch-title="branchTitle"
           :delete-title="t('memory.deleteTurn')"
           time-below
           :metadata-deferred="metadataDeferred"
           :ensure-metadata="ensureMetadata"
           @save="emit('save', $event)"
           @copy="emit('copy', $event)"
+          @branch="emit('branch', $event)"
           @delete="emit('delete', { kind: 'turn', userMessage: displayEntry.userMessage })"
         />
       </article>
@@ -77,6 +87,9 @@ const ensureMetadata = details.load
           :entry="block"
           :markdown-preview="markdownPreview"
           :compact="compact"
+          :show-branch="showBranch"
+          :branch-disabled="branchDisabled"
+          :branch-title="branchTitle"
           :processing="block.processing"
           :sealed="block.sealed"
           :completed="block.completed"
@@ -85,6 +98,7 @@ const ensureMetadata = details.load
           :summary="block.summary"
           @save="emit('save', $event)"
           @copy="emit('copy', $event)"
+          @branch="emit('branch', $event)"
           @delete="emit('delete', $event)"
           @request-load="details.request"
         />
@@ -98,11 +112,15 @@ const ensureMetadata = details.load
           <MemoryMessageParts
             :message="block.message"
             :markdown-preview="markdownPreview"
+            :show-branch="showBranch"
+            :branch-disabled="branchDisabled"
+            :branch-title="branchTitle"
             time-below
             :metadata-deferred="metadataDeferred"
             :ensure-metadata="ensureMetadata"
             @save="emit('save', $event)"
             @copy="emit('copy', $event)"
+            @branch="emit('branch', $event)"
             @delete="emit('delete', $event)"
           />
           <MemoryTurnUsage :usage="tokenUsage.get(block.message.id)" />

@@ -184,15 +184,20 @@ async function openSentSession(id: string) {
   }
 }
 
-function copySelectedSession() {
+function copySelectedSession(upToMessageId?: string) {
   const source = session.value
   if (!source || source.processing || loading.value) return
   const nodeTarget = target.value
   void mutate(async () => {
-    const result = await copyNodeSession(nodeTarget, source.id)
+    const result = upToMessageId
+      ? await copyNodeSession(nodeTarget, source.id, upToMessageId)
+      : await copyNodeSession(nodeTarget, source.id)
     if (target.value !== nodeTarget) return
     sessions.value = [result, ...sessions.value.filter(row => row.id !== result.id)]
-    if (selectedId.value === source.id) select(result.id)
+    if (selectedId.value === source.id && select(result.id) && upToMessageId && !props.mobile) {
+      await nextTick()
+      if (selectedId.value === result.id) chat.value?.focusInput()
+    }
     refresh()
   })
 }
@@ -339,7 +344,7 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
           </ActionButton>
           <ActionButton v-if="!mobile && session && canCopySession" compact :disabled="loading || busy || session.processing"
             :title="session.processing ? '请等当前会话处理结束后再复制' : '复制对话历史并打开新会话'"
-            @click="copySelectedSession">复制会话</ActionButton>
+            @click="copySelectedSession()">复制会话</ActionButton>
           <ActionButton v-if="session && !mobile" compact :disabled="loading || busy" @click="openDeposit">沉淀到知识库</ActionButton>
           <ActionButton v-if="!mobile && session?.archived" compact :disabled="busy" @click="clearArchived([session])">清除此会话</ActionButton>
           <slot v-if="!mobile" name="actions" />
@@ -355,9 +360,9 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
       <p v-if="notice" class="session-status" role="status">{{ notice }}</p>
       <slot v-if="readOnly && session && scrollPosition" name="history" :scroll-position="scrollPosition" :target="target" :session="session" :active="active" />
       <NodeSessionChat v-else-if="session && scrollPosition" :key="`${session.id}/${session.archived}`" ref="chat" :target="target" :session="session" :scroll-position="scrollPosition"
-        :requested-read-completion-id="requestedReadCompletionId"
+        :requested-read-completion-id="requestedReadCompletionId" :branch-disabled="busy || loading"
         :active="active" :voice-enabled="voiceEnabled" :window-paste="windowPaste" :node-type="nodeType" :send-message="sendMessage" :on-history="onHistory"
-        @completion-read="refresh()" @open-session="openSentSession" />
+        @completion-read="refresh()" @open-session="openSentSession" @branch-message="copySelectedSession($event)" />
       <NodeSessionDepositDialog v-if="active && depositOpen && session" :target="target" :session="session"
         @saved="notice = $event" @close="depositOpen = false" />
     </div>

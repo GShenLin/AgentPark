@@ -3,7 +3,7 @@ import os
 import re
 from typing import Literal
 
-from fastapi import HTTPException, Request
+from fastapi import Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.harness.memory_reset import clear_harness_memory
@@ -12,7 +12,8 @@ from src.harness.process_manager import HarnessProcesses
 from src.node_storage.node_execution_context import resolve_node_storage_paths
 from .node_live_payload import build_live_output_payload
 from .node_knowledge_deposit import NodeKnowledgeDeposit
-from .node_session_copy import copy_session
+from .node_session_copy import SessionBranchUnsupportedError, copy_session
+from src.node_storage.session_snapshot import SessionMessageNotFound
 from .node_session_deletion import SessionMessageSelection, SessionTurnSelection, delete_session_records
 from src.node_storage.node_event_sequence import bump_node_event_seq
 from src.node_storage.node_memory_store import clear_conversation_history
@@ -45,6 +46,11 @@ class ArchivedSelection(BaseModel):
 class SessionDeposit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     library_id: str = Field(min_length=1)
+
+
+class SessionCopyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    up_to_message_id: str | None = Field(default=None, min_length=1)
 
 
 def _title(value: object) -> str:
@@ -122,10 +128,16 @@ class NodeSessionsApi(HostBoundService):
         return _session_view(session, False)
 
     def copy_node_session(self, node_id: str, session_id: str,
+                          payload: SessionCopyRequest | None = Body(default=None),
                           graph_id: str = "", request: Request = None):
         from src.harness.acp_sessions import AcpSessionUnsupportedError
 
         graph, node, path = self._session_context(node_id, graph_id, request)
+        up_to_message_id = None
+        if payload is not None and payload.up_to_message_id is not None:
+            up_to_message_id = payload.up_to_message_id.strip()
+            if not up_to_message_id:
+                raise HTTPException(422, "up_to_message_id must not be blank")
         config = _read_json_dict(path)
         result = {}
 
@@ -134,15 +146,17 @@ class NodeSessionsApi(HostBoundService):
                 raise HTTPException(409, "智能体正在删除，无法复制会话")
             source = _session(path, session_id)
             if session_id in inflight_sessions(state):
-                raise HTTPException(409, "请等当前会话处理结束后再复制")
-            result.update(copy_session(path, source, config))
+                raise HTTPException(409, "请等当前会话处理结束后再分支" if up_to_message_id else "请等当前会话处理结束后再复制")
+            result.update(copy_session(path, source, config, up_to_message_id=up_to_message_id))
 
         try:
             runtime_state_memory_store.update(path, copy)
-        except AcpSessionUnsupportedError as exc:
+        except SessionMessageNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (AcpSessionUnsupportedError, SessionBranchUnsupportedError) as exc:
             raise HTTPException(422, str(exc)) from exc
         except (RuntimeError, OSError, ValueError) as exc:
-            raise HTTPException(500, f"复制会话失败：{exc}") from exc
+            raise HTTPException(500, f"{'分支' if up_to_message_id else '复制'}会话失败：{exc}") from exc
         self._sessions_changed(graph, node)
         return _session_view(result, False)
 

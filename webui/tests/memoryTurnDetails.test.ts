@@ -71,7 +71,7 @@ describe('lazy process per turn', () => {
     expect(html).toContain('data-turn-key="turn-u1"')
     expect(html).not.toContain('class="turn-head"')
     expect(html).not.toContain('class="turn-message-head"')
-    const copyAndTime = /class="[^"]*\bmessage-copy\b[^"]*"[^>]*>[\s\S]*?<\/button>\s*<time class="message-action-time"/g
+    const copyAndTime = /class="[^"]*\bmessage-copy\b[^"]*"[^>]*>[\s\S]*?<\/button>(?:\s|<!--[\s\S]*?-->)*<time class="message-action-time"/g
     expect(html.match(copyAndTime)).toHaveLength(2)
     expect(html.match(/\bmessage-action-button\b/g)).toHaveLength(6)
     expect(html).not.toContain('has-message-time')

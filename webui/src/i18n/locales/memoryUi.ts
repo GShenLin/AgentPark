@@ -83,6 +83,8 @@ const messages: Record<string, readonly [string, string]> = {
   'memory.progressTool.other': ['{count} tools', '{count} 次工具调用'],
   'memory.deleteProgress': ['Delete entire progress group', '删除这组处理记录'],
   'memory.deleteMessage': ['Delete this message', '删除这条消息'],
+  'memory.branchSession': ['Branch to new session', '从此消息分支到新会话'],
+  'memory.branchDisabledWhileProcessing': ['Wait until the current session finishes before branching', '请等当前会话处理结束后再分支'],
   'memory.userTurn': ['User turn', '用户回合'],
   'memory.role.assistant': ['Assistant', '助手'],
   'memory.role.system': ['System', '系统'],

@@ -323,6 +323,9 @@ onBeforeUnmount(() => {
           compact: true,
           nodeId: targetNodeId,
           graphId: targetGraphId,
+          canBranch: targetSupportsSessions && !!activeSessionId,
+          branchDisabled: sending || targets.branching.value || feed.running.value,
+          branchTitle: feed.running.value ? t('memory.branchDisabledWhileProcessing') : t('memory.branchSession'),
           liveMessage: feed.liveMessage.value,
           thinkingMessage: feed.thinkingMessage.value,
           activityMessage: feed.activityMessage.value,
@@ -331,6 +334,7 @@ onBeforeUnmount(() => {
         }"
         @copy="copyMessage"
         @save="openSaveMessageDialog"
+        @branch="targets.branchSession(String($event.id || '')).then(ok => { if (ok) { sendError = ''; void nextTick(focusComposer) } }).catch(err => { sendError = appErrorMessage(err) })"
         @delete="feed.deleteMessage"
       >
         <p v-if="feed.loading.value" class="side-chat-note" role="status">{{ t('nodeUi.loading') }}</p>

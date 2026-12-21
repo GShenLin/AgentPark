@@ -76,7 +76,14 @@ def _mcp_servers_for(req: Any, *, mcp_capabilities: dict | None = None) -> list[
     return build_acp_mcp_servers(req, mcp_capabilities=mcp_capabilities)
 
 
-def fork_acp_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:
+def fork_acp_session(
+    config_path: str,
+    config: dict,
+    source_dir: Path,
+    destination: Path,
+    *,
+    truncated: bool = False,
+) -> None:
     """Fork an active ACP native session into a copied AgentPark session directory."""
     raw_acp_config = config.get("acp_config")
     if raw_acp_config is None or raw_acp_config == DEFAULT_CONFIG:
@@ -90,6 +97,10 @@ def fork_acp_session(config_path: str, config: dict, source_dir: Path, destinati
     source_sid = string_field({"type": "session", **record}, "session_id")
     target_id, _ = source_req.acp_config
     target = TARGETS[target_id]
+    if truncated:
+        raise AcpSessionUnsupportedError(
+            f"当前 ACP 目标（{target.label}）暂不支持从历史中间消息分支；请从末尾消息分支或复制完整会话"
+        )
 
     with runtime_lease(target.installation):
         client = _open_short_lived_client(source_req, on_update=lambda _: None)

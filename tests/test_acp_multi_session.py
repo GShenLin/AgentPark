@@ -94,6 +94,18 @@ def test_acp_session_crud_copy_rejected_and_archive_reclaims_process(tmp_path, m
     with pytest.raises(AcpSessionUnsupportedError, match="session/fork"):
         copy_session(config_path, {"id": sid, "title": "Second"}, config)
 
+    # Branching from an earlier message on an active native ACP session is rejected with 422 before spawning ACP.
+    from tests.test_node_knowledge_deposit import append_turn
+    sess_dir_for_branch = session_directory(config_path, sid)
+    append_turn(sess_dir_for_branch, 1)
+    append_turn(sess_dir_for_branch, 2)
+    mid_branch_resp = client.post(
+        f"/api/nodes/instances/{node_id}/sessions/{sid}/copy?graph_id=default",
+        json={"up_to_message_id": "assistant-1"},
+    )
+    assert mid_branch_resp.status_code == 422
+    assert "历史中间消息分支" in mid_branch_resp.json()["detail"]
+
     # Register a fake resident process under the session directory and verify archive reclaims it.
     manager = HarnessProcesses.instance()
     sess_dir = session_directory(config_path, sid).resolve()

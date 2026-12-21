@@ -11,6 +11,9 @@ withDefaults(defineProps<{
   disabled?: boolean
   showSave?: boolean
   showCopy?: boolean
+  showBranch?: boolean
+  branchDisabled?: boolean
+  branchTitle?: string
   showDelete?: boolean
   deleteTitle?: string
   createdAt?: string
@@ -18,12 +21,15 @@ withDefaults(defineProps<{
   disabled: false,
   showSave: true,
   showCopy: true,
+  showBranch: false,
+  branchDisabled: false,
   showDelete: true,
 })
 
 const emit = defineEmits<{
   (event: 'save'): void
   (event: 'copy'): void
+  (event: 'branch'): void
   (event: 'delete'): void
 }>()
 </script>
@@ -62,6 +68,34 @@ const emit = defineEmits<{
           fill="currentColor"
           d="M8 7a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2V7Zm2 0v11h8V7h-8ZM4 3h9v2H5v10H3V4a1 1 0 0 1 1-1Z"
         />
+      </svg>
+    </ActionButton>
+    <ActionButton
+      v-if="showBranch && !deleteDisabled"
+      class="message-action-button message-branch"
+      icon
+      compact
+      :title="branchTitle ?? t('memory.branchSession')"
+      :aria-label="branchTitle ?? t('memory.branchSession')"
+      :disabled="disabled || branchDisabled"
+      @click.stop="emit('branch')"
+    >
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="M4.5 12H9.5Q11.5 12 12.9 10.6L19 5" />
+        <path d="M14.5 5H19v4.5" />
+        <path d="M13.5 13.5L19 19" />
+        <path d="M19 14.5V19h-4.5" />
       </svg>
     </ActionButton>
     <time v-if="createdAt" class="message-action-time" :datetime="createdAt" :title="createdAt">

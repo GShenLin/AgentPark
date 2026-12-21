@@ -19,6 +19,9 @@ const props = withDefaults(defineProps<{
   entry: FeedProgressGroupEntry
   markdownPreview: boolean
   compact?: boolean
+  showBranch?: boolean
+  branchDisabled?: boolean
+  branchTitle?: string
   processing?: boolean
   sealed?: boolean
   completed?: boolean
@@ -27,6 +30,8 @@ const props = withDefaults(defineProps<{
   summary?: LatestTurnProgressSummary | null
 }>(), {
   compact: false,
+  showBranch: false,
+  branchDisabled: false,
   processing: false,
   sealed: false,
   completed: false,
@@ -38,6 +43,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (event: 'save', text: string): void
   (event: 'copy', message: ClipboardMessage): void
+  (event: 'branch', message: MessageEnvelope): void
   (event: 'delete', messages: MessageEnvelope | MessageEnvelope[]): void
   (event: 'requestLoad'): void
 }>()
@@ -146,8 +152,12 @@ function groupLabel() {
           <MemoryMessageParts
             :message="message"
             :markdown-preview="markdownPreview"
+            :show-branch="showBranch"
+            :branch-disabled="branchDisabled"
+            :branch-title="branchTitle"
             @save="emit('save', $event)"
             @copy="emit('copy', $event)"
+            @branch="emit('branch', $event)"
             @delete="emit('delete', $event)"
           />
         </div>

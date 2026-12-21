@@ -1,7 +1,7 @@
 import { computed, ref, type Ref } from 'vue'
 import { listGraphs, listNodeInstanceConfigs, type GraphInfo } from '../api'
 import { appErrorMessage } from '../appErrorMessage'
-import { listNodeSessions, type NodeSession } from '../nodeSessionsApi'
+import { copyNodeSession, listNodeSessions, type NodeSession } from '../nodeSessionsApi'
 import { supportsNodeSessions } from '../nodeSessionSupport'
 import type { AgentBoardContext } from './agent-board/context'
 import { NEW_SIDE_CHAT_SESSION, readSelectionSendPreference } from './selectionSend'
@@ -21,6 +21,7 @@ export function useSelectionSendTargets(options: {
   const sessions = ref<NodeSession[]>([])
   const selectedSessionId = ref(NEW_SIDE_CHAT_SESSION)
   const loadingAgents = ref(false)
+  const branching = ref(false)
   const loadError = ref('')
 
   let projectsVersion = 0
@@ -183,6 +184,23 @@ export function useSelectionSendTargets(options: {
     selectedSessionId.value = created.id
   }
 
+  async function branchSession(messageId: string) {
+    const trimmed = messageId.trim()
+    const graphId = targetGraphId.value
+    const nodeId = targetNodeId.value
+    const sessionId = activeSessionId.value
+    if (!trimmed || !graphId || !nodeId || !sessionId || branching.value) return false
+    branching.value = true
+    try {
+      const created = await copyNodeSession({ graphId, nodeId }, sessionId, trimmed)
+      if (!options.open.value || targetGraphId.value !== graphId || targetNodeId.value !== nodeId) return false
+      attachCreatedSession(created)
+      return true
+    } finally {
+      branching.value = false
+    }
+  }
+
   function cancelPending() {
     projectsVersion += 1
     agentsVersion += 1
@@ -198,6 +216,7 @@ export function useSelectionSendTargets(options: {
     selectedSessionId,
     activeSessionId,
     loadingAgents,
+    branching,
     loadError,
     selectedAgent,
     targetSupportsSessions,
@@ -207,6 +226,7 @@ export function useSelectionSendTargets(options: {
     selectAgent,
     startNewSession,
     attachCreatedSession,
+    branchSession,
     cancelPending,
   }
 }
