@@ -3,6 +3,7 @@ name = "agentpark-desktop"
 version = "0.1.0"
 description = "AgentPark native Windows desktop host powered by Tauri + WebView2"
 edition = "2021"
+rust-version = "1.92"
 
 [[bin]]
 name = "AgentParkDesktop"

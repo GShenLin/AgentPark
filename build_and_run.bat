@@ -54,12 +54,14 @@ echo [INFO] Startup transcript: %AGENTPARK_STARTUP_LOG%
 :startup_attempt
 cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 set "AGENTPARK_SERVER_LAUNCHED="
+set "AGENTPARK_RUST_SETUP_FAILED="
 set "AGENTPARK_DEPENDENCY_UPDATE_FAILED="
 >> "%AGENTPARK_STARTUP_LOG%" echo [INFO] Starting build and readiness check; completed repairs: !AGENTPARK_REPAIR_COUNT!
 rem Only startup/repair output is captured; interactive Companion retains its console.
 call :prepare_startup 3>&1 >> "%AGENTPARK_STARTUP_LOG%" 2>&1
 set "AGENTPARK_START_EXIT=!errorlevel!"
 if "!AGENTPARK_START_EXIT!"=="0" goto startup_ready
+if defined AGENTPARK_RUST_SETUP_FAILED goto startup_failed
 cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 echo [ERROR] Startup failed with exit code !AGENTPARK_START_EXIT!. See %AGENTPARK_STARTUP_LOG%
 powershell -NoProfile -Command "Get-Content -LiteralPath $env:AGENTPARK_STARTUP_LOG -Encoding UTF8 -Tail 24"
@@ -139,21 +141,15 @@ if errorlevel 1 (
 )
 echo [INFO] Using Python: %PYTHON_EXE%
 
-echo [INFO] Checking native Rust Computer Use extension...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\build_native_rust.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%" -PythonExe "%PYTHON_EXE%"
-if errorlevel 1 (
-    echo [ERROR] Failed to build native Rust Computer Use extension.
-    call :maybe_pause
-    exit /b 1
+rem Keep the prompt on the console (handle 3) and compiler output in the transcript.
+call :progress "Checking Rust and building native components..."
+"%PYTHON_EXE%" "%AGENTPARK_WORKSPACE_ROOT%\scripts\windows_rust_build.py" >&3
+if "!errorlevel!"=="2" (
+    rem A declined or failed install must never trigger autonomous repair.
+    set "AGENTPARK_RUST_SETUP_FAILED=1"
+    exit /b 2
 )
-
-echo [INFO] Checking node window runtime dependencies...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\ensure_node_window_runtime.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%"
-if errorlevel 1 (
-    echo [ERROR] Failed to prepare node window runtime dependencies.
-    call :maybe_pause
-    exit /b 1
-)
+if errorlevel 1 exit /b 1
 
 call :ensure_rg
 call :register_folder_context_menu

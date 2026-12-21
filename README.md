@@ -111,6 +111,8 @@ See [Core Concepts &amp; Lifecycle](docs/platform-concepts.md) and [Architecture
 .\build_and_run.bat
 ```
 
+Windows builds require Visual Studio C++ Build Tools, the Windows SDK, and MSVC Rust and Cargo 1.92 or later matching your Python architecture. If Rust is missing or incompatible, enter `Y` to install or update the stable toolchain. The launcher uses WinGet if rustup is missing. Any other answer cancels startup. Background launches never install Rust automatically.
+
 **Linux / macOS (POSIX shell, project root):**
 
 ```sh

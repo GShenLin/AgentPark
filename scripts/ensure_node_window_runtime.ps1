@@ -53,7 +53,8 @@ if (Test-DesktopHostUpToDate) {
     exit 0
 }
 
-$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$cargoBin = Join-Path $cargoHome 'bin'
 if (Test-Path -LiteralPath $cargoBin -PathType Container) {
     $env:Path = "$cargoBin;$env:Path"
 }

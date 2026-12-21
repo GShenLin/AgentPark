@@ -111,6 +111,8 @@
 .\build_and_run.bat
 ```
 
+Windows 构建需要 Visual Studio C++ 生成工具、Windows SDK，以及与 Python 架构匹配的 MSVC 版 Rust 和 Cargo（1.92 或更高）。工具链缺失或不兼容时，输入 `Y` 并回车即可安装或更新稳定版。首次安装 rustup 会使用 WinGet。直接回车或输入其他内容会取消启动，后台启动不会自动安装。
+
 **Linux / macOS（POSIX shell，在项目根目录运行）：**
 
 ```sh
