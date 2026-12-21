@@ -7,6 +7,7 @@ import subprocess
 import shutil
 import threading
 import sys
+import sysconfig
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -242,6 +243,7 @@ def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runti
     binaries = root / "bin"
     binaries.mkdir()
     (scripts / "sync_before_restart.ps1").write_text("exit 0\n", encoding="utf-8")
+    (scripts / "build_native_rust.ps1").write_text("exit 0\n", encoding="utf-8")
     (scripts / "ensure_node_window_runtime.ps1").write_text(f"exit {runtime_exit}\n", encoding="utf-8")
     (binaries / "rg.cmd").write_text("@exit /b 0\n", encoding="utf-8")
     (binaries / "npm.cmd").write_text(
@@ -251,9 +253,18 @@ def test_canonical_build_records_failure_and_preserves_exit_code(tmp_path, runti
         f'@set "PYTHON_EXE={sys.executable}"\n@exit /b 0\n', encoding="utf-8")
     (scripts / "repair_startup.bat").write_text(f'@exit /b {repair_exit}\n', encoding="utf-8")
     canonical = Path(__file__).resolve().parents[1] / "build_and_run.bat"
-    shutil.copyfile(canonical, root / "build_and_run.bat")    shutil.copyfile(canonical.parent / "scripts/windows_build_cache.py", scripts / "windows_build_cache.py")
+    shutil.copyfile(canonical, root / "build_and_run.bat")
+    shutil.copyfile(canonical.parent / "scripts/windows_rust_build.py", scripts / "windows_rust_build.py")
+    desktop = root / "desktop/tauri-host"
+    desktop.mkdir(parents=True)
+    shutil.copyfile(canonical.parent / "desktop/tauri-host/Cargo.toml", desktop / "Cargo.toml")
+    arch = {"win-amd64": "x86_64", "win-arm64": "aarch64", "win32": "i686"}[sysconfig.get_platform()]
+    for tool in ("cargo", "rustc"):
+        (binaries / f"{tool}.cmd").write_text(
+            f"@echo release: 1.100.1\n@echo host: {arch}-pc-windows-msvc\n", encoding="utf-8")
+    shutil.copyfile(canonical.parent / "scripts/windows_build_cache.py", scripts / "windows_build_cache.py")
     log = root / "build.log"
-    env = {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+    env = {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"], "CARGO_HOME": str(root),
            "AGENTPARK_NO_PAUSE": "1", "AGENTPARK_STARTUP_LOG": str(log)}
     result = subprocess.run(["cmd.exe", "/d", "/c", str(root / "build_and_run.bat")],
                             env=env, cwd=root, capture_output=True, timeout=15)
