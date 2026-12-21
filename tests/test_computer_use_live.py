@@ -31,6 +31,24 @@ def wait_for(predicate):
         sleep(.003)
 
 
+def test_live_actor_can_dispatch_after_an_arbitrarily_long_review(game, monkeypatch):
+    from types import SimpleNamespace
+    from src.computer_use.fast_actor import turn_control
+    from src.computer_use.fast_actor.live import Decision
+    from src.computer_use.realtime.drive import Drive
+    service, device = game
+    clock = perf_counter
+    def decide(**kwargs):
+        if not device.events:
+            monkeypatch.setattr(turn_control, 'perf_counter', lambda: clock() + 86400)
+            assert not kwargs['cancel'].is_set()
+            return Decision(kind='drive', summary='after a day', drive=Drive(view='pan', keys=['w'], keys_ms=75))
+        return Decision(kind='done', summary='verified')
+    result = run_actor(service, SimpleNamespace(decide_live=decide), gameplay=live(service))
+    assert result.status == 'completed' and result.elapsed_ms >= 86400000
+    assert device.events == [('w', True), ('w', False)]
+
+
 def test_async_camera_and_movement_share_writer_while_vision_waits(game, monkeypatch):
     service, device = game
     changes, reviews, threads = [], [], set()
@@ -179,7 +197,7 @@ def test_hud_retries_read_without_resending_command(tmp_path, monkeypatch):
     assert host._receive('expected',1)['ok'] and len(calls)==2
 
 
-def test_background_tool_routes_game_to_live_session_and_applies_steering(game, tmp_path, monkeypatch):
+def test_background_tool_routes_game_to_live_session_and_applies_steering(desktop_defaults, game, tmp_path, monkeypatch):
     from src.computer_use import runtime
     from src.computer_use.fast_actor import loop
     from src.tool.base_tool import BaseTool
@@ -283,14 +301,14 @@ def test_external_window_anchor_multiscale_tracking_and_pan_button(game, monkeyp
     scope = live(service, anchor=ext_anchor)
     ref = service.observations[scope.observation_id]
     view = GameplayView(scope, ref)
-    assert 'outside this crop' in view.prompt('goal', [], [], 1, 4)
+    assert 'foreground focus' in view.prompt('goal', [], [], 1, 4)
     check_private([view.image(ref)], view.prompt('goal', [], [], 1, 4))
 
     detector = DriveDetector(ref, scope)
     frame_pixels = cv2.cvtColor(device.pixels, cv2.COLOR_BGR2BGRA)
     patches = detector.prepare(SimpleNamespace(pixels=frame_pixels), Drive(
         view='track', keys=['w'], target=dict(x=30, y=40, width=20, height=20)))
-    assert len(patches) == 3
+    assert patches.scale_levels == 3
     detector.publish(1, patches)
 
     # Simulate approaching the 3D subject: target scales up 1.2x and shifts right.

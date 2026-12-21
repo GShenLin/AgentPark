@@ -79,15 +79,21 @@ def activate(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     try:
         win32gui.SetForegroundWindow(hwnd)
-    except pywintypes.error as exc:
-        raise ComputerUseError(
-            f'Windows denied activation of {hwnd}; foreground_id={win32gui.GetForegroundWindow()}. '
-            'Call list_windows to inspect the foreground window; user activation may be required.') from exc
-    # Activation crosses input queues and is asynchronous. Wait for the requested
-    # state, without resending activation or changing child keyboard focus.
-    deadline = time.monotonic() + 1
+    except pywintypes.error:
+        # Windows foreground-lock denies background activation when the user is focused elsewhere.
+        # Enter the cancellable wait loop instead of aborting so clicking back resumes seamlessly.
+        report_tool_progress({'state': 'waiting_for_window_activation', 'window_id': hwnd,
+                              'foreground_id': win32gui.GetForegroundWindow()}, request_report=True)
+        deadline = None
+    else:
+        # Activation crosses input queues and is asynchronous. Wait for the requested
+        # state, without resending activation or changing child keyboard focus.
+        deadline = time.monotonic() + 1
+    is_window = getattr(win32gui, 'IsWindow', None)
     while win32gui.GetForegroundWindow() != hwnd:
         raise_if_cancel_requested(current_tool_call_cancel_source())
+        if callable(is_window) and not is_window(hwnd):
+            raise ComputerUseError(f'Target window {hwnd} closed while waiting for activation.')
         if deadline is not None and time.monotonic() >= deadline:
             report_tool_progress({'state': 'waiting_for_window_activation', 'window_id': hwnd,
                                   'foreground_id': win32gui.GetForegroundWindow()}, request_report=True)

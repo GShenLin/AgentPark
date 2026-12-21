@@ -8,7 +8,7 @@ from typing import Any, Callable
 from src.providers.curl_transport import CurlHttpTransport
 from src.providers.curl_types import CurlNetworkError, CurlResponse
 from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
-from .vision_response import _structured_error_message
+from .vision_response import VisualRequestError, VisualResponseError, _structured_error_message
 
 
 def uses_chat_completions_api(provider_cfg: dict[str, Any]) -> bool:
@@ -137,7 +137,7 @@ def request_chat_completions_function(
                             break
                         detail = _structured_error_message(item.body, secrets)
                         suffix = f': {detail}' if detail else '.'
-                        raise RuntimeError(f'ChatCompletions {fn_name} failed (HTTP {item.status_code}){suffix}')
+                        raise VisualRequestError(f'ChatCompletions {fn_name} failed (HTTP {item.status_code}){suffix}')
                     data = str(item or '').strip()
                     if not data or data == '[DONE]':
                         continue
@@ -171,10 +171,10 @@ def request_chat_completions_function(
                 transport.cancel_event = None
         raise_if_cancel_requested(cancel)
         if seen_name is not None and seen_name != fn_name:
-            raise RuntimeError(f'Expected {fn_name} tool call, got {seen_name}.')
+            raise VisualResponseError(f'Expected {fn_name} tool call, got {seen_name}.')
         arguments = ''.join(chunks).strip()
         if not arguments:
-            raise RuntimeError(f'Expected non-empty {fn_name} tool arguments from ChatCompletions stream.')
+            raise VisualResponseError(f'Expected non-empty {fn_name} tool arguments from ChatCompletions stream.')
         total_ms = round((time.perf_counter() - started) * 1000)
         return arguments, {
             'transport_kind': 'http_chat',
@@ -204,19 +204,20 @@ def request_chat_completions_function(
     if resp.status_code != 200:
         detail = _structured_error_message(resp.body, secrets)
         suffix = f': {detail}' if detail else '.'
-        raise RuntimeError(f'ChatCompletions {fn_name} failed (HTTP {resp.status_code}){suffix}')
+        raise VisualRequestError(f'ChatCompletions {fn_name} failed (HTTP {resp.status_code}){suffix}')
     parsed = resp.json()
     choices = parsed.get('choices') if isinstance(parsed, dict) else None
     if not isinstance(choices, list) or not choices:
-        raise RuntimeError(f'ChatCompletions {fn_name} response missing choices.')
+        raise VisualResponseError(f'ChatCompletions {fn_name} response missing choices.')
     message = choices[0].get('message') if isinstance(choices[0], dict) else None
     tool_calls = message.get('tool_calls') if isinstance(message, dict) else None
     if not isinstance(tool_calls, list) or len(tool_calls) != 1:
-        raise RuntimeError(f'Expected exactly one {fn_name} tool call in ChatCompletions response.')
+        raise VisualResponseError(f'Expected exactly one {fn_name} tool call in ChatCompletions response.')
     fn = tool_calls[0].get('function') if isinstance(tool_calls[0], dict) else None
     if not isinstance(fn, dict) or fn.get('name') != fn_name:
-        raise RuntimeError(f'Expected function {fn_name} in ChatCompletions response.')
+        got = fn.get('name') if isinstance(fn, dict) else None
+        raise VisualResponseError(f'Expected function {fn_name} in ChatCompletions response, got {got!r}.')
     arguments = fn.get('arguments')
     if not isinstance(arguments, str) or not arguments.strip():
-        raise RuntimeError(f'Expected non-empty {fn_name} arguments in ChatCompletions response.')
+        raise VisualResponseError(f'Expected non-empty {fn_name} arguments in ChatCompletions response.')
     return arguments, {'transport_kind': 'http_chat', 'inference_ms': total_ms}

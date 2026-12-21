@@ -175,7 +175,6 @@ class VoiceDesktopControl:
             provider_id=DEFAULT_FAST_PROVIDER,
             model=DEFAULT_FAST_MODEL,
             max_steps=payload.max_steps,
-            timeout_sec=90,
         )
 
         def on_frame_event(_obs):

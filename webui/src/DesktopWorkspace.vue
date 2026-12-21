@@ -536,6 +536,7 @@ onBeforeUnmount(() => {
         :home="homeOpen" :active-feature="activeFeature" :nodes="directoryNodes" :current-node-id="selectedNodeId"
         :node-notes="agentBoard.nodeNotes.value"
         :node-states="agentBoard.graphSnapshot.value?.id === currentGraphId ? agentBoard.nodeStates.value : {}"
+        :node-unread="agentBoard.graphSnapshot.value?.id === currentGraphId ? agentBoard.nodeUnread.value : {}"
         :groups="agentBoard.groups.groups.value"
         :assign-node-to-group="agentBoard.groups.assignUnder"
         :remove-node-from-group="agentBoard.groups.removeMember"

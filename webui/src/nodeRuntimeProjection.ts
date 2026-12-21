@@ -10,6 +10,7 @@ const NODE_RUNTIME_FIELDS = [
   '_stop_requested',
   '_delete_requested',
   'node_event_seq',
+  'has_unread_session',
   'last_message',
   'last_output_resources',
   'last_run_at',
@@ -33,6 +34,7 @@ const MOBILE_RUNTIME_FIELDS = [
   'pending_count',
   'node_event_seq',
   'has_inflight',
+  'has_unread_session',
   'stop_requested',
   'last_message',
   'last_run_at',
@@ -85,6 +87,9 @@ function projectionError(projection: RuntimeRecord): string | null {
   }
   if (hasOwn(projection, '_stop_requested') && typeof projection._stop_requested !== 'boolean') {
     return 'node runtime projection _stop_requested must be a boolean'
+  }
+  if (hasOwn(projection, 'has_unread_session') && typeof projection.has_unread_session !== 'boolean') {
+    return 'node runtime projection has_unread_session must be a boolean'
   }
   return null
 }
@@ -209,6 +214,7 @@ export function mergeMobileNodeRuntimeEvent(
   if (hasOwn(incoming, 'state')) next.state = incoming.state as NodeInstanceState
   if (hasOwn(incoming, 'pending_count')) next.pending_count = Number(incoming.pending_count)
   if (hasOwn(incoming, 'inflight')) next.has_inflight = isRecord(incoming.inflight)
+  if (hasOwn(incoming, 'has_unread_session')) next.has_unread_session = incoming.has_unread_session as boolean
   if (hasOwn(incoming, '_stop_requested')) next.stop_requested = incoming._stop_requested as boolean
   if (hasOwn(incoming, 'last_run_at')) next.last_run_at = String(incoming.last_run_at || '')
   if (hasOwn(incoming, 'goal')) next.goal = String(incoming.goal || '')

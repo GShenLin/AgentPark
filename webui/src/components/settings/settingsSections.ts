@@ -5,6 +5,7 @@ import type { DesktopSettingsShortcut, DirectorySettingsSection } from '../../wo
 import { MCP_SETTINGS_SECTION } from './mcpSettingsDocument'
 
 export const DEFAULT_SETTINGS_SECTIONS: SettingsSectionInfo[] = [
+  { id: 'computer-use', label: 'Computer Use', path: 'config/computer-use.local.json', filename: 'computer-use.local.json' },
   { id: 'group', label: 'Group', path: 'config/group.json', filename: 'group.json' },
   { id: 'toolsets', label: 'Toolset', path: 'config/toolsets.json', filename: 'toolsets.json' },
   {
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS_SECTIONS: SettingsSectionInfo[] = [
 ]
 
 export const SECTION_MESSAGE_KEYS: Record<string, string> = {
+  'computer-use': 'settings.computerUse',
   knowledge: 'settings.knowledge',
   'local-model': 'settings.localModel',
   skills: 'settings.skills',
@@ -75,7 +77,7 @@ export type FocusedSettingsSection = DesktopSettingsShortcut | DirectorySettings
 
 const SETTINGS_GROUPS = [
   { key: 'models', ids: ['model-provider', 'local-model', 'node-preset-editor', 'context-compaction', 'long-term-memory', 'defaults'] },
-  { key: 'capabilities', ids: ['group', 'harness', 'toolsets', MCP_SETTINGS_SECTION, 'skills', 'knowledge', 'anim-editor'] },
+  { key: 'capabilities', ids: ['group', 'harness', 'computer-use', 'toolsets', MCP_SETTINGS_SECTION, 'skills', 'knowledge', 'anim-editor'] },
   { key: 'connections', ids: ['authorization', 'gateway', 'peer-network', 'node-sync'] },
   { key: 'diagnostics', ids: ['provider-test', 'pressure', 'tool-stats', 'events'] },
   { key: 'system', ids: ['preferences', 'language', 'theme', 'voice', 'software-update', 'exit'] },

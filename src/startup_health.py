@@ -38,7 +38,10 @@ def wait_for_server(root: Path, expected_pid: int, timeout: float = 90) -> dict:
     last_error = "Server has not reported readiness."
     while time.monotonic() < deadline:
         try:
-            return probe_server(root, expected_pid)
+            status = probe_server(root, expected_pid)
+            if os.name == "nt" and status.get("tray_connected") is not True:
+                raise ValueError("Server ready, desktop tray not authenticated. See .runtime/node-windows/host.log")
+            return status
         except (OSError, ValueError, KeyError, TypeError, CurlTransportError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
         time.sleep(0.5)
@@ -53,6 +56,8 @@ def main() -> int:
     try:
         pid = int(args.process_file.read_text(encoding="utf-8-sig").strip())
         status = wait_for_server(args.workspace_root, pid)
+        if os.name == "nt":
+            print("[INFO] Desktop tray authenticated.", flush=True)
         print(f"[INFO] AgentPark server ready: {status['base_url']} PID={status['pid']}, instance={status['instance_id']}", flush=True)
         return 0
     except Exception as exc:

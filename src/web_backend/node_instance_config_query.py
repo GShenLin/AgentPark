@@ -10,6 +10,7 @@ from src.node_storage.node_config_service import node_config_service, node_runti
 from .node_board_view import BOARD_RUNTIME_FIELDS, build_node_board_view
 from .node_metadata_reader import NodeMetadataError
 from src.node_storage.node_diagnostics_projection import node_diagnostics_projection_store
+from src.node_storage.node_session_store import SESSION_NODE_TYPES, has_unread_session
 from src.node_storage.node_state_machine import parse_node_state
 from .request_access import has_owner_access
 from .acp_access import visible_acp_config
@@ -187,6 +188,11 @@ class NodeInstanceConfigQuery(HostBoundService):
         cfg["node_id"] = node_id
         cfg["graph_id"] = graph_id
         cfg["state"] = parse_node_state(cfg.get("state"))
+        cfg["has_unread_session"] = (
+            has_unread_session(config_path)
+            if type_id in SESSION_NODE_TYPES
+            else False
+        )
         pending = cfg.get("pending")
         # Board/editor projections omit payloads but carry the authoritative count.
         if isinstance(pending, list):

@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any, Literal
 import uuid
 
-from src.agent_groups.contracts import GroupConflict, GroupHelpRequest, GroupNotFound, GroupTaskDispatch
+from src.agent_groups.contracts import (
+    GroupConflict,
+    GroupHelpRequest,
+    GroupNotFound,
+    GroupPermissionError,
+    GroupTaskDispatch,
+)
 from src.agent_groups.delegation import (
     AskGroupLeader,
     DispatchGroupTask,
@@ -63,12 +69,19 @@ class GroupTaskRuntime:
     def _live_progress(self, graph_id: str, graph_dir: Path, node_id: str, session_id: str) -> dict[str, Any]:
         return read_member_live_progress(self.core, graph_id, graph_dir, node_id, session_id)
 
-    def list_group(self, graph_id: str, actor_id: str, *, session_id: str = DEFAULT_SESSION_ID) -> dict[str, Any]:
-        _, repo, delegation = self._delegation(graph_id)
-        group = repo.member_group(actor_id)
-        if group is None:
+    @staticmethod
+    def _require_role_group(repo: GroupRepository, node_id: str, *, role: Literal["leader", "member"], error_msg: str):
+        led_group, parent_group = repo.node_group_roles(node_id)
+        if led_group is None and parent_group is None:
             raise GroupNotFound("current node does not belong to any collaboration group")
-        return delegation.list_group(group.id, actor_id, session_id=session_id)
+        target = led_group if role == "leader" else parent_group
+        if target is None:
+            raise GroupPermissionError(error_msg)
+        return target
+
+    def list_group(self, graph_id: str, actor_id: str, *, session_id: str = DEFAULT_SESSION_ID) -> dict[str, Any]:
+        _, _, delegation = self._delegation(graph_id)
+        return delegation.list_node_group(actor_id, session_id=session_id)
 
     def dispatch_task(
         self,
@@ -80,9 +93,9 @@ class GroupTaskRuntime:
         access_role: Literal["developer", "nondeveloper"] = "developer",
     ) -> dict[str, Any]:
         graph_dir, repo, delegation = self._delegation(graph_id, access_role=access_role)
-        group = repo.member_group(leader_id)
-        if group is None:
-            raise GroupNotFound("current node does not belong to any collaboration group")
+        group = self._require_role_group(
+            repo, leader_id, role="leader", error_msg="only the group leader can dispatch tasks to members",
+        )
         requested_session = str(command.member_session_id or "").strip()
         member_cfg_path = graph_dir / command.member_id / "config.json"
         member_cfg = read_node_config_optional(str(member_cfg_path)) if member_cfg_path.is_file() else {}
@@ -184,12 +197,8 @@ class GroupTaskRuntime:
         }
 
     def list_tasks(self, graph_id: str, actor_id: str, command: ListGroupTasks) -> dict[str, Any]:
-        graph_dir, repo, delegation = self._delegation(graph_id)
-        group = repo.member_group(actor_id)
-        if group is None:
-            raise GroupNotFound("current node does not belong to any collaboration group")
-        return delegation.list_tasks(
-            group.id,
+        graph_dir, _, delegation = self._delegation(graph_id)
+        return delegation.list_node_tasks(
             actor_id,
             command,
             live_progress_reader=lambda member_id, sess_id: self._live_progress(graph_id, graph_dir, member_id, sess_id),
@@ -207,9 +216,9 @@ class GroupTaskRuntime:
         error: str = "",
     ) -> dict[str, Any]:
         graph_dir, repo, delegation = self._delegation(graph_id)
-        group = repo.member_group(member_id)
-        if group is None:
-            raise GroupNotFound("current node does not belong to any collaboration group")
+        group = self._require_role_group(
+            repo, member_id, role="member", error_msg="only a group member with a superior leader can report task results",
+        )
         dispatch, should_deliver = delegation.record_result(
             group.id,
             member_id,
@@ -239,9 +248,9 @@ class GroupTaskRuntime:
         active_dispatch_id: str = "",
     ) -> dict[str, Any]:
         graph_dir, repo, delegation = self._delegation(graph_id)
-        group = repo.member_group(member_id)
-        if group is None:
-            raise GroupNotFound("current node does not belong to any collaboration group")
+        group = self._require_role_group(
+            repo, member_id, role="member", error_msg="group leader cannot ask themselves for help",
+        )
         group, dispatch, help_request = delegation.record_help_request(
             group.id,
             member_id,

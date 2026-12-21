@@ -23,7 +23,8 @@ from src.computer_use.realtime.navigation import MotionDecision
 from src.computer_use.service import ComputerUseService
 
 
-WINDOW = dict(id=1234, pid=567, app='private.exe', process_started='now',
+# Keep the privacy sentinel distinct from elapsed times and legitimate camera counts.
+WINDOW = dict(id=1234, pid=168726415, app='private.exe', process_started='now',
               title='Private editor title', is_foreground=True)
 AREA = dict(x=32, y=20, width=128, height=96)
 ANCHOR = dict(x=36, y=24, width=20, height=20)
@@ -134,7 +135,7 @@ def run_actor(service, client, budget=4, **kwargs):
 
 
 def check_private(images, text):
-    assert not any(word in text for word in ('private.exe', 'Private editor', 'process_started', '567'))
+    assert not any(word in text for word in ('private.exe', 'Private editor', 'process_started', str(WINDOW['pid'])))
     assert 1 <= len(images) <= 2
     for label, mime, data in images:
         assert 'Private' not in label and mime == 'image/jpeg'

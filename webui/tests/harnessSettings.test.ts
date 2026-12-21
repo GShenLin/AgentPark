@@ -9,14 +9,32 @@ import type { HarnessInfo } from '../src/harnessApi'
 const api = vi.hoisted(() => ({
   listHarnesses: vi.fn(), checkHarness: vi.fn(), operateHarness: vi.fn(), getHarnessJob: vi.fn(),
   listHarnessProcesses: vi.fn(), controlHarnessProcess: vi.fn(),
+  listHarnessPlugins: vi.fn(), operateHarnessPlugin: vi.fn(), launchHarnessTerminal: vi.fn(),
 }))
 vi.mock('../src/harnessApi', () => api)
 vi.mock('../src/i18n', () => ({ t: (key: string) => key }))
 vi.mock('../src/components/ActionButton.vue', () => ({
   default: { setup: (_: unknown, { attrs, slots }: Vue.SetupContext) => () => h('button', attrs, slots.default?.()) },
 }))
+vi.mock('../src/components/FormSelect.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled'],
+    emits: ['change'],
+    setup: (props: Record<string, unknown>, { emit, slots }: Vue.SetupContext) => () =>
+      h('select', { value: props.modelValue, disabled: props.disabled, onChange: (e: { target: { value: string } }) => emit('change', e.target.value) }, slots.default?.()),
+  },
+}))
+vi.mock('../src/components/FormTextInput.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'placeholder'],
+    emits: ['update:modelValue'],
+    setup: (props: Record<string, unknown>, { emit }: Vue.SetupContext) => () =>
+      h('input', { value: props.modelValue, disabled: props.disabled, placeholder: props.placeholder, onInput: (e: { target: { value: string } }) => emit('update:modelValue', e.target.value) }),
+  },
+}))
 import Panel from '../src/components/settings/HarnessSettingsPanel.vue'
 import CliCard from '../src/components/settings/HarnessCliInstallCard.vue'
+import CliPlugins from '../src/components/settings/HarnessCliPlugins.vue'
 import Processes from '../src/components/settings/HarnessProcesses.vue'
 
 const { descriptor } = parse(readFileSync(new URL('../src/components/settings/HarnessSettingsPanel.vue', import.meta.url), 'utf8'))
@@ -26,6 +44,10 @@ Panel.render = new Function('Vue', compile(descriptor.template!.content, {
 const cardDescriptor = parse(readFileSync(new URL('../src/components/settings/HarnessCliInstallCard.vue', import.meta.url), 'utf8')).descriptor
 CliCard.render = new Function('Vue', compile(cardDescriptor.template!.content, {
   mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(cardDescriptor, { id: 'cli-card-test' }).bindings,
+}).code)(Vue)
+const pluginsDescriptor = parse(readFileSync(new URL('../src/components/settings/HarnessCliPlugins.vue', import.meta.url), 'utf8')).descriptor
+CliPlugins.render = new Function('Vue', compile(pluginsDescriptor.template!.content, {
+  mode: 'function', prefixIdentifiers: true, bindingMetadata: compileScript(pluginsDescriptor, { id: 'cli-plugins-test' }).bindings,
 }).code)(Vue)
 const processDescriptor = parse(readFileSync(new URL('../src/components/settings/HarnessProcesses.vue', import.meta.url), 'utf8')).descriptor
 Processes.render = new Function('Vue', compile(processDescriptor.template!.content, {
@@ -227,4 +249,104 @@ it('reports restoration failures separately from a completed installation', asyn
   expect(content(root)).toContain('harness.completed')
   expect(content(root)).toContain('harness.process.restoreFailed')
   expect(content(root)).toContain('Pi worker: Native initialization failed')
+})
+
+it('launches a standalone terminal and manages CLI plugins from HarnessCliInstallCard', async () => {
+  api.launchHarnessTerminal.mockResolvedValue({
+    kind: 'terminal', harness_id: 'deepseek_harness', pid: 1234, command: 'dsh --profile web', cwd: '/workspace',
+  })
+  api.listHarnessPlugins.mockResolvedValue({
+    harness_id: 'deepseek_harness',
+    supported: true,
+    capabilities: {
+      can_install: true, can_uninstall: true, can_toggle: true, can_update: true,
+      install_placeholder: '@scope/dsh-plugin', profiles: ['acp', 'web'], active_profile: 'acp',
+    },
+    plugins: [{
+      id: '@deepseek-ai/dsh-experimental-forge-bundle',
+      name: 'Forge Bundle',
+      version: '0.2.2',
+      description: 'Experimental Forge',
+      source: 'official',
+      installed: true,
+      enabled: false,
+      removable: false,
+      toggleable: true,
+      updatable: false,
+      installable: false,
+      install_spec: '',
+      supported_platform: true,
+      platform_note: '',
+      category: '',
+      path: '',
+    }],
+    warnings: [],
+  })
+  api.operateHarnessPlugin.mockResolvedValue({
+    harness_id: 'deepseek_harness',
+    action: 'enable',
+    target: '@deepseek-ai/dsh-experimental-forge-bundle',
+    output: 'Enabled',
+    restart_required: true,
+    catalog: {
+      harness_id: 'deepseek_harness',
+      supported: true,
+      capabilities: {
+        can_install: true, can_uninstall: true, can_toggle: true, can_update: true,
+        install_placeholder: '@scope/dsh-plugin', profiles: ['acp', 'web'], active_profile: 'acp',
+      },
+      plugins: [{
+        id: '@deepseek-ai/dsh-experimental-forge-bundle',
+        name: 'Forge Bundle',
+        version: '0.2.2',
+        description: 'Experimental Forge',
+        source: 'official',
+        installed: true,
+        enabled: true,
+        removable: false,
+        toggleable: true,
+        updatable: false,
+        installable: false,
+        install_spec: '',
+        supported_platform: true,
+        platform_note: '',
+        category: '',
+        path: '',
+      }],
+      warnings: [],
+    },
+  })
+
+  const root = node('root')
+  const app = renderer.createApp(CliCard, {
+    item: info({
+      id: 'deepseek_harness', name: 'DeepSeek Harness', node_type: 'deepseek_harness_node',
+      can_launch_terminal: true, supports_plugins: true,
+    }),
+    busy: false,
+  })
+  app.provide(Vue.ssrContextKey, { modules: new Set() })
+  app.mount(root)
+  unmount = () => app.unmount()
+  await settle()
+
+  await click(root, 'launchTerminal')
+  expect(api.launchHarnessTerminal).toHaveBeenCalledWith('deepseek_harness')
+  expect(content(root)).toContain('harness.terminalLaunched')
+
+  const toggleBtn = nodes(root).find(el => el.type === 'button' && content(el).includes('harness.plugins.title'))!
+  expect(toggleBtn).toBeDefined()
+  await (toggleBtn.props.onClick as () => void)()
+  await settle()
+  expect(api.listHarnessPlugins).toHaveBeenCalledWith('deepseek_harness', { profile: '', locale: '' })
+  expect(content(root)).toContain('Forge Bundle')
+
+  await click(root, 'plugins.enable')
+  expect(api.operateHarnessPlugin).toHaveBeenCalledWith('deepseek_harness', {
+    action: 'enable',
+    target: '@deepseek-ai/dsh-experimental-forge-bundle',
+    profile: 'acp',
+    locale: '',
+  })
+  expect(content(root)).toContain('harness.plugins.completedRestartHint')
 })

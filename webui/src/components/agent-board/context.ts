@@ -121,6 +121,7 @@ export type AgentBoardContext = {
   linkSession: Ref<LinkSession | null>
 
   nodeStates: Ref<Record<string, NodeInstanceState>>
+  nodeUnread: Readonly<Ref<Record<string, boolean>>>
   nodeDonePulse: Ref<Record<string, number>>
   nodeRuns: Ref<Record<string, NodeRunState>>
   selectedNodeWorkingPath: Ref<string>

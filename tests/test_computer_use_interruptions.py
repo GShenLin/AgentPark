@@ -31,8 +31,8 @@ def test_flicker_is_not_a_persistent_change():
     assert [monitor.observe(pixels) for _ in range(4)] == [0, 1, 1, 1]
 
 
-@pytest.mark.parametrize('reason', ['status_changed', 'scene_gap', 'tracking_lost', 'permanent'])
-def test_replan_after_visual_interrupt(game, monkeypatch, reason):
+@pytest.mark.parametrize('reason', ['status_changed', 'tracking_lost'])
+def test_visual_notice_during_review(game, monkeypatch, reason):
     service, device = game
     triggered = Event()
     marks = {}
@@ -51,8 +51,6 @@ def test_replan_after_visual_interrupt(game, monkeypatch, reason):
                         frame.pixels[92:108, 90:130, :3] = 200
                     elif reason == 'tracking_lost':
                         frame.pixels[60:80, 62:82, :3] = 30
-                    elif reason == 'permanent' or perf_counter()-marks['first'] < .06:
-                        frame.pixels[24:44, 36:56, :3] = 30
                 put(frame)
             self.frames.put = render
             with super().run(token):
@@ -70,37 +68,72 @@ def test_replan_after_visual_interrupt(game, monkeypatch, reason):
         if len(calls) == 2:
             wait_for(lambda: ('mouse_left', True) in device.events)
             triggered.set()
-            wait_for(kwargs['cancel'].is_set)
-            marks['released'] = perf_counter()
-            assert ('w', False) in device.events and ('mouse_left', False) in device.events
-            if reason == 'status_changed':
-                # A non-cooperative provider returning stale success must not end the task.
-                return Decision(kind='done', summary='obsolete')
-            raise CancellationRequested()
-        if len(calls) == 3:
-            marks['review'] = perf_counter()
-            assert reason in calls[-1] and 'obsolete' not in calls[-1]
             if reason == 'tracking_lost':
-                count = len(turns)
-                wait_for(lambda: len(turns) > count + 3)
-                assert device.events.count(('mouse_left', True)) == 1
-            return Decision(kind='drive', summary='new state', drive=Drive(view='pan', keys=['a']))
+                wait_for(lambda: ('w', False) in device.events)
+            else:
+                wait_for(lambda: 'first' in marks and perf_counter()-marks['first'] > .1)
+            assert not kwargs['cancel'].is_set()
+            if reason == 'status_changed':
+                assert ('w', False) not in device.events
+            else:
+                assert ('mouse_left', False) in device.events and len(turns) > 3
+            return Decision(kind='maintain', summary='review latest feedback')
+        assert reason in calls[-1]
         return Decision(kind='done', summary='verified')
 
     result = run_actor(service, SimpleNamespace(decide_live=decide), gameplay=live(service, status_region=STATUS))
     stats = result.turn_timings[0].reflex
-    assert stats['interrupts'] == stats['discarded_reviews'] == 1, result
-    assert result.to_tool_payload()['live']['interrupts'] == 1
+    assert stats['interrupts'] == stats['discarded_reviews'] == 0, result
+    assert stats['visual_events'] and stats['visual_events'][-1]['kind'] == reason, result
     assert not stats['held'] and device.events.count(('w', True)) == 1
-    if reason == 'permanent':
-        assert result.status == 'blocked' and len(calls) == 2 and stats['reason'] == 'scene_lost'
-    else:
-        assert result.status == 'completed' and result.summary == 'verified', result
-        assert device.events[-2:] == [('a', True), ('a', False)]
-        print(reason, 'release/review ms', [round((marks[k]-marks['first'])*1000) for k in ('released','review')])
+    assert result.status == 'completed' and result.summary == 'verified', result
 
 
-def test_live_tool_uses_owned_observation_and_cropped_review(game, monkeypatch, tmp_path):
+@pytest.mark.parametrize('reserve', [True, False])
+def test_live_anchor_disappearing_preserves_decision_and_cues(game, monkeypatch, reserve):
+    service, device = game
+    gap = Event()
+    calls = []
+
+    class Recovery(Source):
+        @contextmanager
+        def run(self, token):
+            put = self.frames.put
+            def render(frame):
+                frame.pixels[68:84, 96:120, :3] = 230
+                if gap.is_set():
+                    frame.pixels[24:44, 36:56, :3] = 30
+                    frame.pixels[68:84, 102:120, :3] = 30
+                put(frame)
+            self.frames.put = render
+            with super().run(token):
+                yield
+
+    monkeypatch.setattr(reflex, 'WgcStream', Recovery)
+    def decide(**kwargs):
+        calls.append(kwargs['prompt_text'])
+        if len(calls) == 1:
+            return Decision(kind='drive', summary='start', reserve_cues=reserve,
+                            drive=Drive(view='pan', keys=['w'], review_ms=80,
+                                chunk=dict(steps=[dict(control='mouse_left', at_ms=1500)]),
+                                cues=[dict(region=dict(x=64, y=48, width=24, height=16),
+                                           hue=0, tolerance=180, min_saturation=0, min_value=170,
+                                           control='a', pattern='left_bar', below=.5,
+                                           on_visible_below=True, confirmations=3)]))
+        gap.set()
+        wait_for(lambda: ('a', True) in device.events)
+        assert not kwargs['cancel'].is_set()
+        return Decision(kind='done', summary='checked')
+
+    result = run_actor(service, SimpleNamespace(decide_live=decide), gameplay=live(service))
+    assert result.status == 'completed', result
+    stats = result.turn_timings[0].reflex
+    assert not stats['interrupted_policies'] and len(calls) == 2
+    assert device.events.count(('a', True)) == 1
+    assert not stats['held'] and ('mouse_left', True) not in device.events
+
+
+def test_live_tool_uses_owned_observation_and_cropped_review(desktop_defaults, game, monkeypatch, tmp_path):
     service, backend = game
     monkeypatch.setattr(loop, 'DesktopOverlayHud', lambda: SimpleNamespace(
         start=lambda *a, **kw: True, update_status=lambda *a, **kw: None, hide=lambda: None, close=lambda: None))
@@ -181,7 +214,7 @@ def test_brief_engine_hitch_keeps_controls_and_in_flight_review_alive():
     sig1 = make_signal(1, 1.0)
     scheduler.tick(sig1, 1, tuning, cancelled)
     assert events == [('w', True)] and scheduler.interrupts == 0
-    in_flight_cancel = scheduler.invalidated
+    in_flight_cancel = scheduler.control_epoch
 
     # Simulate a 220 ms UE5 HitStop / GC hitch (above 180ms LIVE_EDGE_MAX_AGE, below 350ms tolerance).
     now[0] = 1.22
@@ -196,11 +229,14 @@ def test_brief_engine_hitch_keeps_controls_and_in_flight_review_alive():
     scheduler.tick(sig2, 1, tuning, cancelled)
     assert scheduler.interrupts == 0 and events == [('w', True)]
 
-    # Genuine >350 ms freeze still triggers scene_gap and releases controls safely.
+    # Stale-device release does not revoke the policy or any in-flight review.
     now[0] = 1.65
     scheduler.tick(sig2, 1, tuning, cancelled)
-    assert scheduler.interrupts == 1 and scheduler.last_interrupt == 'scene_gap'
-    assert in_flight_cancel.is_set() and events == [('w', True), ('w', False)]
+    assert scheduler.interrupts == 1 and scheduler.drive and scheduler.generation == 1
+    assert not in_flight_cancel.is_set() and events == [('w', True), ('w', False)]
+    from dataclasses import replace
+    scheduler.tick(replace(make_signal(3, 1.65), streak=0, since=None), 1, tuning, cancelled)
+    assert events[-1] == ('w', True) and not in_flight_cancel.is_set()
 
 
 def test_live_camera_turn_and_pipeline_survive_ue5_frame_latency():
@@ -336,3 +372,217 @@ def test_curl_cancel_never_masks_cancellation_with_tempdir_permission_error(monk
     with pytest.raises(CancellationRequested):
         transport.request(url='https://example.invalid/responses', method='POST', body=b'{}', cancel_event=cancel)
     assert seen_kwargs and seen_kwargs[0].get('ignore_cleanup_errors') is True
+
+
+def test_wait_on_focus_loss_pauses_releases_keys_and_auto_resumes():
+    from threading import Thread
+    from time import perf_counter, sleep
+    from src.computer_use.contracts import ForegroundLost
+    from src.computer_use.realtime.engine import ReflexEngine
+    from src.computer_use.realtime.policy import Tuning
+
+    cancel = Event()
+    transitions: list[bool] = []
+    engine = ReflexEngine(
+        10.0, Tuning(threshold=0.8), cancel,
+        frame_age_limit=1.0, probe_limit=0.45,
+        wait_on_focus_loss=True, on_foreground_wait=transitions.append,
+    )
+    engine.origin = engine.valid_from = perf_counter()
+    engine.feedback.last = engine.origin
+
+    focused = [True]
+    suspended = [0]
+    ticks_after_resume = [0]
+
+    class FakeInputs:
+        def snapshot(self, live=True):
+            now = perf_counter()
+            if not focused[0]:
+                return now, {'player_available': False, 'player_reason': 'native_focus'}
+            return now, {'player_available': True, 'events': [], 'held': {'player': []}, 'truncated': False}
+
+    class FakeDevice:
+        def check(self):
+            if not focused[0]:
+                raise ForegroundLost('Alt-Tabbed away')
+
+    class FakeScheduler:
+        next_deadline = None
+        finished = False
+        stop_reason = None
+        held = False
+
+        def suspend(self, _now=None):
+            suspended[0] += 1
+
+        def tick(self, signal, revision, tuning, expired):
+            if transitions == [True, False]:
+                ticks_after_resume[0] += 1
+                if ticks_after_resume[0] >= 2:
+                    self.stop_reason = 'done_test'
+
+        def release(self):
+            pass
+
+        def stats(self):
+            return {}
+
+    engine.scheduler = FakeScheduler()
+    ctrl_thread = Thread(target=engine._control_context, args=(FakeInputs(),), daemon=True)
+    ctrl_thread.start()
+    disp_thread = Thread(target=engine._dispatch, args=(FakeDevice(), False), daemon=True)
+    disp_thread.start()
+
+    try:
+        sleep(0.06)
+        # Switch away from game window -> must pause + suspend keys, NOT abort!
+        focused[0] = False
+        sleep(0.25)
+        assert engine.awaiting_foreground is True
+        assert suspended[0] >= 1
+        assert not engine.errors
+        assert not engine.cancel.is_set()
+
+        # Switch back to game window -> must auto-resume seamlessly!
+        focused[0] = True
+        disp_thread.join(timeout=2.0)
+        assert not disp_thread.is_alive()
+        assert transitions == [True, False]
+        assert ticks_after_resume[0] >= 2
+        assert engine.foreground_waits >= 1
+        assert not engine.errors
+    finally:
+        cancel.set()
+        engine._wake()
+        ctrl_thread.join(timeout=1.0)
+        disp_thread.join(timeout=1.0)
+
+
+def test_perceive_handles_focus_loss_clearing_context_mid_detect():
+    from threading import Thread
+    from time import perf_counter
+    from src.computer_use.realtime.capture import Frame
+    from src.computer_use.realtime.drive import DriveMatch
+    from src.computer_use.realtime.engine import ReflexEngine
+    from src.computer_use.realtime.policy import Tuning
+
+    cancel = Event()
+    engine = ReflexEngine(
+        10.0, Tuning(threshold=0.8), cancel,
+        frame_age_limit=1.0, probe_limit=0.45,
+        wait_on_focus_loss=True,
+    )
+    now = perf_counter()
+    engine.origin = engine.valid_from = now
+    engine.context = (now, {'player_available': True, 'events': [], 'held': {'player': []}, 'truncated': False})
+
+    frames = [Frame(seq=1, captured=now + 0.01, arrived=now + 0.01, pixels=object())]
+    dropped_once = Event()
+    emitted = Event()
+
+    class FakeFrameQueue:
+        def take(self, timeout):
+            if frames:
+                return frames.pop(0)
+            emitted.wait(timeout)
+            return None
+
+    engine.stream = SimpleNamespace(frames=FakeFrameQueue())
+    detect_calls = [0]
+
+    class RacingDetector:
+        def detect(self, _pixels):
+            detect_calls[0] += 1
+            if detect_calls[0] == 1:
+                # Simulate focus loss clearing context while detect() runs outside engine.condition.
+                with engine.condition:
+                    engine.awaiting_foreground = True
+                    engine.context = None
+                    engine.signal = None
+                dropped_once.set()
+            else:
+                emitted.set()
+            return (
+                DriveMatch(score=0.95, x=4, y=4, scale=1.0, anchor_score=0.95, generation=1, offset=0.0),
+                SimpleNamespace(nbytes=16),
+            )
+
+    def run_perceive():
+        try:
+            engine._perceive(RacingDetector(), None)
+        except Exception as exc:
+            engine.errors.append(f'realtime-perception: {type(exc).__name__}: {exc}')
+
+    thread = Thread(target=run_perceive, daemon=True)
+    thread.start()
+    try:
+        assert dropped_once.wait(timeout=2.0)
+        # Let _perceive finish handling frame 1 while context is None, then restore foreground and push frame 2.
+        from time import sleep
+        sleep(0.05)
+        assert not engine.errors
+        assert engine.signal is None
+        t = perf_counter()
+        with engine.condition:
+            engine.awaiting_foreground = False
+            engine.valid_from = now + 0.02
+            engine.context = (t, {'player_available': True, 'events': [], 'held': {'player': []}, 'truncated': False})
+            frames.append(Frame(seq=2, captured=t, arrived=t, pixels=object()))
+        assert emitted.wait(timeout=2.0)
+        with engine.condition:
+            assert engine.condition.wait_for(lambda: engine.signal is not None and engine.signal.seq == 2, timeout=2.0)
+        assert not engine.errors
+        assert detect_calls[0] == 2
+    finally:
+        cancel.set()
+        engine._wake()
+        thread.join(timeout=1.0)
+
+
+def test_prolonged_uia_timeout_pauses_and_resumes_in_wait_on_focus_loss():
+    from threading import Event, Thread
+    from time import perf_counter
+    from src.computer_use.realtime.engine import ReflexEngine
+    from src.computer_use.realtime.policy import Tuning
+
+    cancel = Event()
+    wait_states: list[bool] = []
+    engine = ReflexEngine(
+        10.0, Tuning(threshold=0.78), cancel,
+        frame_age_limit=0.35, probe_limit=0.45,
+        wait_on_focus_loss=True, on_foreground_wait=wait_states.append,
+    )
+    resumed = Event()
+    calls = [0]
+
+    class LoadingInputs:
+        def snapshot(self, *, live: bool = False):
+            calls[0] += 1
+            now = perf_counter()
+            if calls[0] <= 5:
+                return now, {'player_available': False, 'player_reason': 'uia_timeout', 'events': [], 'held': {'player': []}}
+            resumed.set()
+            return now, {'player_available': True, 'events': [], 'held': {'player': []}, 'truncated': False}
+
+    errors: list[Exception] = []
+
+    def run_ctrl():
+        try:
+            engine._control_context(LoadingInputs())
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = Thread(target=run_ctrl, daemon=True)
+    thread.start()
+    try:
+        assert resumed.wait(timeout=3.0)
+        assert not errors
+        assert engine.foreground_waits >= 1
+        assert wait_states[:2] == [True, False]
+    finally:
+        cancel.set()
+        engine._wake()
+        thread.join(timeout=1.0)
+
+

@@ -6,10 +6,12 @@ import SelectionPromptEditor from '../src/components/SelectionPromptEditor.vue'
 import SelectionSideChatPanel from '../src/components/SelectionSideChatPanel.vue'
 import {
   composeSelectionMessage,
+  isTouchInitiatedContextMenu,
   readSelectionFromContainer,
   SelectionSideChatOpenKey,
   type SelectionSideChatRequest,
 } from '../src/components/selectionSend'
+import { mobileWorkspaceKey } from '../src/mobile/mobileWorkspaceContext'
 
 const emitGraphMock = vi.fn()
 const listGraphsMock = vi.fn()
@@ -114,6 +116,27 @@ describe('selectionSend utilities', () => {
     } as unknown as Selection)
     expect(readSelectionFromContainer(feed)).toBe('Inside message text')
     expect(readSelectionFromContainer(outside)).toBe('')
+  })
+
+  it('distinguishes touch-initiated contextmenu events from mouse/keyboard contextmenu events', () => {
+    const idle = { active: false, lastEndedAt: 0 }
+    const touchPointerEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    Object.defineProperty(touchPointerEvent, 'pointerType', { value: 'touch' })
+    expect(isTouchInitiatedContextMenu(touchPointerEvent, idle, 2000)).toBe(true)
+
+    const mousePointerEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    Object.defineProperty(mousePointerEvent, 'pointerType', { value: 'mouse' })
+    expect(isTouchInitiatedContextMenu(mousePointerEvent, { active: true, lastEndedAt: 1900 }, 2000)).toBe(false)
+
+    const touchCapabilitiesEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    Object.defineProperty(touchCapabilitiesEvent, 'sourceCapabilities', { value: { firesTouchEvents: true } })
+    expect(isTouchInitiatedContextMenu(touchCapabilitiesEvent, idle, 2000)).toBe(true)
+
+    const plainEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    expect(isTouchInitiatedContextMenu(plainEvent, { active: true, lastEndedAt: 0 }, 2000)).toBe(true)
+    expect(isTouchInitiatedContextMenu(plainEvent, { active: false, lastEndedAt: 1500 }, 2000)).toBe(true)
+    expect(isTouchInitiatedContextMenu(plainEvent, { active: false, lastEndedAt: 500 }, 2000)).toBe(false)
+    expect(isTouchInitiatedContextMenu(plainEvent, idle, 2000)).toBe(false)
   })
 })
 
@@ -241,7 +264,7 @@ describe('SelectionPromptEditor', () => {
 })
 
 describe('Right-side independent SelectionSideChatPanel', () => {
-  function mountWorkspaceWithSideChat() {
+  function mountWorkspaceWithSideChat(options: { mobile?: boolean } = {}) {
     const feed = document.createElement('div')
     feed.textContent = 'Preparing parallel updates for these three locations.'
     const mountEl = document.createElement('div')
@@ -252,9 +275,13 @@ describe('Right-side independent SelectionSideChatPanel', () => {
 
     const app = createApp({
       setup() {
-        provide(SelectionSideChatOpenKey, req => {
-          sideRequest.value = { ...req, nonce: ++nonce }
-        })
+        if (options.mobile) {
+          provide(mobileWorkspaceKey, true)
+        } else {
+          provide(SelectionSideChatOpenKey, req => {
+            sideRequest.value = { ...req, nonce: ++nonce }
+          })
+        }
         return () => h('div', { class: 'workspace-shell' }, [
           h(MessageSelectionSendHost, {
             container: container.value,
@@ -289,6 +316,67 @@ describe('Right-side independent SelectionSideChatPanel', () => {
 
     expect(event.defaultPrevented).toBe(false)
     expect(document.body.querySelector('.selection-menu')).toBeNull()
+  })
+
+  it('does not hijack long-press contextmenu in mobile workspace so native selection handles keep working', async () => {
+    const { feed } = mountWorkspaceWithSideChat({ mobile: true })
+    const range = document.createRange()
+    range.selectNodeContents(feed.firstChild!)
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => range,
+      toString: () => 'agentpark',
+    } as unknown as Selection)
+
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    feed.dispatchEvent(event)
+    await nextTick()
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.body.querySelector('.selection-menu')).toBeNull()
+  })
+
+  it('ignores touch-initiated contextmenu on desktop/tablet layout and still allows subsequent mouse right-click', async () => {
+    const { feed } = mountWorkspaceWithSideChat()
+    const range = document.createRange()
+    range.selectNodeContents(feed.firstChild!)
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => range,
+      toString: () => 'Preparing parallel updates',
+    } as unknown as Selection)
+
+    // Touch long-press where Android WebView cancels touch and dispatches contextmenu.
+    feed.dispatchEvent(new Event('touchstart', { bubbles: true }))
+    window.dispatchEvent(new Event('touchcancel', { bubbles: true }))
+    const touchMenuEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    feed.dispatchEvent(touchMenuEvent)
+    await nextTick()
+
+    expect(touchMenuEvent.defaultPrevented).toBe(false)
+    expect(document.body.querySelector('.selection-menu')).toBeNull()
+
+    // Touch PointerEvent contextmenu is also ignored.
+    const pointerTouchEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    Object.defineProperty(pointerTouchEvent, 'pointerType', { value: 'touch' })
+    feed.dispatchEvent(pointerTouchEvent)
+    await nextTick()
+
+    expect(pointerTouchEvent.defaultPrevented).toBe(false)
+    expect(document.body.querySelector('.selection-menu')).toBeNull()
+
+    // Subsequent mouse pointerdown + right-click still opens the desktop selection menu.
+    const mouseDown = new MouseEvent('pointerdown', { bubbles: true })
+    Object.defineProperty(mouseDown, 'pointerType', { value: 'mouse' })
+    feed.dispatchEvent(mouseDown)
+    const mouseMenuEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    feed.dispatchEvent(mouseMenuEvent)
+    await nextTick()
+
+    expect(mouseMenuEvent.defaultPrevented).toBe(true)
+    expect(document.body.querySelector('.selection-menu')).not.toBeNull()
   })
 
   it('opens right-side independent chat, sends default translation prompt, renders reply, and supports follow-up turns', async () => {

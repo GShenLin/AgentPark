@@ -12,6 +12,7 @@ export type SettingsSectionInfo = {
 }
 
 export type SettingsDocument = {
+  automatic_actor?: { provider_id: string; model: string }
   embedded_android?: boolean
   provider_ids?: string[]
   tool_catalog?: ToolDefinition[]

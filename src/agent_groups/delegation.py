@@ -19,7 +19,7 @@ from .contracts import (
     Title,
 )
 from .delegation_help import AskGroupLeader, record_help_request, resume_waiting_dispatch
-from .member_inspection import inspect_group_members
+from .member_inspection import inspect_group_members, inspect_node_groups
 from .repository import GroupRepository, timestamp
 
 
@@ -56,6 +56,9 @@ class GroupDelegation:
 
     def list_group(self, group_id: str, actor_id: str, *, session_id: str = "default") -> dict[str, Any]:
         return inspect_group_members(self.graph_dir, self.repo, group_id, actor_id, actor_session_id=session_id)
+
+    def list_node_group(self, actor_id: str, *, session_id: str = "default") -> dict[str, Any]:
+        return inspect_node_groups(self.graph_dir, self.repo, actor_id, actor_session_id=session_id)
 
     def create_dispatch(
         self,
@@ -154,6 +157,43 @@ class GroupDelegation:
                 entry["live"] = live_progress_reader(item.member_node_id, item.member_session_id or "default")
             enriched.append(entry)
         return {"group_id": group.id, "leader_id": group.leader_id, "tasks": enriched, "count": len(enriched)}
+
+    def list_node_tasks(
+        self,
+        actor_id: str,
+        command: ListGroupTasks,
+        *,
+        live_progress_reader: Callable[[str, str], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        led_group, parent_group = self.repo.node_group_roles(actor_id)
+        if led_group is None and parent_group is None:
+            raise GroupNotFound("current node does not belong to any collaboration group")
+        if led_group is None:
+            return self.list_tasks(parent_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+        if parent_group is None:
+            return self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+        if command.task_id is not None:
+            with self.repo.connect() as db:
+                dispatch = self.repo.read_dispatch(db, command.task_id)
+            if dispatch.group_id == led_group.id:
+                return self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+            if dispatch.group_id == parent_group.id:
+                return self.list_tasks(parent_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+            raise GroupNotFound("group task dispatch not found")
+        if command.member_id == actor_id:
+            return self.list_tasks(parent_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+        result = self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
+        if command.member_id is None:
+            assigned = self.list_tasks(
+                parent_group.id,
+                actor_id,
+                ListGroupTasks(status=command.status, limit=command.limit),
+                live_progress_reader=live_progress_reader,
+            )
+            result["parent_group_id"] = parent_group.id
+            result["parent_leader_id"] = parent_group.leader_id
+            result["assigned_tasks"] = assigned["tasks"]
+        return result
 
     def latest_session_dispatch(
         self,

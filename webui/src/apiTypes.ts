@@ -481,6 +481,7 @@ export type NodeInstanceConfig = {
   state?: NodeInstanceState
   pending_count?: number
   node_event_seq?: number
+  has_unread_session?: boolean
   inflight?: Record<string, unknown> | null
   _stop_requested?: boolean
   schema?: Record<string, any>
@@ -658,6 +659,7 @@ export type MobileNode = {
   pending_count?: number
   node_event_seq?: number
   has_inflight?: boolean
+  has_unread_session?: boolean
   stop_requested?: boolean
   last_message?: string
   last_run_at?: string

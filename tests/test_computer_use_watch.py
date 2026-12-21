@@ -286,7 +286,7 @@ def test_watch_steer_wakes_sleeping_review_and_guards_null_deltas_and_bounds(app
     assert not failed.ok and 'not supplied' in failed.error
 
 
-def test_registered_background_control_steers_only_matching_task(app, monkeypatch):
+def test_registered_background_control_steers_only_matching_task(desktop_defaults, app, monkeypatch):
     from src.computer_use.fast_actor import FastActorResult, FastDesktopActor
     tools, _, _ = app
     delivered = threading.Event()

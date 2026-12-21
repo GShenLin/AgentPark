@@ -8,6 +8,7 @@ from json import JSONDecodeError
 
 from src.node_storage import runtime_paths, state_store
 from src.node_storage.node_runtime_fields import NODE_EVENT_RUNTIME_FIELDS
+from src.node_storage.node_session_store import has_unread_session
 from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .service_host import HostBoundService
 from .shared import envelope_preview
@@ -27,6 +28,19 @@ class GraphRuntimeRegistry(HostBoundService):
         base_dir = self._graph_dir(safe_id)
         return os.path.join(base_dir, "runtime.events.jsonl") if base_dir else ""
 
+    def _node_runtime_event_payload(self, node_id: str, config_path: str) -> dict:
+        snapshot = runtime_state_memory_store.snapshot_fields(
+            config_path,
+            NODE_EVENT_RUNTIME_FIELDS | {"inflight_sessions"},
+        )
+        unread = has_unread_session(config_path, snapshot)
+        snapshot.pop("inflight_sessions", None)
+        return {
+            "node_id": node_id,
+            **snapshot,
+            "has_unread_session": unread,
+        }
+
     def _log_graph_event(self, graph_id: str, event: str, **fields) -> None:
         safe_id = self._sanitize_graph_id(graph_id)
         payload = {
@@ -45,10 +59,7 @@ class GraphRuntimeRegistry(HostBoundService):
         if node_id:
             config_path = self._node_config_path(node_id, safe_id)
             if config_path:
-                payload["node_runtime"] = {
-                    "node_id": node_id,
-                    **runtime_state_memory_store.snapshot_fields(config_path, NODE_EVENT_RUNTIME_FIELDS),
-                }
+                payload["node_runtime"] = self._node_runtime_event_payload(node_id, config_path)
         state_store._append_jsonl_line(self._graph_event_log_path(safe_id), payload)
         self.core.graph_events.publish(safe_id, payload)
 

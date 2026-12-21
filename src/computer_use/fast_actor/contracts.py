@@ -4,15 +4,19 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, field
 import threading
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..realtime.navigation import Continuation
+from ..realtime.navigation import Continuation, MotionDecision
 from ..realtime.policy import Box, Policy
 
 
 from .telemetry import summarize_timings
+
+if TYPE_CHECKING:
+    from .gameplay import GameplayChoices
+    from .live import Decision
 
 
 DEFAULT_FAST_PROVIDER = 'GPT_GSL'
@@ -27,7 +31,6 @@ class FastActorConfig:
     model: str = DEFAULT_FAST_MODEL
     reasoning_effort: str = 'low'
     max_steps: int | None = 12
-    timeout_sec: int = 90
     image_profile: str = 'fast'
     settle_mode: str = 'smart'
     settle_ms: int = 150
@@ -38,6 +41,7 @@ class FastActorConfig:
     scope: ActorScope = 'desktop'
     use_websocket: bool = True
     stream_steps: bool = True
+    review_grace_sec: int = 120
 
 
 class RoiRequest(BaseModel):
@@ -199,3 +203,27 @@ class FastActorResult:
             payload['window'] = self.final_observation.get('window')
             payload['observation_id'] = self.final_observation.get('observation_id')
         return payload
+
+
+class FastVisionClient(Protocol):
+    def decide_live(self, *, prompt_text: str, images: list[tuple[str, str, str]],
+                    controls: list[str], cancel: Any, records: int = 0, saved_cues: bool = False,
+                    learning: bool = False, trials: tuple[int, ...] = (), lesson: int = 0,
+                    directions=None, advice: bool = False, meter: bool = False) -> Decision: ...
+
+    def decide_gameplay(self, *, prompt_text: str, images: list[tuple[str, str, str]],
+                        scope: GameplayChoices, cancel: Any) -> FastActorDecision: ...
+
+    def decide(
+        self,
+        *,
+        prompt_text: str,
+        images: list[tuple[str, str, str]],
+        cancel: Any = None,
+        mode: ActorMode = 'drive',
+        on_step: Callable[[dict[str, Any]], None] | None = None,
+    ) -> FastActorDecision:
+        """Return the next structured decision from (label, mime_type, base64) images."""
+
+    def plan_motion(self, *, prompt_text: str, images: list[tuple[str, str, str]],
+                    controls: list[str], cancel: Any) -> MotionDecision: ...

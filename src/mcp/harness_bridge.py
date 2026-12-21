@@ -32,6 +32,8 @@ def build_stdio_agentpark_mcp_dict(
         "AGENTPARK_NODE_ID": str(node_id or "").strip(),
         "AGENTPARK_SESSION_ID": str(session_id or "default").strip() or "default",
         "PYTHONPATH": _PROJECT_ROOT,
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
     }
     clean_dispatch = str(dispatch_id or "").strip()
     if clean_dispatch:
@@ -59,6 +61,8 @@ def build_acp_agentpark_mcp_server(
         {"name": "AGENTPARK_NODE_ID", "value": str(node_id or "").strip()},
         {"name": "AGENTPARK_SESSION_ID", "value": str(session_id or "default").strip() or "default"},
         {"name": "PYTHONPATH", "value": _PROJECT_ROOT},
+        {"name": "PYTHONUTF8", "value": "1"},
+        {"name": "PYTHONIOENCODING", "value": "utf-8"},
     ]
     clean_dispatch = str(dispatch_id or "").strip()
     if clean_dispatch:
@@ -84,6 +88,8 @@ def build_acp_remote_workspace_mcp_server(
         {"name": "AGENTPARK_REMOTE_WORKER_ID", "value": str(worker_id or "").strip()},
         {"name": "AGENTPARK_REMOTE_WORKING_PATH", "value": str(working_path or "").strip()},
         {"name": "PYTHONPATH", "value": _PROJECT_ROOT},
+        {"name": "PYTHONUTF8", "value": "1"},
+        {"name": "PYTHONIOENCODING", "value": "utf-8"},
     ]
     return {
         "name": REMOTE_WORKSPACE_MCP_SERVER_NAME,

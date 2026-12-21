@@ -95,7 +95,7 @@ function openProjectActions(event: Event, project: MobileGraph) {
                 @touchmove.passive="nodeLongPress.onTouchMove($event)"
                 @touchend="nodeLongPress.onTouchEnd"
                 @touchcancel="nodeLongPress.onTouchCancel">
-                <span :class="['node-state', agent.state]" aria-hidden="true" /><span>{{ agent.name || agent.id }}</span>
+                <span :class="['node-state', agent.state]" aria-hidden="true" /><span class="directory-node-name">{{ agent.name || agent.id }}</span><span v-if="agent.has_unread_session" class="session-unread-dot" aria-hidden="true" />
               </SelectionButton>
               <ActionButton v-if="canConfigureNode(agent)" icon class="directory-more" aria-haspopup="dialog"
                 :aria-label="t('workspace.itemActions', { name: agent.name || agent.id })"
@@ -153,8 +153,10 @@ h4 { padding: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 5
 .directory-create span { margin-inline-end: 5px; }
 .directory-row { display: flex; align-items: center; gap: 4px; }
 .directory-select { flex: 1; min-width: 0; }
-.directory-select :deep(.selection-button__label) { display: flex; align-items: center; gap: 7px; }
+.directory-select :deep(.selection-button__label) { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; }
+.directory-select :deep(.directory-node-name) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .directory-select :deep(.selection-button__label > span:last-child) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-unread-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #3b82f6; }
 .directory-row .directory-more { flex: none; width: 44px; height: 44px; border-color: transparent; background: transparent; font-size: 21px; }
 .directory-row .directory-more:hover { background: var(--bg-hover); }
 svg { flex: none; width: 17px; height: 17px; }

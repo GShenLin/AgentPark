@@ -38,6 +38,8 @@ def owner_for_agent(agent) -> str:
 
 def close_agent_desktop_tasks(agent):
     owner = getattr(agent, '_computer_use_owner', None)
+    if hasattr(agent, '_computer_use_live_memory'):
+        delattr(agent, '_computer_use_live_memory')
     if owner and _service is not None:
         from .fast_actor.runtime import stop_active_run
         stop_active_run(owner, reason='skill_deactivated', detail='Desktop skill was deactivated.')

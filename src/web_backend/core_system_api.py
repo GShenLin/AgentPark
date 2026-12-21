@@ -30,8 +30,11 @@ class SystemApiDomain(FileSystemApiMixin, DomainBase):
         self._restart_lock = threading.Lock()
         self._replacement_pid = None
 
-    def server_status(self):
-        return {"ok": True, "instance_id": SERVER_INSTANCE_ID, "pid": os.getpid()}
+    def server_status(self, request: Request = None):
+        status = {"ok": True, "instance_id": SERVER_INSTANCE_ID, "pid": os.getpid()}
+        if request is not None and os.name == "nt":
+            status["tray_connected"] = request.app.state.desktop_tray.connected
+        return status
 
     def checkpoint_restart(self, request: Request):
         if not has_owner_access(request):

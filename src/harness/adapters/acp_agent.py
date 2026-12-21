@@ -96,7 +96,7 @@ class Adapter(ResidentCliAdapter):
         else:
             record = None
         restored_session = record is not None and record['cwd'] == request.cwd
-        saved_meta = load_session_meta(request.state_dir)
+        saved_meta = load_session_meta(request.state_dir) if restored_session else {}
         if target_id == AGENTPARK_ACP.id:
             group_directive = build_member_group_context_prompt(
                 request.group_graph_dir,
@@ -112,8 +112,6 @@ class Adapter(ResidentCliAdapter):
             # A resumed session may have been edited by another client or
             # selected from history. Only replace it for an explicit config
             # edit (including clearing all selections) or on creation.
-            if not restored_session:
-                saved_meta = {}
             if saved_meta and not isinstance(saved_meta.get('node_selections'), dict):
                 raise ValueError('Missing AgentPark ACP node selections in session metadata.')
             changed = bool(saved_meta) and saved_meta['node_selections'] != selections
@@ -123,8 +121,15 @@ class Adapter(ResidentCliAdapter):
             else:
                 effective_selections = {}
         else:
-            saved_selections = saved_meta.get('selections') if isinstance(saved_meta.get('selections'), dict) else {}
-            effective_selections = {**selections, **saved_selections}
+            # Preserve per-session control overrides while node defaults are unchanged;
+            # apply the current node config whenever the session is new, its node config
+            # changed, or persisted metadata predates node_selections tracking.
+            saved_node_selections = saved_meta.get('node_selections')
+            if isinstance(saved_node_selections, dict) and saved_node_selections == selections:
+                saved_selections = saved_meta.get('selections')
+                effective_selections = dict(saved_selections) if isinstance(saved_selections, dict) else dict(selections)
+            else:
+                effective_selections = dict(selections)
         if restored_session:
             sid = string_field(record, 'session_id')
             if 'resume' in capabilities.get('sessionCapabilities', {}):
@@ -155,7 +160,7 @@ class Adapter(ResidentCliAdapter):
             commands=list(saved_meta.get('commands') or []),
             session_info=dict(saved_meta.get('session_info') or {}),
             selections=dict(effective_selections),
-            node_selections=dict(selections) if target_id == AGENTPARK_ACP.id else None,
+            node_selections=dict(selections),
             pending_tools=normalize_pending_tools(saved_meta.get('pending_tools')) if restored_session else {},
         )
         for kind, update in startup_updates:

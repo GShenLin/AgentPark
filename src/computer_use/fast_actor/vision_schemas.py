@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .live_prompt import LIVE_ACTOR_INSTRUCTIONS
 from ..realtime.navigation import Continuation
 from ..realtime.policy import Approach, ApproachTurn, Diagonal, inline_schema
 from ..step_schema import background_uia_schema, batch_schema, movement_steps
@@ -131,7 +132,7 @@ def _desktop_step_tool_schema() -> dict[str, Any]:
                         'launch_app', 'done', 'blocked', 'needs_confirmation',
                     ],
                 },
-                'summary': {'type': 'string', 'description': 'Brief status in user language (max 120 chars).'},
+                'summary': {'type': 'string', 'description': 'Brief progress. On done, include the requested details, checks and reasons in the user language (max 240 chars).'},
                 'steps': batch_schema(allow_elements=False),
                 'reflex': inline_schema(ReflexPlan),
                 'continuation': inline_schema(Continuation),
@@ -159,7 +160,7 @@ def _background_step_tool_schema() -> dict[str, Any]:
                     'type': 'string',
                     'enum': ['act_sequence', 'select_window', 'done', 'blocked', 'needs_confirmation'],
                 },
-                'summary': {'type': 'string', 'description': 'Brief status in user language (max 120 chars).'},
+                'summary': {'type': 'string', 'description': 'Brief progress. On done, include the requested details, checks and reasons in the user language (max 240 chars).'},
                 'steps': background_uia_schema(),
                 'window_id': {'type': 'integer'},
                 'confirmation_reason': {'type': 'string'},
@@ -250,3 +251,14 @@ def _gameplay_step_tool_schema(scope: GameplayChoices) -> dict[str, Any]:
         type='function', name='gameplay_step', strict=False, description='Choose a guarded gameplay plan.',
         parameters=dict(type='object', additionalProperties=False, properties=properties, required=['kind', 'summary']),
     )
+
+
+def live_instructions(learning: bool):
+    if learning:
+        return LIVE_ACTOR_INSTRUCTIONS + (
+            ' Independently learn controls from UI and reversible isolated tests. Stop with kind="debrief" ONLY when '
+            'combat HUD bars are GONE and a full-screen defeat/death overlay or respawn checkpoint is visibly shown — '
+            'NEVER emit kind="debrief" while the player/enemy HUD bars or live combat arena are still visible, even at '
+            '1% HP, red low-HP vignette, motion blur, or knockdown; emit kind="drive" to guard/heal/fight instead. '
+            'Consult previous lessons as hypotheses.')
+    return LIVE_ACTOR_INSTRUCTIONS + ' Use known bindings. If an essential binding is unknown and no alternative exists, ask.'

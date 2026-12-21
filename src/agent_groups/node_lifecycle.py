@@ -9,8 +9,23 @@ from .repository import GroupRepository, timestamp
 
 def detach_member(repo, db, group, node_id: str, *, reason: str = "left"):
     group.members = [member for member in group.members if member.node_id != node_id]
+    if group.kind == "board":
+        db.execute("DELETE FROM members WHERE node_id=? AND group_id=?", (node_id, group.id))
     if group.leader_id == node_id:
-        group.leader_id = group.members[0].node_id if group.members else None
+        next_leader = None
+        for candidate in group.members:
+            if group.kind != "board" or not db.execute(
+                "SELECT 1 FROM members WHERE node_id=? AND role='leader' AND group_id!=?",
+                (candidate.node_id, group.id),
+            ).fetchone():
+                next_leader = candidate.node_id
+                break
+        group.leader_id = next_leader
+        if group.kind == "board" and next_leader is not None:
+            db.execute(
+                "UPDATE members SET role='leader' WHERE node_id=? AND group_id=?",
+                (next_leader, group.id),
+            )
     released = []
     for task in group.tasks:
         if task.owner_id == node_id and task.status != "done":
@@ -19,8 +34,6 @@ def detach_member(repo, db, group, node_id: str, *, reason: str = "left"):
             task.revision += 1
             task.updated_at = timestamp()
             released.append(task.model_dump())
-    if group.kind == "board":
-        db.execute("DELETE FROM members WHERE node_id=? AND group_id=?", (node_id, group.id))
     db.execute("""UPDATE deliveries SET state='cancelled' WHERE node_id=? AND state='pending'
         AND event_seq IN (SELECT seq FROM events WHERE group_id=?)""", (node_id, group.id))
     now = timestamp()
@@ -55,14 +68,23 @@ def node_departure(graph_directory: str, node_id: str, *, reason: str):
         return
     repo = GroupRepository(directory)
     with repo.transaction() as db:
-        row = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
+        rows = db.execute(
+            "SELECT group_id, role FROM members WHERE node_id=? ORDER BY CASE WHEN role='member' THEN 0 ELSE 1 END, group_id",
+            (node_id,),
+        ).fetchall()
         snapshot = None
-        if row is not None:
-            group = repo.read(db, row[0])
-            snapshot = {"group_id": group.id,
-                        "member": next(m.model_dump() for m in group.members if m.node_id == node_id),
-                        "tasks": [t.model_dump() for t in group.tasks if t.owner_id == node_id and t.status != "done"]}
+        board_snapshots = []
+        for row in rows:
+            group = repo.read(db, row["group_id"])
+            board_snapshots.append({
+                "group_id": group.id,
+                "member": next(m.model_dump() for m in group.members if m.node_id == node_id),
+                "tasks": [t.model_dump() for t in group.tasks if t.owner_id == node_id and t.status != "done"],
+                "was_leader": group.leader_id == node_id,
+            })
             detach_member(repo, db, group, node_id, reason=reason)
+        if board_snapshots:
+            snapshot = {"board_groups": board_snapshots}
         chats = repo.member_chats(db, node_id)
         if chats:
             snapshot = {**(snapshot or {}), "chats": [
@@ -105,10 +127,10 @@ def node_rename(graph_directory: str, old: str, new: str):
                 or db.execute("SELECT 1 FROM deliveries WHERE node_id=?", (new,)).fetchone()
                 or db.execute("SELECT 1 FROM events WHERE actor_id=?", (new,)).fetchone()):
             raise GroupConflict("target name already identifies a member in group history")
-        current = db.execute("SELECT group_id FROM members WHERE node_id=?", (old,)).fetchone()
+        current_rows = db.execute("SELECT group_id FROM members WHERE node_id=?", (old,)).fetchall()
         current_ids = {chat.id for chat in repo.member_chats(db, old)}
-        if current:
-            current_ids.add(current[0])
+        for row in current_rows:
+            current_ids.add(row[0])
         changed_current = []
         for row in db.execute("SELECT id,document FROM groups").fetchall():
             before = json.loads(row["document"])

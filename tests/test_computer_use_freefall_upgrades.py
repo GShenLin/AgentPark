@@ -347,7 +347,7 @@ def test_select_static_anchor_prefers_top_toolbar_outside_area_and_reports_score
 
     from src.computer_use.fast_actor.gameplay import Gameplay
     scope = Gameplay(window=WINDOW, observation_id=state['observation_id'], area=AREA,
-                     anchor=picked.model_dump(), controls=['w', 'move_relative'])
+                     anchor=picked.model_dump(), continuous=False, controls=['w', 'move_relative'])
     view = GameplayView(scope, ref)
     # Corrupt the anchor strip and verify the error includes exact score and threshold diagnostics.
     device.pixels[picked.y : picked.y + picked.height, picked.x : picked.x + picked.width] = 128

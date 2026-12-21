@@ -1,6 +1,7 @@
 """Desktop operations run in the main agent's normal tool/observation loop."""
 from src.computer_use.fast_actor.runtime import dispatch_fast_task
 from src.computer_use.fast_actor.gameplay import Gameplay
+from src.computer_use.fast_actor.learning.contracts import LearningOptions
 from src.computer_use.realtime.action_space import LIVE_ALL_CONTROLS
 from src.computer_use.realtime.policy import inline_schema
 from src.computer_use.runtime import dispatch
@@ -124,12 +125,18 @@ def start_desktop_task(
     anchor=None,
     status_region=None,
     max_steps=None,
-    timeout_sec=120,
     provider_id='',
     model='',
     mode='drive',
     scope='desktop',
     gameplay=None,
+    assistance=None,
+    progress_timeout_sec=None,
+    reference_notes='',
+    reference_query='',
+    prior_landmarks=None,
+    return_landmark=None,
+    learning=None,
     agent=None,
 ):
     return dispatch_fast_task(
@@ -141,12 +148,18 @@ def start_desktop_task(
         anchor=anchor,
         status_region=status_region,
         max_steps=max_steps,
-        timeout_sec=timeout_sec,
         provider_id=provider_id,
         model=model,
         mode=mode,
         scope=scope,
         gameplay=gameplay,
+        assistance=assistance,
+        progress_timeout_sec=progress_timeout_sec,
+        reference_notes=reference_notes,
+        reference_query=reference_query,
+        prior_landmarks=prior_landmarks,
+        return_landmark=return_landmark,
+        learning=learning,
         agent=agent,
     )
 
@@ -244,18 +257,19 @@ perform_secondary_action_declaration = _declaration('perform_secondary_action', 
      'no_activate': {'type': 'boolean', 'default': False, 'description': 'Operate on a visible background window via UIA without stealing focus or moving the pointer.'}},
     ['window', 'observation_id', 'element_index', 'action'])
 _GAMEPLAY = inline_schema(Gameplay)
+_GAMEPLAY['properties'].pop('tracker')  # Local tracker choice belongs to project settings.
 _GAMEPLAY['properties']['window'] = _WINDOW
 _GAMEPLAY['description'] = (
     'Optional explicit gameplay envelope for calibrated E/F cues or custom thresholds. '
     'For normal live 3D/action games simply pass top-level controls=[...] instead.')
 start_desktop_task_declaration = _declaration('start_desktop_task',
     'PRIMARY high-speed asynchronous controller for BOTH live 3D/action games and multi-step Free Desktop/UI tasks (always prefer this over slow turn-by-turn click/act_sequence loops!). '
-    'Always runs in the background and returns a steerable task_id (call wait_tool_task with wait_seconds=timeout_sec+10 to wait cleanly in one call; steer with steer_desktop_task; stop with stop_tool_task or Double-Esc). '
+    'Delegate the entire authorized goal immediately. The actor owns input while a read-only strategy worker can assist concurrently. Use the task_id for independent work, steering, stop or wait_tool_task when ready. Double-Esc stops input. '
     'Zero-overhead rule: when window_hint is known, call start_desktop_task directly WITHOUT calling list_windows/get_window_state first; when it finishes, use its returned final screenshot directly WITHOUT calling get_window_state again! '
     '1) LIVE 3D GAMES (movement, camera turning, combat, defense, dodge, skills, gathering): ALWAYS pass authorized controls (e.g. controls=["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the zero-pause 60fps vision-tracking + 125Hz high-speed PID camera & movement engine — NEVER omit controls for 3D walking/turning! '
     '2) MULTI-STEP FREE DESKTOP / IN-GAME UI (dialogue progression, character creator, menus, taskbar, cross-window workflows): omit controls (default scope="desktop") for unrestricted full-screen streaming batched UI execution (pass scope="window" or mode="background" only when single-window isolation is desired).',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
-     'controls': {'type': 'array', 'minItems': 1, 'maxItems': 40, 'uniqueItems': True,
+     'controls': {'type': 'array', 'minItems': 1, 'maxItems': len(LIVE_ALL_CONTROLS), 'uniqueItems': True,
                   'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)},
                   'description': 'For live games, pass authorized controls (e.g. ["w","a","s","d","space","shift","e","f","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the 125Hz async game controller in one step. Omit for free desktop / UI tasks.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to bring to front first (still stays in Free Desktop Mode unless scope="window" or controls is set).'},
@@ -268,10 +282,26 @@ start_desktop_task_declaration = _declaration('start_desktop_task',
      'mode': {'type': 'string', 'enum': ['drive', 'background', 'guide'], 'default': 'drive',
               'description': 'drive=foreground input (default), background=UIA-only single-window without moving cursor or stealing focus, guide=read-only guidance.'},
      'gameplay': _GAMEPLAY,
-     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play until goal or timeout; desktop tasks default to 12.'},
-     'timeout_sec': {'type': 'integer', 'minimum': 10, 'maximum': 300, 'default': 120},
-     'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (auto-selects lowest-latency configured vision provider when omitted).'},
-     'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (auto-selected when omitted).'}},
+     'assistance': {'type': 'string', 'enum': ['auto', 'off', 'parallel'],
+                    'description': 'Omit for project settings. Nonblocking checks with the configured verifier. Auto skips guide and single decisions. Off runs actor alone.'},
+     'progress_timeout_sec': {'type': 'integer', 'minimum': 1,
+                              'description': 'Optional inactivity cutoff in seconds. Omit for continuous verification without an inactivity cutoff.'},
+     'reference_notes': {'type': 'string',
+                         'description': 'Optional reference facts, guide research or previous findings for the parallel advisor to compare with the current screen. Cannot grant control.'},
+     'reference_query': {'type': 'string',
+                         'description': 'Optional public question for a single parallel web search via the owner Responses model. Send only public search terms. No screenshots, private details or credentials. Cited findings go to the advisor only.'},
+     'learning': dict(inline_schema(LearningOptions), description=(
+         'Continuous gameplay with visual verification. Omit optional fields to use project defaults. '
+         'Submit the complete goal once. Live planning, verification and approved research run alongside '
+         'the sole input actor. The actor can request a debrief based on observed events. '
+         'Rounds share max_steps. Omit round_sec to avoid periodic stops.')),
+     'prior_landmarks': {'type': 'array', 'items': {'type': 'string', 'minLength': 1},
+                         'description': 'Previously visited landmarks. A revisit is not new route progress by default.'},
+     'return_landmark': {'type': 'string', 'minLength': 1,
+                         'description': 'If the current objective explicitly needs travel back, name one prior_landmarks entry. Only the first verified arrival can count.'},
+     'max_steps': {'type': 'integer', 'minimum': 1, 'description': 'Optional decision budget. Omit for continuous live play; desktop tasks default to 12.'},
+     'provider_id': {'type': 'string', 'default': '', 'description': 'Optional model provider override (omit both to use project settings).'},
+     'model': {'type': 'string', 'default': '', 'description': 'Optional vision model override (omit both to use project settings).'}},
     ['goal'])
 
 for _tool in (list_windows, list_apps, get_window, launch_app, activate_window, get_window_state,
@@ -346,6 +376,9 @@ read_window_watch_declaration = _declaration('read_window_watch',
      'wait_seconds': {'type': 'integer', 'minimum': 0, 'maximum': 30, 'default': 10}}, ['task_id'])
 steer_desktop_task_declaration = _declaration('steer_desktop_task',
     'Relay a user instruction to a running start_desktop_task, pause a realtime session for retuning, or change an enabled watch review question. '
-    'Cannot enable review or grant control. For Stop use stop_tool_task instead.',
-    {'task_id': _TASK_ID, 'instruction': {'type': 'string', 'minLength': 1, 'maxLength': 500}},
-    ['task_id', 'instruction'])
+    'Supply exactly one of instruction (user correction) or reference_notes (replace untrusted research '
+    'for the active strategy advisor, without pausing the actor). Cannot enable review or grant control. '
+    'For Stop use stop_tool_task instead.',
+    {'task_id': _TASK_ID, 'instruction': {'type': 'string', 'minLength': 1, 'maxLength': 500},
+     'reference_notes': {'type': 'string', 'description': 'Complete updated research. Empty text clears it.'}},
+    ['task_id'])

@@ -15,6 +15,7 @@ def open_responses_websocket(
     url: str,
     headers: dict[str, str],
     open_timeout_seconds: float,
+    close_timeout_seconds: float = 5,
 ) -> Any:
     try:
         from websockets.exceptions import InvalidStatus
@@ -31,7 +32,7 @@ def open_responses_websocket(
             open_timeout=open_timeout_seconds,
             ping_interval=20,
             ping_timeout=20,
-            close_timeout=5,
+            close_timeout=close_timeout_seconds,
             max_size=None,
         )
     except InvalidStatus as exc:

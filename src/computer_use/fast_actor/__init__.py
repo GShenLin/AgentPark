@@ -5,10 +5,11 @@ from .contracts import (
     FastActorConfig,
     FastActorDecision,
     FastActorResult,
+    FastVisionClient,
     SteeringQueue,
 )
 from .loop import FastDesktopActor
-from .vision_client import FastVisionClient, OpenAIResponsesFastVisionClient
+from .vision_client import OpenAIResponsesFastVisionClient
 
 __all__ = [
     'DEFAULT_FAST_MODEL',

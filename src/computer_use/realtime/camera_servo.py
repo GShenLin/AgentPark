@@ -1,12 +1,15 @@
 """2D dual-axis PID camera servo, online sensitivity calibration, and combat visual telemetry."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import math
 from time import perf_counter
 
 import cv2
 import numpy as np
+
+from .travel import STILLNESS_SECONDS
 
 
 @dataclass(frozen=True)
@@ -107,39 +110,70 @@ class CameraServo2D:
 class SensitivityCalibrator:
     """Online mouse-counts-per-viewport-width estimator from camera turn vs background optical flow."""
 
-    def __init__(self, *, initial_gain: float = 1500.0, alpha: float = 0.15):
+    def __init__(self, *, initial_gain: float = 1500.0, alpha: float = 0.25):
         self.gain_x = initial_gain
         self.alpha = alpha
         self.samples = 0
-        self._pending_dx = 0.0
-        self._pending_t: float | None = None
+        self.counts_per_half: float | None = None
+        self._window_t: float | None = None
+        self._last_dx_t: float | None = None
+        self._dx_sum = 0.0
+        self._flow_sum = 0.0
 
     def record_turn(self, dx: int, now: float) -> None:
         if dx == 0:
             return
-        if self._pending_t is None or (now - self._pending_t) > 0.25:
-            self._pending_dx = float(dx)
-            self._pending_t = now
+        if (
+            self._window_t is None
+            or (self._last_dx_t is not None and (now - self._last_dx_t) > 0.28)
+            or (now - self._window_t) > 0.85
+            or (self._dx_sum and dx * self._dx_sum < 0)
+        ):
+            self._window_t = now
+            self._dx_sum = float(dx)
+            self._flow_sum = 0.0
         else:
-            self._pending_dx += float(dx)
+            self._dx_sum += float(dx)
+        self._last_dx_t = now
 
-    def observe_flow(self, flow_dx_norm: float, now: float) -> float | None:
-        """Compare dispatched mouse counts against measured horizontal camera flow (half-view units)."""
-        if self._pending_t is None or (now - self._pending_t) > 0.25:
-            self._pending_dx = 0.0
-            self._pending_t = None
+    def observe_flow(self, flow_dx_norm: float, now: float, *, counts_per_revolution: int | None = None) -> float | None:
+        """Compare settled mouse counts against settled background optical flow after render latency."""
+        if self._window_t is None or self._last_dx_t is None:
             return None
-        sent = self._pending_dx
-        self._pending_dx = 0.0
-        self._pending_t = None
+        since_last = now - self._last_dx_t
+        if (now - self._window_t) > 1.0 or since_last > 0.45:
+            self._window_t = self._last_dx_t = None
+            self._dx_sum = self._flow_sum = 0.0
+            return None
         # Turning right (positive dx) pushes world pixels left (negative flow_dx_norm).
-        if abs(sent) < 12.0 or abs(flow_dx_norm) < 0.015:
+        if since_last <= 0.22 and abs(flow_dx_norm) >= 0.005 and self._dx_sum * (-flow_dx_norm) > 0:
+            self._flow_sum += -float(flow_dx_norm)
+        # Wait until the turn stops and the ~60-120ms render/capture pipeline tail settles
+        # before dividing, preventing mid-turn latency skew (dx ahead of visual flow).
+        if since_last < 0.14:
             return None
-        if sent * (-flow_dx_norm) <= 0:
+        dx_abs = abs(self._dx_sum)
+        flow_abs = abs(self._flow_sum)
+        self._window_t = self._last_dx_t = None
+        self._dx_sum = self._flow_sum = 0.0
+        if dx_abs < 60.0 or flow_abs < 0.15:
             return None
+        counts_per_half = dx_abs / flow_abs
+        if counts_per_revolution and counts_per_revolution > 0:
+            # Physical perspective camera bound: horizontal FOV 50..130 deg -> half-FOV 25..65 deg.
+            lo = counts_per_revolution * (25.0 / 360.0)
+            hi = counts_per_revolution * (65.0 / 360.0)
+            if not (lo * 0.75 <= counts_per_half <= hi * 1.25):
+                return None
+            counts_per_half = float(np.clip(counts_per_half, lo, hi))
+        else:
+            counts_per_half = float(np.clip(counts_per_half, 80.0, 900.0))
+        self.counts_per_half = (
+            counts_per_half if self.counts_per_half is None
+            else (1.0 - self.alpha) * self.counts_per_half + self.alpha * counts_per_half
+        )
         # Desired gain = counts needed to traverse 1 half-view width in ~0.35s proportional tracking.
-        counts_per_half = abs(sent) / abs(flow_dx_norm)
-        target_gain = float(np.clip(counts_per_half * 1.6, 900.0, 3200.0))
+        target_gain = float(np.clip(self.counts_per_half * 2.2, 900.0, 3200.0))
         self.gain_x = (1.0 - self.alpha) * self.gain_x + self.alpha * target_gain
         self.samples += 1
         return self.gain_x
@@ -154,6 +188,7 @@ class TelemetryReading:
     threat_score: float
     hit_detected: bool
     status_revision: int
+    sector_flow_px: tuple[float, float, float] | None = None
 
 
 class CombatTelemetryAnalyzer:
@@ -172,7 +207,8 @@ class CombatTelemetryAnalyzer:
         self.threat_threshold = threat_threshold
         self.clock = clock
         self._prev_small: np.ndarray | None = None
-        self._stuck_since: float | None = None
+        self._motion_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=120)
+        self._radial_u: tuple[np.ndarray, np.ndarray] | None = None
         self._prev_threat_ratio: float = 0.0
         self._status_ref: np.ndarray | None = None
         self._status_changed = 0
@@ -214,28 +250,98 @@ class CombatTelemetryAnalyzer:
         flow_dx_norm = 0.0
         flow_mag = 0.0
         stuck = False
+        sector_flow_px: tuple[float, float, float] | None = None
         if self.stuck_detection:
             small = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA)
+            # Exclude lower-center third-person avatar zone (rows 18..51, cols 28..68) and use median
+            # so running-in-place avatar animation or localized weather cannot mask wall collisions.
+            bg_mask = getattr(self, '_bg_mask', None)
+            if bg_mask is None:
+                bg_mask = np.ones((54, 96), dtype=bool)
+                bg_mask[18:51, 28:68] = False
+                self._bg_mask = bg_mask
+            if self._radial_u is None:
+                yy, xx = np.mgrid[0:54, 0:96].astype(np.float32)
+                rx, ry = xx - 48.0, yy - 24.0
+                rn = np.maximum(np.hypot(rx, ry), 1.0)
+                self._radial_u = (rx / rn, ry / rn)
             if self._prev_small is not None:
                 flow = cv2.calcOpticalFlowFarneback(
-                    self._prev_small, small, None, 0.5, 2, 11, 2, 5, 1.1, 0
+                    self._prev_small, small, None, 0.5, 3, 11, 2, 5, 1.1, 0
                 )
                 fx = flow[..., 0]
                 fy = flow[..., 1]
-                # Median horizontal flow captures camera rotation robustly even with moving foreground actors.
-                flow_dx_norm = float(np.median(fx)) / 48.0
-                flow_mag = float(np.mean(np.hypot(fx, fy)))
+                # Median horizontal background flow (excluding third-person avatar zone)
+                # avoids under-reporting rotation speed due to static foreground avatar pixels.
+                flow_dx_norm = float(np.median(fx[bg_mask])) / 48.0
+                flow_mag = float(np.median(np.hypot(fx, fy)[bg_mask]))
             self._prev_small = small
-            if moving:
-                if flow_mag < 0.22:
-                    if self._stuck_since is None:
-                        self._stuck_since = now
-                    elif (now - self._stuck_since) >= 0.45:
-                        stuck = True
-                else:
-                    self._stuck_since = None
+            if not moving:
+                self._motion_frames.clear()
             else:
-                self._stuck_since = None
+                if not self._motion_frames or (now - self._motion_frames[-1][0]) >= 0.03:
+                    self._motion_frames.append((now, small))
+                macro_window = max(STILLNESS_SECONDS, 1.2)
+                while len(self._motion_frames) >= 2 and (now - self._motion_frames[1][0]) >= macro_window:
+                    self._motion_frames.popleft()
+                short_origin = None
+                for ts, frame_small in reversed(self._motion_frames):
+                    if (now - ts) >= STILLNESS_SECONDS:
+                        short_origin = frame_small
+                        break
+                if short_origin is not None:
+                    # Compare against a true rolling STILLNESS_SECONDS anchor so single-frame rain/bob spikes
+                    # never reset stillness detection while genuine slow displacement still accumulates.
+                    span = cv2.calcOpticalFlowFarneback(short_origin, small, None, 0.5, 2, 11, 2, 5, 1.1, 0)
+                    sx, sy = span[..., 0], span[..., 1]
+                    span_hypot = np.hypot(sx, sy)
+                    span_mag = float(np.median(span_hypot[bg_mask]))
+                    p75_span = float(np.percentile(span_hypot[bg_mask], 75))
+                    ux, uy = self._radial_u
+                    radial_exp = float(np.median((sx * ux + sy * uy)[bg_mask]))
+                    uniform_pan = abs(float(np.median(sx[bg_mask])))
+                    sector_flow_px = (
+                        round(float(np.median(span_hypot[6:40, 4:32])), 2),
+                        round(float(np.median(span_hypot[6:40, 32:64])), 2),
+                        round(float(np.median(span_hypot[6:40, 64:92])), 2),
+                    )
+                    # Running head-first into a flat wall/door can show tiny uniform camera drift
+                    # (p75/median <= 1.25, near-zero depth parallax & radial expansion).
+                    flat_wall_drift = (
+                        span_mag < 0.70
+                        and p75_span <= max(span_mag, 1e-4) * 1.25
+                        and abs(radial_exp) < 0.10
+                        and uniform_pan < 0.55
+                    )
+                    stuck = (
+                        span_mag < 0.38
+                        or flat_wall_drift
+                        or (span_mag < 0.90 and abs(radial_exp) < 0.10 and uniform_pan < 0.35)
+                    )
+                    if not stuck and (now - self._motion_frames[0][0]) >= macro_window:
+                        # Catch oscillatory rock/corner snags where 0.45s bobbed back and forth
+                        # yet net 1.2s coherent translation and radial expansion cancel near zero.
+                        # Guard against Farneback aliasing on fast open-stair/corridor travel by
+                        # requiring high actual background frame similarity over the 1.2s span.
+                        anchor_bg = self._motion_frames[0][1][bg_mask].astype(np.float32)
+                        curr_bg = small[bg_mask].astype(np.float32)
+                        macro_mad = float(np.mean(np.abs(curr_bg - anchor_bg)))
+                        a_zero = anchor_bg - float(np.mean(anchor_bg))
+                        c_zero = curr_bg - float(np.mean(curr_bg))
+                        denom = float(np.linalg.norm(a_zero) * np.linalg.norm(c_zero))
+                        macro_corr = float(np.dot(a_zero, c_zero) / denom) if denom > 1e-6 else 1.0
+                        if macro_mad < 13.0 and macro_corr >= 0.85:
+                            macro = cv2.calcOpticalFlowFarneback(
+                                self._motion_frames[0][1], small, None, 0.5, 2, 11, 2, 5, 1.1, 0
+                            )
+                            mx, my = macro[..., 0], macro[..., 1]
+                            macro_mag = float(np.median(np.hypot(mx, my)[bg_mask]))
+                            macro_shift = math.hypot(
+                                float(np.median(mx[bg_mask])), float(np.median(my[bg_mask]))
+                            )
+                            macro_radial = abs(float(np.median((mx * ux + my * uy)[bg_mask])))
+                            if macro_mag < 1.8 and macro_shift < 0.35 and macro_radial < 0.12:
+                                stuck = True
 
         threat_flash = False
         threat_score = 0.0
@@ -272,4 +378,5 @@ class CombatTelemetryAnalyzer:
             threat_score=threat_score,
             hit_detected=hit_detected,
             status_revision=status_rev,
+            sector_flow_px=sector_flow_px,
         )

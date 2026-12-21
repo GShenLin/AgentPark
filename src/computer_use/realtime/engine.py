@@ -9,7 +9,7 @@ from typing import Callable, Protocol
 
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested, register_cancel_callback
 from ..action_inputs import ActionInputs
-from ..contracts import ComputerUseError
+from ..contracts import ComputerUseError, ForegroundLost
 from ..human_guard import HumanInterruptToken
 from .capture import Frame, MAX_FRAME_AGE
 from .feedback import Feedback
@@ -44,10 +44,14 @@ class ReflexEngine:
         *,
         frame_age_limit: float = MAX_FRAME_AGE,
         probe_limit: float = PROBE_LIMIT,
+        wait_on_focus_loss: bool = False,
+        on_foreground_wait: Callable[[bool], None] | None = None,
     ):
         self.seconds = seconds
         self.frame_age_limit = frame_age_limit
         self.probe_limit = probe_limit
+        self.wait_on_focus_loss = wait_on_focus_loss
+        self.on_foreground_wait = on_foreground_wait
         self.token = HumanInterruptToken()
         self.cancel = self.token.combine(upstream)
         self.condition = threading.Condition()
@@ -60,9 +64,13 @@ class ReflexEngine:
         self.valid_from = 0.
         self.workers: list[threading.Thread] = []
         self.active = False
+        self.awaiting_foreground = False
+        self.foreground_waits = 0
         self.errors: list[str] = []
+        self.control_surface_error = None
         self.scheduler: Controller | None = None
         self.stream = None
+        self.verified_through = self.requested_through = 0.
         self.probe_skips = 0
         self.expired_evaluations = 0
 
@@ -89,6 +97,21 @@ class ReflexEngine:
         worker.start()
         self.workers.append(worker)
 
+    def cover_inputs(self, captured, invalidated):
+        """Called with the condition held. Only the decision reader waits for the existing probe.
+
+        Pin the candidate frame while the input journal catches up. Following the newest frame
+        here can starve a reader when the camera runs faster than the UIA worker.
+        """
+        if self.verified_through < captured:
+            self.requested_through = captured
+            self.condition.notify_all()
+            self.condition.wait_for(
+                lambda: self.verified_through >= captured or self.cancel.is_set() or invalidated.is_set(),
+                max(0., captured+self.frame_age_limit-perf_counter()))
+        return (self.verified_through >= captured and not self.cancel.is_set()
+                and not invalidated.is_set() and perf_counter()-captured <= self.frame_age_limit)
+
     def _control_context(self, inputs):
         live_mode = self.frame_age_limit > MAX_FRAME_AGE
         probe_interval = .040 if live_mode else .012
@@ -99,7 +122,8 @@ class ReflexEngine:
             if self.cancel.is_set():
                 return
             if not controls['player_available']:
-                if live_mode and controls.get('player_reason') == 'uia_timeout' and consecutive_timeouts < 3:
+                reason = controls.get('player_reason')
+                if live_mode and reason == 'uia_timeout' and consecutive_timeouts < 3:
                     consecutive_timeouts += 1
                     with self.condition:
                         self.probe_skips += 1
@@ -108,9 +132,31 @@ class ReflexEngine:
                         self.condition.notify_all()
                         self.condition.wait_for(self.cancel.is_set, probe_interval)
                     continue
-                raise ComputerUseError(f"No verified foreground control surface: {controls['player_reason']}")
+                if self.wait_on_focus_loss and reason in ('native_focus', 'focus_changed', 'uia_focus', 'uia_timeout'):
+                    notify_enter = False
+                    with self.condition:
+                        if not self.awaiting_foreground:
+                            self.awaiting_foreground = True
+                            self.foreground_waits += 1
+                            notify_enter = True
+                        self.signal = None
+                        self.context = None
+                        self.condition.notify_all()
+                    if notify_enter and self.on_foreground_wait is not None:
+                        self.on_foreground_wait(True)
+                    with self.condition:
+                        self.condition.wait_for(self.cancel.is_set, 0.15)
+                    continue
+                self.control_surface_error = reason
+                raise ComputerUseError(f"No verified foreground control surface: {reason}")
             consecutive_timeouts = 0
+            notify_resume = False
             with self.condition:
+                if self.awaiting_foreground:
+                    self.awaiting_foreground = False
+                    self.valid_from = checked
+                    self.feedback.last = perf_counter()
+                    notify_resume = True
                 controls['probe_ms'] = round((checked-started)*1000, 2)
                 if self.context:
                     previous = self.context[1]
@@ -121,24 +167,30 @@ class ReflexEngine:
                 # Never make a stalled query look fresh just by stamping its
                 # return time. Recheck native focus on every control edge, too.
                 self.context = (checked if checked-started <= self.probe_limit else started), controls
+                self.verified_through = checked
                 hold = self.tuning.player_hold
                 if checked-started > self.probe_limit or (hold != 'none' and hold not in controls['held']['player']):
                     self.signal = None
                 self.condition.notify_all()
-                self.condition.wait_for(self.cancel.is_set, max(0., started+probe_interval-perf_counter()))
+            if notify_resume and self.on_foreground_wait is not None:
+                self.on_foreground_wait(False)
+            with self.condition:
+                self.condition.wait_for(
+                    lambda: self.cancel.is_set() or self.requested_through > checked,
+                    max(0., started+probe_interval-perf_counter()))
 
-    def _perceive(self, detector, tracker: Tracker):
+    def _perceive(self, detector, tracker: Tracker | None):
         while not self.cancel.is_set():
             frame = self.stream.frames.take(.025)
             if frame is None:
                 continue
             with self.condition:
-                if not self.context or frame.captured < self.valid_from:
+                if self.awaiting_foreground or not self.context or frame.captured < self.valid_from:
                     continue
                 revision, tuning = self.revision, self.tuning
             match, roi = detector.detect(frame.pixels)
             with self.condition:
-                if self.cancel.is_set() or revision != self.revision:
+                if self.cancel.is_set() or revision != self.revision or self.awaiting_foreground or not self.context:
                     continue
                 checked, controls = self.context
                 now = perf_counter()
@@ -149,13 +201,19 @@ class ReflexEngine:
                     self.probe_skips += int(age > self.probe_limit)
                     if age > self.probe_limit or self.signal is None or now-self.signal.captured > self.frame_age_limit:
                         self.signal = None
-                        tracker.last = None
+                        if tracker is not None:
+                            tracker.last = None
                     self.condition.notify_all()
                     continue
                 self.context = checked, dict(controls, events=[], truncated=False)
                 controls = dict(controls, probe_age_ms=round(age*1000, 2))
-                signal = tracker.observe(frame.seq, frame.arrived, revision, match, controls, tuning,
-                                         captured=frame.captured)
+                if tracker is None:
+                    # Live control uses the verified window stream directly.
+                    signal = Signal(frame.seq, frame.arrived, frame.captured, revision,
+                                    match, controls, self.origin, frame.seq)
+                else:
+                    signal = tracker.observe(frame.seq, frame.arrived, revision, match, controls, tuning,
+                                             captured=frame.captured)
                 self.feedback.append(signal, roi, self.origin)
                 self.signal, self.latest_frame = signal, frame
                 self.condition.notify_all()
@@ -174,39 +232,88 @@ class ReflexEngine:
                 self.token.trigger('duration')
                 break
             if now >= next_check:
-                device.check()
+                try:
+                    device.check()
+                except ForegroundLost:
+                    if not self.wait_on_focus_loss:
+                        raise
+                    notify_enter = False
+                    with self.condition:
+                        if not self.awaiting_foreground:
+                            self.awaiting_foreground = True
+                            self.foreground_waits += 1
+                            notify_enter = True
+                        self.signal = None
+                        self.context = None
+                        suspend = getattr(scheduler, 'suspend', None)
+                        if callable(suspend):
+                            suspend(now)
+                        self.condition.notify_all()
+                    if notify_enter and self.on_foreground_wait is not None:
+                        self.on_foreground_wait(True)
+                    next_check = now + .05
+                    sleep(.02)
+                    continue
                 next_check = now+.012
+            notify_tick_wait = False
+            hit_focus_loss = False
             with self.condition:
                 if self.cancel.is_set():
                     break
                 now = perf_counter()
+                if self.awaiting_foreground:
+                    suspend = getattr(scheduler, 'suspend', None)
+                    if callable(suspend):
+                        suspend(now)
+                    self.condition.wait(0.05)
+                    continue
                 if now-(self.feedback.last or self.origin) > 2:
                     raise ComputerUseError('No fresh evaluation for two seconds; session stopped.')
                 if self.context and now-self.context[0] > self.probe_limit:
                     self.signal = None
-                scheduler.tick(self.signal, self.revision, self.tuning, expired)
-                if scheduler.stop_reason:
-                    self.token.trigger(scheduler.stop_reason)
-                    break
-                if finish_on_cap and scheduler.finished:
-                    self.token.trigger('plan_complete')
-                    break
-                due = min(deadline, scheduler.next_deadline or deadline)
-                if self.signal and scheduler.held:
-                    due = min(due, self.signal.captured+self.frame_age_limit)
-                remaining = due-perf_counter()
-                if remaining <= 0:
-                    continue
-                # Condition timeouts can round up to a full Windows timer tick.
-                # Close to an edge use short high-resolution sleeps outside the lock.
-                if os.name != 'nt' or remaining > .018:
-                    self.condition.wait(min(.005, remaining))
-                    continue
+                try:
+                    scheduler.tick(self.signal, self.revision, self.tuning, expired)
+                except ForegroundLost:
+                    if not self.wait_on_focus_loss:
+                        raise
+                    hit_focus_loss = True
+                    notify_tick_wait = not self.awaiting_foreground
+                    self.awaiting_foreground = True
+                    if notify_tick_wait:
+                        self.foreground_waits += 1
+                    self.signal = None
+                    self.context = None
+                    suspend = getattr(scheduler, 'suspend', None)
+                    if callable(suspend):
+                        suspend(now)
+                    self.condition.notify_all()
+                if not hit_focus_loss:
+                    if scheduler.stop_reason:
+                        self.token.trigger(scheduler.stop_reason)
+                        break
+                    if finish_on_cap and scheduler.finished:
+                        self.token.trigger('plan_complete')
+                        break
+                    due = min(deadline, scheduler.next_deadline or deadline)
+                    if self.signal and scheduler.held:
+                        due = min(due, self.signal.captured+self.frame_age_limit)
+                    remaining = due-perf_counter()
+                    if remaining <= 0:
+                        continue
+                    # Condition timeouts can round up to a full Windows timer tick.
+                    # Close to an edge use short high-resolution sleeps outside the lock.
+                    if os.name != 'nt' or remaining > .018:
+                        self.condition.wait(min(.005, remaining))
+                        continue
+            if hit_focus_loss:
+                if notify_tick_wait and self.on_foreground_wait is not None:
+                    self.on_foreground_wait(True)
+                continue
             sleep(min(.001, remaining))
 
-    def execute(self, window, monitor, device, stream, detector, tracker: Tracker,
+    def execute(self, window, monitor, device, stream, detector, tracker: Tracker | None,
                 make_scheduler: Callable[[ActionInputs, float], Controller], *,
-                workers=(), finish_on_cap=False) -> dict | None:
+                workers=(), finish_on_cap=False, on_final_frame: Callable[[Frame], None] | None = None) -> dict | None:
         """Use the caller's guard, HUD and native lease. Always release before waiting for workers."""
         self.stream = stream
         with ActionInputs(window, monitor, verified_root=device.verified_root).recording() as inputs:
@@ -236,7 +343,10 @@ class ReflexEngine:
                 until = perf_counter()+2
                 for worker in self.workers:
                     worker.join(max(0., until-perf_counter()))
-                self.latest_frame = None
+                frame, self.latest_frame = self.latest_frame, None
+                if (on_final_frame is not None and frame and self.signal and self.signal.seq == frame.seq
+                        and (tracker is None or self.signal.streak >= self.tuning.confirmations) and not self.errors):
+                    on_final_frame(frame)
             if finish_on_cap and not self.remaining_workers and not self.errors:
                 return inputs.receipt()
         return None

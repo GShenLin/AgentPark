@@ -12,6 +12,22 @@ from .prompt import _match_window
 from .telemetry import TurnClocks
 
 
+def confirmed_inputs(decision: FastActorDecision, result: dict) -> tuple[str, ...]:
+    """Only report performed input types; never expose typed text to a reviewer."""
+    steps = (decision.steps or [])[:int(result.get('completed_steps', 0))]
+    return tuple(step['action'] for step in steps if step['action'] != 'wait')
+
+
+def observation_options(config: FastActorConfig, *, immediate: bool) -> dict[str, Any]:
+    return {
+        'image_profile': config.image_profile,
+        'settle_mode': 'none' if immediate else config.settle_mode,
+        'settle_ms': 0 if immediate else config.settle_ms,
+        'include_related': 'new_only',
+        'include_text': config.mode == 'background',
+    }
+
+
 def resolve_initial_target(
     service: Any,
     config: FastActorConfig,
@@ -154,6 +170,19 @@ def attach_turn_clocks(
         feedback_ms=feedback_ms,
         transport_kind=transport_kind if isinstance(transport_kind, str) else None,
     ).to_dict()
+
+
+def prepare_step_stream(service, config, owner, observation, cancel, monitor, *, view):
+    """Bind the same observed UI elements to both streaming and final safety checks."""
+    record = (service.observations.get(observation['observation_id'])
+              if observation and observation.get('observation_id') else None)
+    elements = record.elements if record is not None else None
+    stream = None
+    if (not view and config.mode == 'drive' and config.stream_steps and observation is not None
+            and hasattr(service, 'create_streaming_sequence')):
+        stream = service.create_streaming_sequence(
+            owner, observation, cancel, monitor, step_guard=build_step_guard(elements))
+    return elements, stream
 
 
 def build_step_guard(elements: list[dict[str, Any]] | None):

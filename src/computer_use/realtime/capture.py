@@ -55,6 +55,8 @@ class WgcStream:
         self.stamp = 0
         self.stale_frames = 0
         self.max_delay = 0.
+        self.max_surface_gap = self.max_delivery_gap = 0.
+        self.delivery_gaps = 0
 
     def _publish(self, frame, arrived: float):
         if (frame.width, frame.height) != self.size:
@@ -66,6 +68,8 @@ class WgcStream:
             raise ComputerUseError(f'Invalid WGC timestamp (delay {delay*1000:.3f} ms).')
         if stamp <= self.stamp:
             return  # Duplicate or reordered frames cannot confirm a match.
+        if self.stamp:
+            self.max_surface_gap = max(self.max_surface_gap, (stamp - self.stamp) / 10_000_000)
         self.stamp = stamp
         self.max_delay = max(self.max_delay, delay)
         if delay > self.max_frame_age:
@@ -74,6 +78,10 @@ class WgcStream:
             self.stale_frames += 1
             return
         pixels = frame.frame_buffer.copy()
+        if self.latest is not None:
+            gap = arrived - self.latest
+            self.max_delivery_gap = max(self.max_delivery_gap, gap)
+            self.delivery_gaps += int(gap > self.max_frame_age)
         self.first = self.first or arrived
         self.latest = arrived
         self.total += 1
@@ -112,4 +120,6 @@ class WgcStream:
         span = self.latest-self.first if self.total else 0
         return dict(captured=self.total, superseded=self.frames.replaced,
                     stale_frames=self.stale_frames, max_capture_delay_ms=round(self.max_delay*1000, 3),
+                    max_surface_gap_ms=round(self.max_surface_gap*1000, 3),
+                    max_delivery_gap_ms=round(self.max_delivery_gap*1000, 3), delivery_gaps=self.delivery_gaps,
                     capture_fps=round((self.total-1)/span, 2) if span > 0 else None)

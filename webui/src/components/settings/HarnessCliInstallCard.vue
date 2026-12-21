@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { appErrorMessage } from '../../appErrorMessage'
 import { t } from '../../i18n'
-import type { HarnessInfo, HarnessJob } from '../../harnessApi'
+import { launchHarnessTerminal, type HarnessInfo, type HarnessJob } from '../../harnessApi'
 import ActionButton from '../ActionButton.vue'
+import HarnessCliPlugins from './HarnessCliPlugins.vue'
 import HarnessProcesses from './HarnessProcesses.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   item: HarnessInfo
   job?: HarnessJob
   busy: boolean
@@ -18,6 +20,39 @@ const emit = defineEmits<{
   action: [action: 'check' | HarnessJob['action']]
   openNode: [target: { graphId: string; nodeId: string }]
 }>()
+
+const launchingTerminal = ref(false)
+const terminalNotice = ref('')
+const terminalCommand = ref('')
+const terminalError = ref('')
+
+async function launchTerminal() {
+  if (launchingTerminal.value || props.busy || props.item.status !== 'ready') return
+  launchingTerminal.value = true
+  terminalNotice.value = ''
+  terminalCommand.value = ''
+  terminalError.value = ''
+  try {
+    const result = await launchHarnessTerminal(props.item.id)
+    if (result.kind === 'manual') {
+      terminalCommand.value = result.command
+      terminalNotice.value = t('harness.terminalManualHint')
+    } else {
+      terminalNotice.value = t('harness.terminalLaunched', { name: props.item.name, cwd: result.cwd })
+    }
+  } catch (cause) {
+    terminalError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    launchingTerminal.value = false
+  }
+}
+
+watch(() => props.item.id, () => {
+  launchingTerminal.value = false
+  terminalNotice.value = ''
+  terminalCommand.value = ''
+  terminalError.value = ''
+})
 </script>
 
 <template>
@@ -51,8 +86,24 @@ const emit = defineEmits<{
       <ActionButton v-if="item.update_status === 'available' && item.status === 'ready'" compact variant="primary" :disabled="busy || !item.can_upgrade" @click="emit('action', 'upgrade')">{{ t('harness.upgrade') }}</ActionButton>
       <ActionButton v-else-if="item.source !== 'external' || item.status !== 'ready'" compact :variant="item.source === 'managed' ? 'default' : 'primary'" :disabled="busy" @click="emit('action', 'install')">{{ item.source === 'managed' ? t('harness.reinstall') : t('harness.install') }}</ActionButton>
       <ActionButton compact :disabled="busy || !item.can_uninstall" @click="emit('action', 'uninstall')">{{ t('harness.uninstall') }}</ActionButton>
+      <ActionButton
+        v-if="item.status === 'ready' && item.can_launch_terminal"
+        compact
+        :disabled="busy || launchingTerminal"
+        @click="launchTerminal"
+      >
+        {{ launchingTerminal ? t('harness.running') : t('harness.launchTerminal') }}
+      </ActionButton>
     </div>
+    <p v-if="terminalNotice" role="status" class="harness-note">{{ terminalNotice }}</p>
+    <code v-if="terminalCommand" class="harness-path">{{ terminalCommand }}</code>
+    <p v-if="terminalError" role="alert" class="harness-error">{{ appErrorMessage(terminalError) }}</p>
     <details v-if="job?.output"><summary>{{ t('harness.output') }}</summary><pre>{{ job.output }}</pre></details>
+    <HarnessCliPlugins
+      v-if="item.status === 'ready' && item.supports_plugins"
+      :harness-id="item.id"
+      :disabled="busy"
+    />
     <HarnessProcesses v-if="showProcesses && item.node_type !== 'provider_account_cli'" :harness-id="item.id" :updating="busy" @open-node="emit('openNode', $event)" />
   </article>
 </template>

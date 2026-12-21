@@ -88,6 +88,9 @@ def test_late_callback_drops_before_copy_and_recovers_without_replaying_old_fram
     emit(11_500_000, 1.16, board())
     fresh = stream.frames.take(0)
     assert (fresh.seq, fresh.captured, fresh.arrived) == (2, 1.15, 1.16)
+    assert stream.stats()['max_surface_gap_ms'] == 140
+    assert stream.stats()['max_delivery_gap_ms'] == 150
+    assert stream.stats()['delivery_gaps'] == 1
     for stamp in [0, -1, 15_000_000]:
         with pytest.raises(ComputerUseError, match='timestamp'):
             emit(stamp, 1.2)

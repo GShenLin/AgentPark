@@ -313,6 +313,8 @@ def test_fast_wide_turn_and_area_optional_hold_mouse():
 
 
 def test_desktop_timed_relative_allows_large_turns_near_edge(monkeypatch):
+    recenters: list[tuple[int, int]] = []
+    monkeypatch.setattr('win32api.SetCursorPos', recenters.append)
     rel_events: list[tuple[int, int]] = []
     target = desktop_target(monitor_rect=(0, 0, 1920, 1080))
     obs = Observation(
@@ -340,6 +342,7 @@ def test_desktop_timed_relative_allows_large_turns_near_edge(monkeypatch):
 
     timed = WindowsTimedInput(backend, target, obs, set())
     timed.relative(300, 0)
+    assert recenters == [(960, 540)]
     assert rel_events == [(300, 0)]
 
 
@@ -552,7 +555,7 @@ def test_fast_actor_explicit_window_scope_and_launch_app_desktop_refresh():
     assert backend2.observed_targets == [DESKTOP_WINDOW_ID, DESKTOP_WINDOW_ID]
 
 
-def test_dispatch_fast_task_defaults_desktop_and_forces_window_for_background(monkeypatch):
+def test_dispatch_fast_task_defaults_desktop_and_forces_window_for_background(desktop_defaults, monkeypatch):
     seen_configs: list[FastActorConfig] = []
 
     class _StubActor:
@@ -582,7 +585,12 @@ def test_tool_declarations_expose_free_desktop_defaults():
     start_props = cu_tools.start_desktop_task_declaration['function']['parameters']['properties']
     assert start_props['scope']['enum'] == ['desktop', 'window']
     assert start_props['scope']['default'] == 'desktop'
-    assert start_props['controls']['maxItems'] == 40
+    controls = start_props['controls']
+    allowed = controls['items']['enum']
+    assert controls['maxItems'] == len(set(allowed)) == len(allowed)
+    assert {'enter', 'up', 'down', 'left', 'right'} <= set(allowed)
+    from src.computer_use.fast_actor.gameplay import Gameplay
+    assert Gameplay.model_json_schema()['properties']['controls']['maxItems'] == len(allowed)
 
     for name in ('get_window_state', 'click', 'drag', 'scroll', 'press_key', 'type_text'):
         decl = getattr(cu_tools, f'{name}_declaration')

@@ -12,6 +12,14 @@ class ComputerUseError(ValueError):
     """An action cannot safely use the supplied desktop observation."""
 
 
+class ForegroundLost(ComputerUseError):
+    """The previously verified target ceased being the foreground window."""
+
+
+class ControlBusy(ComputerUseError):
+    """An otherwise valid edge would collide with an existing hold or shortcut modifier."""
+
+
 class RegionOriginError(ComputerUseError):
     """The crop origin can be corrected without consuming the observation."""
 

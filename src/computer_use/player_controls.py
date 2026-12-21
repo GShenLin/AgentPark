@@ -159,6 +159,7 @@ class PlayerControls:
         self._armed = self._closed = self._authorized = False
         self._focus_epoch = 0
         self._live_held: set[str] = set()
+        self._activity = 0
         # Suppression bits only: a key seen down outside authorization must
         # be released before a repeat can be accepted as a fresh press.
         self._blocked: set[str] = set()
@@ -167,6 +168,11 @@ class PlayerControls:
         self._overflow_at: float | None = None
         self._motion_pending = False
         self._last_cutoff = -math.inf
+
+    def shared_state(self) -> tuple[int, frozenset[str]]:
+        """Non-consuming physical state for the current verified play session."""
+        with self._lock:
+            return self._activity, frozenset(self._live_held) if self._authorized else frozenset()
 
     def _invalidate(self) -> None:
         self._focus_epoch += 1
@@ -252,6 +258,7 @@ class PlayerControls:
             if motion:
                 self._motion_pending = True
             event = _Transition(control, None if motion else down, now)
+            self._activity += 1
             event.apply(self._live_held)
             if len(self._pending) == _QUEUE_LIMIT:
                 discarded = self._pending.popleft()

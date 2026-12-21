@@ -10,8 +10,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.file_transaction import atomic_write_text
 
+from .node_event_sequence import bump_node_event_seq
 from .node_memory_errors import NodeMemoryPersistenceError, NodeMemoryPersistenceFailure
 from .node_session_cache import (
+    cached_unread_session_ids,
     list_cached_additional_sessions,
     list_cached_sessions,
     on_order_written,
@@ -106,6 +108,19 @@ def unread_completion(session: dict) -> str | None:
     return completion_id if completion_id != session.get("read_completion_id") else None
 
 
+def has_unread_session(config_path: str, state: dict | None = None) -> bool:
+    """Whether any visible, non-processing session has an unacknowledged completion."""
+    unread_ids = cached_unread_session_ids(config_path)
+    if not unread_ids:
+        return False
+    from .node_session_turns import inflight_sessions
+
+    if state is None:
+        state = runtime_state_memory_store.snapshot_fields(config_path, {"inflight", "inflight_sessions"})
+    turns = inflight_sessions(state)
+    return any(session_id not in turns for session_id in unread_ids)
+
+
 def admit_task_session(config_path: str, title: str, idempotency_key: str,
                        *, group_chat_id: str | None = None) -> dict:
     """Called under the queue lock for a new delivery or a replay of a durable task."""
@@ -126,7 +141,7 @@ def record_session_completion(config_path: str, session_id: str) -> SessionCompl
     """Advance the receipt only after the turn's result has been persisted."""
     cursor: SessionCompletionCursor
 
-    def record(_state):
+    def record(state):
         nonlocal cursor
         session = read_session(config_path, session_id)
         previous = session.get("completion_cursor")
@@ -142,6 +157,7 @@ def record_session_completion(config_path: str, session_id: str) -> SessionCompl
             raise NodeMemoryPersistenceError([
                 NodeMemoryPersistenceFailure("session_completion", str(_metadata_path(config_path, session_id)), str(exc)),
             ]) from exc
+        bump_node_event_seq(state)
 
     runtime_state_memory_store.update(config_path, record)
     return cursor

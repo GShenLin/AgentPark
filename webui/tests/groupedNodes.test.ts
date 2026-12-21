@@ -28,4 +28,16 @@ describe('department membership views', () => {
     expect(groupedNodes(nodes, [])[0]!.group).toBeNull()
     expect(groupedNodes(nodes, [department('sales', 0, ['employee'], 'employee')]).map(section => section.id)).toEqual(['sales'])
   })
+  it('displays dual-role nested leaders in both parent and child sections without marking them ungrouped', () => {
+    const nodes = ['director', 'lead', 'coder', 'solo'].map(id => ({ id, name: id }))
+    const groups = [
+      department('top', 0, ['director', 'lead'], 'director'),
+      department('sub', 1, ['lead', 'coder'], 'lead'),
+    ]
+    const sections = groupedNodes(nodes, groups)
+    expect(sections.map(s => s.id)).toEqual(['top', 'sub', 'ungrouped'])
+    expect(sections[0]!.nodes.map(n => n.id)).toEqual(['director', 'lead'])
+    expect(sections[1]!.nodes.map(n => n.id)).toEqual(['lead', 'coder'])
+    expect(sections[2]!.nodes.map(n => n.id)).toEqual(['solo'])
+  })
 })

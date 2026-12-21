@@ -4,6 +4,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException, Request
 from src.skills.message_selection import requested_skills
+from src.player_teaching import notify_immediate_message
 
 from src.node_storage.node_event_sequence import bump_node_event_seq
 from src.node_storage.node_message_delivery import delivery_capability, queue_projection
@@ -165,6 +166,8 @@ class NodeMessageQueue(HostBoundService):
             bump_node_event_seq(state)
 
         runtime_state_memory_store.update(path, mutate)
+        if action == "send_now" and has_owner_access(request):
+            notify_immediate_message(graph_id, session_directory(path, selected_session))
         self.graph_runtime._log_graph_event(graph_id, "message_queue_updated", node_id=node_id,
                                            message_id=message_id, action=action)
         if created_session_id:

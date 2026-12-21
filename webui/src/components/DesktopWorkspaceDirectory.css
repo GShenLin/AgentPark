@@ -38,18 +38,6 @@
 .is-collapsed .directory-header { justify-content: center; padding: 6px; }
 .directory-links h2 { margin: 3px 10px 7px; color: var(--text-secondary); font-size: var(--desktop-caption-size); font-weight: 500; }
 .directory-node-list, .directory-project-rows, .directory-shortcuts { display: grid; align-content: start; gap: 3px; }
-.directory-group-block {
-  display: grid;
-  gap: 2px;
-  padding: 2px 0;
-}
-.directory-group-members {
-  display: grid;
-  gap: 2px;
-  margin-left: 10px;
-  padding-left: 10px;
-  border-left: 1.5px solid color-mix(in srgb, var(--text-accent, #4269c7) 32%, var(--border-subtle));
-}
 .directory-ungroup-zone {
   margin-top: 6px;
   padding: 7px 10px;

@@ -29,6 +29,7 @@ class _NodeSessionCacheEntry:
     order: tuple[str, ...] | None
     additional_sorted: tuple[dict, ...]
     listed_rows: tuple[dict, ...]
+    unread_session_ids: frozenset[str]
     validated_at: float
 
 
@@ -125,6 +126,11 @@ def _rebuild_projections(entry: _NodeSessionCacheEntry) -> None:
         rank = {key: index for index, key in enumerate(entry.order)}
         rows.sort(key=lambda row: rank.get(row["id"], -1))
     entry.listed_rows = tuple(rows)
+    entry.unread_session_ids = frozenset(
+        row["id"]
+        for row in rows
+        if row.get("completion_id") and row.get("completion_id") != row.get("read_completion_id")
+    )
 
 
 def _load_or_refresh_entry(node_dir: str, existing: _NodeSessionCacheEntry | None) -> _NodeSessionCacheEntry:
@@ -175,6 +181,7 @@ def _load_or_refresh_entry(node_dir: str, existing: _NodeSessionCacheEntry | Non
         order=order,
         additional_sorted=(),
         listed_rows=(),
+        unread_session_ids=frozenset(),
         validated_at=time.monotonic(),
     )
     _rebuild_projections(entry)
@@ -217,6 +224,11 @@ def list_cached_sessions(config_path: str) -> list[dict]:
 def list_cached_additional_sessions(config_path: str) -> list[dict]:
     entry = _get_valid_entry(config_path)
     return [_clone_session(row) for row in entry.additional_sorted]
+
+
+def cached_unread_session_ids(config_path: str) -> frozenset[str]:
+    entry = _get_valid_entry(config_path)
+    return entry.unread_session_ids
 
 
 def read_cached_document(config_path: str, session_id: str) -> dict | None:

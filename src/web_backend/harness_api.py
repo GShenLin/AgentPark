@@ -9,9 +9,12 @@ from typing import Literal
 import os
 
 from src.harness.acp_targets import TARGETS
-from src.harness.install_manager import check_installation
+from src.harness.file_lock import HarnessBusyError
+from src.harness.install_manager import HarnessExecutableNotFound, check_installation
 from src.harness.jobs import HarnessJobs
+from src.harness.plugins import list_harness_plugins, operate_harness_plugin
 from src.harness.registry import AGENTPARK_ACP, DESCRIPTORS, INSTALLATIONS, descriptor
+from src.harness.terminal_launch import launch_harness_terminal
 from .acp_access import require_acp_catalog_access
 from .domain_base import DomainBase
 from .request_access import has_owner_access
@@ -45,6 +48,20 @@ class AcpTargetList(BaseModel):
 class HarnessProcessOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["start", "stop"]
+
+
+class HarnessPluginOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["install", "uninstall", "enable", "disable", "update"]
+    target: str
+    profile: str = ""
+    locale: str = ""
+
+
+class HarnessTerminalLaunchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cwd: str = ""
+    profile: str = ""
 
 
 class HarnessApiDomain(DomainBase):
@@ -107,6 +124,69 @@ class HarnessApiDomain(DomainBase):
             return self._jobs.get(job_id)
         except KeyError as exc:
             raise HTTPException(404, "Harness installation job not found.") from exc
+
+    def list_plugins(self, harness_id: str, request: Request, profile: str = "", locale: str = ""):
+        self._require_owner(request)
+        try:
+            descriptor(harness_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        try:
+            return list_harness_plugins(harness_id, profile=profile, locale=locale)
+        except HarnessBusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except HarnessExecutableNotFound as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (RuntimeError, OSError, TimeoutError) as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    def operate_plugin(self, harness_id: str, payload: HarnessPluginOperation, request: Request):
+        self._require_owner(request)
+        try:
+            descriptor(harness_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        try:
+            return operate_harness_plugin(
+                harness_id,
+                payload.action,
+                payload.target,
+                profile=payload.profile,
+                locale=payload.locale,
+            )
+        except HarnessBusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except HarnessExecutableNotFound as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (RuntimeError, OSError, TimeoutError) as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    def launch_terminal(
+        self,
+        harness_id: str,
+        request: Request,
+        payload: HarnessTerminalLaunchRequest | None = None,
+    ):
+        self._require_owner(request)
+        try:
+            descriptor(harness_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        body = payload or HarnessTerminalLaunchRequest()
+        try:
+            return launch_harness_terminal(harness_id, cwd=body.cwd, profile=body.profile)
+        except HarnessBusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except HarnessExecutableNotFound as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(502, str(exc)) from exc
 
     def list_processes(self, harness_id: str, request: Request):
         self._require_owner(request)

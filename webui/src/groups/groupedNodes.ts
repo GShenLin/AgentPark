@@ -2,7 +2,8 @@ import type { AgentGroup } from './groupApi'
 
 /** The persisted membership is authoritative in the conversation directory. */
 export function groupedNodes<T extends { id: string }>(nodes: T[], groups: AgentGroup[]) {
-  const remaining = new Map(nodes.map(node => [node.id, node]))
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const groupedIds = new Set<string>()
   const sections: { id: string; group: AgentGroup | null; nodes: T[] }[] = []
   const defaultGroups = [...groups].sort((a, b) => {
     const ay = a.bounds?.y ?? Number.POSITIVE_INFINITY
@@ -14,12 +15,13 @@ export function groupedNodes<T extends { id: string }>(nodes: T[], groups: Agent
   for (const group of defaultGroups) {
     const members: T[] = []
     for (const member of group.members) {
-      const node = remaining.get(member.node_id)
-      if (node) { members.push(node); remaining.delete(member.node_id) }
+      const node = byId.get(member.node_id)
+      if (node) { members.push(node); groupedIds.add(member.node_id) }
     }
     members.sort((a, b) => Number(b.id === group.leader_id) - Number(a.id === group.leader_id))
     sections.push({ id: group.id, group, nodes: members })
   }
-  if (remaining.size) sections.push({ id: 'ungrouped', group: null, nodes: [...remaining.values()] })
+  const ungrouped = nodes.filter(node => !groupedIds.has(node.id))
+  if (ungrouped.length) sections.push({ id: 'ungrouped', group: null, nodes: ungrouped })
   return sections
 }

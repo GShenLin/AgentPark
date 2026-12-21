@@ -4,19 +4,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from ..contracts import ComputerUseError
+from .directions import Directions, STANDARD, validation_directions
 from .action_space import ActionChunk, LiveDispatchControl, LiveMouseButton
+from .bar_state import BarReading
+from .color_cues import ColorCue, CueEdge
+from .gauge import GaugeReading, GaugeTrigger, NoDepletionResponse
+from .icon_watch import IconHit, IconWatch
+from .motion_evidence import MovementSample
+from .pan_path import PanStep, validate_turns
 from .policy import Box, Contract, Match
 
-# A 3D game engine (e.g. UE5 HitStop ~100ms or shader/GC hitch ~160ms) can briefly pause
-# frame delivery without losing the verified scene. Keep normal 30-60fps frames moving smoothly
-# up to LIVE_EDGE_MAX_AGE, hold steady across brief hitches up to LIVE_FRAME_GAP_TOLERANCE,
-# and still interrupt immediately on actual anchor loss or freezes beyond tolerance.
+# Limit frame age for new device edges and captured observations independently.
 LIVE_EDGE_MAX_AGE = 0.180
 LIVE_FRAME_GAP_TOLERANCE = 0.350
-LIVE_START_TIMEOUT = 3.0
 TRACKING_LOSS_TIMEOUT = 0.35
 NAV_TRACKING_LOSS_TIMEOUT = 0.85
 # Stationary search uses brisk ~90 deg Step-and-Hold (~0.71s per step, full 360 in 4 steps)
@@ -25,7 +28,8 @@ SEARCH_SWEEP_RATE = 2800.0
 SEARCH_STEP_COUNTS = 2000.0
 MAX_SEARCH_YAW_RATE = 3600.0
 MAX_POLICY_PITCH_COUNTS = 160.0
-MAX_TRACK_RUNAWAY_COUNTS = 2200.0
+MAX_TRACK_RUNAWAY_COUNTS = 1600.0
+MAX_TRAVEL_TRACK_YAW_COUNTS = 700.0
 FACING_ALIGN_HOLD_SEC = 0.34
 FACING_YAW_THRESHOLD = 150.0
 
@@ -41,26 +45,155 @@ class WatchTrigger(Contract):
 
 
 class Drive(Contract):
+    _movement: frozenset[str] = PrivateAttr(default=STANDARD.keys)
     view: Literal['search', 'track', 'pan'] = Field(
         description='search=sweep for target (omit target); track=lock onto visible target (MUST provide target box); pan=fixed or manual yaw/pitch (omit target).',
     )
     keys: list[LiveDispatchControl]
+    travel: bool = Field(default=False, description=(
+        'For continuous traversal, set true with movement keys. Review in motion, carry across inference, '
+        'release these keys on detected standstill. Omit keys_ms unless an explicit stop is intended.'))
+    on_stillness: ActionChunk | None = Field(default=None, description=(
+        'With travel=true, one finite response you choose if motion stops unexpectedly after the turn. '
+        'Starts in place of the travel keys, once, while this policy is current. No automatic retry.'))
+    stillness_yaw: int = Field(default=0, ge=-4000, le=4000, description=(
+        'With travel=true, optional 450ms camera turn rate (+right, -left) triggered once on stillness '
+        'so the avatar faces away from the wall before the next visual review.'))
+    stillness_resume: bool = Field(default=False, description=(
+        'With travel=true and on_stillness/stillness_yaw, resume travel keys once after the brief detour '
+        'and camera turn complete (while the refreshed review runs) so navigation stays fluid without a 9s pause.'))
+    keys_ms: int | None = Field(default=None, ge=30,
+        description='Exact release deadline for precision or a short tap. Omit to hold through the next review.')
+    review_ms: int | None = Field(default=None, ge=0,
+        description='Observe while moving at this offset. Omit for settled feedback.')
     target: Box | None = Field(
         default=None,
         description='REQUIRED when view="track" (visible box x,y,width,height >=12x12 inside viewport); MUST be omitted when view="pan" or "search".',
     )
     yaw: int = Field(default=0, ge=-4000, le=4000)
+    aim_x: int | None = Field(
+        default=None, ge=0,
+        description='Viewport X pixel (0..width) to center horizontally using calibrated camera pan. Prefer over raw yaw for visible paths/openings; omit yaw/turn_deg/turns.',
+    )
+    turn_deg: int | None = Field(
+        default=None, ge=-180, le=180,
+        description='Calibrated horizontal turn angle in degrees (+right, -left) for off-screen turns (e.g. -90 left, +120 right). Omit yaw/aim_x/turns.',
+    )
+    pan_ms: int = Field(default=450, ge=40, le=3000,
+                        description='Duration of a manual pan, independent of model latency.')
     pitch: int = Field(default=0, ge=-4000, le=4000)
     pitch_enabled: bool = False
+    turns: list[PanStep] = Field(default_factory=list, description=(
+        'Timed additional pans. Each at_ms is relative to drive start. Use non-overlapping segments '
+        'in time order. Rates are counts per second. Works alongside a movement chunk.'))
     button: LiveMouseButton | None = None
     hold_ms: int = Field(default=70, ge=50)
     interval_ms: int = Field(default=300, ge=50)
-    chunk: ActionChunk | None = None
+    chunk: ActionChunk | None = Field(default=None, description=(
+        'A fresh chunk starts at its first free input tick. A reaction can delay this clock. '
+        'Camera turns, review_ms and keys_ms still use the drive start.'))
+    chunk_wait_ms: int | None = Field(default=None, ge=0, description=(
+        'If input is occupied, discard this unstarted chunk after this much delay. '
+        'Zero requires immediate availability. Omit to allow waiting until superseded.'))
     watch: WatchTrigger | None = None
+    icon_watch: IconWatch | None = Field(default=None, description=(
+        'Respond locally to named visual examples, even when their positions change. '
+        'Only binds icons saved in this viewport, including this review.'))
+    on_gauge: GaugeTrigger | None = Field(default=None, description=(
+        'One local takeover sequence when a previously absent horizontal bar appears. '
+        'Give its tight region, minimum bright run fraction min_fill and action.'))
+    on_no_depletion: NoDepletionResponse | None = Field(default=None, description=(
+        'With on_gauge.depletion_step or while measuring, try this action once if repeated base presses fail to verify any drop. '
+        'Wait for ongoing visual confirmations and other responses. Re-arm after a verified drop. '
+        'Include again on a new drive to keep monitoring.'))
+    cues: list[ColorCue] = Field(default_factory=list, max_length=8,
+        description='Priority order. Local one-shot responses to distinct color flashes during this policy.')
+    observe_motion: bool = Field(default=False, description=(
+        'Sample a one-shot action during timed movement, or intermediate angles of a stationary pan.'
+    ))
+
+    @property
+    def turn_end_ms(self) -> int:
+        if self.turns:
+            return self.turns[-1].end_ms
+        return self.pan_ms if (self.yaw or self.pitch or self.aim_x is not None or self.turn_deg is not None) else 0
+
+    @property
+    def survey(self) -> bool:
+        return (self.view == 'pan' and self.observe_motion and self.yaw != 0 and not self.turns
+                and not (self.keys or self.chunk or self.button or self.watch or self.icon_watch or self.cues or self.on_gauge))
+
+    @property
+    def motion_sample_ms(self) -> int | None:
+        if (not self.observe_motion or self.view != 'pan' or self.button or self.watch
+                or (self.keys and self.keys_ms is None) or not self.chunk or self.chunk.repeat):
+            return None
+        actions = [s.at_ms for s in self.chunk.steps if s.control not in self._movement]
+        instant = min(actions, default=0) + 350
+        # An explicit early review takes precedence over the optional historical sample.
+        return instant if self.review_ms is None or instant < self.review_ms else None
+
+    @property
+    def review_delay_ms(self) -> int:
+        """Sample the visible effect of a timed move or a short action, never pause local control."""
+        if self.review_ms is not None:
+            return self.review_ms
+        if self.travel:
+            return max(500, self.turn_end_ms + 250)
+        sample = self.motion_sample_ms
+        turn = self.turn_end_ms
+        if sample is not None:
+            return max(sample + 750, max(turn, self.chunk.duration_ms, self.keys_ms or 0) + 220)
+        if self.keys_ms and self.view == 'pan' and not (self.watch or self.button or self.chunk):
+            return max(turn, self.keys_ms) + 220
+        if self.chunk and not self.watch and not self.chunk.repeat and not self.button:
+            taps = [step for step in self.chunk.steps if step.control not in self._movement]
+            if taps:
+                # Observe the first action in a burst while the scheduler handles subsequent taps.
+                return min(step.at_ms for step in taps) + 350
+        if self.view != 'pan' or self.keys or self.button or self.watch:
+            return 0
+        if self.chunk and self.chunk.repeat:
+            return 0
+        duration = max(turn, self.chunk.duration_ms if self.chunk else 0)
+        # Allow input-to-render latency and camera smoothing before the next remote review.
+        return duration + 220 if duration else 0
 
     @model_validator(mode='after')
-    def valid(self):
-        if len(self.keys) != len(set(self.keys)) or any(set(pair) <= set(self.keys) for pair in ('ws', 'ad')):
+    def valid(self, info):
+        if info.context and 'directions' in info.context:
+            self._movement = validation_directions(info).keys
+        if self.aim_x is not None or self.turn_deg is not None:
+            if self.view != 'pan':
+                raise ValueError('aim_x and turn_deg require view=pan.')
+            if self.aim_x is not None and self.turn_deg is not None:
+                raise ValueError('Specify either aim_x or turn_deg, not both.')
+            if self.yaw or self.turns:
+                raise ValueError('Omit yaw and turns when using aim_x or turn_deg.')
+        if self.turns:
+            if self.view != 'pan':
+                raise ValueError('Timed turns require view=pan.')
+            validate_turns(self.yaw, self.pitch, self.pan_ms, self.turns)
+        if self.on_no_depletion:
+            if self.on_gauge and not self.on_gauge.depletion_step:
+                raise ValueError('Measuring unsuccessful inputs needs depletion_step.')
+            action = self.on_gauge.action if self.on_gauge else self.chunk
+            if not action or self.on_no_depletion.control not in action.controls_used():
+                raise ValueError('Observe a control from the entry action or the current chunk.')
+        if self.chunk_wait_ms is not None and self.chunk is None:
+            raise ValueError('chunk_wait_ms requires a chunk.')
+        if self.travel and not self.keys:
+            raise ValueError('Travel requires movement keys.')
+        if self.on_stillness and (not self.travel or self.on_stillness.repeat):
+            raise ValueError('on_stillness requires travel and a finite response.')
+        if self.stillness_yaw and not self.travel:
+            raise ValueError('stillness_yaw requires travel.')
+        if self.stillness_resume and (not self.travel or (self.on_stillness is None and not self.stillness_yaw)):
+            raise ValueError('stillness_resume requires travel and on_stillness or stillness_yaw.')
+        if self.keys_ms is not None and not self.keys:
+            raise ValueError('keys_ms requires keys to release.')
+        if len(self.keys) != len(set(self.keys)) or any(
+                set(pair) <= set(self.keys) for pair in validation_directions(info).opposing):
             raise ValueError('Choose non-conflicting movement keys.')
         if (self.view == 'track') != (self.target is not None):
             raise ValueError('Only tracking requires a visible target.')
@@ -68,20 +201,46 @@ class Drive(Contract):
             raise ValueError('Button pulses are not allowed during search and need a release between pulses.')
         if self.button and self.button in self.keys:
             raise ValueError('Do not put the same mouse button in both keys and button.')
-        if self.chunk and self.view == 'search' and any(c.startswith('mouse_') for c in self.chunk.controls_used()):
+        if self.view == 'search' and any(c.startswith('mouse_') for chunk in (self.chunk, self.on_stillness)
+                                         if chunk for c in chunk.controls_used()):
             raise ValueError('Mouse combat chunks are not allowed during search.')
         return self
 
     def authorize(self, scope):
         required = set(self.keys)
-        if self.view in ('search', 'track') or self.yaw != 0 or self.pitch != 0:
+        if (self.view in ('search', 'track') or self.yaw != 0 or self.pitch != 0
+                or self.turns or self.stillness_yaw != 0 or self.aim_x is not None or self.turn_deg is not None):
             required.add('move_relative')
         if self.button:
             required.add(self.button)
         if self.chunk:
             required.update(self.chunk.controls_used())
+        if self.on_stillness:
+            required.update(self.on_stillness.controls_used())
         if self.watch:
             required.add(self.watch.control)
+        if self.icon_watch:
+            self.icon_watch.region.check(scope.area.width, scope.area.height)
+            required.update(b.control for b in self.icon_watch.bindings)
+        if self.on_gauge:
+            for region in self.on_gauge.regions:
+                region.check(scope.area.width, scope.area.height)
+            if self.on_gauge.remaining_bar:
+                self.on_gauge.remaining_bar.region.check(scope.area.width, scope.area.height)
+            required.update(self.on_gauge.action.controls_used())
+        if self.on_no_depletion:
+            required.update(self.on_no_depletion.action.controls_used())
+        for cue in self.cues:
+            required.update(cue.response().controls_used())
+            if cue.depletion:
+                required.update(cue.depletion.avoid)
+            if cue.position_switch:
+                required.add(cue.position_switch.control)
+            if cue.after_hold:
+                required.add(cue.after_hold.control)
+            cue.region.check(scope.area.width, scope.area.height)
+            if cue.requires:
+                cue.requires.region.check(scope.area.width, scope.area.height)
         if not required.issubset(scope.controls):
             raise ComputerUseError('Live decision exceeds authorized game controls.')
         if self.target:
@@ -90,13 +249,14 @@ class Drive(Contract):
             self.watch.region.check(scope.area.width, scope.area.height)
 
 
-def select_attack_button(d: Drive, match: DriveMatch, *, found: bool, confirmed: bool, down: set[str]) -> str | None:
+def select_attack_button(d: Drive, match: DriveMatch, *, found: bool, confirmed: bool, down: set[str],
+                         directions: Directions = STANDARD) -> str | None:
     if d.view == 'pan':
         return d.button
     box_h = match.box_norm[3] if match.box_norm is not None else 1.0
-    in_melee = 'w' not in d.keys or d.button in down or box_h >= 0.12 or match.scale_ratio >= 1.35
+    in_melee = directions.forward not in d.keys or d.button in down or box_h >= 0.12 or match.scale_ratio >= 1.35
     # Stationary melee waits for tighter center aim (<=0.24) to avoid whiffing sideways; moving chase allows <=0.38.
-    aim_limit = 0.38 if 'w' in d.keys else 0.24
+    aim_limit = 0.38 if directions.forward in d.keys else 0.24
     return d.button if found and confirmed and match.offset is not None and abs(match.offset) <= aim_limit and in_melee else None
 
 
@@ -116,55 +276,62 @@ def resolve_wanted_controls(
     release_at: float,
     now: float,
     match: DriveMatch | None = None,
+    keys_expired: bool = False,
+    directions: Directions = STANDARD,
+    automatic_steps: bool = True,
+    origins: dict[str, str] | None = None,
 ) -> tuple[list[str], float]:
     """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing and arrival auto-brake."""
     wanted: list[str] = []
-    # 125Hz proximity auto-brake: during non-combat track approach ('w', no attack button), release 'w'
-    # the moment the tracked station/landmark/pond rim reaches the player's feet or grows close so we never walk past it.
+    forward, left, right = directions.forward, directions.left, directions.right
     box_h = match.box_norm[3] if (match is not None and match.box_norm is not None) else 0.0
     near_feet = match is not None and match.offset_y is not None and match.offset_y >= 0.24
     arrived = (
         d.view == 'track' and d.button is None and found and match is not None
-        and (match.scale_ratio >= 1.40 or box_h >= 0.26 or near_feet)
+        and (match.scale_ratio >= 1.65 if d.travel else (match.scale_ratio >= 1.40 or box_h >= 0.26 or near_feet))
     )
-    if not suppress_move:
-        wanted.extend(k for k in d.keys if not (arrived and k == 'w'))
+    if not suppress_move and not keys_expired:
+        wanted.extend(k for k in d.keys if not (arrived and k == forward))
         # 125Hz local obstacle sidestep: when running straight forward ('w') into a tree trunk or prop
         # (stuck=True, not arrived, no explicit strafe), glide around its edge instead of pushing blindly.
         if (
-            not arrived and match is not None and match.stuck and 'w' in wanted
-            and d.view != 'search' and d.yaw == 0
-            and not {'a', 'd'}.intersection(wanted)
+            automatic_steps and not arrived and match is not None and match.stuck and forward in wanted
+            and d.view != 'search' and d.yaw == 0 and not d.turns
+            and not {left, right}.intersection(wanted)
         ):
-            sidestep = 'a' if (match.offset is not None and match.offset < 0) else 'd'
-            if sidestep in scope_controls:
-                wanted.append(sidestep)
-            elif ('d' if sidestep == 'a' else 'a') in scope_controls:
-                wanted.append('d' if sidestep == 'a' else 'a')
+            sides = (left, right) if match.offset is not None and match.offset < 0 else (right, left)
+            side = next((k for k in sides if k and k in scope_controls), None)
+            if side:
+                wanted.append(side)
     can_align = (
-        not suppress_move and not {'w', 'a', 's', 'd'}.intersection(d.keys)
-        and 'w' in scope_controls and d.view != 'search' and d.button is not None
+        automatic_steps and not suppress_move and not directions.keys.intersection(d.keys)
+        and forward in scope_controls and d.view != 'search' and d.button is not None
     )
     if can_align and button and button not in down and now >= next_press:
         if d.view == 'track' or abs(yaw_since_move) >= FACING_YAW_THRESHOLD:
             facing_align_until = max(facing_align_until, now + FACING_ALIGN_HOLD_SEC)
-    if can_align and now < facing_align_until and 'w' not in wanted:
-        wanted.append('w')
+    if can_align and now < facing_align_until and forward not in wanted:
+        wanted.append(forward)
+    if origins is not None:
+        origins.update((k, 'keys' if k in d.keys else 'automatic') for k in wanted)
     for ctrl in sorted(chunk_controls):
-        if ctrl.startswith('mouse_') and d.view == 'track' and not found and not is_reflex_chunk:
-            continue
+        if origins is not None:
+            origins[ctrl] = 'shared' if ctrl in wanted else 'chunk'
+
         if ctrl not in wanted:
             wanted.append(ctrl)
     if button and button not in wanted and (now < release_at if button in down else now >= next_press):
         wanted.append(button)
+        if origins is not None:
+            origins[button] = 'button'
     return wanted, facing_align_until
 
 
 def update_track_runaway(runaway_yaw: float, dx: int, offset_x: float) -> tuple[float, bool]:
-    """Detect positive-feedback camera spin (e.g. tracker locked onto player/HUD) and abort."""
-    if abs(offset_x) < 0.20 or dx * runaway_yaw < 0:
+    """Detect positive-feedback camera spin (e.g. tracker locked onto player/HUD/side wall) and abort."""
+    if abs(offset_x) < 0.12 or dx * runaway_yaw < 0:
         return 0.0, False
-    if abs(offset_x) >= 0.24:
+    if abs(offset_x) >= 0.14:
         runaway_yaw += dx
         if abs(runaway_yaw) >= MAX_TRACK_RUNAWAY_COUNTS:
             return runaway_yaw, True
@@ -185,59 +352,19 @@ class DriveMatch(Match):
     tracker_backend: str = 'none'
     tracker_provider: str = 'none'
     tracker_ms: float = 0.0
+    motion_sample: MovementSample | None = None
     flow_dx_norm: float = 0.0
     stuck: bool = False
+    sector_flow_px: tuple[float, float, float] | None = None
     threat_flash: bool = False
     hit_detected: bool = False
     watch_triggered: bool = False
-
-
-def build_drive_snapshot(scheduler) -> dict:
-    m = scheduler.last_match
-    snap = dict(
-        held=sorted(scheduler.down), searching=scheduler.searching, tracking=scheduler.visible,
-        coasting=scheduler.coasting, turn_direction=scheduler.direction, interrupts=scheduler.interrupts,
-        last_interrupt=scheduler.last_interrupt,
-        needs_replan=scheduler.interrupts > 0 and (scheduler.drive is None or scheduler.scan_until is not None),
-        pulses=scheduler.pulses, turns=scheduler.turns, active_chunk=scheduler.chunks.active_label,
-        hit_events=scheduler.hit_events, threat_events=scheduler.threat_events,
-        reflex_triggers=scheduler.chunks.reflex_triggers,
-        calibrated_yaw_gain=round(scheduler.servo.calibrated_yaw_gain),
-        watch_triggered=getattr(scheduler, '_watch_fired', False),
-        consecutive_searches=getattr(scheduler, '_consecutive_searches', 0),
-        arrived=getattr(scheduler, '_arrived', False),
-        policy_elapsed_s=round(max(0.0, scheduler.clock() - scheduler._policy_started_at), 1)
-        if getattr(scheduler, '_policy_started_at', 0.0) else 0.0,
-    )
-    if m is not None:
-        snap['tracker'] = m.tracker_backend
-        snap['target_offset_xy'] = (
-            [round(m.offset, 3), round(m.offset_y, 3) if m.offset_y is not None else 0.0]
-            if m.offset is not None else None
-        )
-        snap['target_velocity'], snap['target_scale'], snap['stuck'] = list(m.velocity), m.scale_ratio, m.stuck
-    return snap
-
-
-def build_drive_stats(scheduler) -> dict:
-    avg_tracker_ms = (
-        round(scheduler._tracker_ms_sum / scheduler._tracker_ms_count, 2)
-        if scheduler._tracker_ms_count else 0.0
-    )
-    m = scheduler.last_match
-    return dict(
-        mode='continuous', policies=scheduler.generation, held=scheduler.held,
-        interrupts=scheduler.interrupts, last_interrupt=scheduler.last_interrupt,
-        discarded_reviews=scheduler.reviews_discarded, max_pause_ms=round(scheduler.max_pause * 1000),
-        turns=scheduler.turns, turns_with_other_input=scheduler.overlap, pulses=scheduler.pulses,
-        chunks_completed=scheduler.chunks.chunks_completed, reflex_triggers=scheduler.chunks.reflex_triggers,
-        hit_events=scheduler.hit_events, threat_events=scheduler.threat_events,
-        stuck_events=scheduler.stuck_events, tracking_losses=scheduler.losses, reacquired=scheduler.recovered,
-        tracker_backend=m.tracker_backend if m else 'none',
-        tracker_provider=m.tracker_provider if m else 'none',
-        avg_tracker_ms=avg_tracker_ms, calibrated_yaw_gain=round(scheduler.servo.calibrated_yaw_gain),
-        calibration_samples=scheduler.calibrator.samples,
-        max_turn_gap_ms=round(scheduler.max_turn_gap * 1000, 2), max_idle_ms=round(scheduler.max_idle * 1000, 2),
-        turn_fraction=round(scheduler.turn_time / scheduler.active_time, 3) if scheduler.active_time else 0.0,
-        max_turn_frame_age_ms=round(scheduler.max_age * 1000, 2),
-    )
+    icon_hit: IconHit | None = None
+    cue_edges: tuple[CueEdge, ...] = ()
+    cue_levels: tuple[tuple[int, float], ...] = ()
+    cue_diagnostics: tuple[dict, ...] = ()
+    resources: tuple[BarReading, ...] = ()
+    response_levels: tuple[tuple[int, float], ...] = ()
+    counts_per_revolution: int | None = None
+    panorama_matches: int = 0
+    gauge: GaugeReading | None = None

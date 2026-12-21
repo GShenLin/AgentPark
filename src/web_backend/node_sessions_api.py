@@ -14,6 +14,7 @@ from .node_live_payload import build_live_output_payload
 from .node_knowledge_deposit import NodeKnowledgeDeposit
 from .node_session_copy import copy_session
 from .node_session_deletion import SessionMessageSelection, SessionTurnSelection, delete_session_records
+from src.node_storage.node_event_sequence import bump_node_event_seq
 from src.node_storage.node_memory_store import clear_conversation_history
 from src.node_storage.node_session_drafts import DraftConflict, DraftSnapshot, SessionDraftStore, publish_draft_change
 from src.node_storage.node_session_turns import inflight_sessions, session_state
@@ -71,8 +72,11 @@ def _session_view(document: dict, processing: bool) -> dict:
 
 
 class NodeSessionsApi(HostBoundService):
-    def _sessions_changed(self, graph, node):
-        self.core.graph_events.publish(graph, {"event": "node_sessions_changed", "node_instance_id": node})
+    def _sessions_changed(self, graph, node, config_path: str | None = None):
+        payload = {"event": "node_sessions_changed", "node_instance_id": node}
+        if config_path:
+            payload["node_runtime"] = self.graph_runtime._node_runtime_event_payload(node, config_path)
+        self.core.graph_events.publish(graph, payload)
 
     def _session_context(self, node_id: str, graph_id: str, request: Request, *, viewing=False):
         if not has_owner_access(request):
@@ -222,8 +226,11 @@ class NodeSessionsApi(HostBoundService):
             occupied = set(inflight_sessions(state)) | {session_id_for_item(i) for i in state.get("pending", [])}
             if any(not row["archived"] or row["id"] in occupied for row in selected):
                 raise HTTPException(409, "会话已恢复或有待处理任务，请刷新列表")
+            cleared_unread = False
             for row in selected:
                 key = row["id"]
+                if unread_completion(row):
+                    cleared_unread = True
                 directory = session_directory(path, key)
                 clear_harness_memory(str(directory), config)
                 clear_conversation_history(**resolve_node_storage_paths(path, key))
@@ -233,9 +240,11 @@ class NodeSessionsApi(HostBoundService):
                 # The retired identity prevents implicit/default and durable deliveries
                 # from bringing deleted conversations back after a restart.
                 write_session(path, {"id": key, "archived": True, "deleted": True})
+            if cleared_unread:
+                bump_node_event_seq(state)
 
         runtime_state_memory_store.update(path, clear)
-        self._sessions_changed(graph, node)
+        self._sessions_changed(graph, node, path)
         return {"ok": True}
 
     def deposit_node_session(self, node_id: str, session_id: str, payload: SessionDeposit,
@@ -270,13 +279,14 @@ class NodeSessionsApi(HostBoundService):
         changed = False
         read_cursor = None
 
-        def acknowledge(_state):
+        def acknowledge(state):
             nonlocal changed, read_cursor
             document = _session(path, session_id)
             if unread_completion(document) == completion_id:
                 document["read_completion_id"] = completion_id
                 document["read_completion_cursor"] = document.get("completion_cursor")
                 write_session(path, document)
+                bump_node_event_seq(state)
                 changed = True
             read_cursor = document.get("read_completion_cursor")
 
@@ -285,6 +295,7 @@ class NodeSessionsApi(HostBoundService):
             self.core.graph_events.publish(graph, {
                 "event": "node_session_read", "node_instance_id": node, "session_id": session_id,
                 "completion_cursor": read_cursor,
+                "node_runtime": self.graph_runtime._node_runtime_event_payload(node, path),
             })
         return {"ok": True, "read_completion_cursor": read_cursor}
 

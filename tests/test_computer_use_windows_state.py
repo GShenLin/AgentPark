@@ -54,13 +54,18 @@ def test_activation_reporting_does_not_repeat_input_or_abort(gui, monkeypatch):
     assert state.calls == [20] and state.foreground == 20
 
 
-def test_activation_denial_reports_actual_foreground(gui):
-    _, api = gui
+def test_activation_denial_enters_wait_mode_and_resumes_on_focus(gui, monkeypatch):
+    from src.tool import tool_tasks
+    state, api = gui
+    reports = []
     def denied(hwnd):
         raise OSError('denied')
     api.SetForegroundWindow = denied
-    with pytest.raises(ComputerUseError, match='foreground_id=10'):
-        native.activate(20)
+    monkeypatch.setattr(tool_tasks, 'report_tool_progress', lambda value, **kwargs: reports.append(value))
+    monkeypatch.setattr(native.time, 'sleep', lambda _s: setattr(state, 'foreground', 20))
+    native.activate(20)
+    assert reports and reports[0]['state'] == 'waiting_for_window_activation'
+    assert reports[0]['foreground_id'] == 10 and state.foreground == 20
 
 
 def test_popup_pointer_requires_same_gui_thread_not_just_same_process(gui):

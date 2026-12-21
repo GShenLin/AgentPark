@@ -11,6 +11,7 @@ export interface DirectoryNodeRowItem {
   graphId: string
   note: string
   working: boolean
+  unread?: boolean
   label: string
   readonly?: boolean
 }
@@ -113,7 +114,10 @@ watch(() => props.editing, async editing => {
       <span v-if="isLeader" class="directory-leader-badge" :title="t('workspace.groupMemberCount', { count: memberCount ?? 0 })">
         {{ t('workspace.groupLeader') }}<template v-if="memberCount"> · {{ memberCount }}</template>
       </span>
-      <ProcessingSpinner v-if="node.working" />
+      <span v-if="node.unread || node.working" class="directory-node-indicator" aria-hidden="true">
+        <span v-if="node.unread" class="session-unread-dot" />
+        <ProcessingSpinner v-else-if="node.working" />
+      </span>
       <template v-if="node.note" #detail>{{ node.note }}</template>
     </SelectionButton>
   </div>
@@ -148,6 +152,18 @@ watch(() => props.editing, async editing => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.directory-node-indicator {
+  flex: 0 0 14px;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.directory-node-indicator .session-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3b82f6;
 }
 .directory-node-row :deep(.session-spinner) { color: var(--text-secondary); }
 .directory-group-toggle {

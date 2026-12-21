@@ -87,12 +87,13 @@ class AcpSessionApiDomain(DomainBase):
         meta = load_session_meta(req.state_dir)
         controls_list = list(meta.get("controls") or [])
         saved_selections = meta.get("selections") if isinstance(meta.get("selections"), dict) else {}
-        if target_id == AGENTPARK_ACP.id:
-            if meta.get("node_selections") != selections:
-                controls_list = []
-            effective_selections = saved_selections if controls_list else selections
+        if meta.get("node_selections") != selections:
+            controls_list = []
+            effective_selections = dict(selections)
+        elif target_id == AGENTPARK_ACP.id:
+            effective_selections = saved_selections if controls_list else dict(selections)
         else:
-            effective_selections = {**selections, **saved_selections}
+            effective_selections = dict(saved_selections)
         if refresh and not controls_list:
             try:
                 controls_list = discover({"target": target_id, "selections": effective_selections})

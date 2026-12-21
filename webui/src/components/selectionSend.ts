@@ -18,6 +18,31 @@ export type SelectionSendPreference = {
   nodeId: string
 }
 
+export type ContextMenuTouchState = {
+  active: boolean
+  lastEndedAt: number
+}
+
+type TouchAwareContextMenuEvent = MouseEvent & {
+  pointerType?: string
+  sourceCapabilities?: { firesTouchEvents?: boolean } | null
+}
+
+const RECENT_TOUCH_WINDOW_MS = 1000
+
+export function isTouchInitiatedContextMenu(
+  event: MouseEvent,
+  touchState: ContextMenuTouchState,
+  now = Date.now(),
+): boolean {
+  const pointerEvent = event as TouchAwareContextMenuEvent
+  if (pointerEvent.pointerType === 'touch') return true
+  if (pointerEvent.pointerType === 'mouse') return false
+  if (pointerEvent.sourceCapabilities?.firesTouchEvents) return true
+  if (touchState.active) return true
+  return touchState.lastEndedAt > 0 && now - touchState.lastEndedAt < RECENT_TOUCH_WINDOW_MS
+}
+
 const PREFERENCE_STORAGE_KEY = 'agentpark:selection-send-preference'
 const PANEL_WIDTH_STORAGE_KEY = 'agentpark:selection-side-chat-width'
 export const DEFAULT_SIDE_CHAT_WIDTH = 420

@@ -49,6 +49,10 @@ BOARD_PERSISTENT_FIELDS = {
     "_config_version",
 }
 
+BOARD_DERIVED_FIELDS = {
+    "has_unread_session",
+}
+
 BOARD_LAST_MESSAGE_MAX_CHARS = 512
 
 _BOARD_PROVIDER_SUMMARY_FIELDS = {
@@ -99,7 +103,7 @@ _BOARD_EVENT_FIELDS = {
 def build_node_board_view(config: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: deepcopy(config[key])
-        for key in BOARD_PERSISTENT_FIELDS | BOARD_RUNTIME_FIELDS
+        for key in BOARD_PERSISTENT_FIELDS | BOARD_RUNTIME_FIELDS | BOARD_DERIVED_FIELDS
         if key in config
     }
     last_message = result.get("last_message")
@@ -184,6 +188,7 @@ def _board_tool_calls(value: object) -> list[dict[str, Any]]:
 
 
 __all__ = [
+    "BOARD_DERIVED_FIELDS",
     "BOARD_PERSISTENT_FIELDS",
     "BOARD_RUNTIME_FIELDS",
     "build_board_provider_summary",

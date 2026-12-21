@@ -179,7 +179,7 @@ def test_gameplay_cue_binds_control_target_and_authorized_viewport(game):
         GameplayView(scope, ref, cues=service.cues)
 
 
-def test_tool_uses_only_game_pixels_for_a_scoped_timed_action(game, tmp_path, monkeypatch):
+def test_tool_uses_only_game_pixels_for_a_scoped_timed_action(desktop_defaults, game, tmp_path, monkeypatch):
     service, backend = game
     from src.computer_use.fast_actor import loop
     class Hud:

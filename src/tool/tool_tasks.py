@@ -36,6 +36,7 @@ class ToolTask:
         self.result = None
         self.progress = {}
         self.report_requested = False
+        self.pending_notice: str | None = None
         self.next_report_at = None
         self.wait_seconds = None
         self.completion_callbacks = []
@@ -74,7 +75,14 @@ class ToolTask:
             result = self.result
         callback(result)
 
-    def snapshot(self):
+    def notify_waiter(self, reason: str) -> None:
+        """Coalesce reports between waits. A notification never cancels the operation."""
+        with self.condition:
+            if not self.done.is_set():
+                self.pending_notice = reason
+                self.condition.notify_all()
+
+    def snapshot(self, *, notice=None):
         with self.condition:
             if self.done.is_set():
                 return self.result
@@ -89,6 +97,8 @@ class ToolTask:
                     "instruction": "Still running. Do not rerun the original tool. Choose wait_seconds for the next report, or explicitly stop_tool_task. Wait until completion before using its result.",
                 },
             }
+            if notice is not None:
+                payload["report_reason"] = notice
             return ToolExecutionResult(status="running", result=payload, tool_name=self.tool_name)
 
     def wait(self, seconds, *, cancel_source=None, initial=False):
@@ -113,6 +123,9 @@ class ToolTask:
                                                   error="Cancellation requested; task has not stopped yet.",
                                                   result={"task_id": self.task_id, "finished": False})
                     break
+                if self.pending_notice is not None and not self.cancel.is_set():
+                    notice, self.pending_notice = self.pending_notice, None
+                    return self.snapshot(notice=notice)
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if (remaining is not None and remaining <= 0) or (initial and self.report_requested):
                     break

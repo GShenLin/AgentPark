@@ -3,6 +3,12 @@ import json
 import pytest
 
 
+@pytest.fixture
+def desktop_defaults(monkeypatch, tmp_path):
+    """Desktop dispatch tests must not depend on a developer's local model selection."""
+    monkeypatch.setattr('src.computer_use_settings.model_path', lambda name: tmp_path/'config'/name)
+
+
 @pytest.fixture(autouse=True)
 def isolated_owned_knowledge_catalog(monkeypatch, tmp_path):
     """Graph/node lifecycle tests must never allocate libraries in the real workspace."""

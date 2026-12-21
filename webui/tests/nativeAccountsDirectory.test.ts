@@ -21,6 +21,9 @@ const apiMocks = vi.hoisted(() => ({
   getHarnessJob: vi.fn(),
   listHarnessProcesses: vi.fn(),
   controlHarnessProcess: vi.fn(),
+  listHarnessPlugins: vi.fn(),
+  operateHarnessPlugin: vi.fn(),
+  launchHarnessTerminal: vi.fn(),
 }))
 
 vi.mock('../src/api', () => ({
@@ -33,6 +36,9 @@ vi.mock('../src/harnessApi', () => ({
   getHarnessJob: apiMocks.getHarnessJob,
   listHarnessProcesses: apiMocks.listHarnessProcesses,
   controlHarnessProcess: apiMocks.controlHarnessProcess,
+  listHarnessPlugins: apiMocks.listHarnessPlugins,
+  operateHarnessPlugin: apiMocks.operateHarnessPlugin,
+  launchHarnessTerminal: apiMocks.launchHarnessTerminal,
 }))
 vi.mock('../src/settingsApi', () => ({
   getProviderAuthStatus: apiMocks.getProviderAuthStatus,

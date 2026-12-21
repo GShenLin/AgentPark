@@ -127,3 +127,46 @@ def add_group_dispatches_table(db):
     except BaseException:
         db.rollback()
         raise
+
+
+def upgrade_nested_group_members(db):
+    """Version 8: allow a node to be both leader of one group and member of a parent group."""
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 8:
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(members)').fetchall()}
+            if 'role' not in columns:
+                db.execute("""
+                    CREATE TABLE members_v8 (
+                        node_id TEXT NOT NULL,
+                        group_id TEXT NOT NULL REFERENCES groups(id),
+                        role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('leader', 'member')),
+                        PRIMARY KEY(node_id, group_id)
+                    )
+                """)
+                rows = db.execute('SELECT id, document FROM groups').fetchall()
+                for row in rows:
+                    group = AgentGroup.model_validate_json(row['document'])
+                    if group.dissolved or group.kind != 'board':
+                        continue
+                    for member in group.members:
+                        role = 'leader' if member.node_id == group.leader_id else 'member'
+                        db.execute(
+                            'INSERT OR IGNORE INTO members_v8(node_id, group_id, role) VALUES(?, ?, ?)',
+                            (member.node_id, group.id, role),
+                        )
+                db.execute('DROP TABLE members')
+                db.execute('ALTER TABLE members_v8 RENAME TO members')
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS members_unique_role_per_node
+                    ON members(node_id, role)
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS members_by_group
+                    ON members(group_id)
+            """)
+            db.execute('PRAGMA user_version=8')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

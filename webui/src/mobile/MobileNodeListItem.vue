@@ -90,6 +90,7 @@ function duplicateNode(node: MobileNode) {
         <div class="row-main">{{ node.name || node.id }}</div>
         <div class="row-sub">{{ nodeStateLabel(node) }}</div>
       </div>
+      <span v-if="node.has_unread_session" class="session-unread-dot" aria-hidden="true"></span>
       <span v-if="node.pending_count" class="pending-pill">{{ node.pending_count }}</span>
       <span class="row-arrow">›</span>
     </button>
@@ -142,6 +143,7 @@ function duplicateNode(node: MobileNode) {
 .row-main { font-size: 14px; font-weight: 400; }
 .row-sub { color: var(--text-secondary); font-size: 12px; }
 .row-arrow { color: var(--text-tertiary); font-size: 22px; }
+.session-unread-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #3b82f6; }
 .pending-pill { flex: none; border-radius: 16px; padding: 1px 7px; background: var(--bg-tertiary); color: var(--text-secondary); }
 .node-row .node-more { width: 44px; min-width: 44px; height: 44px; margin-right: 4px; border-color: transparent; background: transparent; font-size: 21px; }
 .node-row .node-more:hover, .node-select:hover { background: var(--bg-hover); }

@@ -1,60 +1,67 @@
 """Action space, timed combat chunks, local reflex policies, and tracker configuration."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field, model_validator
 
+from .directions import validation_directions
 from .policy import Contract
 
-LIVE_MOVEMENT_KEYS = ('w', 'a', 's', 'd', 'space', 'shift', 'ctrl')
-LIVE_COMBAT_KEYS = (
+MovementKey = Literal['w', 'a', 's', 'd', 'space', 'shift', 'ctrl']
+CombatKey = Literal[
     'q', 'e', 'r', 'f', 'g', 't',
     'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
-    'tab', 'escape',
-    '1', '2', '3', '4', '5', '6', '7', '8',
-)
-LIVE_MOUSE_BUTTONS = ('mouse_left', 'mouse_right', 'mouse_middle')
-LIVE_ALL_KEYS = (*LIVE_MOVEMENT_KEYS, *LIVE_COMBAT_KEYS)
-LIVE_DISPATCH_CONTROLS = (*LIVE_ALL_KEYS, *LIVE_MOUSE_BUTTONS)
-LIVE_ALL_CONTROLS = (*LIVE_ALL_KEYS, 'move_relative', *LIVE_MOUSE_BUTTONS)
-
-LiveKey = Literal[
-    'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'g', 't',
-    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
-    'tab', 'escape',
     '1', '2', '3', '4', '5', '6', '7', '8',
 ]
+MenuKey = Literal['tab', 'escape', 'enter', 'up', 'down', 'left', 'right']
+LiveKey = Literal[MovementKey, CombatKey, MenuKey, 'h', 'k', 'l', 'n', 'o', 'p', 'y', '0', '9']
 LiveMouseButton = Literal['mouse_left', 'mouse_right', 'mouse_middle']
-LiveDispatchControl = Literal[
-    'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'g', 't',
-    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
-    'tab', 'escape',
-    '1', '2', '3', '4', '5', '6', '7', '8',
-    'mouse_left', 'mouse_right', 'mouse_middle',
-]
-LiveControl = Literal[
-    'w', 'a', 's', 'd', 'space', 'shift', 'ctrl',
-    'q', 'e', 'r', 'f', 'g', 't',
-    'z', 'x', 'c', 'v', 'b', 'i', 'u', 'j', 'm',
-    'tab', 'escape',
-    '1', '2', '3', '4', '5', '6', '7', '8',
-    'move_relative', 'mouse_left', 'mouse_right', 'mouse_middle',
-]
+LiveDispatchControl = Literal[LiveKey, LiveMouseButton]
+LiveControl = Literal[LiveKey, 'move_relative', LiveMouseButton]
+
+LIVE_MOVEMENT_KEYS = get_args(MovementKey)
+LIVE_COMBAT_KEYS = get_args(CombatKey)
+LIVE_MOUSE_BUTTONS = get_args(LiveMouseButton)
+LIVE_ALL_KEYS = get_args(LiveKey)
+LIVE_DISPATCH_CONTROLS = get_args(LiveDispatchControl)
+LIVE_ALL_CONTROLS = get_args(LiveControl)
 
 
 class ChunkAction(Contract):
-    """One timed press-and-release inside a local 125Hz combat action chunk."""
+    """A press or a finite train of identical presses on the local timeline."""
 
     control: LiveDispatchControl
-    at_ms: int = Field(default=0, ge=0, le=5000)
-    duration_ms: int = Field(default=90, ge=30, le=3000)
+    at_ms: int = Field(default=0, ge=0, le=30000)
+    duration_ms: int = Field(default=90, ge=30, le=30000)
+    count: int = Field(default=1, ge=1, le=64)
+    every_ms: int | None = Field(default=None, ge=60, le=30000,
+        description='For count > 1, time between press starts. Leave at least 30 ms to release.')
+
+    @model_validator(mode='after')
+    def valid_sequence(self):
+        if (self.count > 1) != (self.every_ms is not None):
+            raise ValueError('Specify count > 1 and every_ms together.')
+        if self.every_ms is not None and self.every_ms < self.duration_ms + 30:
+            raise ValueError('Each repeated press requires a release of at least 30 ms.')
+        return self
+
+    def windows(self):
+        for index in range(self.count):
+            start = self.at_ms + index * (self.every_ms or 0)
+            yield start, start + self.duration_ms
+
+    def pressed(self, ms: float, *, starts_from: int = 0) -> bool:
+        if not self.at_ms <= ms < self.end_ms:
+            return False
+        if self.every_ms is None:
+            return self.at_ms >= starts_from
+        index, age = divmod(ms - self.at_ms, self.every_ms)
+        return self.at_ms + index * self.every_ms >= starts_from and age < self.duration_ms
 
     @property
     def end_ms(self) -> int:
-        return self.at_ms + self.duration_ms
+        return self.at_ms + self.duration_ms + (self.count - 1) * (self.every_ms or 0)
 
 
 class ActionChunk(Contract):
@@ -66,24 +73,28 @@ class ActionChunk(Contract):
 
     steps: list[ChunkAction] = Field(min_length=1, max_length=16)
     repeat: bool = False
-    interval_ms: int = Field(default=0, ge=0, le=5000)
+    repeat_from_ms: int = Field(default=0, ge=0, le=30000,
+        description='Loop presses starting at or after this step. Earlier holds finish once, even across the boundary.')
+    interval_ms: int = Field(default=0, ge=0, le=30000)
     preempt_movement: bool = False
 
     @model_validator(mode='after')
-    def validate_timeline(self):
-        # Disallow overlapping holds of the exact same control or opposite WASD directions.
+    def validate_timeline(self, info):
         intervals: dict[str, list[tuple[int, int]]] = {}
         for step in self.steps:
-            bucket = intervals.setdefault(step.control, [])
-            for start, end in bucket:
-                if step.at_ms < end and start < step.end_ms:
-                    raise ValueError(f'Overlapping chunk steps for control {step.control!r}.')
-            bucket.append((step.at_ms, step.end_ms))
-        for left, right in (('w', 's'), ('a', 'd')):
-            for s1, e1 in intervals.get(left, ()):
-                for s2, e2 in intervals.get(right, ()):
-                    if s1 < e2 and s2 < e1:
-                        raise ValueError(f'Conflicting movement directions {left!r} and {right!r} overlap in chunk.')
+            intervals.setdefault(step.control, []).extend(step.windows())
+        if self.repeat_from_ms:
+            times = [window for group in intervals.values() for window in group]
+            if not self.repeat or not any(start == self.repeat_from_ms for start, _ in times):
+                raise ValueError('repeat_from_ms must start a step in a repeating chunk.')
+        for control, holds in intervals.items():
+            holds.sort()
+            if any(start < end for (_, end), (start, _) in zip(holds, holds[1:])):
+                raise ValueError(f'Overlapping chunk steps for control {control!r}.')
+        for left, right in validation_directions(info).opposing:
+            moves = sorted(intervals.get(left, []) + intervals.get(right, []))
+            if any(start < end for (_, end), (start, _) in zip(moves, moves[1:])):
+                raise ValueError(f'Conflicting movement directions {left!r} and {right!r} overlap in chunk.')
         return self
 
     @property
@@ -97,11 +108,38 @@ class ActionChunk(Contract):
     def controls_used(self) -> set[str]:
         return {step.control for step in self.steps}
 
+    def _steps_from(self, first_ms: int, origin_ms: int) -> list[ChunkAction]:
+        steps = []
+        for step in self.steps:
+            starts = [start for start, _ in step.windows() if start >= first_ms]
+            if starts:
+                steps.append(ChunkAction(control=step.control, at_ms=starts[0] - origin_ms,
+                                         duration_ms=step.duration_ms, count=len(starts),
+                                         every_ms=step.every_ms if len(starts) > 1 else None))
+        return steps
+
+    def loop_only(self) -> ActionChunk:
+        """Restart at the repeat boundary without replaying one-time inputs."""
+        if not self.repeat:
+            raise ValueError('A finite sequence has no repeating section.')
+        offset = self.repeat_from_ms
+        return ActionChunk(steps=self._steps_from(offset, offset), repeat=True,
+                           interval_ms=self.cycle_ms - offset, preempt_movement=self.preempt_movement)
+
+    def pending_after(self, elapsed_ms: float) -> ActionChunk | None:
+        """A deferred reaction keeps future starts, never re-presses a currently held key."""
+        if self.repeat:
+            raise ValueError('Only a finite response can be suspended.')
+        steps = self._steps_from(int(elapsed_ms) + 1, int(elapsed_ms))
+        return ActionChunk(steps=steps, preempt_movement=self.preempt_movement) if steps else None
+
 
 class CombatReflex(Contract):
     """Local sub-15ms defensive reflexes executed without waiting for cloud System 2."""
 
-    on_hit: Literal['release', 'continue', 'chunk'] = 'release'
+    on_hit: Literal['release', 'continue', 'chunk'] = Field(default='continue', description=(
+        'On a sustained status change, continue by default. Release ends only the current drive.button '
+        'pulses. Chunk requests a local response.'))
     hit_chunk: ActionChunk | None = None
     hit_cooldown_ms: int = Field(default=600, ge=150, le=5000)
     on_threat_flash: ActionChunk | None = None

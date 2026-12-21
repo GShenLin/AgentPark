@@ -176,6 +176,8 @@ def apply_structure(directory: Path, plan: dict, node_paths: dict[str, Path]):
                     "revision": old.revision + 1 if old else 1, "created_at": old.created_at if old else timestamp(),
                     "updated_at": timestamp(), "dissolved": False})
                 repo.save(db, group, bump=False)
-            db.executemany("INSERT INTO members(node_id,group_id) VALUES(?,?)",
-                           [(m.node_id, group.id) for m in group.members])
+            db.executemany(
+                "INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)",
+                [(m.node_id, group.id, repo.member_role(group, m.node_id)) for m in group.members],
+            )
         # No events/outbox/queued tasks are created by a structural import.

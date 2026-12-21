@@ -90,6 +90,7 @@ class MobileApiDomain(DomainBase):
             "pending_count": item.get("pending_count"),
             "node_event_seq": int(item.get("node_event_seq") or 0),
             "has_inflight": isinstance(item.get("inflight"), dict),
+            "has_unread_session": bool(item.get("has_unread_session")),
             "stop_requested": bool(item.get("_stop_requested")),
             "last_message": item.get("last_message"),
             "last_run_at": item.get("last_run_at"),

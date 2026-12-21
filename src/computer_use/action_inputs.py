@@ -4,11 +4,15 @@ from __future__ import annotations
 from contextlib import contextmanager
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .desktop_surface import is_desktop_target
 from .human_guard import Win32LowLevelInputMonitor
 from .player_controls import PlayerControls
 from .timed_input import Edge
+
+if TYPE_CHECKING:
+    from .realtime.player_evidence import PlayerTimeline
 
 
 class ActionInputs:
@@ -21,6 +25,7 @@ class ActionInputs:
             PlayerControls(window, verified_root=verified_root)
             if (monitor is not None and not is_desktop_target(window)) else None
         )
+        self.player_trace: PlayerTimeline | None = None
         self.changed = threading.Event()
         self._lock = threading.Lock()
         self._agent: list[dict] = []
@@ -85,6 +90,12 @@ class ActionInputs:
             self._held = held
             self.changed.set()
 
+    def relinquish(self, held: tuple[str, ...]) -> None:
+        """A human physically holds an overlapping control. No synthetic key-up was sent."""
+        with self._lock:
+            self._held = held
+            self.changed.set()
+
     def snapshot(self, *, live=False) -> tuple[float, dict]:
         sample = None
 
@@ -103,6 +114,8 @@ class ActionInputs:
         if sample is None:  # Unavailable focus does not discard agent edges.
             cutoff()
         stamp, agent, held = sample
+        if self.player_trace is not None:
+            self.player_trace.sample(player, round((stamp-self.origin)*1000))
         events = sorted([*agent, *player['events']], key=lambda event: event['at_ms'])
         # Bound returned metadata independently of JPEG eviction. Keep all agent edges.
         for event in events:

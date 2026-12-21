@@ -15,19 +15,27 @@ from .contracts import FastActorTurnTiming
 
 
 class RunCancellation:
-    def __init__(self, source: Any, token: HumanInterruptToken, deadline: float) -> None:
+    def __init__(self, source: Any, token: HumanInterruptToken, deadline: float | None = None, progress=None) -> None:
         self.source = source
         self.token = token
         self.deadline = deadline
+        self.progress = progress
+
+    @property
+    def expired(self) -> bool:
+        return self.deadline is not None and perf_counter() >= self.deadline
 
     def is_set(self) -> bool:
-        return self.token.is_triggered or is_cancel_requested(self.source) or perf_counter() >= self.deadline
+        return (self.token.is_triggered or is_cancel_requested(self.source) or self.expired
+                or (self.progress is not None and self.progress.is_set()))
 
     def check(self) -> None:
         self.token.raise_if_triggered()
         raise_if_cancel_requested(self.source)
-        if perf_counter() >= self.deadline:
-            raise CancellationRequested('Desktop task reached time budget before completion.')
+        if self.progress is not None and self.progress.is_set():
+            raise CancellationRequested('No verified progress within the inactivity budget.')
+        if self.expired:
+            raise CancellationRequested('The current phase reached its time limit.')
 
 
 class CancellationSource(Protocol):

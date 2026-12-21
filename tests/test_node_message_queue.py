@@ -510,6 +510,7 @@ def test_node_sessions_keep_work_history_and_stop_in_the_selected_turn(queue_app
     assert next(event for event in beta_events if event["event"] == "work_persisted_alert")["completion_cursor"] == read_cursor
     assert beta_events[-1]["event"] == "node_session_read"
     assert beta_events[-1]["completion_cursor"] == read_cursor
+    assert beta_events[-1]["node_runtime"]["has_unread_session"] is True  # Alpha is still unread.
     assert session_rows(reopened)[beta]["unread_completion_id"] is None
     assert session_rows(reopened)[beta]["read_completion_cursor"] == read_cursor
     assert session_rows()[alpha]["unread_completion_id"]  # Reading B must not clear A.

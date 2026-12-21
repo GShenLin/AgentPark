@@ -18,9 +18,11 @@ from .shared import (
     normalize_envelope,
 )
 from src.node_storage.state_store import NodeDeletingError
+from src.player_teaching import offer_teaching
 from src.node_storage.node_mid_turn_inputs import is_direct_user_input
 from src.node_storage.node_message_delivery import GROUP_TASK_SOURCES, prepare_queued_message
-from src.node_storage.node_session_store import SESSION_NODE_TYPES, SessionArchived, SessionNotFound, session_id_for_item
+from src.node_storage.node_session_store import (SESSION_NODE_TYPES, SessionArchived, SessionNotFound,
+                                                 session_directory, session_id_for_item)
 from .node_skill_selection import read_skill_selection, validate_skill_selection
 from .request_access import has_owner_access
 
@@ -138,6 +140,10 @@ class NodeInstanceQueue(HostBoundService):
         pending_count = len(pending) if isinstance(pending, list) else 0
         if not appended:
             return {"ok": True, "duplicate": True, "pending_count": pending_count}
+        if (direct_input and request is not None and has_owner_access(request)
+                and not group_chat_id and new_session_title is None):
+            offer_teaching(safe_graph_id, session_directory(config_path, session_id_for_item(item)),
+                           trace_id, message)
         if new_session_title is not None and "session_id" in item:
             self.core.graph_events.publish(safe_graph_id, {
                 "event": "node_session_enqueued", "node_instance_id": safe_node_id, "session_id": item["session_id"],

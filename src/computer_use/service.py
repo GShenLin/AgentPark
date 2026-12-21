@@ -7,7 +7,7 @@ import time
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 from .action_sampling import ActionSampling
 from .timed_input import TIMED_ACTIONS, compile_timeline
-from .contracts import ComputerUseError, integer
+from .contracts import ComputerUseError, ForegroundLost, integer
 from .action_inputs import ActionInputs
 from .observation_store import ObservationStore
 from .realtime.cues import CueBank
@@ -112,7 +112,7 @@ class ComputerUseService:
         if obs.reference_error:
             raise ComputerUseError(obs.reference_error)
         if not window.get('is_foreground'):
-            raise ComputerUseError('Target window is no longer in the foreground; activate it and observe again.')
+            raise ForegroundLost('Target window is no longer in the foreground; activate it and observe again.')
         if self.backend.rectangle(window) != obs.rect:
             raise ComputerUseError('Window moved or resized; call get_window_state again.')
         if not obs.reference_image:

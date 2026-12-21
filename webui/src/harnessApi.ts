@@ -22,6 +22,64 @@ export type HarnessInfo = {
   can_uninstall: boolean
   can_upgrade: boolean
   upgrade_error: string
+  can_launch_terminal?: boolean
+  supports_plugins?: boolean
+}
+
+export type HarnessPluginAction = 'install' | 'uninstall' | 'enable' | 'disable' | 'update'
+
+export type CliPluginItem = {
+  id: string
+  name: string
+  version: string
+  description: string
+  source: string
+  installed: boolean
+  enabled: boolean
+  removable: boolean
+  toggleable: boolean
+  updatable: boolean
+  installable: boolean
+  install_spec: string
+  supported_platform: boolean
+  platform_note: string
+  category: string
+  path: string
+}
+
+export type CliPluginCapabilities = {
+  can_install: boolean
+  can_uninstall: boolean
+  can_toggle: boolean
+  can_update: boolean
+  install_placeholder: string
+  profiles: string[]
+  active_profile: string
+}
+
+export type CliPluginCatalog = {
+  harness_id: string
+  supported: boolean
+  capabilities: CliPluginCapabilities
+  plugins: CliPluginItem[]
+  warnings: string[]
+}
+
+export type CliPluginOperationResult = {
+  harness_id: string
+  action: HarnessPluginAction
+  target: string
+  output: string
+  restart_required: boolean
+  catalog: CliPluginCatalog
+}
+
+export type HarnessTerminalLaunchResult = {
+  kind: 'terminal' | 'manual'
+  harness_id: string
+  pid?: number
+  command: string
+  cwd: string
 }
 
 export type HarnessJob = {
@@ -95,4 +153,33 @@ export function operateHarness(id: string, action: HarnessJob['action']): Promis
 }
 export function getHarnessJob(id: string): Promise<HarnessJob> {
   return requestApiJson(getActiveApiBase(), `/api/harness-jobs/${encodeURIComponent(id)}`)
+}
+export function listHarnessPlugins(id: string, options?: { profile?: string; locale?: string }): Promise<CliPluginCatalog> {
+  const params = new URLSearchParams()
+  if (options?.profile) params.set('profile', options.profile)
+  if (options?.locale) params.set('locale', options.locale)
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/plugins${suffix}`, { cache: 'no-store' })
+}
+export function operateHarnessPlugin(
+  id: string,
+  payload: { action: HarnessPluginAction; target: string; profile?: string; locale?: string },
+): Promise<CliPluginOperationResult> {
+  return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/plugins/operations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    cache: 'no-store',
+  })
+}
+export function launchHarnessTerminal(
+  id: string,
+  payload?: { cwd?: string; profile?: string },
+): Promise<HarnessTerminalLaunchResult> {
+  return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/launch-terminal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload ?? {}),
+    cache: 'no-store',
+  })
 }

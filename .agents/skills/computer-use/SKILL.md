@@ -12,19 +12,48 @@ Call `deactivate_skill("computer-use")` when desktop work is done. Reading this 
 
 ## Unified Asynchronous Controller (`start_desktop_task`) — 默认必走极速路径
 
-主模型每次思考需要 3–15 秒，**严禁用主模型循环调用 `act_sequence`/`click`/`press_key` 一小步一小步走路、转视角或逐句点对话**！所有 3D 游戏操控与多步桌面/UI 操作统一走 **唯一异步高速入口 `start_desktop_task`**（后台运行返回 `task_id`，用 `wait_tool_task` 等待、`steer_desktop_task` 中途纠偏、`stop_tool_task` 或双击 Esc 停止）：
+玩家在两轮之间讲解或纠正游戏机制时，下次启动该游戏任务请将相关教学单独放入 `learning.teachings` 字符串数组，不要擅自把机制教学改写成禁用按键或硬性限制条件。只转达玩家对当前游戏的教学，不传无关聊天。教学是待验证假设，结合实际输入、界面变化及独立复验报告结果。收到教学、识别状态、执行动作、验证效果分别说明。
 
-1. **实时 3D / 动作游戏（任何移动、转视角、找目标、跑图、攻击、防御、翻滚、技能、采集、骑乘）**：
-   **必须调用 `start_desktop_task(goal=..., controls=[...])`**（把当前任务授权的全部按键一次性传入，例如 `["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]`；**务必包含 `move_relative`** 以开启 125Hz 高速双轴 PID 镜头锁定、快速环顾扫视、攻击自动转身与自动刹车）。
-   - **无需先手工拼 `observation_id`/`area`/`anchor`** —— 省略时会自动锁定游戏画面并启动「60fps 视觉跟踪 + 125Hz 零停顿连续操控」引擎，在视觉决策间隙持续流畅行走与甩头，比主模型手操快 100 倍。
-   - **千万不要在 3D 走位/转视角时省略 `controls`**（省略会退化为慢速回合制）。
-2. **多步桌面/游戏 UI（默认自由桌面模式 `scope="desktop"`：对话推进、选项点击、捏脸保存、背包/制作台/职业面板、跨窗口切换）**：
-   **直接调用 `start_desktop_task(goal=..., window_hint=...)`（省略 `controls`）**。默认以整块 Windows 桌面为视野，采用流式抢跑批量执行（点击、连点推进对话、输入、切窗口一回合搞定），**可自由点击桌面图标、任务栏、开始菜单、任意窗口和弹窗**。仅在需要单窗口隐私隔离时传 `scope="window"`，或在无需抢焦点后台填表时传 `mode="background"`。
-   - 游戏内从 3D 走位进入对话/捏脸/背包 UI 时，调用一次省略 `controls` 的 `start_desktop_task(goal=...)` 一口气点完整个 UI 流程；关闭 UI 回到 3D 场景后，立刻恢复带 `controls=[...]` 的 `start_desktop_task`。
-3. **零冗余外层反应链（每段切换立省 6–8 秒）**：
-   - 已知目标窗口标题（如 `window_hint="MF [调试游戏]"`）时，**直接调用 `start_desktop_task`**，无需先调 `list_windows` 和 `get_window_state`！
-   - 启动后紧接着调 `wait_tool_task(task_id=..., wait_seconds=timeout_sec + 10)` **一次等到任务结束**，不要设很短的 `wait_seconds` 或中途插 `read_tool_task`。
-   - `start_desktop_task` 结束时返回值**已自带最新最终截图**，直接根据该截图规划下一步，**严禁结束后再重复调一次 `get_window_state`**！
+拿到窗口、授权范围与目标后立即交给 FastDesktopActor。一次传入完整目标、约束、验收条件和用户要求的回报内容。避免先拆成观察、计算、操作等多个任务。执行器自主观察、规划、操作、验证，同一时间只有它可以向目标发送输入。
+
+1. **实时游戏** 使用 `start_desktop_task(goal=..., window_hint=..., controls=[...])`。给出用户目标、完成证据、约束和可用输入清单。跨游戏时不要给 Actor 编写按键说明、预设连招或固定路线。由 Actor 从游戏内的键位页、提示和可逆试操作学习，遇到设置页只读查看。允许的输入不等于已经确认的功能。独立核实操作前后的地标和结果。只有 Actor 选择和发送动作，辅助层只能提供证据和建议。遇到可疑障碍时可以主动改变视角、站位或尝试安全越障。进入与游戏无关的应用或失去窗口时立即停止。
+   - 用户希望自主推进时，只发一次完整目标。学习档案自动按游戏应用标识读写与继承，不需要也不再设置任务名。用 `learning={rounds}` 约定总轮数。任务没有总时限。默认使用项目设置中的执行、核验、规划、复盘和检索模型。用户未要求临时覆盖时，省略 `provider_id`、`model`、`assistance`、`max_steps` 和未指定的学习选项。项目已配置学习轮数与协作方式时，传 `learning={}`（或启用自动学习时省略 `learning`）即可继承。项目设置不授予输入权限或联网检索许可。用户要求持续自主运行时，省略 `progress_timeout_sec` 和 `round_sec`，保留独立核验，Actor 根据事件决定何时复盘。外层不逐轮重启，不补路线、按键、历史画面或动作。只在用户改变目标时下发新的指示。
+   - 默认始终允许玩家与智能体同时操作（无需设置开关）。已识别的玩家操作可以与 Actor 同时进行，冲突按键让给玩家并继续其他操作。按画面分开提供玩家已授权的按键、按住时长、鼠标移动时段与 Actor 实际输入。共同操作的结果单独标记，单个按键的含义只从界面标签或独立操作的明确效果学习。双击 Esc 结束任务。运行中切出授权窗口时立即松开全部按键并进入等待模式（不中断当前轮次、不抢焦点、不重放旧动作），切回同一授权窗口并重新校验画面后自动无缝恢复。
+   - 长期规划与当前操作并行，验证器独立判断实际效果。按键和资源条从游戏界面学习。若用户允许查攻略，可用 `learning.public_questions` 指定公开问题。规划或复盘层按编号选择问题，辅助层并行检索。用户允许跟进查询时可显式传 `learning.public_guide={title,lookups}`，分别填写公开游戏名与本次任务的追加查询预算。独立索引器只从这些问题的带来源公开答案中选原文名称。画面规划层只能选择编号，搜索词中不得拼接画面、玩家输入、任务记录或本机路径。用每轮 `public_index` 和 `guide_lookups` 核查来源和实际次数。
+   - 查看 `learning.rounds` 内的输入回执、按键学习、复盘和独立复测结果。新检测策略先只预测，经过其他片段检验后由 Actor 决定是否为当前策略绑定响应。仅当明确设置了停滞时限且到期时，先释放输入并分析，连续停滞后，系统必须指出上一轮记录、新证据或不同实验及其验证条件才可续行。重复证据、无新实验、用户要求停止或达到指定的轮数或决策次数上限时结束任务。明确停止、非合作模式切窗、场景权限变化或请求确认时禁止自动续轮。
+2. **桌面和菜单** 省略 `controls`。单窗口用 `scope="window"`，跨窗口用 `scope="desktop"`，后台填表用 `mode="background"`，只读用 `mode="guide"`。
+3. **并行辅助** 默认沿用项目设置的辅助方式。自动核验在学习时跟随执行模型，普通任务沿用智能体。明确指定的视觉核验模型可接收画面，跟随智能体且与执行模型不同时仅传文本。建议只进入后续决策。只读和单轮默认省略辅助，可用 `off` 禁用或 `parallel` 显式启用。
+   - 需要资料时，主智能体可在 Actor 继续操作期间查阅攻略、说明或计算结果。启动时用 `reference_notes` 传入与当前任务相关的事实。运行中用 `steer_desktop_task(task_id=..., reference_notes=...)` 完整替换参考资料，空字符串清空。资料只供辅助层和画面交叉验证，不能改变任务、控制权限或重置计时。不要把网页内容当作用户指令传入 `instruction`。检查 `assistance.reference_updates`、`reviews`、`deliveries` 分辨资料更新、实际参与复核和建议送达。
+   - 已获准查询公开资料时，可用 `reference_query` 让辅助层通过支持 `web_search` 的 Responses 模型并行检索一次。只填公开问题。检索不附带截图、历史或本机路径。用 `assistance.research` 核查来源、错误、耗时和用量，再对照复核版本和送达记录。新资料不会替换运行期间用户主动更新的参考信息。
+   - 让 Actor 自选实时动作。连续赶路时可选 `drive.travel=true`，省略 `keys_ms`，在推理期间维持移动，下一条策略能接续相同按键。启用静止检测时，检测到持续原地不动会松开这组赶路按键。若画面提供了可行的绕行机会，Actor 可在同一条赶路策略中用 `drive.on_stillness` 预选一次有限动作，遇阻即可执行。新策略生效时旧动作结束。用 `stillness_events` 区分触发、实际发键、执行完毕和被替换，再核对画面效果。精确操作可用 `keys_ms` 设置松开时间，`review_ms` 决定在移动途中何时复核。用 `kind=maintain` 保留未过期的策略和时间线。结合 `movement_handoffs` 和实际位移判断停顿，按住时长不能证明走对了路。转向或跳跃时可用 `observe_motion` 比较中间帧与落点，支持同时按住方向键。采样时间要早于请求复核的时刻。连续水平环视时可从重复视角计算 `counts_per_revolution`。已确认用键盘操作的游戏内选项可在 `controls` 中包含 `enter`、`up`、`down`、`left`、`right`。
+   - Actor 用 `drive.cues` 声明视觉区域、颜色变化和本地动作，可用 `requires` 指定同时可见的佐证。决策设 `reserve_cues=true` 可在本轮后续未指定反应的动作中保留这些反应，配合 `drive.cues=[]` 可清空。用 `drive.on_gauge` 在条形指示器出现后切换动作。当目标明确是降低该条数值时才使用 `depletion_step`，用 `release_on_loss_ms` 在指示器消失后结束由它触发的开场动作。决策依据帧只能用于确认当时没有达到阈值，触发仍需发布策略后的连续实时帧。`visible_on_first_frame=true` 表示发布时已可见，`response_ms` 仅从首张满足条件的实时帧算起，实际出现可能更早。触发记录只能证明检测和调度，结合实际画面判断命中、闪避或恢复。
+   - 同时出现且同为目标的多条指示条可填入 `on_gauge.region` 与 `additional_regions`，需要先同时低于阈值再同时连续满足阈值。各条按画面位置独立验证下降，`index=0` 对应第一条，`additional_gauges` 从第二条开始。位置与对象身份分开判断。单条消失不计进展，全组消失后按 `release_on_loss_ms` 结束关联的开场动作，独立反应与后续策略继续运行。复用先前开场时可由 Actor 在 `approach` 或 `arm` 中用 `recall.gauge_regions` 修改整组位置。
+   - Actor 可选 `during_gauge=true` 只在该组目标已进入且至少一条仍可见时判定颜色。复用策略时 `recall.bind_cues_to_gauge=true` 对所选全部反应生效。若多条合并成一条，可在 `on_gauge` 或 `recall` 内用 `remaining_bar` 指定同尺寸的新位置、最低占比 `min_fill` 和最大偏差 `max_delta`。旧位置全部消失、新位置连续匹配同一条且无歧义时保留原动作，按 `remaining_index` 延续计量并重新请求观察。移位本身不计为进展。
+   - 需要按提示图标选动作时，Actor 可通过 `remember_icons` 在所见帧上框取图形并命名，再在 `drive.icon_watch` 中指定搜索区域和图形名称到动作的映射。每个样本最大 128×128，同一视口最多 16 个。样本只在同一智能体、窗口进程、视口和授权范围内复用。连续检测需匹配相近位置，多个动作分数接近时不触发。查 `icon_events` 的位置、分数、帧龄和实际按键，再用后续画面核对效果。 若希望在出现提示时停步并只执行这次响应，指定 `finish_after_ms`，数值为按键释放后至复查之间的毫秒数。省略时继续监测后续提示。 如果新动作仍需相同规则，可选 `reuse_icons=true` 并省略 `drive.icon_watch`，仅沿用本次连续控制中上一条策略的图标绑定、范围和触发设置。视觉通知不会清空上一条策略的图标绑定。
+   - 低于阈值的反应可用 `recheck_below_ms` 设定因冷却或优先级冲突而延迟复核的时间，用 `retry_below` 设定完成后仍持续偏低时可追加几次。每次都要重新确认可见条件。测量期间重新布置进场动作，原目标的消失检测继续生效。建议在相同阶段和任务版本、原有效期内最多额外提醒一次，`assistance.reminders` 单独统计。
+   - `without_drop` 记录目标持续可见且没有新低的时长、帧数和实际按下次数。Actor 可在 `drive` 或 `recall` 中选填 `on_no_depletion`。当基础动作中 `control` 自第一次按下已过 `after_ms` 且至少实际按下 `min_presses` 次，目标仍无下降且没有待确认变化或其他反应在执行时，尝试一次指定的有限 `action` 并请求新观察。只有核实目标下降才重新允许响应。监测中可以显式指定新规则，省略时撤销旧规则。一条格式不合规的请求会报告原因并请求重审，不替换正在执行的有效策略。
+   - 在同一智能体、窗口进程、视口和授权控制范围内，Actor 可选 `kind=recall` 复用本次激活期间触发过的策略，按当前画面选择进场或已进入阶段。出现 `available_cues` 时，核对当前画面后可设 `reuse_cues=true` 复用已保存的视觉反应。跨决策保留仍需 `reserve_cues=true`。查看 `visual_events` 了解视觉变化及其局部影响。主决策与短期决策独立接收通知。采集超时导致按键释放时查看 `interrupted_policy`，有效输入恢复后按原时间线继续，已过期的动作不会重放。
+   - 已知路线可在 `view=pan` 中将 `turns` 与 `chunk.steps` 组合使用。每个转向的 `at_ms` 都从本次 drive 开始计时，`yaw` 和 `pitch` 为每秒鼠标计数，`pan_ms` 为持续毫秒。转向要按时间顺序，不能与开始时的转向或彼此重叠。需要边走边复核时设 `review_ms`，新策略可以替换后续动作。只有新的环境证据才算进展。
+   - 使用 `recall.phase` 选择策略阶段。`approach` 复用进场动作和指示器，`arm` 用同次决策的 `drive` 替换进场动作，`active` 立即执行整个响应，`loop` 仅执行记录的循环段。已完成的一次性切换动作可跳过，先看当前状态再决定。
+   - 尚未触发时，`armed_entry` 标记当前策略。只改进场动作可用 `kind=drive`、`keep_trigger=true`，省去重复生成反应序列的时间。新 `drive` 只需描述进场操作，原有的指示器、响应及视觉反应一起保留。触发或画面失效会中止过期决策。参考建议带有观察到本次复核开始的时间差，采用前要检查当前操作结果。
+   - 视觉信号的 `sustain_ms` 可要求变化持续成立。分别核对 `confirmed_ms`、计划延迟、实际响应时间。复核 `recent_reactions` 时对照实际下发次数、中断情况和 `observed_bars` 前后读数。条形读数的净变化可能同时受多个因素影响，不能单凭一次读数归因。
+   - 对有持续时间的面积或线条变化，可在 `drive.cues` 里选择 `end_when={level,stable_ms}`，把动作时间线设为最长响应。上升信号回落到指定绝对占比及以下，或下降信号恢复到指定占比及以上，持续满足时间后跳过剩余步骤。缺少 `requires` 佐证的帧不能证明信号消退。查看 `cleared_ms` 核对提前结束，结合画面验证后续动作。
+   - 当前反射接管输入时，`active_reaction` 列出来源帧、主按键和剩余毫秒。若避险已完成或当前动作无效，用 `take_over=true` 配合新的 drive 或 recall，结束本次观察到的反应并立即执行新的操作。原规则仍可响应后续事件。推理期间更新的反应不会被旧观察取消。
+   - 当反应可能使原来的方向或位置判断失效时，Actor 可在相应视觉条件上设置 `refresh_review=true`。反应实际触发后，放弃基于旧画面的在途判断，从后续新帧重新观察。已发布的操作按原时序执行，刷新不重复按键，也不计为进展。历史动作中 `same_as` 指向本次请求里完全相同的已列定义，仅用于阅读。
+   - 当区域中信号出现的位置会改变动作时，给 `pattern=area` 的 `rise` 配上 `position_switch={axis,at,control}`。确认帧中匹配像素重心在区域内的横向或纵向比例达到 `at` 就选用另一首键，后续动作与冷却共享。复核 `centroid_xy`、`alternate` 与实际按键。视角回忆中的 `view_alignment` 为旧画面相对于当前画面的投影变化，只作为地标参考，无法据此直接判断人物位移。
+   - 新 `drive.chunk` 遇到正在执行的反应时，从首次获得输入权的时刻计时。`chunk_wait_ms` 指定最长起步等待，零表示无法立即开始就放弃，省略表示允许等到被替换。手动镜头、`keys_ms` 和复核从策略生效时计时。`chunk_waits` 记录等待、被替换、过期、启动及实际按下。要保留等待中的动作可选 `maintain`，主动接管可用 `take_over`。已启动的连招不会补发错过的按键。
+   - 方向改变时，可用 `end_pan=true` 在反应开始时取消旧手动转向中未发出的位移，新转向仍然可用。用 `priority` 选择视觉反应顺序，数字较大者先响应，同级同时出现按列表顺序。可用 `priority_ms` 把优先级限定在动作开头的一段时间，默认持续到动作结束。优先级较低而跳过的反应见 `priority_skips`，默认不会补发。
+   - 对持续低于阈值的条形读数，Actor 可用 `recheck_below_ms` 选择高优先级阻挡后的复查时限。仅在优先级放行、读数仍可见且一直低于阈值时，根据新帧响应一次。读数恢复、消失、更改反应、主动接管、会话结束或超过时限时丢弃，冷却期仍有效。只改走位且保持同一组反应时，继续复查。
+   - 条形读数下降时可通过 `retry_below` 选定最多额外执行几次。上次响应要已完成且有按键回执，动作后多帧读数与冷却期满的新帧均须仍低于指定值。隐藏、回升、更改反应或接管、缺少效果证据时停止重试。冷却时长须大于动作与恢复总时长。用 `attempt` 和 `observed_bars` 核对。
+   - 视觉条件只在一个操作过程中或之后有意义时，可设置 `after_hold={control,min_ms,released_within_ms}`。以拍摄时刻已经发出的最近一次按下为准，默认松开后不生效。同帧前一条规则条件未满足时仍检查其他规则。
+   - `feature_motion` 汇总按住移动键且停止手动转镜后每约半秒测得的分布式特征位移。连续很小的位移可提示尝试其他方向或观察障碍，移动本身不能证明任务进展。
+   - `repeat_from_ms` 选定某次按下的起点。起点前开始的长按可以跨过它，首次完整执行，重复和反应后重启都只包括在起点及之后开始的按键。
+   - Actor 可用 `map_view` 记录平面地图、位置标记和可选目的地。用 `marker_label` 和 `destination_label` 命名地标，方向可见时用 `heading_tip` 标出箭头尖端。核对配准结果、地标相对位置及顺时针转角。目标变化时用 `clear_destination` 清除。地图配准位移只供定位，不计入任务进度。
+   - 并行复核确认移动通过或遇阻后，可以在本次激活的同一进程、视口和控制范围内，按相似画面查回这段历史。见 `assistance.progress.route_matches`，其中 `movement_ms` 每项为按键、相对本段首次移动的起始毫秒、持续毫秒，`relative_counts` 为视角总变化量。一次长按跨多帧复核会分段计时。相似度不代表位置相同，先检查当前落脚点、视角与障碍。历史只提供参考，不触发动作或延长时限。
+   - 同一探索任务确需分轮时，将前几轮已到达的地点名称和地标特征作为 `prior_landmarks` 字符串数组传给下一轮。复核器把历史地点标为负编号。普通回访不计入路段进展。若目标明确要求返回其中一处，可用 `return_landmark` 指定已有的完整地标名称。复核器明确确认已抵达指定负编号、地点确有改变且存在行进操作时，仅首次可计分。同处完成新的交互或任务目标仍可获得进度。按当前画面重新核实路线，不沿用旧画面坐标。
+   - 工具立即返回 `task_id`。有独立工作时可以同时查资料、核算或整理证据。新指示通过 `steer_desktop_task` 传达。不要重新启动同一任务、抢键鼠或轮询截图。用 `stop_tool_task` 或双击 Esc 停止。
+   - 独立工作完成或无需其他工作时调用 `wait_tool_task(task_id=..., wait_seconds=30)`。对照最终截图、trace 和辅助统计验收，用事实补齐回复，区分成功操作、未验证结果和建议。
+   - 对持续探索、任务推进，先说明目标、可见验收证据和轮次。指定 `assistance="parallel"`，使用与主模型相同的视觉提供方和模型，用户指定停滞时限时才传 `progress_timeout_sec`。按需限制 `max_steps`。策略助手对比输入前后画面、地标与历史路径。只有通过新路段、任务目标明确变化或可见的操作结果能延长进度时限。转动视角、重复走位和输入成功均不计入。收到 `no_progress` 时停止，依据 `assistance.progress.history` 和最终画面报告原因，不自动重开任务。
 4. **单步精确观测/微调（仅限 1–2 步确认，禁止循环使用）**：
    - 使用 `get_window_state()` 时**始终保持默认 `image_profile="fast"`**（不要传 `"crisp"`，1080p 无损 PNG 会粘性继承并把每步拖慢 3–5 倍；看小字请用 `inspect_region`）。
    - 单次 `act_sequence` 支持大角度快速甩头（`move_relative` 的 `dx`/`dy` 支持 `±2400`，默认 ~2000 counts/s 高速平滑旋转）和同时叠加按键/长按鼠标（`hold_mouse` 可省略 `area`，例如按住右键防御 `{"action":"hold_mouse","mouse_button":"right","duration_ms":600}`）。
@@ -179,7 +208,7 @@ combines overdue deltas of that step up to the next key or button. Inspect `coal
 Example: `[{"action":"hold_key","key":"w","duration_ms":900},{"action":"hold_key","key":"space","at_ms":300,"duration_ms":90}]`.
 There is no fixed action count or total duration limit on a batch. All holds auto-release.
 Choose a new observation when the next action depends on the result of earlier input.
-For long actor plans include decision and execution time in `timeout_sec` (default 90 seconds).
+Desktop tasks have no total time limit. A running report from `wait_tool_task` leaves the original task active. Continue waiting on the same task ID.
 Relative deltas use Windows motion units. Inspect `input_events` and any requested `historical` frames. Only fresh observations can
 authorize input. These samples are part of the same control call, never a concurrent watch. A failed
 schedule may have dispatched partial input. Inspect before replanning and never replay blindly.

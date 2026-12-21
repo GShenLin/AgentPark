@@ -8,6 +8,7 @@ from typing import Any
 
 from .acp_controls import controls as parse_controls
 from .adapters.cli_session import write_json
+from .registry import AGENTPARK_ACP
 
 SESSION_META_FILENAME = "session_meta.json"
 
@@ -80,23 +81,38 @@ class AcpSessionState:
     session_info: dict[str, Any] = field(default_factory=dict)
     selections: dict[str, Any] = field(default_factory=dict)
     pending_tools: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Native AgentPark sessions own their current values. Track the node
-    # defaults separately so that only an explicit edit replaces those values.
+    # Track the node's configured acp_config.selections baseline separately from
+    # session selections so explicit node config edits replace stale session
+    # state, while unchanged sessions preserve per-session overrides (and native
+    # AgentPark sessions own their live control values).
     node_selections: dict[str, str | bool] | None = None
 
     def __post_init__(self) -> None:
-        self._capture_native_selections()
+        self._sync_selections_from_controls()
 
-    def _capture_native_selections(self) -> None:
-        if self.node_selections is not None:
-            self.selections = {item["id"]: item["current"] for item in self.controls}
+    def _sync_selections_from_controls(self) -> None:
+        if self.target_id == AGENTPARK_ACP.id:
+            if self.node_selections is not None:
+                self.selections = {item["id"]: item["current"] for item in self.controls}
+            return
+        if not self.selections or not self.controls:
+            return
+        by_id = {item["id"]: item for item in self.controls if isinstance(item, dict) and "id" in item}
+        if not by_id:
+            return
+        reconciled: dict[str, Any] = {}
+        for key, value in self.selections.items():
+            control = by_id.get(key)
+            if control is None:
+                continue
+            reconciled[key] = control["current"] if "current" in control else value
+        self.selections = reconciled
 
     def apply_control_result(self, controls: list[dict], config_id: str, value: object) -> None:
         self.controls = controls
-        if self.node_selections is None:
+        if self.target_id != AGENTPARK_ACP.id:
             self.selections[config_id] = value
-        else:
-            self._capture_native_selections()
+        self._sync_selections_from_controls()
 
     def set_pending_tools(self, raw_tools: object) -> bool:
         normalized = normalize_pending_tools(raw_tools)
@@ -116,7 +132,7 @@ class AcpSessionState:
             if mode_fallback is not None:
                 next_controls.append(dict(mode_fallback))
             self.controls = next_controls
-            self._capture_native_selections()
+            self._sync_selections_from_controls()
             return True
         if kind == "current_mode_update":
             mode_id = str(update.get("currentModeId") or "").strip()
@@ -126,7 +142,7 @@ class AcpSessionState:
                 if control.get("id") == "mode" or control.get("setter") == "set_mode":
                     control["current"] = mode_id
             self.session_info["current_mode_id"] = mode_id
-            self._capture_native_selections()
+            self._sync_selections_from_controls()
             return True
         if kind == "available_commands_update":
             self.commands = normalize_available_commands(update.get("availableCommands"))

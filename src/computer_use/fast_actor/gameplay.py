@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ..contracts import ComputerUseError
-from ..realtime.action_space import LiveControl
+from ..realtime.action_space import LIVE_ALL_CONTROLS, LiveControl, TrackerConfig
 from ..realtime.cues import CueBank
 from ..realtime.policy import Box, Contract
 from ..timed_input import compile_timeline
@@ -19,12 +19,13 @@ class Gameplay(Contract):
     observation_id: str = Field(min_length=1)
     area: Box
     anchor: Box | None = None
-    controls: list[LiveControl] = Field(min_length=1, max_length=40)
+    controls: list[LiveControl] = Field(min_length=1, max_length=len(LIVE_ALL_CONTROLS))
     threshold: float = Field(default=.78, ge=.65, le=1)
     max_ms: int | None = Field(default=None, ge=50)
     cue_id: str | None = Field(default=None, min_length=32, max_length=32)
     continuous: bool | None = None
     status_region: Box | None = None
+    tracker: TrackerConfig = Field(default_factory=TrackerConfig)
 
     @property
     def live(self):
@@ -167,7 +168,7 @@ class GameplayView:
         self.profile = reference.options['image_profile']
         self.size = reference.image_width, reference.image_height
         scope.area.check(*self.size)
-        self.template = AnchorDetector(reference, scope.anchor).template
+        self.template = None if scope.live else AnchorDetector(reference, scope.anchor).template
         self.cues = cues
         self.choices = GameplayChoices(tuple(scope.controls))
         if scope.cue_id:
@@ -191,7 +192,7 @@ class GameplayView:
         if pixels.shape[1::-1] != self.size:
             raise ComputerUseError('Gameplay image size changed.')
         box = self.scope.anchor
-        if box is not None:
+        if not self.scope.live and box is not None:
             anchor = cv2.cvtColor(box.crop(pixels), cv2.COLOR_BGR2GRAY)
             score = float(cv2.matchTemplate(anchor, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
             if not (self.scope.threshold <= score <= 1.):
@@ -246,7 +247,7 @@ class GameplayView:
 
     def prompt(self, goal, steering, trace, turn, max_steps):
         a, b = self.scope.area, self.scope.anchor
-        if b is None:
+        if self.scope.live or b is None:
             anchor_note = 'Window identity and foreground focus are verified natively at 125Hz.'
         elif a.contains(b.x, b.y) and a.contains(b.x+b.width-1, b.y+b.height-1):
             anchor_note = (f'The fixed gameplay anchor is '

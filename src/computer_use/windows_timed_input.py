@@ -4,8 +4,13 @@ from __future__ import annotations
 import time
 
 from . import windows_input as inputs, windows_state as native, windows_uia as uia
-from .contracts import ComputerUseError, Observation, PointerAreaError
+from .contracts import ComputerUseError, ControlBusy, ForegroundLost, Observation, PointerAreaError
 from .desktop_surface import is_desktop_target
+
+
+_LEFT_MODIFIERS = {'shift': inputs.KEYS['shift_l'], 'ctrl': inputs.KEYS['control_l']}
+_SCANCODE = 0x0008
+_KEYUP = 0x0002
 
 
 def _vk(key: str) -> int:
@@ -26,6 +31,7 @@ class WindowsTimedInput:
         self.observation = observation
         self.hwnd = window['id']
         self._desktop = is_desktop_target(window)
+        self._reflex = reflex
         self.held_buttons = {}
         self._agent_ctrl = False
         self._verified_button = None
@@ -70,7 +76,7 @@ class WindowsTimedInput:
                 time.sleep(0.010)
                 foreground = win32gui.GetForegroundWindow()
         if foreground != self.hwnd:
-            raise ComputerUseError(f'Foreground changed from {self.hwnd} to {foreground}; input stopped.')
+            raise ForegroundLost(f'Foreground changed from {self.hwnd} to {foreground}; input stopped.')
         if (not win32gui.IsWindowEnabled(self.hwnd)
                 or not win32gui.IsWindowVisible(self.hwnd) or win32gui.IsIconic(self.hwnd)
                 or self.backend.rectangle(self.window) != self.observation.rect):
@@ -88,12 +94,21 @@ class WindowsTimedInput:
         vk = _vk(key)
         if down:
             if win32api.GetAsyncKeyState(vk) & 0x8000:
-                raise ComputerUseError('Requested key already held.')
+                raise ControlBusy('Requested key already held.')
             # A player may press a modifier after preflight, between two movement edges.
             modifiers = (0x12, 0x5B, 0x5C) if self._agent_ctrl else (0x11, 0x12, 0x5B, 0x5C)
             if any(win32api.GetAsyncKeyState(mod) & 0x8000 for mod in modifiers):
-                raise ComputerUseError('Shared shortcut modifier became active.')
-        inputs.key_event(vk=vk, flags=0 if down else 2)
+                raise ControlBusy('Shared shortcut modifier became active.')
+        # Check contention on both sides above, but send a concrete physical side
+        # to surfaces that distinguish left/right modifiers by scan code.
+        flags = 0 if down else _KEYUP
+        if self._reflex and key in _LEFT_MODIFIERS:
+            scan = win32api.MapVirtualKey(_LEFT_MODIFIERS[key], 0)
+            if not scan:
+                raise ComputerUseError(f'No keyboard scan code for the left {key} key.')
+            inputs.key_event(scan=scan, flags=flags | _SCANCODE)
+        else:
+            inputs.key_event(vk=vk, flags=flags)
         if key == 'ctrl':
             self._agent_ctrl = down
 
@@ -191,6 +206,12 @@ class WindowsTimedInput:
             self._check_pointer(area)
             self._verified_button = control, area
         return True
+
+    def relinquish_reflex(self, control):
+        """Transfer control accounting only. The player's own release ends the physical hold."""
+        if control == 'ctrl':
+            self._agent_ctrl = False
+        self.held_buttons.pop(control, None)
 
     def reflex_edge(self, control, down):
         if control.startswith('mouse_'):

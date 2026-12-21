@@ -9,6 +9,7 @@ from .android_model_login import android_model_login_status, cancel_android_mode
 from .node_open_diagnostics import receive_browser_trace
 from .directory_api import clone_github_repo, create_folder
 from .gateway_voice_discovery import discover_gateway_voice
+from .computer_use_library import read_library, edit_library
 
 
 class ApiRouteRegistry:
@@ -42,6 +43,9 @@ class ApiRouteRegistry:
         ("get", "/api/nodes/instances/{node_id}/harness-process", lambda core: core.harness_api.process_status),
         ("post", "/api/nodes/instances/{node_id}/harness-process", lambda core: core.harness_api.control_process),
         ("post", "/api/harnesses/{harness_id}/operations", lambda core: core.harness_api.operate_harness),
+        ("get", "/api/harnesses/{harness_id}/plugins", lambda core: core.harness_api.list_plugins),
+        ("post", "/api/harnesses/{harness_id}/plugins/operations", lambda core: core.harness_api.operate_plugin),
+        ("post", "/api/harnesses/{harness_id}/launch-terminal", lambda core: core.harness_api.launch_terminal),
         ("get", "/api/harness-jobs/{job_id}", lambda core: core.harness_api.get_job),
         ("post", "/api/nodes/instances/{node_id}/open-diagnostics", lambda core: receive_browser_trace),
         ("get", "/api/workspace/bootstrap", lambda core: core.workspace_bootstrap.get_workspace_bootstrap),
@@ -241,6 +245,8 @@ class ApiRouteRegistry:
         ("get", "/api/turn-audits/{trace_id}", lambda core: core.settings_api.get_turn_audit),
         ("post", "/api/node-memory/clear-derived", lambda core: core.settings_api.clear_long_term_memory),
         ("post", "/api/logs/clear", lambda core: core.settings_api.clear_logs),
+        ("get", "/api/settings/computer-use/library", lambda core: read_library),
+        ("post", "/api/settings/computer-use/library", lambda core: edit_library),
         ("get", "/api/settings", lambda core: core.settings_api.list_settings_sections),
         ("post", "/api/settings/providers/realtime-discovery", lambda core: discover_gateway_voice),
         ("get", "/api/settings/{section}", lambda core: core.settings_api.get_settings_section),
@@ -314,7 +320,7 @@ class ApiRouteRegistry:
             if path == "/api/files/git-clone":
                 dependencies.append(Depends(require_developer))
             if path in {"/api/gateway/billing", "/api/gateway/billing/tasks", "/api/gateway/usage/{date_text}",
-                        "/api/settings/providers/realtime-discovery"}:
+                        "/api/settings/providers/realtime-discovery", "/api/settings/computer-use/library"}:
                 dependencies.append(Depends(require_owner))
             if path in {"/api/events/apply", "/api/events/delete", "/api/events/diagnostics"} or path.startswith("/api/profiles/"):
                 dependencies.append(Depends(require_owner))

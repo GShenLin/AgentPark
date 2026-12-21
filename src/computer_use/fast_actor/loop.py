@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested
-from ..contracts import ComputerUseError, PointerAreaError
+from ..contracts import ComputerUseError, ForegroundLost, PointerAreaError
 from ..frame_diff import mean_abs_diff
 from ..human_guard import GUARD_ERROR_REASONS, HumanInputGuard, HumanInterruptToken, HumanOverrideInterrupt
 from ..overlay_hud import DesktopOverlayHud, acquire_shared_hud
@@ -14,23 +14,27 @@ from ..overlay_hud import DesktopOverlayHud, acquire_shared_hud
 _DEFAULT_OVERLAY_HUD = DesktopOverlayHud
 from ..sequence_executor import SequenceInterrupted
 from ..service import ComputerUseService
-from .contracts import FastActorConfig, FastActorResult, FastActorTurnTiming, SteeringQueue
+from .advisory import ParallelAdvisor
+from .contracts import FastActorConfig, FastActorResult, FastActorTurnTiming, FastVisionClient, SteeringQueue
 from .gameplay import Gameplay, GameplayView
-from .live import LivePlan, transport_label
+from .live_session import LivePlan
+from .vision_response import transport_label
+from .live_memory import LiveMemory, Scene
 from .prompt import _build_turn_prompt, _collect_turn_images, _match_window, _observation_thumbnail
 from .reflex import ActorPlan
 from .safety_gate import RepeatActionGuard, SafetyConfirmationRequired, classify_steps_risk
 from .turn_control import RunCancellation, TurnCancellation, elapsed_ms, measure
 from .turn_execution import (
     attach_turn_clocks,
-    build_step_guard,
+    prepare_step_stream,
     call_vision_decision,
     execute_navigation_decision,
     finish_streamed_sequence,
+    observation_options,
+    confirmed_inputs,
     resolve_initial_target,
     validate_mode_decision,
 )
-from .vision_client import FastVisionClient
 
 _USER_INTERRUPT_REASONS = frozenset({
     'double_escape',
@@ -56,6 +60,8 @@ class FastDesktopActor:
         self.config = config or FastActorConfig()
         self.human_guard = human_guard or HumanInputGuard(enable_os_hooks=self.config.enable_human_guard)
         self.hud = hud
+        self.live_memory = LiveMemory()
+        self.attempt = None
 
     def run(
         self,
@@ -68,13 +74,16 @@ class FastDesktopActor:
         steering_queue: SteeringQueue | None = None,
         on_frame_event: Callable[[dict[str, Any]], None] | None = None,
         gameplay: Gameplay | None = None,
+        advisor: ParallelAdvisor | None = None,
     ) -> FastActorResult:
         started = time.perf_counter()
-        deadline = started + max(5, self.config.timeout_sec)
+        round_sec = self.attempt.options.round_sec if self.attempt else None
+        deadline = started + round_sec if round_sec is not None else None
         steering = steering_queue or SteeringQueue()
         active_steering: list[str] = []
         trace: list[str] = []
         steps_executed = 0
+        dispatched = ()
         llm_turns = 0
         stalled_count = 0
         repeat_guard = RepeatActionGuard(limit=max(4, self.config.stalled_limit + 1))
@@ -106,7 +115,7 @@ class FastDesktopActor:
         hud_attached = False
         try:
             with self.service.controlling(), self.human_guard.session(upstream_cancel, token=active_token) as (token, cancel, monitor):
-                run = RunCancellation(cancel, token, deadline)
+                run = RunCancellation(cancel, token, deadline, advisor.progress if advisor else None)
                 run.check()
                 if hud is not None:
                     try:
@@ -151,13 +160,7 @@ class FastDesktopActor:
                     try:
                         if selected is not None:
                             with measure(timing, 'observation_ms'):
-                                options = view.options if view else {
-                                    'image_profile': self.config.image_profile,
-                                    'settle_mode': 'none' if turn == 1 else self.config.settle_mode,
-                                    'settle_ms': 0 if turn == 1 else self.config.settle_ms,
-                                    'include_related': 'new_only',
-                                    'include_text': self.config.mode == 'background',
-                                }
+                                options = view.options if view else observation_options(self.config, immediate=turn == 1)
                                 last_observation = self.service.call('get_window_state', owner,
                                                                      dict(options, window=selected), cancel)
                             selected = None
@@ -171,13 +174,20 @@ class FastDesktopActor:
                             if gameplay.live:
                                 plan = LivePlan(view, self.vision_client, goal, active_steering[-4:],
                                                 limit-turn+1, trace, hud)
+                                plan.advisor, plan.attempt = advisor, self.attempt
+                                scene = Scene.from_view(owner, view)
+                                self.live_memory.bind(scene, plan)
                                 timing.decision_kind = 'live_game'
                                 public_observation = None
                                 try:
                                     with measure(timing, 'execute_ms'):
                                         result = self.service.run_actor_plan(owner, last_observation, plan, cancel, monitor)
+                                except ForegroundLost:
+                                    steps_executed += plan.completed
+                                    raise
                                 finally:
                                     timing.reflex = plan.metrics
+                                    self.live_memory.remember(scene, plan)
                                     llm_turns += plan.calls
                                     turn += max(0, plan.calls-1)
                                     if public_observation is None and plan.last_evidence is not None:
@@ -188,6 +198,8 @@ class FastDesktopActor:
                                     return finish('blocked', 'Live gameplay ended without a verified final view.')
                                 try:
                                     publish(result, cancel)
+                                except ForegroundLost:
+                                    raise
                                 except ComputerUseError as exc:
                                     return finish('blocked', f'Final gameplay verification failed: {exc}')
                                 return finish(plan.status, plan.summary, confirmation_reason=(
@@ -201,24 +213,21 @@ class FastDesktopActor:
                                 goal=goal, window_hint=window_hint, steering=active_steering[-4:], trace=trace[-8:],
                                 windows=windows if (last_observation is None or is_desk) else None,
                                 observation=last_observation, turn=turn, max_steps=self.config.max_steps)
+                        if advisor and images:
+                            window = last_observation.get('window') or {}
+                            prompt_text += advisor.consult(
+                                scope=(revision, window.get('pid'), window.get('id')), goal=goal,
+                                steering=active_steering[-4:], trace=trace, images=images[:1], cancel=cancel,
+                                controls=dispatched)
+                            dispatched = ()
                         pending_roi = None
 
                         if hud_attached and hud is not None:
                             hud.update_status(f'思考下一步: {goal[:24]}', step=f'{turn}/{self.config.max_steps}')
 
                         llm_turns += 1
-                        obs_record = (
-                            self.service.observations.get(last_observation['observation_id'])
-                            if last_observation and last_observation.get('observation_id')
-                            else None
-                        )
-                        obs_elements = obs_record.elements if obs_record is not None else None
-                        stream_session = None
-                        if (not view and self.config.mode == 'drive' and self.config.stream_steps
-                                and last_observation is not None and hasattr(self.service, 'create_streaming_sequence')):
-                            stream_session = self.service.create_streaming_sequence(
-                                owner, last_observation, cancel, monitor, step_guard=build_step_guard(obs_elements),
-                            )
+                        obs_elements, stream_session = prepare_step_stream(
+                            self.service, self.config, owner, last_observation, cancel, monitor, view=view)
                         with measure(timing, 'decision_ms'):
                             decision, ttfa_ms = call_vision_decision(
                                 self.vision_client, config=self.config, view=view,
@@ -302,14 +311,11 @@ class FastDesktopActor:
                                         'window': last_observation['window'],
                                         'observation_id': last_observation['observation_id'],
                                         'steps': decision.steps,
-                                        'image_profile': self.config.image_profile,
-                                        'settle_mode': 'none' if timed else self.config.settle_mode,
-                                        'settle_ms': 0 if timed else self.config.settle_ms,
-                                        'include_related': 'new_only',
-                                        'include_text': self.config.mode == 'background',
+                                        **observation_options(self.config, immediate=timed),
                                     }, cancel, monitor=monitor)
                                 attach_turn_clocks(timing, self.vision_client, ttfa_ms=ttfa_ms, action_result=result)
                                 steps_executed += int(result.get('completed_steps', 0))
+                                dispatched = confirmed_inputs(decision, result)
                                 trace.append(
                                     f'{decision.kind}({result.get("completed_steps")}/{result.get("total_steps")}): {decision.summary}'
                                 )
@@ -380,12 +386,20 @@ class FastDesktopActor:
 
                 run.check()
                 return finish('max_steps', f'Reached max_steps ({self.config.max_steps}) without visual confirmation of completion.')
+        except ForegroundLost as exc:
+            if not self.attempt:
+                raise
+            return finish('stopped', str(exc), interrupt_reason='foreground_changed')
         except CancellationRequested as exc:
             reason = active_token.reason or getattr(exc, 'reason', None)
             if reason in GUARD_ERROR_REASONS:
                 return finish('error', active_token.detail or str(exc), interrupt_reason=reason)
             if reason in _USER_INTERRUPT_REASONS or (reason is None and isinstance(exc, HumanOverrideInterrupt)):
                 return finish('interrupted_by_user', active_token.detail or str(exc), interrupt_reason=reason)
+            if not reason and advisor and advisor.progress and advisor.progress.is_set():
+                return finish('stalled', 'No verified progress within the inactivity budget.', interrupt_reason='no_progress')
+            if not reason and deadline is not None and time.perf_counter() >= deadline:
+                return finish('stopped', 'Round input limit reached.', interrupt_reason='round_deadline')
             return finish('stopped', active_token.detail or str(exc) or 'Cancelled.', interrupt_reason=reason)
         finally:
             close_vision = getattr(self.vision_client, 'close', None)

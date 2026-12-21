@@ -89,11 +89,14 @@ export function useBoardGroups(options: {
     })
   }
 
-  async function removeMember(nodeId: string) {
+  async function removeMember(nodeId: string, groupId?: string) {
     return perform(async (graph, checkCurrent) => {
       const current = await groupApi.list(graph)
       checkCurrent()
-      const source = current.groups.find(group => group.members.some(member => member.node_id === nodeId)) ?? null
+      const source = (groupId
+        ? current.groups.find(group => group.id === groupId && group.members.some(member => member.node_id === nodeId))
+        : current.groups.find(group => group.leader_id !== nodeId && group.members.some(member => member.node_id === nodeId))
+          ?? current.groups.find(group => group.members.some(member => member.node_id === nodeId))) ?? null
       if (!source) return
       await groupApi.move(graph, nodeId, { expected_source: source.id, target_group_id: null, dissolve_if_singleton: true })
     })
@@ -123,7 +126,7 @@ export function useBoardGroups(options: {
       checkCurrent()
       for (const { id, center } of positions) {
         checkCurrent()
-        const source = current.groups.find(group => group.members.some(member => member.node_id === id)) ?? null
+        const source = current.groups.find(group => group.bounds !== null && group.members.some(member => member.node_id === id)) ?? null
         const target = groupAtPoint(current.groups, center)
         if (source?.id === target?.id) continue
         await groupApi.move(graph, id, { expected_source: source?.id ?? null, target_group_id: target?.id ?? null })

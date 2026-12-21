@@ -29,6 +29,13 @@ function startTray(target, onDisconnect, { refreshOnReady = false } = {}) {
   function connect(launch) {
     const link = new TrayChannel(launch, () => {
       if (!disposed && channel === link && !restartTimer) onDisconnect()
+    }, undefined, connected => {
+      if (disposed || channel !== link || restartTimer) return
+      if (!connected) {
+        updateUnread(0)
+        working = null
+      }
+      updateTooltip()
     })
     return link
   }
@@ -116,6 +123,7 @@ function startTray(target, onDisconnect, { refreshOnReady = false } = {}) {
   }
   function updateTooltip() {
     if (restartTimer) { tray.setToolTip('AgentPark · 重启中'); return }
+    if (channel.connected === false) { tray.setToolTip('AgentPark · 正在重新连接'); return }
     const resultText = lastResult ? ' · ' + lastResult : ''
     const workingText = working === null ? '' : ` · Working ${working}`
     const unreadText = unread > 0 ? ` · ${unread} 条未读设备消息` : ''
@@ -140,6 +148,7 @@ function startTray(target, onDisconnect, { refreshOnReady = false } = {}) {
   }
   async function pollUnread() {
     if (disposed) return
+    if (channel.connected === false) { pollTimer = setTimeout(pollUnread, 1200); return }
     const active = channel
     try {
       const state = await active.request('device-chat-unread')
@@ -170,11 +179,18 @@ function startTray(target, onDisconnect, { refreshOnReady = false } = {}) {
     if (target.openWorkspace) actions.openApp()
     void pollUnread()
     return snapshot()
-  }).catch(report)
+  }).catch(error => { if (!disposed && !channel.closed) report(error) })
   tray.on('double-click', actions.openApp)
   tray.on('right-click', () => {
     if (restartTimer) {
       tray.popUpContextMenu(Menu.buildFromTemplate([{ label: '重启中', enabled: false }]))
+      return
+    }
+    if (channel.connected === false) {
+      tray.popUpContextMenu(Menu.buildFromTemplate([
+        { label: '正在连接 AgentPark…', enabled: false },
+        { label: '退出托盘', click: onDisconnect },
+      ]))
       return
     }
     if (opening) return

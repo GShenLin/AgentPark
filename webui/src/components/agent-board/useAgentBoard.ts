@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import {
   listNodes,
   loadGraph,
@@ -77,6 +77,13 @@ export function useAgentBoard(options: {
   const dragHoverTargetId = ref<string | null>(null)
   const nodeRuns = ref<Record<string, NodeRunState>>({})
   const nodeStates = ref<Record<string, NodeInstanceState>>({})
+  const nodeUnread = computed<Record<string, boolean>>(() => {
+    const result: Record<string, boolean> = {}
+    for (const [nodeId, cfg] of Object.entries(nodeConfigs.value)) {
+      if (cfg?.has_unread_session) result[nodeId] = true
+    }
+    return result
+  })
   const nodeDonePulse = ref<Record<string, number>>({})
   const selectedNodeWorkingPath = ref('')
   const selectedNodeWorkingPathRevision = ref(0)
@@ -276,7 +283,7 @@ export function useAgentBoard(options: {
     availableNodes, nodes, links, nodeNotes, nodeConfigs,
     viewport, canvasScale: viewport.scale, gridSettings, applyBoardLayoutDefaults: selectionAndDrag.applyBoardLayoutDefaults,
     selectionRect, suppressClickUntil, dragSession, dragHoverTargetId, linkSession,
-    nodeStates, nodeDonePulse, nodeRuns, selectedNodeWorkingPath, selectedNodeWorkingPathRevision,
+    nodeStates, nodeUnread, nodeDonePulse, nodeRuns, selectedNodeWorkingPath, selectedNodeWorkingPathRevision,
     selectNode: selectionActions.selectNode, selectAndFocusNode: selectionActions.selectAndFocusNode,
     focusNodeInViewport: viewport.focusNode, cancelBoardViewportScroll: viewport.cancelScroll,
     openNodeSettings: selectionActions.openNodeSettings,

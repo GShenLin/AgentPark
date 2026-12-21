@@ -196,6 +196,32 @@ def test_reflex_button_retains_bounds_for_each_held_check_and_releases_after_obs
     assert events == [2,4,87,87]
 
 
+@pytest.mark.parametrize('key,modifier,side,scan', [('shift', 0x10, 0xA0, 42), ('ctrl', 0x11, 0xA2, 29)])
+def test_reflex_modifier_dispatches_physical_side_but_checks_both(monkeypatch, key, modifier, side, scan):
+    held, sent = set(), []
+    api = SimpleNamespace(GetAsyncKeyState=lambda vk: 0x8000 if vk in held else 0,
+                          MapVirtualKey=lambda vk, mode: {(side, 0): scan}[vk, mode])
+    monkeypatch.setitem(sys.modules, 'win32api', api)
+    monkeypatch.setattr(native.WindowsTimedInput, 'check', lambda _: None)
+    monkeypatch.setattr(native.uia, 'verify_focus', lambda _: None)
+    monkeypatch.setattr(native.uia, '_get_runtime', lambda: SimpleNamespace(call=lambda _: [1]))
+    monkeypatch.setattr(native.inputs, 'key_event', lambda **event: sent.append(event))
+    focus = dict(foreground_id=1, in_menu_mode=False, menu_owner_id=0)
+    obs = SimpleNamespace(native_focus=focus, focus=[1])
+    device = native.WindowsTimedInput(None, WINDOW, obs, {key}, reflex=True)
+    held.add(modifier)
+    with pytest.raises(ComputerUseError, match='held'):
+        device.key(key, True)
+    held.clear()
+    device.key(key, True)
+    device.key(key, False)
+    assert sent == [dict(scan=scan, flags=8), dict(scan=scan, flags=10)]
+    api.MapVirtualKey = lambda *_: 0
+    with pytest.raises(ComputerUseError, match='scan code'):
+        device.key(key, True)
+    assert len(sent) == 2
+
+
 def simulation():
     device, policy, clock = Device(), Policy(**PLAN), [0.]
     tracker = Tracker(policy)

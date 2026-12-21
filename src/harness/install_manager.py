@@ -120,11 +120,21 @@ def command_argv(harness_id: str) -> list[str]:
     return [executable]
 
 
+def _capability_flags(harness_id: str) -> dict[str, bool]:
+    from .plugins.registry import supports_plugins
+    from .terminal_launch import supports_terminal_launch
+    return {
+        "can_launch_terminal": supports_terminal_launch(harness_id),
+        "supports_plugins": supports_plugins(harness_id),
+    }
+
+
 def check_installation(harness_id: str, *, include_updates: bool = False) -> dict:
     spec = descriptor(harness_id)
+    flags = _capability_flags(harness_id)
     result = {**asdict(spec), "status": "missing", "version": "", "source": "none",
               "executable_path": "", "error": "", "can_uninstall": False,
-              "can_upgrade": False, "upgrade_error": "", **asdict(HarnessUpdate())}
+              "can_upgrade": False, "upgrade_error": "", **flags, **asdict(HarnessUpdate())}
     try:
         with runtime_lease(harness_id):
             return _inspect_installation(harness_id, include_updates=include_updates)
@@ -137,19 +147,20 @@ def check_installation(harness_id: str, *, include_updates: bool = False) -> dic
 def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> dict:
     """Inspect while the caller owns a shared runtime or exclusive update lease."""
     spec = descriptor(harness_id)
+    flags = _capability_flags(harness_id)
     result = {**asdict(spec), "status": "missing", "version": "", "source": "none",
               "executable_path": "", "error": "", "can_uninstall": False,
-              "can_upgrade": False, "upgrade_error": "", **asdict(HarnessUpdate())}
+              "can_upgrade": False, "upgrade_error": "", **flags, **asdict(HarnessUpdate())}
     try:
         if spec.installation == "builtin":
             return {**result, "status": "ready", "source": "builtin",
                     "executable_path": command_argv(harness_id)[0]}
         if spec.installation == "antigravity-native":
             from .antigravity_installation import check
-            return {**asdict(spec), **check(install_root(harness_id), include_updates=include_updates)}
+            return {**asdict(spec), **flags, **check(install_root(harness_id), include_updates=include_updates)}
         if spec.installation == "hermes-python":
             from .hermes_installation import check
-            return {**asdict(spec), **check(install_root(harness_id), include_updates=include_updates)}
+            return {**asdict(spec), **flags, **check(install_root(harness_id), include_updates=include_updates)}
         managed = (install_root(harness_id) / "node_modules" / spec.package / "package.json").exists()
         external = shutil.which(spec.executable)
         if not managed and not external:

@@ -28,11 +28,23 @@ class GroupMembership:
                 group.private = validate_members() or group.private
             if board:
                 for member in group.members:
-                    if db.execute("SELECT 1 FROM members WHERE node_id=?", (member.node_id,)).fetchone():
+                    role = self.repo.member_role(group, member.node_id)
+                    if db.execute("SELECT 1 FROM members WHERE node_id=? AND role=?", (member.node_id, role)).fetchone():
                         raise GroupConflict(f"node already belongs to a group: {member.node_id}")
+                    if group.bounds is not None:
+                        for row in db.execute("SELECT group_id FROM members WHERE node_id=?", (member.node_id,)).fetchall():
+                            if self.repo.read(db, row[0]).bounds is not None:
+                                raise GroupConflict(f"node already belongs to a group: {member.node_id}")
+                if group.leader_id is not None:
+                    for member in group.members:
+                        if member.node_id != group.leader_id and group.leader_id in self.repo.descendant_ids(db, member.node_id):
+                            raise GroupConflict("不能形成循环嵌套的分组关系。")
             self.repo.save(db, group, bump=False)
             if board:
-                db.executemany("INSERT INTO members VALUES(?,?)", [(m.node_id, group.id) for m in group.members])
+                db.executemany(
+                    "INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)",
+                    [(m.node_id, group.id, self.repo.member_role(group, m.node_id)) for m in group.members],
+                )
             self.repo.event(db, group, "group_created", None, {"group": group.model_dump()}, recipients=[])
         return group
 
@@ -83,27 +95,67 @@ class GroupMembership:
              role: str = "", private: bool = False, dissolve_if_singleton: bool = False) -> AgentGroup | None:
         member = GroupMember(node_id=node_id, role=role)
         with self.repo.transaction() as db:
-            row = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
-            source_id = row[0] if row else None
-            if source_id != expected_source:
-                raise GroupConflict("membership changed; refresh before moving this node")
+            if expected_source is not None:
+                source_row = db.execute(
+                    "SELECT role FROM members WHERE node_id=? AND group_id=?",
+                    (node_id, expected_source),
+                ).fetchone()
+                if source_row is None:
+                    raise GroupConflict("membership changed; refresh before moving this node")
+            elif target_group_id is None:
+                if db.execute("SELECT 1 FROM members WHERE node_id=?", (node_id,)).fetchone():
+                    raise GroupConflict("membership changed; refresh before moving this node")
+                return None
+
             target = self.repo.read(db, target_group_id) if target_group_id else None
             if target is not None and target.kind != "board":
                 raise GroupConflict("board membership cannot move into a group chat")
-            if source_id == target_group_id:
+            if expected_source == target_group_id:
                 return target
-            if source_id:
-                source = self.repo.read(db, source_id)
+
+            target_role = "member"
+            if target is not None:
+                if db.execute("SELECT 1 FROM members WHERE node_id=? AND group_id=?", (node_id, target.id)).fetchone():
+                    raise GroupConflict("membership changed; refresh before moving this node")
+                if target.leader_id is None:
+                    leads_other = db.execute(
+                        "SELECT 1 FROM members WHERE node_id=? AND role='leader' AND (? IS NULL OR group_id!=?)",
+                        (node_id, expected_source, expected_source),
+                    ).fetchone() is not None
+                    target_role = "member" if leads_other else "leader"
+                else:
+                    target_role = "member"
+                if db.execute(
+                    "SELECT 1 FROM members WHERE node_id=? AND role=? AND (? IS NULL OR group_id!=?)",
+                    (node_id, target_role, expected_source, expected_source),
+                ).fetchone():
+                    raise GroupConflict("membership changed; refresh before moving this node")
+                if target.bounds is not None:
+                    for row in db.execute(
+                        "SELECT group_id FROM members WHERE node_id=? AND (? IS NULL OR group_id!=?)",
+                        (node_id, expected_source, expected_source),
+                    ).fetchall():
+                        if self.repo.read(db, row[0]).bounds is not None:
+                            raise GroupConflict("membership changed; refresh before moving this node")
+                if target_role == "member" and target.leader_id is not None:
+                    if target.leader_id == node_id or target.leader_id in self.repo.descendant_ids(db, node_id):
+                        raise GroupConflict("不能形成循环嵌套的分组关系。")
+
+            if expected_source:
+                source = self.repo.read(db, expected_source)
                 detach_member(self.repo, db, source, node_id)
-                if (dissolve_if_singleton or source.bounds is None) and len(source.members) <= 1:
+                if (dissolve_if_singleton or source.bounds is None) and (len(source.members) <= 1 or source.leader_id is None):
                     self._dissolve_in_tx(db, source)
             if target:
                 # Membership removal must never publish previously private collaboration history.
                 target.private = target.private or private
                 target.members.append(member)
-                if target.leader_id is None:
+                if target_role == "leader":
                     target.leader_id = member.node_id
-                db.execute("INSERT INTO members VALUES(?,?)", (node_id, target.id))
+                db.execute(
+                    "INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)",
+                    (node_id, target.id, target_role),
+                )
                 self.repo.save(db, target)
                 self.repo.event(db, target, "member_joined", None, {"member": member.model_dump()}, recipients=[])
             return target
@@ -117,12 +169,20 @@ class GroupMembership:
         member_private: bool = False,
         target_private: bool = False,
     ) -> AgentGroup:
-        """Place member_id into target_id's group, or create a new sidebar group led by target_id."""
+        """Attach member_id directly under target_id, supporting multi-level nested groups."""
         if member_id == target_id:
             raise GroupConflict("cannot assign a node under itself")
         with self.repo.transaction() as db:
-            source_row = db.execute("SELECT group_id FROM members WHERE node_id=?", (member_id,)).fetchone()
-            target_row = db.execute("SELECT group_id FROM members WHERE node_id=?", (target_id,)).fetchone()
+            if target_id in self.repo.descendant_ids(db, member_id):
+                raise GroupConflict("不能将智能体挂在其下级成员下，避免形成循环嵌套。")
+            source_row = db.execute(
+                "SELECT group_id FROM members WHERE node_id=? AND role='member'",
+                (member_id,),
+            ).fetchone()
+            target_row = db.execute(
+                "SELECT group_id FROM members WHERE node_id=? AND role='leader'",
+                (target_id,),
+            ).fetchone()
             source_id = source_row[0] if source_row else None
             target_group_id = target_row[0] if target_row else None
             if source_id is not None and source_id == target_group_id:
@@ -130,7 +190,7 @@ class GroupMembership:
             if source_id is not None:
                 source = self.repo.read(db, source_id)
                 detach_member(self.repo, db, source, member_id)
-                if len(source.members) <= 1:
+                if len(source.members) <= 1 or (source.bounds is None and source.leader_id is None):
                     self._dissolve_in_tx(db, source)
             if target_group_id is not None:
                 target = self.repo.read(db, target_group_id)
@@ -139,7 +199,10 @@ class GroupMembership:
                 target.members.append(member)
                 if target.leader_id is None:
                     target.leader_id = target_id
-                db.execute("INSERT INTO members VALUES(?,?)", (member_id, target.id))
+                db.execute(
+                    "INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)",
+                    (member_id, target.id, "member"),
+                )
                 self.repo.save(db, target)
                 self.repo.event(db, target, "member_joined", None, {"member": member.model_dump()}, recipients=[])
                 return target
@@ -156,7 +219,10 @@ class GroupMembership:
                 updated_at=now,
             )
             self.repo.save(db, group, bump=False)
-            db.executemany("INSERT INTO members VALUES(?,?)", [(target_id, group.id), (member_id, group.id)])
+            db.executemany(
+                "INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)",
+                [(target_id, group.id, "leader"), (member_id, group.id, "member")],
+            )
             self.repo.event(db, group, "group_created", None, {"group": group.model_dump()}, recipients=[])
             return group
 
@@ -206,6 +272,26 @@ class GroupMembership:
                 raise GroupConflict("只能将当前组员设为组长。")
             if group.leader_id == leader_id:
                 return group
+            if group.kind == "board":
+                if db.execute(
+                    "SELECT 1 FROM members WHERE node_id=? AND role='leader' AND group_id!=?",
+                    (leader_id, group.id),
+                ).fetchone():
+                    raise GroupConflict("该成员已经是其他分组的组长，不能重复设为组长。")
+                if group.leader_id is not None and db.execute(
+                    "SELECT 1 FROM members WHERE node_id=? AND role='member' AND group_id!=?",
+                    (group.leader_id, group.id),
+                ).fetchone():
+                    raise GroupConflict("原组长已隶属上级分组，请先调整上级分组关系后再更换组长。")
+                if group.leader_id is not None:
+                    db.execute(
+                        "UPDATE members SET role='member' WHERE node_id=? AND group_id=?",
+                        (group.leader_id, group.id),
+                    )
+                db.execute(
+                    "UPDATE members SET role='leader' WHERE node_id=? AND group_id=?",
+                    (leader_id, group.id),
+                )
             group.leader_id = leader_id
             self.repo.save(db, group)
             self.repo.event(db, group, "group_leader_changed", None,
@@ -222,9 +308,9 @@ class GroupMembership:
     def protect_member_history(self, node_id: str):
         """Keep history private when a member becomes private, even after it leaves."""
         with self.repo.transaction() as db:
-            row = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchone()
+            rows = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchall()
             groups = self.repo.member_chats(db, node_id)
-            if row is not None:
+            for row in rows:
                 groups.append(self.repo.read(db, row[0]))
             for group in groups:
                 if not group.private:

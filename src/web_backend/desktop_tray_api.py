@@ -44,6 +44,11 @@ class DesktopTrayApi:
     def __init__(self, core):
         self.core = core
         self.token = secrets.token_hex(32)
+        self._authenticated: set[WebSocket] = set()
+
+    @property
+    def connected(self) -> bool:
+        return bool(self._authenticated)
 
     async def connect(self, websocket: WebSocket) -> None:
         try:
@@ -59,6 +64,7 @@ class DesktopTrayApi:
                 await websocket.close(code=1008)
                 return
             await websocket.send_json({"ready": True})
+            self._authenticated.add(websocket)
             while True:
                 command = COMMAND.validate_python(await websocket.receive_json())
                 try:
@@ -73,6 +79,9 @@ class DesktopTrayApi:
             pass  # Normal host/server shutdown.
         except (ValidationError, json.JSONDecodeError, TimeoutError):
             await websocket.close(code=1008)
+
+        finally:
+            self._authenticated.discard(websocket)
 
     def execute(self, command: TrayCommand | OpenNodeCommand, websocket: WebSocket, port: int) -> dict:
         if isinstance(command, OpenNodeCommand):

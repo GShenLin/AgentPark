@@ -18,7 +18,7 @@ from src.providers.responses_websocket_transport import (
     websocket_error_message,
 )
 from src.runtime_cancellation import raise_if_cancel_requested
-from .vision_response import extract_function_arguments, parse_stream_event
+from .vision_response import VisualStreamError, extract_function_arguments, parse_stream_event
 
 _UNSUPPORTED_UPGRADE_CODES = frozenset({400, 404, 405, 426, 501})
 
@@ -60,6 +60,8 @@ class ResponsesWebSocketSession:
                 url=ws_url,
                 headers=ws_headers,
                 open_timeout_seconds=self._open_timeout_sec,
+                # The input lease joins visual workers for two seconds after cancellation.
+                close_timeout_seconds=0.4,
             )
         except OpenAIHttpError as exc:
             if exc.status_code in _UNSUPPORTED_UPGRADE_CODES:
@@ -131,7 +133,7 @@ class ResponsesWebSocketSession:
                         on_delta(delta)
                     if output is not None:
                         if completed_output is not None:
-                            raise RuntimeError('Expected a single response.completed event.')
+                            raise VisualStreamError('Expected a single response.completed event.')
                         completed_output = output
                         break
             except BaseException:

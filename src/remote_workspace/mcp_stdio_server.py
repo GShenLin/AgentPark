@@ -278,6 +278,12 @@ class RemoteWorkspaceStdioMcpServer:
         return json.dumps(reply, ensure_ascii=False) if reply is not None else None
 
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+        if stdin is None and hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        if stdout is None and hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+        if stdin is None and stdout is None and hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
         in_stream = stdin or sys.stdin
         out_stream = stdout or sys.stdout
         for line in in_stream:

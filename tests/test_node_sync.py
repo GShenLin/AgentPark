@@ -158,7 +158,10 @@ def test_complete_graph_structure_and_groups_without_dispatch(pair):
         created_at='2026-09-27', updated_at='2026-09-27')
     with repo.transaction() as db:
         repo.save(db, group, bump=False)
-        db.executemany('INSERT INTO members VALUES(?,?)', [('Agent', 'team'), ('Animation', 'team')])
+        db.executemany(
+            'INSERT INTO members(node_id, group_id, role) VALUES(?,?,?)',
+            [('Agent', 'team', 'leader'), ('Animation', 'team', 'member')],
+        )
     preview = transfer(source, target, Selection(graph_id='source'), Selection(graph_id='target'))
     assert preview['nodes'] == 2 and preview['structure_files'] == 3 and preview['groups_changed'] == 1
     finish(target, preview)

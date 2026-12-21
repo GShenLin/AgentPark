@@ -7,6 +7,8 @@ from dataclasses import asdict
 from fastapi import File, Form, HTTPException, UploadFile
 
 from src import workspace_settings
+from src.computer_use_settings import ComputerUseSettings, FILENAME as COMPUTER_USE_FILE, load_computer_use_settings
+from src.local_model_bindings import model_path
 from src.local_model_bindings import project_creation_fields, save_creation_fields, model_fields, validate_binding
 from src.subagent_defaults import (
     load_subagent_defaults,
@@ -60,6 +62,7 @@ from .turn_audit_query import get_turn_audit, list_turn_audits
 SETTINGS_SECTIONS = {
     "group": {"label": "Group", "filename": "group.json"},
     "toolsets": {"label": "Toolset", "filename": "toolsets.json"},
+    "computer-use": {"label": "Computer Use", "filename": COMPUTER_USE_FILE},
     "model-provider": {
         "label": "modelProvider",
         "filename": "modelProvider.json",
@@ -106,6 +109,8 @@ class SettingsApiDomain(DomainBase):
         return {"id": safe_section, **meta}
 
     def _settings_path(self, section: str) -> str:
+        if section == "computer-use":
+            return str(model_path(COMPUTER_USE_FILE))
         if section == "group":
             return str(group_settings_path())
         if section == "toolsets":
@@ -130,6 +135,10 @@ class SettingsApiDomain(DomainBase):
         raise HTTPException(status_code=404, detail=f"unknown settings section: {section}")
 
     def _settings_runtime_metadata(self, section: str, payload: dict) -> dict:
+        if section == "computer-use":
+            from src.computer_use.fast_actor.runtime import resolve_default_fast_vision
+            provider, model = resolve_default_fast_vision()
+            return {"automatic_actor": {"provider_id": provider, "model": model}}
         if section == "group":
             return {"group_defaults": GroupSettings().model_dump()}
         if section == "toolsets":
@@ -175,6 +184,12 @@ class SettingsApiDomain(DomainBase):
         }
 
     def _read_payload(self, path: str, section: str) -> tuple[str, dict, list[str]]:
+        if section == "computer-use":
+            try:
+                data = load_computer_use_settings().model_dump()
+            except (ValueError, OSError) as exc:
+                raise HTTPException(status_code=500, detail=f"Cannot read Computer Use settings: {exc}") from exc
+            return json.dumps(data, ensure_ascii=False, indent=2) + "\n", data, []
         if section == "group":
             try:
                 payload = read_group_settings().model_dump()
@@ -274,6 +289,11 @@ class SettingsApiDomain(DomainBase):
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail=f"{section} settings JSON is invalid: {exc}") from exc
+        if section == "computer-use":
+            try:
+                return ComputerUseSettings.model_validate(payload).model_dump()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         self._validate_payload(section, payload)
         if section == "group":
             return GroupSettings.model_validate(payload).model_dump()

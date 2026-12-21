@@ -182,6 +182,7 @@ const messages: Record<string, readonly [string, string]> = {
   "skillSource.custom": ["Custom skill", "自定义技能"],
   "skillSource.codex": ["Codex skill", "Codex 技能"],
   "nodeUi.working": ["Working", "工作中"],
+  "nodeUi.unreadSession": ["Persisted, unread", "已落盘未阅读"],
   "nodeUi.stopped": ["Stopped", "已停止"],
   "nodeUi.idle": ["Idle", "空闲"],
   "nodeUi.collapse": ["Collapse", "收起"],

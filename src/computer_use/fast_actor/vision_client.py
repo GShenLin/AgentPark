@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable
 
 from src.config_loader import ConfigLoader
 from src.provider_auth_contracts import resolve_provider_request_credentials
@@ -24,42 +24,27 @@ from .vision_chat_compat import (
     uses_chat_completions_api,
 )
 from .vision_response import (
+    VisualRequestError,
+    VisualResponseError,
+    VisualStreamError,
     _completed_function_arguments,
     _structured_error_message,
     extract_function_arguments,
     parse_stream_event,
+    visual_content,
 )
 from .vision_schemas import (
     BACKGROUND_ACTOR_INSTRUCTIONS,
     FAST_ACTOR_INSTRUCTIONS,
     GAMEPLAY_ACTOR_INSTRUCTIONS,
     GUIDE_ACTOR_INSTRUCTIONS,
+    live_instructions,
     _background_step_tool_schema,
     _desktop_step_tool_schema,
     _gameplay_step_tool_schema,
     _guide_step_tool_schema,
 )
 from .vision_ws import ResponsesWebSocketSession
-
-
-class FastVisionClient(Protocol):
-    def decide_live(self, *, prompt_text: str, images: list[tuple[str, str, str]],
-                    controls: list[str], cancel: Any): ...
-
-    def decide_gameplay(self, *, prompt_text: str, images: list[tuple[str, str, str]],
-                        scope: GameplayChoices, cancel: Any) -> FastActorDecision: ...
-
-    def decide(
-        self,
-        *,
-        prompt_text: str,
-        images: list[tuple[str, str, str]],
-        cancel: Any = None,
-    ) -> FastActorDecision:
-        """Return the next structured decision from (label, mime_type, base64) images."""
-
-    def plan_motion(self, *, prompt_text: str, images: list[tuple[str, str, str]],
-                    controls: list[str], cancel: Any) -> MotionDecision: ...
 
 
 class OpenAIResponsesFastVisionClient:
@@ -138,13 +123,18 @@ class OpenAIResponsesFastVisionClient:
             )
         return FastActorDecision.model_validate_json(arguments)
 
-    def decide_live(self, *, prompt_text, images, controls, cancel):
-        from .live import Decision, INSTRUCTIONS, live_tool
+    def decide_live(self, *, prompt_text, images, controls, cancel, records=0, saved_cues=False,
+                    learning=False, trials=(), lesson=0, directions=None, advice=False, meter=False,
+                    reusable_intercept=False, signals=(), counter_ids=(), in_combat=True):
+        from .live import Decision, live_tool
         arguments = self._request_function(
-            instructions=INSTRUCTIONS, tool=live_tool(controls),
+            instructions=live_instructions(learning),
+            tool=live_tool(controls, records, saved_cues, learning=learning, trials=trials, lesson=lesson,
+                           advice=advice, meter=meter, reusable_intercept=reusable_intercept,
+                           signals=signals, counter_ids=counter_ids, in_combat=in_combat),
             prompt_text=prompt_text, images=images, cancel=cancel,
         )
-        return Decision.model_validate_json(arguments)
+        return Decision.model_validate_json(arguments, context={'directions': directions} if directions else None)
 
     def decide_gameplay(self, *, prompt_text, images, scope: GameplayChoices, cancel) -> FastActorDecision:
         args = self._request_function(
@@ -174,6 +164,74 @@ class OpenAIResponsesFastVisionClient:
             prompt_text=prompt_text, images=images, cancel=cancel,
         )
         return MotionDecision.model_validate_json(arguments)
+
+    def structured_review(self, name, result_type, instructions, description, *, prompt_text, images, cancel,
+                          constrain: Callable[[dict], None] | None = None,
+                          validate: Callable[[Any], None] | None = None):
+        from pydantic import ValidationError
+        parameters = result_type.model_json_schema()
+        if constrain:
+            constrain(parameters)
+        tool = dict(type='function', name=name, strict=True,
+                    description=description, parameters=parameters)
+        prompt = prompt_text
+        for attempt in range(4):
+            try:
+                arguments = self._request_function(instructions=instructions, tool=tool,
+                                                   prompt_text=prompt, images=images, cancel=cancel)
+                result = result_type.model_validate_json(arguments)
+                if validate is not None:
+                    validate(result)
+                return result
+            except VisualResponseError as exc:
+                if attempt >= 3:
+                    raise
+                prompt = (
+                    f'{prompt_text}\nCRITICAL TOOL FIX (retry {attempt + 1}): {str(exc)[:240]}. '
+                    f'Call ONLY the "{name}" function tool with valid JSON arguments.'
+                )
+            except ValidationError as exc:
+                if attempt >= 3:
+                    raise
+                top_keys = ', '.join(sorted(parameters.get('properties', {}).keys()))
+                parts = []
+                for err in exc.errors()[:4]:
+                    loc = '.'.join(str(x) for x in err.get('loc', ()))
+                    msg = err.get('msg', 'invalid')
+                    if err.get('type') == 'extra_forbidden' and loc:
+                        parts.append(f'DELETE unsupported key "{loc}"')
+                    else:
+                        parts.append(f'{loc}: {msg}' if loc else msg)
+                hint = '; '.join(parts)[:420]
+                extra_enc = (
+                    ' If encounters still has ordering errors, set "encounters": [] (empty list is valid).'
+                    if attempt >= 1 and 'encounters' in hint else ''
+                )
+                prompt = (
+                    f'{prompt_text}\nCRITICAL JSON SCHEMA FIX (retry {attempt + 1}, NO extra keys): {hint}. '
+                    f'Allowed top-level keys ONLY: [{top_keys}]. '
+                    f'Every encounters[] item MUST have first < last from displayed_frame_ids (or omit single-frame items).{extra_enc}'
+                )
+            except ValueError as exc:
+                if attempt >= 3:
+                    raise
+                fallback_hint = (
+                    ' If encounters or designs still fail frame grounding, set "encounters": [] and "designs": [] '
+                    '(empty lists are valid) and choose evidence_frame directly from displayed_frame_ids.'
+                    if attempt >= 1 else ''
+                )
+                prompt = f'{prompt_text}\nCRITICAL GROUNDING FIX (retry {attempt + 1}): {str(exc)[:900]}{fallback_hint}'
+
+    def verify_effect(self, *, prompt_text, images, cancel):
+        from .progress import EffectReview, REVIEW
+        return self.structured_review('verify_effect', EffectReview, REVIEW, 'Compare observations and report evidence.',
+                                      prompt_text=prompt_text, images=images, cancel=cancel)
+
+    def advise(self, *, prompt_text, images, cancel):
+        from .advice_prompts import INSTRUCTIONS
+        from .advice_contracts import Advice
+        return self.structured_review('submit_advice', Advice, INSTRUCTIONS, 'Return a read-only strategy note.',
+                                      prompt_text=prompt_text, images=images, cancel=cancel)
 
     def review(
         self,
@@ -251,10 +309,7 @@ class OpenAIResponsesFastVisionClient:
             return arguments
         url = credentials.base_url.rstrip('/') + '/responses'
 
-        content: list[dict[str, Any]] = [{'type': 'input_text', 'text': prompt_text}]
-        for label, mime_type, b64 in images:
-            content.append({'type': 'input_text', 'text': label})
-            content.append({'type': 'input_image', 'image_url': f'data:{mime_type};base64,{b64}'})
+        content = visual_content(prompt_text, images, function_name)
 
         payload: dict[str, Any] = {
             'model': self.config.model,
@@ -330,7 +385,7 @@ class OpenAIResponsesFastVisionClient:
         if resp.status_code != 200:
             detail = _structured_error_message(resp.body, credentials.headers.values())
             suffix = f': {detail}' if detail else '.'
-            raise RuntimeError(
+            raise VisualRequestError(
                 f'Responses {function_name} request failed (HTTP {resp.status_code}){suffix}'
             )
         return _completed_function_arguments(resp.body, function_name)
@@ -366,7 +421,7 @@ class OpenAIResponsesFastVisionClient:
                             break
                         detail = _structured_error_message(item.body, secrets)
                         suffix = f': {detail}' if detail else '.'
-                        raise RuntimeError(
+                        raise VisualRequestError(
                             f'Responses {function_name} request failed (HTTP {item.status_code}){suffix}'
                         )
                     data = str(item or '').strip()
@@ -380,7 +435,7 @@ class OpenAIResponsesFastVisionClient:
                         on_delta(delta)
                     if output is not None:
                         if completed_output is not None:
-                            raise RuntimeError('Expected a single response.completed event.')
+                            raise VisualStreamError('Expected a single response.completed event.')
                         completed_output = output
                 break
             except CurlNetworkError as exc:

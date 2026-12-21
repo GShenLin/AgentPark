@@ -16,8 +16,10 @@ const items = computed(() => board.nodes.value.map(node => ({
   skills: [...new Set(board.nodeConfigs.value[node.id]?.skills ?? [])],
 })).filter(node => {
   const search = query.value.trim().toLocaleLowerCase()
-  const department = board.groups.groups.value.find(group => group.members.some(member => member.node_id === node.id))
-  return !search || [node.name, department?.name || '', ...node.skills].some(value => value.toLocaleLowerCase().includes(search))
+  const departmentNames = board.groups.groups.value
+    .filter(group => group.members.some(member => member.node_id === node.id))
+    .map(group => group.name)
+  return !search || [node.name, ...departmentNames, ...node.skills].some(value => value.toLocaleLowerCase().includes(search))
 }))
 const sections = computed(() => groupedNodes(items.value, board.groups.groups.value).filter(section => section.nodes.length))
 

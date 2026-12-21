@@ -87,16 +87,26 @@ def _read_graph_notes(graph_dir: Path) -> dict[str, str]:
         return {}
 
 
-def inspect_group_members(
+def _read_display_name(graph_dir: Path, node_id: str) -> str:
+    config_path = graph_dir / node_id / "config.json"
+    raw_cfg = read_node_config_optional(str(config_path)) if config_path.is_file() else {}
+    if isinstance(raw_cfg, dict):
+        name = str(raw_cfg.get("DisplayName") or "").strip()
+        if name:
+            return name
+    return node_id
+
+
+def _inspect_single_group(
     graph_dir: Path,
     repo: GroupRepository,
-    group_id: str,
+    group,
     actor_id: str,
     *,
     actor_session_id: str = "default",
+    notes: dict[str, str],
+    include_subgroups: bool = True,
 ) -> dict[str, Any]:
-    group = repo.get(group_id, actor_id)
-    notes = _read_graph_notes(graph_dir)
     active_counts: dict[str, int] = {}
     for dispatch in repo.list_dispatches(group.id, limit=100):
         if dispatch.status in ("queued", "running"):
@@ -109,7 +119,7 @@ def inspect_group_members(
             raw_cfg = {}
         pending = raw_cfg.get("pending")
         type_id = str(raw_cfg.get("type_id") or "")
-        members_payload.append({
+        entry: dict[str, Any] = {
             "node_id": member.node_id,
             "name": str(raw_cfg.get("DisplayName") or member.node_id),
             "type_id": type_id,
@@ -127,14 +137,105 @@ def inspect_group_members(
             "mcp_servers": _string_list(raw_cfg.get("mcp_servers")),
             "plugins": _string_list(raw_cfg.get("plugins")),
             "config": _sanitize_node_config(raw_cfg),
-        })
+        }
+        if include_subgroups and member.node_id != group.leader_id:
+            sub_group = repo.led_group(member.node_id)
+            if sub_group is not None:
+                sub_members = [
+                    {
+                        "node_id": sub_member.node_id,
+                        "name": _read_display_name(graph_dir, sub_member.node_id),
+                        "note": notes.get(sub_member.node_id, ""),
+                    }
+                    for sub_member in sub_group.members
+                    if sub_member.node_id != sub_group.leader_id
+                ]
+                entry["sub_group"] = {
+                    "group_id": sub_group.id,
+                    "group_name": sub_group.name,
+                    "member_count": len(sub_members),
+                    "members": sub_members,
+                }
+        members_payload.append(entry)
     members_payload.sort(key=lambda item: (not item["is_leader"], item["node_id"]))
     return {
         "group_id": group.id,
         "group_name": group.name,
         "leader_id": group.leader_id,
         "is_leader": group.leader_id == actor_id,
+        "is_member": group.leader_id != actor_id,
         "your_node_id": actor_id,
         "your_session_id": actor_session_id or "default",
         "members": members_payload,
     }
+
+
+def inspect_group_members(
+    graph_dir: Path,
+    repo: GroupRepository,
+    group_id: str,
+    actor_id: str,
+    *,
+    actor_session_id: str = "default",
+) -> dict[str, Any]:
+    group = repo.get(group_id, actor_id)
+    notes = _read_graph_notes(graph_dir)
+    return _inspect_single_group(
+        graph_dir,
+        repo,
+        group,
+        actor_id,
+        actor_session_id=actor_session_id,
+        notes=notes,
+        include_subgroups=True,
+    )
+
+
+def inspect_node_groups(
+    graph_dir: Path,
+    repo: GroupRepository,
+    actor_id: str,
+    *,
+    actor_session_id: str = "default",
+) -> dict[str, Any]:
+    """Inspect a node's group roles, supporting nodes that are both leader and member."""
+    from .contracts import GroupNotFound
+
+    led_group, parent_group = repo.node_group_roles(actor_id)
+    if led_group is None and parent_group is None:
+        raise GroupNotFound("current node does not belong to any collaboration group")
+    notes = _read_graph_notes(graph_dir)
+    primary = led_group if led_group is not None else parent_group
+    snapshot = _inspect_single_group(
+        graph_dir,
+        repo,
+        primary,
+        actor_id,
+        actor_session_id=actor_session_id,
+        notes=notes,
+        include_subgroups=True,
+    )
+    snapshot["is_leader"] = led_group is not None
+    snapshot["is_member"] = parent_group is not None
+    if led_group is not None and parent_group is not None:
+        parent_snap = _inspect_single_group(
+            graph_dir,
+            repo,
+            parent_group,
+            actor_id,
+            actor_session_id=actor_session_id,
+            notes=notes,
+            include_subgroups=False,
+        )
+        leader_name = next(
+            (m["name"] for m in parent_snap["members"] if m["node_id"] == parent_snap["leader_id"]),
+            parent_snap["leader_id"] or "",
+        )
+        snapshot["parent_group"] = {
+            "group_id": parent_snap["group_id"],
+            "group_name": parent_snap["group_name"],
+            "leader_id": parent_snap["leader_id"],
+            "leader_name": leader_name,
+            "members": parent_snap["members"],
+        }
+    return snapshot

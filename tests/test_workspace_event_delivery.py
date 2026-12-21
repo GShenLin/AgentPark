@@ -60,8 +60,93 @@ def test_graph_event_contains_node_runtime_delta(monkeypatch, tmp_path):
         "inflight": None,
         "_stop_requested": False,
         "node_event_seq": 0,
+        "last_output_resources": [],
         "last_run_at": "2026-07-22 12:00:00.000000",
+        "has_unread_session": False,
     }
+
+
+def test_node_unread_session_projection_tracks_parallel_completion_and_read(monkeypatch, tmp_path):
+    from src.node_storage.node_session_store import create_session, read_session, record_session_completion, unread_completion
+    from src.node_storage.node_session_turns import set_inflight_sessions
+    from src.web_backend.node_sessions_api import ArchivedSelection
+
+    _patch_workspace(monkeypatch, tmp_path)
+    config_path = _write_graph_node(tmp_path, "test", "Agent")
+    core = BackendCore()
+
+    alpha = create_session(config_path, "Alpha")["id"]
+    beta = create_session(config_path, "Beta")["id"]
+    runtime_state_memory_store.update(
+        config_path,
+        lambda state: (
+            state.update({"state": "working"}),
+            set_inflight_sessions(
+                state,
+                {
+                    alpha: {"session_id": alpha, "trace_id": "trace-a"},
+                    beta: {"session_id": beta, "trace_id": "trace-b"},
+                },
+            ),
+        ),
+    )
+
+    initial = core.node_ops.list_node_instance_configs("test", view="board")
+    assert initial["nodes"][0]["state"] == "working"
+    assert initial["nodes"][0]["has_unread_session"] is False
+
+    # Alpha settles and finishes while Beta is still running -> working + unread.
+    record_session_completion(config_path, alpha)
+    runtime_state_memory_store.update(
+        config_path,
+        lambda state: set_inflight_sessions(state, {beta: {"session_id": beta, "trace_id": "trace-b"}}),
+    )
+    core.graph_runtime._log_graph_event("test", "executor_task_finished", node_instance_id="Agent")
+    finished_event = core.graph_events.get("test")
+    assert finished_event["node_runtime"]["state"] == "working"
+    assert finished_event["node_runtime"]["has_unread_session"] is True
+    seq_after_finish = finished_event["node_runtime"]["node_event_seq"]
+
+    board_after_finish = core.node_ops.list_node_instance_configs(
+        "test", since_version=initial["version"], view="board"
+    )
+    assert board_after_finish["nodes"][0]["state"] == "working"
+    assert board_after_finish["nodes"][0]["has_unread_session"] is True
+
+    # Viewing Alpha clears unread while Beta keeps the node working.
+    alpha_receipt = unread_completion(read_session(config_path, alpha))
+    assert alpha_receipt is not None
+    core.node_ops.acknowledge_node_session_completion(
+        "Agent", alpha, {"completion_id": alpha_receipt}, graph_id="test"
+    )
+    read_event = core.graph_events.get("test")
+    assert read_event["event"] == "node_session_read"
+    assert read_event["node_runtime"]["state"] == "working"
+    assert read_event["node_runtime"]["has_unread_session"] is False
+    assert read_event["node_runtime"]["node_event_seq"] > seq_after_finish
+
+    board_after_read = core.node_ops.list_node_instance_configs(
+        "test", since_version=board_after_finish["version"], view="board"
+    )
+    assert board_after_read["nodes"][0]["state"] == "working"
+    assert board_after_read["nodes"][0]["has_unread_session"] is False
+
+    # Archiving and clearing an unread session also clears has_unread_session.
+    record_session_completion(config_path, alpha)
+    runtime_state_memory_store.update(
+        config_path,
+        lambda state: (state.update({"state": "idle"}), set_inflight_sessions(state, {})),
+    )
+    core.node_ops.update_node_session(
+        "Agent", alpha, {"archived": True}, graph_id="test"
+    )
+    assert core.node_ops.list_node_instance_configs("test", view="board")["nodes"][0]["has_unread_session"] is True
+    core.node_ops.clear_archived_node_sessions(
+        "Agent", ArchivedSelection(session_ids=[alpha]), graph_id="test"
+    )
+    cleared_event = core.graph_events.get("test")
+    assert cleared_event["event"] == "node_sessions_changed"
+    assert cleared_event["node_runtime"]["has_unread_session"] is False
 
 
 def test_graph_event_runtime_delta_reports_pending_count_without_exposing_queue(monkeypatch, tmp_path):

@@ -76,6 +76,36 @@ test('server disconnect releases tray lifecycle instead of keeping a stale icon'
   const channel = new TrayChannel({ origin: 'http://127.0.0.1:8788', token: 'secret' }, () => disconnected++, Socket)
   Socket.last.receive({ ready: true })
   await channel.ready
-  Socket.last.close()
+  Socket.last.emit('close', { code: 1012 })
   assert.equal(disconnected, 1)
+})
+
+test('tray retries failed handshake and dropped sessions without replaying commands', async t => {
+  let exits = 0
+  const states = []
+  const channel = new TrayChannel({ origin: 'http://127.0.0.1:8788', token: 'test' },
+    () => exits++, Socket, value => states.push(value))
+  t.after(() => channel.dispose())
+  const first = Socket.last
+  first.emit('error', { error: new Error('ECONNREFUSED') })
+  await new Promise(resolve => setTimeout(resolve, 550))
+  const second = Socket.last
+  assert.notEqual(second, first)
+  second.emit('open')
+  second.receive({ ready: true })
+  await channel.ready
+  const pending = channel.request('restart')
+  second.emit('close', { code: 1006 })
+  await assert.rejects(pending, /1006/)
+  await assert.rejects(channel.request('exit'), /disconnected/)
+  await new Promise(resolve => setTimeout(resolve, 550))
+  const third = Socket.last
+  third.emit('open')
+  third.receive({ ready: true })
+  assert.deepEqual(third.sent, [{ token: 'test' }])
+  assert.deepEqual(states, [false, true, false, true])
+  assert.equal(exits, 0)
+  third.emit('close', { code: 1008 })
+  assert.equal(exits, 1)
+  assert.equal(channel.closed, true)
 })

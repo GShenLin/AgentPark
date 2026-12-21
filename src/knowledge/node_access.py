@@ -34,9 +34,13 @@ def knowledge_scopes(local_ids: object, *, node_id: str,
         if identity:
             scopes[scope] = tuple(dict.fromkeys([identity, *scopes[scope]]))
     if (graph_directory / "groups.sqlite3").is_file():
-        group = GroupRepository(graph_directory).member_group(node_id)
-        if group is not None:
-            scopes['group'] = tuple(group.knowledge_ids)
+        groups = GroupRepository(graph_directory).member_groups(node_id)
+        if groups:
+            scopes['group'] = tuple(dict.fromkeys(
+                knowledge_id
+                for group in groups
+                for knowledge_id in group.knowledge_ids
+            ))
     return scopes
 
 

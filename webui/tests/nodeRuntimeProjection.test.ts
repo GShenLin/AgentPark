@@ -166,4 +166,58 @@ describe('node runtime projection', () => {
     expect(result.value.has_inflight).toBe(false)
     expect(result.value.node_event_seq).toBe(21)
   })
+
+  it('projects has_unread_session transitions while keeping working state intact', () => {
+    const settledWhileWorking = mergeNodeRuntimeEvent(workingConfig, {
+      state: 'working',
+      has_unread_session: true,
+      node_event_seq: 11,
+    })
+    expect(settledWhileWorking.status).toBe('applied')
+    expect(settledWhileWorking.value).toMatchObject({
+      state: 'working',
+      has_unread_session: true,
+      node_event_seq: 11,
+    })
+
+    const viewedWhileStillWorking = mergeNodeRuntimeEvent(settledWhileWorking.value, {
+      state: 'working',
+      has_unread_session: false,
+      node_event_seq: 12,
+    })
+    expect(viewedWhileStillWorking.status).toBe('applied')
+    expect(viewedWhileStillWorking.value).toMatchObject({
+      state: 'working',
+      has_unread_session: false,
+      node_event_seq: 12,
+    })
+
+    const invalid = mergeNodeRuntimeEvent(workingConfig, {
+      state: 'working',
+      has_unread_session: 'yes',
+      node_event_seq: 13,
+    })
+    expect(invalid.status).toBe('invalid')
+
+    const mobileUpdated = mergeMobileNodeRuntimeEvent({
+      id: 'node-1',
+      name: 'Node 1',
+      type_id: 'agent_node',
+      graph_id: 'default',
+      state: 'working',
+      has_inflight: true,
+      has_unread_session: false,
+      node_event_seq: 11,
+    }, {
+      state: 'working',
+      has_unread_session: true,
+      node_event_seq: 12,
+    })
+    expect(mobileUpdated.status).toBe('applied')
+    expect(mobileUpdated.value).toMatchObject({
+      state: 'working',
+      has_unread_session: true,
+      node_event_seq: 12,
+    })
+  })
 })

@@ -9,9 +9,10 @@ from .node_visibility import NodeVisibilityService
 from .graph_runtime_registry import GraphConfigReadError
 from src.node_storage.node_state_machine import parse_node_state
 from src.node_storage.node_session_drafts import DraftConflict, SessionDraftStore, publish_draft_change
-from src.node_storage.node_session_store import SESSION_NODE_TYPES, SessionArchived, SessionNotFound, live_target, read_session, session_id_for_item
+from src.node_storage.node_session_store import SESSION_NODE_TYPES, SessionArchived, SessionNotFound, live_target, read_session, session_directory, session_id_for_item
 from .node_skill_selection import read_skill_selection, validate_skill_selection
 from .request_access import has_owner_access
+from src.player_teaching import offer_teaching
 from src.node_storage.state_store import NodeDeletingError
 from fastapi import Request, Response
 from fastapi.responses import StreamingResponse
@@ -342,6 +343,11 @@ class GraphApiDomain(DomainBase):
             raise HTTPException(404, str(exc)) from exc
         except (SessionArchived, NodeDeletingError) as exc:
             raise HTTPException(409, str(exc)) from exc
+        if (request is not None and has_owner_access(request) and not delivery_chain
+                and new_session_title is None and config_trigger_message is None
+                and type_id in SESSION_NODE_TYPES):
+            offer_teaching(safe_graph_id, session_directory(config_path, session_id_for_item(item)),
+                           trace_id, message)
         self.graph_runtime._ensure_graph_runner(safe_graph_id)
         if new_session_title is not None and "session_id" in item:
             self.core.graph_events.publish(safe_graph_id, {

@@ -32,6 +32,7 @@ import ActionButton from './ActionButton.vue'
 import SelectionButton from './SelectionButton.vue'
 const CompanionSettingsForm = defineAsyncComponent(() => import('./settings/CompanionSettingsForm.vue'))
 const AccessSettingsPanel = defineAsyncComponent(() => import('./settings/AccessSettingsPanel.vue'))
+const ComputerUseSettingsForm = defineAsyncComponent(() => import('./settings/ComputerUseSettingsForm.vue'))
 const DefaultSettingsForm = defineAsyncComponent(() => import('./settings/DefaultSettingsForm.vue'))
 const ExpertModelSettings = defineAsyncComponent(() => import('./settings/ExpertModelSettings.vue'))
 const ConversationContextSettingsGroup = defineAsyncComponent(() => import('./settings/ConversationContextSettingsGroup.vue'))
@@ -677,6 +678,9 @@ onMounted(async () => {
               :prompt-catalog="loadedDocument?.tool_prompt_catalog || []"
               @update:data="replaceData"
             />
+            <ComputerUseSettingsForm v-else-if="activeSection === 'computer-use' && formData"
+              :automatic="loadedDocument?.automatic_actor"
+              :data="formData" :providers="providers" @update:data="replaceData" />
             <DefaultSettingsForm
               v-else-if="activeSection === 'defaults' && formData"
               :data="formData"
