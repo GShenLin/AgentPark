@@ -20,6 +20,7 @@ import org.json.JSONObject;
 final class ConversationNotifications {
     private static final String CHANNEL = "messages";
     private static final String OPEN = "app.agentpark.mobile.OPEN_CONVERSATION";
+    static final String ROOM_NOTIFICATION_TITLE = "AgentPark-NewMessage";
     private final MainActivity activity;
     private final NotificationManager manager;
     private WebMessagePort receiver;
@@ -105,7 +106,7 @@ final class ConversationNotifications {
         Intent intent = new Intent(activity, MainActivity.class).setAction(OPEN).setData(destination)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(activity, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String title = "session".equals(kind) ? required(event, "title") : "设备消息";
+        String title = "session".equals(kind) ? required(event, "title") : ROOM_NOTIFICATION_TITLE;
         String text = "session".equals(kind) ? "有新的 Agent 回复" : "有 " + unread + " 条未读消息";
         manager.notify(tag, 1, new Notification.Builder(activity, CHANNEL)
                 .setSmallIcon(R.drawable.ic_chat_notification).setContentTitle(title).setContentText(text)
