@@ -48,8 +48,9 @@ const projectMenu = ref<InstanceType<typeof ProjectDirectoryMenu> | null>(null)
 const directory = ref<HTMLElement | null>(null)
 const collapsed = ref(false)
 const collapsedGroups = ref<Set<string>>(new Set())
-const draggingNode = ref<{ graphId: string; id: string } | null>(null)
+const draggingNode = ref<{ graphId: string; id: string; parentGroupId: string | null } | null>(null)
 const contextNodeId = ref<string | null>(null)
+const contextParentGroupId = ref<string | null>(null)
 const directoryId = useId()
 const { arrangement, error: arrangementError, move } = useDirectoryArrangement(() => props.arrangementScope)
 const nodeKey = (node: { graphId: string; id: string }) => JSON.stringify([node.graphId, node.id])
@@ -80,26 +81,28 @@ const nodeRows = computed(() => {
 
 const groupIndex = computed(() => indexDirectoryGroups(props.groups))
 const nodeTree = computed(() => buildDirectoryNodeTree(nodeRows.value, props.groups))
-const draggingGroupedNode = computed(() => {
+const draggingMemberRow = computed(() => {
   const dragged = draggingNode.value
   if (!dragged || dragged.graphId !== props.currentProjectId) return false
-  return groupIndex.value.parentGroupByNodeId.has(dragged.id) || groupIndex.value.ledGroupByNodeId.has(dragged.id)
+  return dragged.parentGroupId !== null
 })
-const contextNodeParentGroup = computed(() => contextNodeId.value ? groupIndex.value.parentGroupByNodeId.get(contextNodeId.value) ?? null : null)
+const contextNodeParentGroup = computed(() => {
+  if (!contextParentGroupId.value) return null
+  return props.groups.find(group => !group.dissolved && group.id === contextParentGroupId.value) ?? null
+})
 const contextNodeLedGroup = computed(() => contextNodeId.value ? groupIndex.value.ledGroupByNodeId.get(contextNodeId.value) ?? null : null)
 const canPromoteContextNode = computed(() => {
   const parent = contextNodeParentGroup.value
   const id = contextNodeId.value
   if (!props.setGroupLeader || !parent || !id || contextNodeLedGroup.value) return false
   if (parent.leader_id === id) return false
-  if (parent.leader_id && groupIndex.value.parentGroupByNodeId.has(parent.leader_id)) return false
   return true
 })
 
 const defaultShortcuts = ['skills', 'presets', 'schedule'] as const satisfies readonly WorkspaceDirectoryFeatureId[]
 const shortcuts = computed(() => orderDirectoryItems(defaultShortcuts, arrangement.value.shortcuts, id => id))
 const orderedProjects = computed(() => orderDirectoryItems(props.projects, arrangement.value.projects, project => project.id))
-type RenameTarget = { kind: 'node' | 'project'; graphId: string; id: string; name: string }
+type RenameTarget = { kind: 'node' | 'project'; graphId: string; id: string; name: string; parentGroupId?: string | null }
 const editingEntry = ref<RenameTarget | null>(null)
 const renameInputs = ref<InstanceType<typeof FormTextInput>[]>([])
 const nameDraft = ref('')
@@ -124,9 +127,7 @@ function allowDropInto(branch: string, sourceKey: string, targetKey: string) {
   const source = parseNodeKey(sourceKey)
   const target = parseNodeKey(targetKey)
   if (!source || !target || source.graphId !== target.graphId || source.id === target.id) return false
-  const currentParent = groupIndex.value.parentGroupByNodeId.get(source.id)
-  if (currentParent?.leader_id === target.id) return false
-  if (groupIndex.value.isDescendant(source.id, target.id)) return false
+  if (groupIndex.value.isMemberOfLeader(source.id, target.id)) return false
   return true
 }
 
@@ -139,25 +140,31 @@ function handleDropInto(branch: string, sourceKey: string, targetKey: string) {
   void props.assignNodeToGroup(source.id, target.id, targetNode?.name)
 }
 
-function handleDropUngroup(branch: string, sourceKey: string) {
-  if (branch !== 'nodes' || !props.removeNodeFromGroup) return
+function handleDropUngroup(branch: string, sourceKey: string, sourceParentGroupId: string | null) {
+  if (branch !== 'nodes' || !props.removeNodeFromGroup || !sourceParentGroupId) return
   const source = parseNodeKey(sourceKey)
   if (!source) return
-  const targetGroup = groupIndex.value.parentGroupByNodeId.get(source.id) ?? groupIndex.value.ledGroupByNodeId.get(source.id)
-  if (!targetGroup) return
-  void props.removeNodeFromGroup(source.id, targetGroup.id)
+  void props.removeNodeFromGroup(source.id, sourceParentGroupId)
 }
 
-function moveRow(branch: string, from: string, to: string, side: DirectorySide) {
+function moveRow(
+  branch: string,
+  from: string,
+  to: string,
+  side: DirectorySide,
+  sourceParentGroupId: string | null,
+  destParentGroupId: string | null,
+) {
   if (branch === 'nodes') {
-    move('nodes', nodeRows.value.map(nodeKey), from, to, side)
-    if (props.removeNodeFromGroup) {
+    if (sourceParentGroupId && !destParentGroupId) {
       const source = parseNodeKey(from)
-      const dest = parseNodeKey(to)
-      const sourceParent = source ? groupIndex.value.parentGroupByNodeId.get(source.id) : undefined
-      if (source && dest && sourceParent && !groupIndex.value.parentGroupByNodeId.has(dest.id)) {
-        void props.removeNodeFromGroup(source.id, sourceParent.id)
+      if (source && props.removeNodeFromGroup) {
+        void props.removeNodeFromGroup(source.id, sourceParentGroupId)
       }
+      return
+    }
+    if (!sourceParentGroupId && !destParentGroupId) {
+      move('nodes', nodeRows.value.map(nodeKey), from, to, side)
     }
   } else if (branch === 'shortcuts') move('shortcuts', shortcuts.value, from, to, side)
   else if (branch === 'projects') move('projects', orderedProjects.value.map(project => project.id), from, to, side)
@@ -170,7 +177,12 @@ const sort = useDirectoryReorder(directory, {
   dropInto: handleDropInto,
   dropUngroup: handleDropUngroup,
   onDragState: state => {
-    draggingNode.value = state?.branch === 'nodes' ? parseNodeKey(state.key) : null
+    if (state?.branch !== 'nodes') {
+      draggingNode.value = null
+      return
+    }
+    const parsed = parseNodeKey(state.key)
+    draggingNode.value = parsed ? { ...parsed, parentGroupId: state.parentGroupId } : null
   },
 })
 
@@ -182,10 +194,16 @@ function openProjectMenu(event: MouseEvent | KeyboardEvent, id: string) {
   projectMenu.value?.openAt(event, project)
 }
 
-function openNodeContext(event: MouseEvent | KeyboardEvent, graphId: string, node: { id: string; name: string; readonly?: boolean }) {
+function openNodeContext(
+  event: MouseEvent | KeyboardEvent,
+  graphId: string,
+  node: { id: string; name: string; readonly?: boolean },
+  parentGroup: AgentGroup | null = null,
+) {
   if (!props.canManage || props.busy || node.readonly) return
   event.preventDefault()
   contextNodeId.value = node.id
+  contextParentGroupId.value = parentGroup?.id ?? null
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const point = event instanceof MouseEvent && (event.clientX || event.clientY)
     ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom }
@@ -197,11 +215,11 @@ function runGroupContextAction(closeMenu: () => void, action: () => Promise<unkn
   void action()
 }
 
-function beginNodeRename(nodeId: string, graphId: string) {
+function beginNodeRename(nodeId: string, graphId: string, parentGroupId: string | null = null) {
   if (!props.canManage || props.busy) return
   const node = nodeRows.value.find(item => item.graphId === graphId && item.id === nodeId)
   if (!node || node.readonly) return
-  void beginRename({ ...node, kind: 'node' })
+  void beginRename({ ...node, kind: 'node', parentGroupId })
 }
 
 function beginProjectRename(project: GraphInfo) {
@@ -296,7 +314,7 @@ function onRenameKeydown(event: KeyboardEvent) {
             @rename-keydown="onRenameKeydown"
             @commit-rename="commitRename"
           />
-          <div v-if="draggingGroupedNode && removeNodeFromGroup" class="directory-ungroup-zone" data-directory-ungroup-zone>
+          <div v-if="draggingMemberRow && removeNodeFromGroup" class="directory-ungroup-zone" data-directory-ungroup-zone>
             {{ t('workspace.groupDropOut') }}
           </div>
         </div>
@@ -344,7 +362,7 @@ function onRenameKeydown(event: KeyboardEvent) {
       @open-settings="(nodeId, graphId) => $emit('openNode', graphId, nodeId, true)" @rename="beginNodeRename"
       @start-group-chat="(graphId, nodeId) => $emit('startGroupChat', graphId, nodeId)">
       <template #default="{ closeMenu }">
-        <template v-if="contextNodeId && (contextNodeParentGroup || contextNodeLedGroup)">
+        <template v-if="contextNodeId && contextNodeParentGroup">
           <ActionButton
             v-if="canPromoteContextNode"
             variant="menu"
@@ -353,30 +371,25 @@ function onRenameKeydown(event: KeyboardEvent) {
             {{ t('workspace.groupSetLeader') }}
           </ActionButton>
           <ActionButton
-            v-if="removeNodeFromGroup && contextNodeParentGroup"
+            v-if="removeNodeFromGroup"
             variant="menu"
             @click="runGroupContextAction(closeMenu, () => removeNodeFromGroup!(contextNodeId!, contextNodeParentGroup!.id))"
-          >
-            {{ t(contextNodeLedGroup ? 'workspace.groupRemoveFromParent' : 'workspace.groupRemoveMember') }}
-          </ActionButton>
-          <ActionButton
-            v-else-if="removeNodeFromGroup && contextNodeLedGroup"
-            variant="menu"
-            @click="runGroupContextAction(closeMenu, () => removeNodeFromGroup!(contextNodeId!, contextNodeLedGroup!.id))"
           >
             {{ t('workspace.groupRemoveMember') }}
           </ActionButton>
           <ActionButton
-            v-if="dissolveGroup && contextNodeLedGroup"
-            variant="menu"
-            @click="runGroupContextAction(closeMenu, () => dissolveGroup!(contextNodeLedGroup!))"
-          >
-            {{ t(contextNodeParentGroup ? 'workspace.groupDissolveSubgroup' : 'workspace.groupDissolve') }}
-          </ActionButton>
-          <ActionButton
-            v-else-if="dissolveGroup && contextNodeParentGroup"
+            v-if="dissolveGroup"
             variant="menu"
             @click="runGroupContextAction(closeMenu, () => dissolveGroup!(contextNodeParentGroup!))"
+          >
+            {{ t('workspace.groupDissolve') }}
+          </ActionButton>
+        </template>
+        <template v-else-if="contextNodeId && contextNodeLedGroup">
+          <ActionButton
+            v-if="dissolveGroup"
+            variant="menu"
+            @click="runGroupContextAction(closeMenu, () => dissolveGroup!(contextNodeLedGroup!))"
           >
             {{ t('workspace.groupDissolve') }}
           </ActionButton>

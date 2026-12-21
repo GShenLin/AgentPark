@@ -114,7 +114,7 @@ it('renders grouped nodes as a leader tree with indented members while keeping u
   }
 })
 
-it('renders multi-level nested groups recursively and detects ancestor-descendant relationships', async () => {
+it('keeps every node in the top-level list while showing shared and mutual group members under each leader', async () => {
   const previousLocale = useI18n().locale.value
   const makeGroup = (id: string, name: string, leaderId: string, memberIds: string[]): AgentGroup => ({
     id,
@@ -132,42 +132,42 @@ it('renders multi-level nested groups recursively and detects ancestor-descendan
     updated_at: '2026-01-01T00:00:00Z',
   })
   const groups = [
-    makeGroup('g-top', '总监组', 'director', ['director', 'lead', 'ops']),
-    makeGroup('g-sub', '研发组', 'lead', ['lead', 'coder']),
-    makeGroup('g-leaf', '测试组', 'coder', ['coder', 'qa']),
+    makeGroup('g-mf', 'MF_Antigravity', 'mf', ['mf', 'deepseek']),
+    makeGroup('g-ap', 'AP_Antigravity', 'ap', ['ap', 'deepseek']),
+    makeGroup('g-ds', 'DeepSeek', 'deepseek', ['deepseek', 'mf']),
   ]
   const ordered = [
-    { id: 'director', name: '项目总监' },
-    { id: 'lead', name: '研发组长' },
-    { id: 'coder', name: '后端开发' },
-    { id: 'qa', name: '测试专员' },
-    { id: 'ops', name: '运维专员' },
+    { id: 'mf', name: 'MF_Antigravity' },
+    { id: 'ap', name: 'AP_Antigravity' },
+    { id: 'deepseek', name: 'DeepSeek' },
     { id: 'solo', name: '独立助手' },
   ]
   const tree = buildDirectoryNodeTree(ordered, groups)
-  expect(tree).toHaveLength(2)
+  // Every node stays at top level in its original order.
+  expect(tree).toHaveLength(4)
+  expect(tree.map(entry => entry.kind === 'group' ? entry.leader.id : entry.node.id)).toEqual([
+    'mf', 'ap', 'deepseek', 'solo',
+  ])
   expect(tree[0]!.kind).toBe('group')
   if (tree[0]!.kind === 'group') {
-    expect(tree[0]!.leader.id).toBe('director')
-    expect(tree[0]!.members.map(e => e.kind === 'group' ? e.leader.id : e.node.id)).toEqual(['lead', 'ops'])
-    const sub = tree[0]!.members[0]!
-    expect(sub.kind).toBe('group')
-    if (sub.kind === 'group') {
-      expect(sub.parentGroup?.id).toBe('g-top')
-      const leafGroup = sub.members[0]!
-      expect(leafGroup.kind).toBe('group')
-      if (leafGroup.kind === 'group') {
-        expect(leafGroup.leader.id).toBe('coder')
-        expect(leafGroup.members[0]?.kind).toBe('node')
-      }
-    }
+    expect(tree[0]!.members.map(m => m.kind === 'node' ? `${m.parentGroup?.id}:${m.node.id}` : '')).toEqual(['g-mf:deepseek'])
   }
+  expect(tree[1]!.kind).toBe('group')
+  if (tree[1]!.kind === 'group') {
+    expect(tree[1]!.members.map(m => m.kind === 'node' ? `${m.parentGroup?.id}:${m.node.id}` : '')).toEqual(['g-ap:deepseek'])
+  }
+  expect(tree[2]!.kind).toBe('group')
+  if (tree[2]!.kind === 'group') {
+    expect(tree[2]!.members.map(m => m.kind === 'node' ? `${m.parentGroup?.id}:${m.node.id}` : '')).toEqual(['g-ds:mf'])
+  }
+
   const index = indexDirectoryGroups(groups)
-  expect(index.isDescendant('director', 'lead')).toBe(true)
-  expect(index.isDescendant('director', 'qa')).toBe(true)
-  expect(index.isDescendant('lead', 'qa')).toBe(true)
-  expect(index.isDescendant('qa', 'director')).toBe(false)
-  expect(index.isDescendant('ops', 'qa')).toBe(false)
+  expect(index.parentGroupsByNodeId.get('deepseek')?.map(g => g.id)).toEqual(['g-mf', 'g-ap'])
+  expect(index.parentGroupsByNodeId.get('mf')?.map(g => g.id)).toEqual(['g-ds'])
+  expect(index.isMemberOfLeader('deepseek', 'mf')).toBe(true)
+  expect(index.isMemberOfLeader('deepseek', 'ap')).toBe(true)
+  expect(index.isMemberOfLeader('mf', 'deepseek')).toBe(true)
+  expect(index.isMemberOfLeader('ap', 'deepseek')).toBe(false)
 
   try {
     setLocale('zh-CN')
@@ -176,18 +176,16 @@ it('renders multi-level nested groups recursively and detects ancestor-descendan
       nodes: { org: ordered },
       groups,
     })
-    expect(html).toContain('data-directory-group-id="g-top"')
-    expect(html).toContain('data-directory-group-id="g-sub"')
-    expect(html).toContain('data-directory-group-id="g-leaf"')
-    expect(html).toContain('data-directory-depth="0"')
-    expect(html).toContain('data-directory-depth="1"')
-    expect(html).toContain('data-directory-depth="2"')
-    // Each agent appears once in hierarchical depth-first order.
-    const positions = ['项目总监', '研发组长', '后端开发', '测试专员', '运维专员', '独立助手'].map(label => html.indexOf(label))
-    expect(positions.every(pos => pos > -1)).toBe(true)
-    for (let i = 1; i < positions.length; i++) {
-      expect(positions[i]!).toBeGreaterThan(positions[i - 1]!)
-    }
+    expect(html).toContain('data-directory-group-id="g-mf"')
+    expect(html).toContain('data-directory-group-id="g-ap"')
+    expect(html).toContain('data-directory-group-id="g-ds"')
+    expect(html).toContain('data-directory-parent-group-id="g-mf"')
+    expect(html).toContain('data-directory-parent-group-id="g-ap"')
+    expect(html).toContain('data-directory-parent-group-id="g-ds"')
+    // DeepSeek renders as a member under MF_Antigravity, under AP_Antigravity, AND at top level.
+    expect(html.match(/DeepSeek(?=<\/span>)/g) ?? []).toHaveLength(3)
+    // MF_Antigravity renders at top level AND as a member under DeepSeek.
+    expect(html.match(/MF_Antigravity(?=<\/span>)/g) ?? []).toHaveLength(2)
   } finally {
     setLocale(previousLocale)
   }

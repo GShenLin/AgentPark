@@ -13,6 +13,7 @@ from .migrations import (
     add_group_dispatches_table,
     split_dependency_deliveries,
     upgrade_group_leaders,
+    upgrade_multi_group_members,
     upgrade_nested_group_members,
     upgrade_task_notifications,
 )
@@ -39,7 +40,7 @@ class GroupRepository:
             raise GroupNotFound("graph directory does not exist")
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                 raise GroupConflict(f"unsupported group store version: {version}")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS groups (
@@ -125,6 +126,8 @@ class GroupRepository:
                 add_group_dispatches_table(db)
             if version < 8:
                 upgrade_nested_group_members(db)
+            if version < 9:
+                upgrade_multi_group_members(db)
 
     @contextmanager
     def connect(self):
@@ -205,42 +208,26 @@ class GroupRepository:
     def member_role(group: AgentGroup, node_id: str) -> str:
         return "leader" if group.leader_id == node_id else "member"
 
-    @staticmethod
-    def descendant_ids(db, root_node_id: str) -> set[str]:
-        visited: set[str] = set()
-        stack = [root_node_id]
-        while stack:
-            current = stack.pop()
-            led = db.execute(
-                "SELECT group_id FROM members WHERE node_id=? AND role='leader'",
-                (current,),
-            ).fetchone()
-            if led is None:
-                continue
-            rows = db.execute(
-                "SELECT node_id FROM members WHERE group_id=? AND role='member'",
-                (led[0],),
-            ).fetchall()
-            for row in rows:
-                child_id = row[0]
-                if child_id not in visited:
-                    visited.add(child_id)
-                    stack.append(child_id)
-        return visited
-
-    def node_group_roles(self, node_id: str) -> tuple[AgentGroup | None, AgentGroup | None]:
-        """Return (led_group, parent_group) for node_id across active board groups."""
+    def node_group_roles(self, node_id: str) -> tuple[AgentGroup | None, list[AgentGroup]]:
+        """Return (led_group, parent_groups) for node_id across active board groups."""
         with self.connect() as db:
-            rows = db.execute("SELECT group_id, role FROM members WHERE node_id=?", (node_id,)).fetchall()
+            rows = db.execute(
+                """SELECT m.group_id, m.role
+                   FROM members m
+                   JOIN groups g ON g.id = m.group_id
+                   WHERE m.node_id = ?
+                   ORDER BY g.rowid""",
+                (node_id,),
+            ).fetchall()
             led: AgentGroup | None = None
-            parent: AgentGroup | None = None
+            parents: list[AgentGroup] = []
             for row in rows:
                 group = self.read(db, row["group_id"], node_id)
                 if row["role"] == "leader":
                     led = group
                 else:
-                    parent = group
-            return led, parent
+                    parents.append(group)
+            return led, parents
 
     def led_group(self, node_id: str) -> AgentGroup | None:
         with self.connect() as db:
@@ -250,21 +237,27 @@ class GroupRepository:
             ).fetchone()
             return self.read(db, row[0], node_id) if row else None
 
-    def parent_group(self, node_id: str) -> AgentGroup | None:
+    def parent_groups(self, node_id: str) -> list[AgentGroup]:
         with self.connect() as db:
-            row = db.execute(
-                "SELECT group_id FROM members WHERE node_id=? AND role='member'",
+            rows = db.execute(
+                """SELECT m.group_id
+                   FROM members m
+                   JOIN groups g ON g.id = m.group_id
+                   WHERE m.node_id = ? AND m.role = 'member'
+                   ORDER BY g.rowid""",
                 (node_id,),
-            ).fetchone()
-            return self.read(db, row[0], node_id) if row else None
+            ).fetchall()
+            return [self.read(db, row[0], node_id) for row in rows]
 
     def member_groups(self, node_id: str) -> list[AgentGroup]:
-        led, parent = self.node_group_roles(node_id)
-        return [group for group in (led, parent) if group is not None]
+        led, parents = self.node_group_roles(node_id)
+        return ([led] if led is not None else []) + parents
 
     def member_group(self, node_id: str) -> AgentGroup | None:
-        led, parent = self.node_group_roles(node_id)
-        return led if led is not None else parent
+        led, parents = self.node_group_roles(node_id)
+        if led is not None:
+            return led
+        return parents[0] if parents else None
 
     def events(self, group_id: str, actor_id: str | None = None, *, after: int = 0, limit: int = 100, latest: bool = False, before: int = 0):
         if after < 0 or not 1 <= limit <= 500:

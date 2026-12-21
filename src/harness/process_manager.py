@@ -155,7 +155,7 @@ class HarnessProcesses:
             entry.wanted = True
             entry.context = replace(context, values={key: value for key, value in context.values.items()
                 if key in {"graph_id", "node_instance_id", "node_id", "access_role", "provider_id", "model",
-                           "auth_mode", "native_model", "connect_agentpark_mcp", "approval_mode",
+                           "auth_mode", "native_model", "connect_agentpark_mcp", "mcp_servers", "approval_mode",
                            "working_path", "instruction", "reasoning_effort", "sandbox",
                            "permission_mode", "web_search", "native_mode", "native_auto_approve",
                            "acp_config", "agent_mode", "inherit_mcp_servers", "command",

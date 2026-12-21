@@ -32,7 +32,7 @@ def infer_node_can(payload: dict[str, Any]) -> dict[str, bool]:
         "execute_shell": bool({"execute_console_command", "start_console_session"} & functions),
         "web_fetch": "execute_curl_command" in functions,
         "web_search": bool("web_search" in exact_names),
-        "control_agentpark": bool("agentpark-companion" in mcp_servers),
+        "control_agentpark": bool({"agentpark", "agentpark-companion"} & mcp_servers),
         "spawn_sub_agents": bool({"run_subagent", "run_subagents"} & functions),
     }
 

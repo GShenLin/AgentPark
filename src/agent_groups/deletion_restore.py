@@ -57,20 +57,12 @@ def restore_board_member(repo, db, saved: DeletedMember):
     ).fetchone() is not None
     demote_current_leader = False
     if saved.was_leader and not leads_other:
-        if group.leader_id is None:
-            role = "leader"
-        elif not db.execute(
-            "SELECT 1 FROM members WHERE node_id=? AND role='member' AND group_id!=?",
-            (group.leader_id, group.id),
-        ).fetchone():
-            role = "leader"
-            demote_current_leader = True
-        else:
-            role = "member"
+        role = "leader"
+        demote_current_leader = group.leader_id is not None
     else:
         role = "leader" if (group.leader_id is None and not leads_other) else "member"
-    if db.execute("SELECT 1 FROM members WHERE node_id=? AND role=?", (saved.member.node_id, role)).fetchone():
-        raise GroupConflict("restored node identity already belongs to a group")
+    if role == "leader" and leads_other:
+        raise GroupConflict("restored node identity already leads another group")
     tasks = {task.id: task for task in group.tasks}
     for original in saved.tasks:
         current = tasks.get(original.id)

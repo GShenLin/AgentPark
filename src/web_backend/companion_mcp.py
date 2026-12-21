@@ -289,6 +289,7 @@ def build_companion_mcp(core: object) -> FastMCP:
     async def ask_group_leader(
         message: str,
         task_id: str | None = None,
+        leader_id: str | None = None,
         pause_for_reply: bool = True,
         artifacts: list[str] | None = None,
         ctx: Context | None = None,
@@ -298,6 +299,7 @@ def build_companion_mcp(core: object) -> FastMCP:
             group_tools.ask_group_leader,
             message=message,
             task_id=task_id,
+            leader_id=leader_id,
             pause_for_reply=pause_for_reply,
             artifacts=artifacts,
             caller=_caller_from_context(ctx),

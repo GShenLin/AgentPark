@@ -191,21 +191,60 @@ def inspect_group_members(
     )
 
 
+def _resolve_active_parent_group(
+    repo: GroupRepository,
+    parent_groups: list,
+    actor_id: str,
+    *,
+    actor_session_id: str = "default",
+    active_dispatch_id: str = "",
+):
+    if not parent_groups:
+        return None
+    parent_by_id = {group.id: group for group in parent_groups}
+    if active_dispatch_id:
+        with repo.connect() as db:
+            row = db.execute("SELECT group_id FROM group_dispatches WHERE id=?", (active_dispatch_id,)).fetchone()
+        if row is not None and row[0] in parent_by_id:
+            return parent_by_id[row[0]]
+    session = str(actor_session_id or "").strip()
+    if session and len(parent_groups) > 1:
+        placeholders = ",".join("?" for _ in parent_groups)
+        with repo.connect() as db:
+            row = db.execute(
+                f"""SELECT group_id FROM group_dispatches
+                    WHERE group_id IN ({placeholders}) AND member_node_id=? AND member_session_id=?
+                    ORDER BY CASE WHEN status IN ('running','queued') THEN 0 ELSE 1 END, created_at DESC LIMIT 1""",
+                (*parent_by_id.keys(), actor_id, session),
+            ).fetchone()
+        if row is not None and row[0] in parent_by_id:
+            return parent_by_id[row[0]]
+    return parent_groups[0]
+
+
 def inspect_node_groups(
     graph_dir: Path,
     repo: GroupRepository,
     actor_id: str,
     *,
     actor_session_id: str = "default",
+    active_dispatch_id: str = "",
 ) -> dict[str, Any]:
-    """Inspect a node's group roles, supporting nodes that are both leader and member."""
+    """Inspect a node's group roles, supporting both leading a group and joining multiple groups."""
     from .contracts import GroupNotFound
 
-    led_group, parent_group = repo.node_group_roles(actor_id)
-    if led_group is None and parent_group is None:
+    led_group, parent_groups = repo.node_group_roles(actor_id)
+    if led_group is None and not parent_groups:
         raise GroupNotFound("current node does not belong to any collaboration group")
     notes = _read_graph_notes(graph_dir)
-    primary = led_group if led_group is not None else parent_group
+    active_parent = _resolve_active_parent_group(
+        repo,
+        parent_groups,
+        actor_id,
+        actor_session_id=actor_session_id,
+        active_dispatch_id=active_dispatch_id,
+    )
+    primary = led_group if led_group is not None else active_parent
     snapshot = _inspect_single_group(
         graph_dir,
         repo,
@@ -216,26 +255,35 @@ def inspect_node_groups(
         include_subgroups=True,
     )
     snapshot["is_leader"] = led_group is not None
-    snapshot["is_member"] = parent_group is not None
-    if led_group is not None and parent_group is not None:
-        parent_snap = _inspect_single_group(
-            graph_dir,
-            repo,
-            parent_group,
-            actor_id,
-            actor_session_id=actor_session_id,
-            notes=notes,
-            include_subgroups=False,
-        )
-        leader_name = next(
-            (m["name"] for m in parent_snap["members"] if m["node_id"] == parent_snap["leader_id"]),
-            parent_snap["leader_id"] or "",
-        )
-        snapshot["parent_group"] = {
-            "group_id": parent_snap["group_id"],
-            "group_name": parent_snap["group_name"],
-            "leader_id": parent_snap["leader_id"],
-            "leader_name": leader_name,
-            "members": parent_snap["members"],
-        }
+    snapshot["is_member"] = bool(parent_groups)
+    if parent_groups:
+        parent_entries: list[dict[str, Any]] = []
+        active_parent_entry: dict[str, Any] | None = None
+        for parent_group in parent_groups:
+            parent_snap = _inspect_single_group(
+                graph_dir,
+                repo,
+                parent_group,
+                actor_id,
+                actor_session_id=actor_session_id,
+                notes=notes,
+                include_subgroups=False,
+            )
+            leader_name = next(
+                (m["name"] for m in parent_snap["members"] if m["node_id"] == parent_snap["leader_id"]),
+                parent_snap["leader_id"] or "",
+            )
+            entry = {
+                "group_id": parent_snap["group_id"],
+                "group_name": parent_snap["group_name"],
+                "leader_id": parent_snap["leader_id"],
+                "leader_name": leader_name,
+                "members": parent_snap["members"],
+            }
+            parent_entries.append(entry)
+            if active_parent is not None and parent_group.id == active_parent.id:
+                active_parent_entry = entry
+        snapshot["parent_groups"] = parent_entries
+        if led_group is not None and active_parent_entry is not None:
+            snapshot["parent_group"] = active_parent_entry
     return snapshot

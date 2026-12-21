@@ -64,6 +64,14 @@ def migrate_node_config(payload: dict[str, Any], config_path: str) -> dict[str, 
         selections = acp.get("selections")
         if isinstance(selections, dict) and selections.get("agent") == "new":
             payload["acp_config"] = {**acp, "selections": {k: v for k, v in selections.items() if k != "agent"}}
+    if payload.get("type_id") == "acp_agent_node" and "connect_agentpark_mcp" in payload:
+        legacy_connect = payload.pop("connect_agentpark_mcp")
+        if legacy_connect is True:
+            existing = payload.get("mcp_servers")
+            merged = list(existing) if isinstance(existing, list) else []
+            if "agentpark" not in merged:
+                merged.insert(0, "agentpark")
+            payload["mcp_servers"] = merged
     try:
         migrate_node_display_name(payload)
     except ValueError as exc:

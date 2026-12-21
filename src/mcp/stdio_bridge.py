@@ -20,12 +20,16 @@ def build_bridge_headers(
     agent_session_id: str = "",
     dispatch_id: str = "",
     session_id: str = "",
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Build Streamable HTTP headers carrying optional caller identity."""
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
+    headers: dict[str, str] = {}
+    if isinstance(extra_headers, dict):
+        for key, value in extra_headers.items():
+            if isinstance(key, str) and key.strip() and isinstance(value, str):
+                headers[key.strip()] = value
+    headers["Content-Type"] = "application/json"
+    headers["Accept"] = "application/json, text/event-stream"
     encoded_graph = encode_caller_header_value(graph_id)
     if encoded_graph:
         headers["x-agentpark-graph-id"] = encoded_graph
@@ -84,6 +88,7 @@ class StdioMcpBridge:
         node_id: str = "",
         agent_session_id: str = "",
         dispatch_id: str = "",
+        extra_headers: dict[str, str] | None = None,
         allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | list[str] | None = None,
         timeout_sec: float = DEFAULT_BRIDGE_TIMEOUT_SEC,
         transport: CurlHttpTransport | None = None,
@@ -96,6 +101,11 @@ class StdioMcpBridge:
         self.node_id = str(node_id or "").strip()
         self.agent_session_id = str(agent_session_id or "").strip()
         self.dispatch_id = str(dispatch_id or "").strip()
+        self.extra_headers = (
+            {str(k).strip(): str(v) for k, v in extra_headers.items() if str(k).strip()}
+            if isinstance(extra_headers, dict)
+            else {}
+        )
         self.allowed_tools = (
             frozenset(str(name).strip() for name in allowed_tools if str(name).strip())
             if allowed_tools is not None
@@ -174,6 +184,7 @@ class StdioMcpBridge:
             agent_session_id=self.agent_session_id,
             dispatch_id=self.dispatch_id,
             session_id=self.session_id,
+            extra_headers=self.extra_headers,
         )
         try:
             response = self.transport.request(
@@ -236,12 +247,20 @@ def main() -> int:
     timeout_sec = float(timeout_raw) if timeout_raw else DEFAULT_BRIDGE_TIMEOUT_SEC
     allowed_raw = str(os.environ.get("AGENTPARK_MCP_ALLOWED_TOOLS") or "").strip()
     allowed_tools = [item.strip() for item in allowed_raw.split(",") if item.strip()] if allowed_raw else None
+    headers_raw = str(os.environ.get("AGENTPARK_MCP_HEADERS_JSON") or "").strip()
+    extra_headers: dict[str, str] | None = None
+    if headers_raw:
+        parsed_headers = json.loads(headers_raw)
+        if not isinstance(parsed_headers, dict):
+            raise ValueError("AGENTPARK_MCP_HEADERS_JSON must be a JSON object.")
+        extra_headers = {str(k): str(v) for k, v in parsed_headers.items()}
     bridge = StdioMcpBridge(
         endpoint=resolve_local_mcp_endpoint(),
         graph_id=str(os.environ.get("AGENTPARK_GRAPH_ID") or ""),
         node_id=str(os.environ.get("AGENTPARK_NODE_ID") or ""),
         agent_session_id=str(os.environ.get("AGENTPARK_SESSION_ID") or ""),
         dispatch_id=str(os.environ.get("AGENTPARK_DISPATCH_ID") or ""),
+        extra_headers=extra_headers,
         allowed_tools=allowed_tools,
         timeout_sec=timeout_sec,
     )

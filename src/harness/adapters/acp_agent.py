@@ -89,7 +89,8 @@ class Adapter(ResidentCliAdapter):
         self.steering_supported = supports_steering(init_info)
         self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
         state = request.state_dir / 'session.json'
-        mcp_servers = build_acp_mcp_servers(request)
+        mcp_caps = capabilities.get('mcpCapabilities') if isinstance(capabilities, dict) else None
+        mcp_servers = build_acp_mcp_servers(request, mcp_capabilities=mcp_caps)
         params = {'cwd': request.cwd, 'mcpServers': mcp_servers}
         if state.exists():
             record = json.loads(state.read_text(encoding='utf-8'))

@@ -45,7 +45,11 @@ def list_available_mcp_server_options(settings: dict | None = None) -> list[dict
         transport = str((config or {}).get("transport") or "").strip()
         if transport:
             label = f"{label} ({transport})"
-        options.append({"value": name, "label": label})
+        option: dict[str, str] = {"value": name, "label": label}
+        description = str((config or {}).get("description") or "").strip()
+        if description:
+            option["description"] = description
+        options.append(option)
     options.sort(key=lambda item: (item["label"].casefold(), item["value"].casefold()))
     return options
 
@@ -133,14 +137,25 @@ def build_mcp_tool_filter(*, selected_servers: object = None):
     )
 
 
-def with_mcp_caller_context(settings: dict | None, *, graph_id: object, node_id: object) -> dict:
+def with_mcp_caller_context(
+    settings: dict | None,
+    *,
+    graph_id: object,
+    node_id: object,
+    working_path: object = "",
+    session_id: object = "",
+) -> dict:
     raw_settings = dict(settings if isinstance(settings, dict) else load_workspace_settings())
     graph_text = str(graph_id or "").strip()
     node_text = str(node_id or "").strip()
-    if not graph_text and not node_text:
+    working_text = str(working_path or "").strip()
+    session_text = str(session_id or "").strip()
+    if not graph_text and not node_text and not working_text and not session_text:
+        if settings is None:
+            raw_settings["mcpServers"] = _read_mcp_server_config(None)
         return raw_settings
 
-    servers = _read_mcp_server_config(raw_settings)
+    servers = _read_mcp_server_config(settings)
     next_servers: dict[str, dict[str, Any]] = {}
     for name, config in servers.items():
         next_config = dict(config)
@@ -152,6 +167,18 @@ def with_mcp_caller_context(settings: dict | None, *, graph_id: object, node_id:
             if node_text:
                 next_headers["x-agentpark-node-id"] = encode_caller_header_value(node_text)
             next_config["headers"] = next_headers
+        elif name.startswith("toolset.") and isinstance(next_config.get("env"), dict):
+            next_env = dict(next_config["env"])
+            if graph_text:
+                next_env["AGENTPARK_GRAPH_ID"] = graph_text
+            if node_text:
+                next_env["AGENTPARK_NODE_ID"] = node_text
+            if session_text:
+                next_env["AGENTPARK_SESSION_ID"] = session_text
+            if working_text:
+                next_env["AGENTPARK_WORKING_PATH"] = working_text
+                next_config["cwd"] = working_text
+            next_config["env"] = next_env
         next_servers[name] = next_config
     raw_settings["mcpServers"] = next_servers
     return raw_settings
@@ -164,9 +191,11 @@ def merge_mcp_server_settings(
 ) -> dict:
     raw_settings = dict(settings if isinstance(settings, dict) else load_workspace_settings())
     if not extra_servers:
+        if settings is None:
+            raw_settings["mcpServers"] = _read_mcp_server_config(None)
         return raw_settings
 
-    merged_servers = _read_mcp_server_config(raw_settings)
+    merged_servers = _read_mcp_server_config(settings)
     for name, config in extra_servers.items():
         if name in merged_servers and _stable_json(merged_servers[name]) != _stable_json(config):
             raise McpServerLoadError(f"conflicting MCP server config: {name}")
@@ -175,13 +204,33 @@ def merge_mcp_server_settings(
     return raw_settings
 
 
+def _exposed_toolset_mcp_servers() -> dict[str, dict]:
+    from src.mcp.toolset_stdio_server import build_toolset_stdio_mcp_config
+    from src.tool.toolset_registry import list_exposed_mcp_toolsets
+
+    servers: dict[str, dict] = {}
+    for entry in list_exposed_mcp_toolsets():
+        servers[entry["server_name"]] = build_toolset_stdio_mcp_config(
+            entry["name"],
+            description=entry["description"],
+        )
+    return servers
+
+
 def _read_mcp_server_config(settings: dict | None = None) -> dict[str, dict]:
     raw_settings = settings if isinstance(settings, dict) else load_workspace_settings()
+    servers: dict[str, dict] = {}
     for key in MCP_SERVERS_CONFIG_KEYS:
         value = raw_settings.get(key) if isinstance(raw_settings, dict) else None
         if isinstance(value, dict):
-            return {str(name): dict(config) for name, config in value.items() if isinstance(config, dict)}
-    return {}
+            servers = {str(name): dict(config) for name, config in value.items() if isinstance(config, dict)}
+            break
+    if settings is None:
+        for server_name, config in _exposed_toolset_mcp_servers().items():
+            if server_name in servers:
+                raise McpServerLoadError(f"conflicting MCP server name with exposed toolset: {server_name}")
+            servers[server_name] = config
+    return servers
 
 
 def _default_mcp_server_tool_rules(selected_servers: object) -> dict[str, frozenset[str]]:

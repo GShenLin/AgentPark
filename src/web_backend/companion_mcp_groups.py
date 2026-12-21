@@ -30,8 +30,12 @@ class CompanionMcpGroupTools:
             return CompanionError("group_error", str(exc)).to_result()
 
     def list_group(self, *, caller: dict[str, str] | None = None) -> dict[str, Any]:
-        graph_id, node_id, session_id, _ = self._require_caller(caller)
-        return self._run(lambda: self.core.group_tasks.list_group(graph_id, node_id, session_id=session_id))
+        graph_id, node_id, session_id, dispatch_id = self._require_caller(caller)
+        return self._run(
+            lambda: self.core.group_tasks.list_group(
+                graph_id, node_id, session_id=session_id, active_dispatch_id=dispatch_id,
+            )
+        )
 
     def dispatch_group_task(
         self,
@@ -101,6 +105,7 @@ class CompanionMcpGroupTools:
         *,
         message: str,
         task_id: str | None = None,
+        leader_id: str | None = None,
         pause_for_reply: bool = True,
         artifacts: list[str] | None = None,
         caller: dict[str, str] | None = None,
@@ -109,6 +114,7 @@ class CompanionMcpGroupTools:
         command = AskGroupLeader.model_validate({
             "message": message,
             "task_id": task_id or None,
+            "leader_id": leader_id or None,
             "pause_for_reply": pause_for_reply,
             "artifacts": list(artifacts or []),
         })

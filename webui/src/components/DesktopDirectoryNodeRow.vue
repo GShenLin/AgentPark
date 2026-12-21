@@ -28,6 +28,7 @@ const props = defineProps<{
   renameError: string
   isLeader?: boolean
   isMember?: boolean
+  parentGroupId?: string | null
   memberCount?: number
   expanded?: boolean
 }>()
@@ -66,6 +67,7 @@ watch(() => props.editing, async editing => {
     :class="{ 'is-group-leader': isLeader, 'is-group-member': isMember }"
     data-directory-sort-branch="nodes"
     :data-directory-sort-key="sortKey"
+    :data-directory-parent-group-id="parentGroupId || undefined"
     :data-group-drop-hint="t('workspace.groupDropInto')"
   >
     <button

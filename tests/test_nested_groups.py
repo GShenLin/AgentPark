@@ -120,7 +120,7 @@ def _build_nested_env(tmp_path: Path):
     return graph_dir, core, enqueued_tasks, enqueued_pending, live_outputs, published_events
 
 
-def test_multilevel_nesting_assign_move_cycle_and_leader_guards(tmp_path):
+def test_multilevel_nesting_shared_members_cycles_and_leader_guards(tmp_path):
     graph_dir, *_ = _build_nested_env(tmp_path)
     repo = GroupRepository(graph_dir)
     membership = GroupMembership(repo)
@@ -143,41 +143,52 @@ def test_multilevel_nesting_assign_move_cycle_and_leader_guards(tmp_path):
 
     # Verify dual-role lookups at every level.
     assert repo.node_group_roles("director")[0].id == g_dir.id
-    assert repo.node_group_roles("director")[1] is None
+    assert repo.node_group_roles("director")[1] == []
     assert repo.node_group_roles("lead")[0].id == g_lead.id
-    assert repo.node_group_roles("lead")[1].id == g_dir.id
+    assert [g.id for g in repo.node_group_roles("lead")[1]] == [g_dir.id]
     assert repo.node_group_roles("coder")[0].id == g_coder.id
-    assert repo.node_group_roles("coder")[1].id == g_lead.id
+    assert [g.id for g in repo.node_group_roles("coder")[1]] == [g_lead.id]
     assert repo.node_group_roles("qa")[0] is None
-    assert repo.node_group_roles("qa")[1].id == g_coder.id
+    assert [g.id for g in repo.node_group_roles("qa")[1]] == [g_coder.id]
 
-    # Cycle prevention across all depths.
-    for ancestor, descendant in [("director", "lead"), ("director", "coder"), ("director", "qa"), ("lead", "qa")]:
-        with pytest.raises(GroupConflict, match="循环嵌套"):
-            membership.assign_under(ancestor, descendant, group_name="bad")
+    # Shared member: assign coder under director as well -> coder belongs to BOTH g_lead AND g_dir!
+    shared_dir = membership.assign_under("coder", "director", group_name="项目总监")
+    assert shared_dir.id == g_dir.id
+    assert {m.node_id for m in repo.get(g_dir.id).members} == {"director", "lead", "coder"}
+    assert {m.node_id for m in repo.get(g_lead.id).members} == {"lead", "coder"}
+    assert {g.id for g in repo.parent_groups("coder")} == {g_lead.id, g_dir.id}
+    assert repo.led_group("coder").id == g_coder.id
 
-    # Leader promotion guards: cannot promote a member who already leads a sub-group,
-    # and cannot demote a leader who is already a member of a parent group.
+    # Idempotent re-assign to same target does not duplicate member.
+    again = membership.assign_under("coder", "director", group_name="项目总监")
+    assert again.id == g_dir.id
+    assert len([m for m in repo.get(g_dir.id).members if m.node_id == "coder"]) == 1
+
+    # Mutual / cyclic membership is allowed: director can become a member of lead's group!
+    g_lead_with_dir = membership.assign_under("director", "lead", group_name="研发组长")
+    assert g_lead_with_dir.id == g_lead.id
+    assert {m.node_id for m in repo.get(g_lead.id).members} == {"lead", "coder", "director"}
+    assert [g.id for g in repo.parent_groups("director")] == [g_lead.id]
+    assert repo.led_group("director").id == g_dir.id
+
+    # Self-assignment is still rejected.
+    with pytest.raises(GroupConflict, match="under itself"):
+        membership.assign_under("director", "director", group_name="self")
+
+    # Leader promotion guards: still cannot promote a member who already leads another group,
+    # BUT CAN demote a leader who is also a member of another group (multi-member is allowed!).
     with pytest.raises(GroupConflict, match="组长"):
         membership.set_leader(g_dir.id, expected_leader_id="director", leader_id="lead")
-    with pytest.raises(GroupConflict, match="上级分组"):
-        membership.set_leader(g_coder.id, expected_leader_id="coder", leader_id="qa")
+    promoted = membership.set_leader(g_coder.id, expected_leader_id="coder", leader_id="qa")
+    assert promoted.leader_id == "qa"
+    assert repo.led_group("qa").id == g_coder.id
+    assert repo.led_group("coder") is None
+    assert {g.id for g in repo.parent_groups("coder")} == {g_lead.id, g_dir.id, g_coder.id}
 
-    # Re-parenting a sub-leader moves its entire subtree cleanly:
-    # move coder under director -> g_lead dissolves (only lead left), coder still leads g_coder (coder -> qa).
-    reparented = membership.assign_under("coder", "director", group_name="项目总监")
-    assert reparented.id == g_dir.id
-    assert {m.node_id for m in repo.get(g_dir.id).members} == {"director", "lead", "coder"}
-    assert repo.led_group("lead") is None
-    assert repo.led_group("coder").id == g_coder.id
-    assert repo.parent_group("coder").id == g_dir.id
-    assert repo.parent_group("qa").id == g_coder.id
-
-    # Removing coder from g_dir detaches only from parent group, preserving g_coder!
+    # Removing coder from g_dir detaches ONLY from g_dir, preserving g_lead and g_coder!
     membership.move("coder", None, expected_source=g_dir.id, dissolve_if_singleton=True)
-    assert repo.parent_group("coder") is None
-    assert repo.led_group("coder").id == g_coder.id
-    assert repo.parent_group("qa").id == g_coder.id
+    assert {g.id for g in repo.parent_groups("coder")} == {g_lead.id, g_coder.id}
+    assert "coder" not in {m.node_id for m in repo.get(g_dir.id).members}
 
 
 def test_three_level_delegation_help_escalation_and_tool_binding(tmp_path):
@@ -374,7 +385,7 @@ def test_dual_role_lifecycle_rename_privacy_knowledge_and_departure_restore(tmp_
     with node_rename(str(graph_dir), "lead", "tech_lead"):
         pass
     assert repo.led_group("tech_lead").id == g_lead.id
-    assert repo.parent_group("tech_lead").id == g_dir.id
+    assert [g.id for g in repo.parent_groups("tech_lead")] == [g_dir.id]
     assert repo.get(g_lead.id).leader_id == "tech_lead"
     assert "tech_lead" in {m.node_id for m in repo.get(g_dir.id).members}
 
@@ -434,12 +445,130 @@ def test_schema_v7_migrates_cleanly_to_v8_for_nested_groups(tmp_path):
 
     repo = GroupRepository(graph_dir)
     with repo.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     assert repo.led_group("a").id == "g1"
-    assert repo.parent_group("b").id == "g1"
+    assert [g.id for g in repo.parent_groups("b")] == ["g1"]
 
-    # Immediately supports nesting c under b!
+    # Immediately supports nesting c under b, sharing b under c (cycle), and sharing c under a!
     g2 = GroupMembership(repo).assign_under("c", "b", group_name="Sub")
     assert repo.led_group("b").id == g2.id
-    assert repo.parent_group("b").id == "g1"
-    assert repo.parent_group("c").id == g2.id
+    assert [g.id for g in repo.parent_groups("b")] == ["g1"]
+    assert [g.id for g in repo.parent_groups("c")] == [g2.id]
+    g1_updated = GroupMembership(repo).assign_under("c", "a", group_name="Alpha")
+    assert g1_updated.id == "g1"
+    assert {g.id for g in repo.parent_groups("c")} == {"g1", g2.id}
+    g3 = GroupMembership(repo).assign_under("a", "b", group_name="Sub")
+    assert g3.id == g2.id
+    assert [g.id for g in repo.parent_groups("a")] == [g2.id]
+
+
+def test_shared_member_across_multiple_leaders_and_mutual_delegation(tmp_path):
+    """One shared node (coder) belongs to two leaders (director & lead), plus mutual leader-member."""
+    graph_dir, core, enqueued_tasks, enqueued_pending, _, _ = _build_nested_env(tmp_path)
+    repo = GroupRepository(graph_dir)
+    membership = GroupMembership(repo)
+    mcp_tools = CompanionMcpGroupTools(core)
+
+    # Both director and lead share the same coder node without duplicating it!
+    g_dir = membership.assign_under("coder", "director", group_name="MF_Antigravity")
+    g_lead = membership.assign_under("coder", "lead", group_name="AP_Antigravity")
+    assert g_dir.id != g_lead.id
+    assert {g.id for g in repo.parent_groups("coder")} == {g_dir.id, g_lead.id}
+
+    # listGroup for shared member lists BOTH parent_groups.
+    coder_view = core.group_tasks.list_group("org", "coder", session_id="coder-idle")
+    assert coder_view["is_leader"] is False
+    assert coder_view["is_member"] is True
+    assert {pg["leader_id"] for pg in coder_view["parent_groups"]} == {"director", "lead"}
+
+    # Both leaders dispatch independent tasks to the same coder node concurrently.
+    d_dir = core.group_tasks.dispatch_task(
+        "org", "director", "dir-sess-A",
+        DispatchGroupTask(member_id="coder", title="Director任务", prompt="来自Director"),
+    )
+    d_lead = core.group_tasks.dispatch_task(
+        "org", "lead", "lead-sess-B",
+        DispatchGroupTask(member_id="coder", title="Lead任务", prompt="来自Lead"),
+    )
+    task_dir = d_dir["task"]["id"]
+    sess_dir = d_dir["task"]["member_session_id"]
+    task_lead = d_lead["task"]["id"]
+    sess_lead = d_lead["task"]["member_session_id"]
+    assert sess_dir != sess_lead
+    core.group_tasks.mark_turn_started("org", "coder", task_dir, member_session_id=sess_dir)
+    core.group_tasks.mark_turn_started("org", "coder", task_lead, member_session_id=sess_lead)
+
+    # Context message inside sess_lead identifies lead's group & session_task accurately.
+    ctx_text, _ = build_group_context_message(str(graph_dir / "coder"), "coder", session_id=sess_lead)
+    ctx_payload = json.loads(ctx_text.split("\n")[-1])
+    assert ctx_payload["leader_id"] == "lead"
+    assert ctx_payload["session_task"]["task_id"] == task_lead
+    assert ctx_payload["session_task"]["leader_node_id"] == "lead"
+    assert len(ctx_payload["parent_groups"]) == 2
+
+    # Coder asks for help from sess_lead -> automatically routes to lead (NOT director)!
+    help_res = mcp_tools.ask_group_leader(
+        message="需要确认Lead任务细节",
+        caller={"graph_id": "org", "node_id": "coder", "session_id": sess_lead},
+    )
+    assert help_res["ok"] is True
+    assert help_res["leader_id"] == "lead"
+    assert help_res["leader_session_id"] == "lead-sess-B"
+    assert enqueued_pending[-1]["node_id"] == "lead"
+    assert enqueued_pending[-1]["payload"]["session_id"] == "lead-sess-B"
+
+    # Coder reports result from sess_dir (without passing task_id) -> routes to director's session!
+    rep_dir = mcp_tools.report_group_task_result(
+        summary="Director任务完成",
+        caller={"graph_id": "org", "node_id": "coder", "session_id": sess_dir},
+    )
+    assert rep_dir["ok"] is True
+    assert rep_dir["task"]["id"] == task_dir
+    assert enqueued_pending[-1]["node_id"] == "director"
+    assert enqueued_pending[-1]["payload"]["session_id"] == "dir-sess-A"
+
+    # Coder reports result from sess_lead -> routes to lead's session!
+    rep_lead = mcp_tools.report_group_task_result(
+        summary="Lead任务完成",
+        caller={"graph_id": "org", "node_id": "coder", "session_id": sess_lead},
+    )
+    assert rep_lead["ok"] is True
+    assert rep_lead["task"]["id"] == task_lead
+    assert enqueued_pending[-1]["node_id"] == "lead"
+    assert enqueued_pending[-1]["payload"]["session_id"] == "lead-sess-B"
+
+    # Proactive askGroupLeader from an unrelated session with multiple leaders requires task_id or leader_id.
+    ambiguous = mcp_tools.ask_group_leader(
+        message="请教一个问题",
+        caller={"graph_id": "org", "node_id": "coder", "session_id": "brand-new-sess"},
+    )
+    assert ambiguous["ok"] is False
+    explicit = mcp_tools.ask_group_leader(
+        message="请教Director",
+        leader_id="director",
+        caller={"graph_id": "org", "node_id": "coder", "session_id": "brand-new-sess"},
+    )
+    assert explicit["ok"] is True
+    assert explicit["leader_id"] == "director"
+
+    # Mutual leader-member: director becomes a member of coder's own group!
+    g_coder = membership.assign_under("director", "coder", group_name="后端工程师")
+    assert g_coder.leader_id == "coder"
+    d_mutual = core.group_tasks.dispatch_task(
+        "org", "coder", "coder-lead-sess",
+        DispatchGroupTask(member_id="director", title="反向协作", prompt="请协助评审"),
+    )
+    dir_sess_as_member = d_mutual["task"]["member_session_id"]
+    dir_rep = mcp_tools.report_group_task_result(
+        summary="评审意见已就绪",
+        caller={"graph_id": "org", "node_id": "director", "session_id": dir_sess_as_member},
+    )
+    assert dir_rep["ok"] is True
+    assert enqueued_pending[-1]["node_id"] == "coder"
+    assert enqueued_pending[-1]["payload"]["session_id"] == "coder-lead-sess"
+
+    # listGroup for both sides of the mutual cycle terminates cleanly and shows both roles.
+    dir_cycle_view = core.group_tasks.list_group("org", "director", session_id="dir-sess-A")
+    assert dir_cycle_view["is_leader"] is True
+    assert dir_cycle_view["is_member"] is True
+    assert dir_cycle_view["parent_groups"][0]["leader_id"] == "coder"

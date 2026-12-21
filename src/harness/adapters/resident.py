@@ -35,11 +35,17 @@ class ResidentCliAdapter:
     def prepare(self, context):
         request = load_cli_request(self.harness_id, context)
         argv, options = self.launch_config(request, context)
+        mcp_fingerprint = ""
+        if self.harness_id == "acp_agent":
+            from src.mcp.harness_bridge import acp_mcp_config_fingerprint
+            mcp_fingerprint = acp_mcp_config_fingerprint(request)
         signature = (
             request.binding,
             request.auth_mode,
             request.native_model,
             request.connect_agentpark_mcp,
+            request.mcp_servers,
+            mcp_fingerprint,
             request.session_id,
             request.cwd,
             request.state_dir,

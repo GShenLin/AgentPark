@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { t } from '../../i18n'
-import { readToolsets, toggleTool, validToolsetId, type ToolDefinition, type Toolset } from '../../toolsetEditor'
+import { readToolsets, setExposeMcp, toggleTool, toolsetMcpServerName, validToolsetId, type ToolDefinition, type Toolset } from '../../toolsetEditor'
 import ActionButton from '../ActionButton.vue'
 import SelectionButton from '../SelectionButton.vue'
 import FormTextInput from '../FormTextInput.vue'
@@ -78,7 +78,12 @@ function remove() {
         <nav class="set-list" :aria-label="t('toolsets.list')">
           <SelectionButton v-for="name in names" :key="name" :active="selected === name" @click="selected = name; query = ''">
             <span class="set-name">{{ name }}</span>
-            <template #detail><span class="count">{{ sets[name]?.tools.length }}</span></template>
+            <template #detail>
+              <span class="set-meta">
+                <span v-if="sets[name]?.expose_mcp" class="mcp-badge">{{ t('toolsets.mcpBadge') }}</span>
+                <span class="count">{{ sets[name]?.tools.length }}</span>
+              </span>
+            </template>
           </SelectionButton>
         </nav>
         <div v-if="current" class="set-detail">
@@ -90,6 +95,14 @@ function remove() {
             <span>{{ t('toolsets.description') }}</span>
             <FormTextInput :model-value="current.description" :placeholder="t('toolsets.descriptionPlaceholder')"
               @update:model-value="update({ ...current!, description: $event })" />
+          </label>
+          <label class="expose-mcp-field">
+            <FormCheckbox :model-value="current.expose_mcp === true"
+              @update:model-value="update(setExposeMcp(current!, $event))" />
+            <span class="expose-mcp-copy">
+              <strong>{{ t('toolsets.exposeMcp') }}</strong>
+              <span class="hint">{{ t('toolsets.exposeMcpHint', { server: toolsetMcpServerName(selected) }) }}</span>
+            </span>
           </label>
           <FormTextInput v-model="query" type="search" :placeholder="t('toolsets.search')" :aria-label="t('toolsets.search')" />
           <div v-if="unknown.length" class="unknown-tools" role="alert">
@@ -125,10 +138,15 @@ function remove() {
 .set-list { display: flex; flex-direction: column; gap: 5px; max-height: 65vh; overflow: auto; }
 .set-list button { display: flex; justify-content: space-between; gap: 8px; text-align: left; }
 .set-name { overflow-wrap: anywhere; }
+.set-meta { display: inline-flex; align-items: center; gap: 6px; }
+.mcp-badge { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-subtle); color: var(--text-secondary); }
 .set-detail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .detail-head { justify-content: space-between; }
 h2 { margin: 0 0 5px; font-size: 18px; overflow-wrap: anywhere; }
 .description-field { display: grid; gap: 8px; font-size: 13px; }
+.expose-mcp-field { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: 10px; cursor: pointer; background: var(--bg-secondary); }
+.expose-mcp-field input { margin-top: 3px; }
+.expose-mcp-copy { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
 .tool-list { border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
 .tool-row { display: flex; align-items: flex-start; gap: 12px; padding: 14px; cursor: pointer; background: var(--bg-primary); }
 .tool-row + .tool-row { border-top: 1px solid var(--border-subtle); }

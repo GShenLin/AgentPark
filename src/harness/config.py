@@ -59,6 +59,7 @@ class CliRunRequest:
     auth_mode: str = "provider"
     native_model: str = ""
     connect_agentpark_mcp: bool = False
+    mcp_servers: tuple[str, ...] = ()
     harness_id: str = ""
     acp_config: tuple[str, dict[str, str]] | None = None
     graph_id: str = "default"
@@ -130,6 +131,16 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
     connect_mcp = values.get("connect_agentpark_mcp", False)
     if not isinstance(connect_mcp, bool):
         raise ValueError("Harness connect_agentpark_mcp must be a boolean.")
+    mcp_servers: list[str] = []
+    if harness_id == "acp_agent":
+        from nodes.agent_mcp_loader import MCP_SERVER_NAME_LIST
+        from src.mcp.harness_bridge import AGENTPARK_MCP_SERVER_NAME
+        raw_mcp_servers = values.get("mcp_servers")
+        if raw_mcp_servers is not None:
+            mcp_servers = list(MCP_SERVER_NAME_LIST.parse(raw_mcp_servers))
+        if connect_mcp and AGENTPARK_MCP_SERVER_NAME not in mcp_servers:
+            mcp_servers.insert(0, AGENTPARK_MCP_SERVER_NAME)
+        connect_mcp = AGENTPARK_MCP_SERVER_NAME in mcp_servers
     native_model_raw = values.get("native_model", "")
     if not isinstance(native_model_raw, str):
         raise ValueError("Harness native_model must be a string.")
@@ -209,6 +220,10 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
             group_graph_dir = str(node_root.parent)
             group_id = resolved_group[1].id
             connect_mcp = True
+            if harness_id == "acp_agent":
+                from src.mcp.harness_bridge import AGENTPARK_MCP_SERVER_NAME
+                if AGENTPARK_MCP_SERVER_NAME not in mcp_servers:
+                    mcp_servers.insert(0, AGENTPARK_MCP_SERVER_NAME)
     raw_envelope = context.values.get("input_envelope")
     input_envelope = dict(raw_envelope) if isinstance(raw_envelope, dict) else None
     return CliRunRequest(
@@ -224,6 +239,7 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         auth_mode=raw_auth_mode,
         native_model=native_model,
         connect_agentpark_mcp=connect_mcp,
+        mcp_servers=tuple(mcp_servers),
         harness_id=harness_id,
         graph_id=graph_id,
         acp_config=acp_config,

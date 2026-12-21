@@ -170,3 +170,28 @@ def upgrade_nested_group_members(db):
     except BaseException:
         db.rollback()
         raise
+
+
+def upgrade_multi_group_members(db):
+    """Version 9: allow a node to be a member of multiple groups while leading at most one."""
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 9:
+            db.execute('DROP INDEX IF EXISTS members_unique_role_per_node')
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS members_unique_leader_per_node
+                    ON members(node_id) WHERE role = 'leader'
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS members_by_node
+                    ON members(node_id, role)
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS members_by_group
+                    ON members(group_id)
+            """)
+            db.execute('PRAGMA user_version=9')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

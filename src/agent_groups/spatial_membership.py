@@ -32,17 +32,11 @@ def reconcile(repo, db, group: AgentGroup, bounds: GroupBounds, nodes: list[Spat
     for node_id in members:
         if node_id in existing:
             continue
-        rows = db.execute("SELECT group_id, role FROM members WHERE node_id=?", (node_id,)).fetchall()
+        rows = db.execute("SELECT group_id FROM members WHERE node_id=?", (node_id,)).fetchall()
         for row in rows:
             other = repo.read(db, row["group_id"])
             if other.bounds is not None and other.id != group.id:
                 raise GroupConflict("范围内的 Agent 已属于其他组，请先调整其成员关系。")
-            if row["role"] == "member" and other.id != group.id:
-                raise GroupConflict("范围内的 Agent 已隶属其他上级分组，请先调整其成员关系。")
-        if group.leader_id is not None and (
-            group.leader_id == node_id or group.leader_id in repo.descendant_ids(db, node_id)
-        ):
-            raise GroupConflict("调整边框会形成循环嵌套分组，请先调整成员关系。")
     for member in list(group.members):
         if member.node_id not in members:
             detach_member(repo, db, group, member.node_id, reason="frame_resized")

@@ -12,14 +12,14 @@ export type DirectoryNodeTreeEntry<T extends { id: string }> =
 
 export interface DirectoryGroupIndex {
   ledGroupByNodeId: Map<string, AgentGroup>
-  parentGroupByNodeId: Map<string, AgentGroup>
-  isDescendant: (ancestorId: string, candidateId: string) => boolean
+  parentGroupsByNodeId: Map<string, AgentGroup[]>
+  isMemberOfLeader: (memberId: string, leaderId: string) => boolean
 }
 
-/** Index active board groups by leader role and subordinate (parent) role for tree queries. */
+/** Index active board groups by leader role and all subordinate memberships (many-to-many). */
 export function indexDirectoryGroups(groups: readonly AgentGroup[]): DirectoryGroupIndex {
   const ledGroupByNodeId = new Map<string, AgentGroup>()
-  const parentGroupByNodeId = new Map<string, AgentGroup>()
+  const parentGroupsByNodeId = new Map<string, AgentGroup[]>()
   for (const group of groups) {
     if (group.dissolved || !group.members.length) continue
     const leaderId = group.leader_id && group.members.some(m => m.node_id === group.leader_id)
@@ -28,33 +28,28 @@ export function indexDirectoryGroups(groups: readonly AgentGroup[]): DirectoryGr
     ledGroupByNodeId.set(leaderId, group)
     for (const member of group.members) {
       if (member.node_id !== leaderId) {
-        parentGroupByNodeId.set(member.node_id, group)
+        const list = parentGroupsByNodeId.get(member.node_id)
+        if (list) list.push(group)
+        else parentGroupsByNodeId.set(member.node_id, [group])
       }
     }
   }
 
-  function isDescendant(ancestorId: string, candidateId: string): boolean {
-    if (ancestorId === candidateId) return false
-    const visited = new Set<string>()
-    let current: string | null = candidateId
-    while (current && !visited.has(current)) {
-      visited.add(current)
-      const parent = parentGroupByNodeId.get(current)
-      if (!parent) return false
-      const leaderId = parent.leader_id && parent.members.some(m => m.node_id === parent.leader_id)
-        ? parent.leader_id
-        : parent.members[0]?.node_id ?? null
-      if (!leaderId) return false
-      if (leaderId === ancestorId) return true
-      current = leaderId
-    }
-    return false
+  function isMemberOfLeader(memberId: string, leaderId: string): boolean {
+    const ledGroup = ledGroupByNodeId.get(leaderId)
+    if (!ledGroup) return false
+    return ledGroup.members.some(member => member.node_id === memberId && member.node_id !== leaderId)
   }
 
-  return { ledGroupByNodeId, parentGroupByNodeId, isDescendant }
+  return { ledGroupByNodeId, parentGroupsByNodeId, isMemberOfLeader }
 }
 
-/** Arrange ordered project nodes into top-level rows and recursively nested leader-anchored group trees. */
+/**
+ * Keep every node visible in the top-level directory list in user-arranged order.
+ * Nodes that lead a group render as expandable leader entries listing their direct
+ * member references underneath, allowing the same node to belong to multiple groups
+ * (including mutual leader/member relationships) without hiding it from the main list.
+ */
 export function buildDirectoryNodeTree<T extends { id: string }>(
   orderedNodes: readonly T[],
   groups: readonly AgentGroup[],
@@ -62,7 +57,6 @@ export function buildDirectoryNodeTree<T extends { id: string }>(
   const byId = new Map(orderedNodes.map(node => [node.id, node]))
   const orderRank = new Map(orderedNodes.map((node, index) => [node.id, index]))
   const ledGroupByNodeId = new Map<string, { group: AgentGroup; leader: T; directMembers: T[] }>()
-  const parentGroupByNodeId = new Map<string, AgentGroup>()
 
   for (const group of groups) {
     if (group.dissolved) continue
@@ -75,43 +69,23 @@ export function buildDirectoryNodeTree<T extends { id: string }>(
       .filter(node => node.id !== leader.id)
       .sort((a, b) => (orderRank.get(a.id) ?? 0) - (orderRank.get(b.id) ?? 0))
     ledGroupByNodeId.set(leader.id, { group, leader, directMembers })
-    for (const member of directMembers) {
-      parentGroupByNodeId.set(member.id, group)
-    }
   }
 
-  const visited = new Set<string>()
-
-  function buildEntry(node: T, parentGroup: AgentGroup | null): DirectoryNodeTreeEntry<T> {
-    visited.add(node.id)
+  return orderedNodes.map(node => {
     const led = ledGroupByNodeId.get(node.id)
     if (!led) {
-      return { kind: 'node', node, parentGroup }
-    }
-    const members: DirectoryNodeTreeEntry<T>[] = []
-    for (const child of led.directMembers) {
-      if (!visited.has(child.id)) {
-        members.push(buildEntry(child, led.group))
-      }
+      return { kind: 'node', node, parentGroup: null }
     }
     return {
       kind: 'group',
       group: led.group,
       leader: node,
-      parentGroup,
-      members,
+      parentGroup: null,
+      members: led.directMembers.map(member => ({
+        kind: 'node',
+        node: member,
+        parentGroup: led.group,
+      })),
     }
-  }
-
-  const entries: DirectoryNodeTreeEntry<T>[] = []
-  for (const node of orderedNodes) {
-    if (parentGroupByNodeId.has(node.id) || visited.has(node.id)) continue
-    entries.push(buildEntry(node, null))
-  }
-  for (const node of orderedNodes) {
-    if (!visited.has(node.id)) {
-      entries.push(buildEntry(node, parentGroupByNodeId.get(node.id) ?? null))
-    }
-  }
-  return entries
+  })
 }

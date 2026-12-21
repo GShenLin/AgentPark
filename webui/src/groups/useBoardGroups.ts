@@ -69,7 +69,7 @@ export function useBoardGroups(options: {
       checkCurrent()
       const existing = selectionGroup(current.groups, ids)
       if (existing) { await groupApi.dissolve(graph, existing.id, existing.revision); return }
-      if (current.groups.some(group => group.members.some(member => ids.includes(member.node_id)))) {
+      if (current.groups.some(group => group.bounds !== null && group.members.some(member => ids.includes(member.node_id)))) {
         throw new Error('所选智能体已在组内。框选该组全部成员后按 G 可以解除组队。')
       }
       const bounds = groupBounds(nodes, grid)

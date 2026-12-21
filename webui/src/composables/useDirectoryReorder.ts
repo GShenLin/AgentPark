@@ -8,11 +8,18 @@ type Destination = { element: HTMLElement; mode: DropMode }
 
 export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
   enabled: () => boolean
-  move: (branch: string, source: string, destination: string, side: DirectorySide) => void
+  move: (
+    branch: string,
+    source: string,
+    destination: string,
+    side: DirectorySide,
+    sourceParentGroupId: string | null,
+    destinationParentGroupId: string | null,
+  ) => void
   allowInto?: (branch: string, source: string, destination: string) => boolean
   dropInto?: (branch: string, source: string, destination: string) => void
-  dropUngroup?: (branch: string, source: string) => void
-  onDragState?: (state: { branch: string; key: string } | null) => void
+  dropUngroup?: (branch: string, source: string, sourceParentGroupId: string | null) => void
+  onDragState?: (state: { branch: string; key: string; parentGroupId: string | null } | null) => void
 }) {
   let abort: AbortController | undefined
   let suppressClickUntil = 0
@@ -34,6 +41,7 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
     if (!source) return
     const branch = source.dataset.directorySortBranch!
     const key = source.dataset.directorySortKey!
+    const sourceParentGroupId = source.dataset.directoryParentGroupId || null
     abort?.abort()
     const session = new AbortController()
     abort = session
@@ -51,7 +59,7 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
       active = true
       source.dataset.directoryDragging = ''
       source.setPointerCapture(event.pointerId)
-      options.onDragState?.({ branch, key })
+      options.onDragState?.({ branch, key, parentGroupId: sourceParentGroupId })
       frame = requestAnimationFrame(autoScroll)
     }
 
@@ -72,9 +80,16 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
       }
       const rect = next.getBoundingClientRect()
       const destKey = next.dataset.directorySortKey!
+      const destParentGroupId = next.dataset.directoryParentGroupId || null
       const canInto = Boolean(options.dropInto && options.allowInto?.(branch, key, destKey))
       let mode: DropMode
-      if (canInto && rect.height > 0) {
+      if (destParentGroupId) {
+        if (!canInto) {
+          target = null
+          return
+        }
+        mode = 'into'
+      } else if (canInto && rect.height > 0) {
         const ratio = (y - rect.top) / rect.height
         mode = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'into'
       } else {
@@ -134,11 +149,18 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
           markDestination()
           if (target && options.enabled()) {
             if (target.mode === 'ungroup') {
-              options.dropUngroup?.(branch, key)
+              options.dropUngroup?.(branch, key, sourceParentGroupId)
             } else if (target.mode === 'into') {
               options.dropInto?.(branch, key, target.element.dataset.directorySortKey!)
             } else {
-              options.move(branch, key, target.element.dataset.directorySortKey!, target.mode)
+              options.move(
+                branch,
+                key,
+                target.element.dataset.directorySortKey!,
+                target.mode,
+                sourceParentGroupId,
+                target.element.dataset.directoryParentGroupId || null,
+              )
             }
           }
         }
@@ -169,14 +191,14 @@ export function useDirectoryReorder(nav: Ref<HTMLElement | null>, options: {
     if (!event.altKey || !options.enabled() || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
     const row = rowAt(event.target)
     const branch = row?.dataset.directorySortBranch
-    if (!row || !branch) return
+    if (!row || !branch || row.dataset.directoryParentGroupId) return
     const siblings = Array.from(nav.value?.querySelectorAll<HTMLElement>(rowSelector) ?? [])
-      .filter(item => item.dataset.directorySortBranch === branch)
+      .filter(item => item.dataset.directorySortBranch === branch && !item.dataset.directoryParentGroupId)
     const upward = event.key === 'ArrowUp'
     const target = siblings[siblings.indexOf(row) + (upward ? -1 : 1)]
     if (!target) return
     event.preventDefault()
-    options.move(branch, row.dataset.directorySortKey!, target.dataset.directorySortKey!, upward ? 'before' : 'after')
+    options.move(branch, row.dataset.directorySortKey!, target.dataset.directorySortKey!, upward ? 'before' : 'after', null, null)
   }
 
   onScopeDispose(() => abort?.abort())

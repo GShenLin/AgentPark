@@ -137,7 +137,7 @@ def test_updated_node_config_replaces_stale_legacy_session_meta_selections(tmp_p
     state = {"model": "gpt-6.3-astra", "fast-mode": "fast", "include_effort": True}
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(acp_agent, "AcpClient", lambda *a, **kw: _FakeCodexClient(state=state, calls=calls))
-    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req: [])
+    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req, **kw: [])
 
     updated_node_selections = {"model": "gpt-6.3-astra", "fast-mode": "fast", "reasoning_effort": "low"}
     adapter = acp_agent.Adapter()
@@ -162,7 +162,7 @@ def test_external_acp_node_edit_overrides_session_while_unchanged_preserves_live
     state = {"model": "gpt-6.3-astra", "fast-mode": "fast", "include_effort": True}
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(acp_agent, "AcpClient", lambda *a, **kw: _FakeCodexClient(state=state, calls=calls))
-    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req: [])
+    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req, **kw: [])
 
     initial_node = {"model": "gpt-6.3-astra", "fast-mode": "fast", "reasoning_effort": "low"}
     adapter1 = acp_agent.Adapter()
@@ -217,7 +217,7 @@ def test_new_session_ignores_stale_session_meta_for_external_target(tmp_path, mo
     state = {"model": "gpt-6.3-astra", "fast-mode": "fast", "include_effort": True}
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(acp_agent, "AcpClient", lambda *a, **kw: _FakeCodexClient(state=state, calls=calls))
-    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req: [])
+    monkeypatch.setattr(acp_agent, "build_acp_mcp_servers", lambda req, **kw: [])
 
     adapter = acp_agent.Adapter()
     adapter.open(_make_request(state_dir, cwd), [], {}, ("codex_acp", {}), None)

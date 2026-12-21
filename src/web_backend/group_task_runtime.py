@@ -70,18 +70,26 @@ class GroupTaskRuntime:
         return read_member_live_progress(self.core, graph_id, graph_dir, node_id, session_id)
 
     @staticmethod
-    def _require_role_group(repo: GroupRepository, node_id: str, *, role: Literal["leader", "member"], error_msg: str):
-        led_group, parent_group = repo.node_group_roles(node_id)
-        if led_group is None and parent_group is None:
+    def _require_led_group(repo: GroupRepository, node_id: str, *, error_msg: str):
+        led_group, parent_groups = repo.node_group_roles(node_id)
+        if led_group is None and not parent_groups:
             raise GroupNotFound("current node does not belong to any collaboration group")
-        target = led_group if role == "leader" else parent_group
-        if target is None:
+        if led_group is None:
             raise GroupPermissionError(error_msg)
-        return target
+        return led_group
 
-    def list_group(self, graph_id: str, actor_id: str, *, session_id: str = DEFAULT_SESSION_ID) -> dict[str, Any]:
+    def list_group(
+        self,
+        graph_id: str,
+        actor_id: str,
+        *,
+        session_id: str = DEFAULT_SESSION_ID,
+        active_dispatch_id: str = "",
+    ) -> dict[str, Any]:
         _, _, delegation = self._delegation(graph_id)
-        return delegation.list_node_group(actor_id, session_id=session_id)
+        return delegation.list_node_group(
+            actor_id, session_id=session_id, active_dispatch_id=active_dispatch_id,
+        )
 
     def dispatch_task(
         self,
@@ -93,8 +101,8 @@ class GroupTaskRuntime:
         access_role: Literal["developer", "nondeveloper"] = "developer",
     ) -> dict[str, Any]:
         graph_dir, repo, delegation = self._delegation(graph_id, access_role=access_role)
-        group = self._require_role_group(
-            repo, leader_id, role="leader", error_msg="only the group leader can dispatch tasks to members",
+        group = self._require_led_group(
+            repo, leader_id, error_msg="only the group leader can dispatch tasks to members",
         )
         requested_session = str(command.member_session_id or "").strip()
         member_cfg_path = graph_dir / command.member_id / "config.json"
@@ -215,12 +223,8 @@ class GroupTaskRuntime:
         reported_by_tool: bool = True,
         error: str = "",
     ) -> dict[str, Any]:
-        graph_dir, repo, delegation = self._delegation(graph_id)
-        group = self._require_role_group(
-            repo, member_id, role="member", error_msg="only a group member with a superior leader can report task results",
-        )
-        dispatch, should_deliver = delegation.record_result(
-            group.id,
+        graph_dir, _, delegation = self._delegation(graph_id)
+        dispatch, should_deliver = delegation.record_node_result(
             member_id,
             command,
             member_session_id=member_session_id,
@@ -247,12 +251,8 @@ class GroupTaskRuntime:
         member_session_id: str = "",
         active_dispatch_id: str = "",
     ) -> dict[str, Any]:
-        graph_dir, repo, delegation = self._delegation(graph_id)
-        group = self._require_role_group(
-            repo, member_id, role="member", error_msg="group leader cannot ask themselves for help",
-        )
-        group, dispatch, help_request = delegation.record_help_request(
-            group.id,
+        graph_dir, _, delegation = self._delegation(graph_id)
+        group, dispatch, help_request = delegation.record_node_help_request(
             member_id,
             command,
             member_session_id=member_session_id,

@@ -36,6 +36,9 @@ export const toolsetsZh = {
   'toolsets.empty': '此工具集为空，展开时不会提供任何工具。',
   'toolsets.noMatches': '没有匹配的工具。',
   'toolsets.invalid': '工具集格式不正确，请在 JSON 模式中修正，或重新加载。',
+  'toolsets.mcpBadge': 'MCP',
+  'toolsets.exposeMcp': '暴露为 MCP 服务',
+  'toolsets.exposeMcpHint': '开启并保存后，该工具集将以独立 MCP 服务（{server}）出现在 MCP 服务列表中，可供 ACP 等节点自由选择。',
 }
 
 export const toolsetsEn = {
@@ -76,4 +79,7 @@ export const toolsetsEn = {
   'toolsets.empty': 'This toolset is empty and will expose no tools.',
   'toolsets.noMatches': 'No matching tools.',
   'toolsets.invalid': 'Invalid toolset structure. Correct it in JSON mode or reload.',
+  'toolsets.mcpBadge': 'MCP',
+  'toolsets.exposeMcp': 'Expose as MCP server',
+  'toolsets.exposeMcpHint': 'When enabled and saved, this toolset appears in the MCP server list as {server} and can be selected by ACP and other nodes.',
 }

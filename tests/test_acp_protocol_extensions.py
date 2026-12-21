@@ -118,13 +118,18 @@ def test_acp_mcp_server_injection_and_host_capabilities(tmp_path, monkeypatch):
                 self.on_close()
 
     monkeypatch.setattr(acp_agent, "AcpClient", FakeClient)
-    monkeypatch.setattr(acp_agent, "build_acp_agentpark_mcp_server", lambda g, n: {"name": "agentpark", "command": "py", "args": [], "env": []})
+    monkeypatch.setattr(
+        acp_agent,
+        "build_acp_mcp_servers",
+        lambda req, **kw: [{"name": "agentpark", "command": "py", "args": [], "env": []}],
+    )
     adapter = acp_agent.Adapter()
     req = SimpleNamespace(
         state_dir=tmp_path / "state",
         cwd=str(tmp_path),
         cancel_source=None,
         connect_agentpark_mcp=True,
+        mcp_servers=("agentpark",),
         graph_id="g1",
         node_instance_id="n1",
     )

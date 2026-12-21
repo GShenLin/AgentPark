@@ -17,7 +17,23 @@ from src.tool.tool_module_loader import get_functions_dir, load_tool_module
 from src.tool.tool_prompts import validate_tool_prompts
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TOOLSET_MCP_PREFIX = "toolset."
 ToolEntry = tuple[dict, Callable]
+
+
+def toolset_mcp_server_name(toolset_name: str) -> str:
+    if not isinstance(toolset_name, str) or not _IDENTIFIER.fullmatch(toolset_name):
+        raise ValueError(f"Invalid toolset identifier: {toolset_name!r}")
+    return f"{TOOLSET_MCP_PREFIX}{toolset_name}"
+
+
+def parse_toolset_mcp_server_name(server_name: object) -> str | None:
+    if not isinstance(server_name, str) or not server_name.startswith(TOOLSET_MCP_PREFIX):
+        return None
+    candidate = server_name[len(TOOLSET_MCP_PREFIX):]
+    if not _IDENTIFIER.fullmatch(candidate):
+        return None
+    return candidate
 
 
 def toolsets_path() -> str:
@@ -39,10 +55,16 @@ def validate_structure(payload: object) -> dict:
     for name, definition in sets.items():
         if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
             raise ValueError(f"Invalid toolset identifier: {name!r}")
-        if not isinstance(definition, dict) or set(definition) != {"description", "tools"}:
-            raise ValueError(f"Toolset {name} requires description and tools fields only.")
+        if (
+            not isinstance(definition, dict)
+            or not {"description", "tools"}.issubset(definition)
+            or bool(set(definition) - {"description", "tools", "expose_mcp"})
+        ):
+            raise ValueError(f"Toolset {name} requires description and tools fields (optional expose_mcp boolean).")
         if not isinstance(definition["description"], str) or not isinstance(definition["tools"], list):
             raise ValueError(f"Toolset {name}: description must be text and tools must be a list.")
+        if "expose_mcp" in definition and type(definition["expose_mcp"]) is not bool:
+            raise ValueError(f"Toolset {name}: expose_mcp must be a boolean.")
         seen = set()
         for reference in definition["tools"]:
             split_reference(reference)
@@ -158,6 +180,42 @@ def settings_document() -> dict:
     for name in config["deleted_toolsets"]:
         sets.pop(name, None)
     return {"toolsets": sets, "deleted_toolsets": config["deleted_toolsets"], "tool_prompts": config["tool_prompts"]}
+
+
+def list_exposed_mcp_toolsets() -> list[dict]:
+    config = load_toolset_config()
+    deleted = set(config["deleted_toolsets"])
+    exposed: list[dict] = []
+    for name in sorted(config["toolsets"], key=str.casefold):
+        if name in deleted:
+            continue
+        definition = config["toolsets"][name]
+        if definition.get("expose_mcp") is not True:
+            continue
+        exposed.append({
+            "name": name,
+            "server_name": toolset_mcp_server_name(name),
+            "description": definition["description"],
+            "tools": list(definition["tools"]),
+        })
+    return exposed
+
+
+def exposed_mcp_toolset_definition(toolset_name: str) -> dict | None:
+    if not isinstance(toolset_name, str) or not _IDENTIFIER.fullmatch(toolset_name):
+        return None
+    config = load_toolset_config()
+    if toolset_name in config["deleted_toolsets"]:
+        return None
+    definition = config["toolsets"].get(toolset_name)
+    if not isinstance(definition, dict) or definition.get("expose_mcp") is not True:
+        return None
+    return {
+        "name": toolset_name,
+        "server_name": toolset_mcp_server_name(toolset_name),
+        "description": definition["description"],
+        "tools": list(definition["tools"]),
+    }
 
 
 def validate_toolsets(payload: object) -> None:

@@ -53,18 +53,27 @@ class GroupAgentTools:
         self.runtime = runtime
 
     def _require_roles(self):
-        led_group, parent_group = self.repo.node_group_roles(self.node_id)
-        if led_group is None and parent_group is None:
+        led_group, parent_groups = self.repo.node_group_roles(self.node_id)
+        if led_group is None and not parent_groups:
             # Recheck original bound group to preserve GroupPermissionError on membership revocation.
             self.repo.get(self.group_id, self.node_id)
-        return led_group, parent_group
+        return led_group, parent_groups
 
     def list_group(self, **arguments):
         ListGroup.model_validate(arguments)
         if self.runtime is not None:
-            return self.runtime.list_group(self.graph_id, self.node_id, session_id=self.session_id)
+            return self.runtime.list_group(
+                self.graph_id,
+                self.node_id,
+                session_id=self.session_id,
+                active_dispatch_id=self.active_dispatch_id,
+            )
         self._require_roles()
-        return self.delegation.list_node_group(self.node_id, session_id=self.session_id)
+        return self.delegation.list_node_group(
+            self.node_id,
+            session_id=self.session_id,
+            active_dispatch_id=self.active_dispatch_id,
+        )
 
     def dispatch_group_task(self, **arguments):
         command = DispatchGroupTask.model_validate(arguments)
@@ -106,11 +115,10 @@ class GroupAgentTools:
                 active_dispatch_id=self.active_dispatch_id,
                 reported_by_tool=True,
             )
-        _, parent_group = self._require_roles()
-        if parent_group is None:
+        _, parent_groups = self._require_roles()
+        if not parent_groups:
             raise GroupPermissionError("only a group member with a superior leader can report task results")
-        dispatch, should_deliver = self.delegation.record_result(
-            parent_group.id,
+        dispatch, should_deliver = self.delegation.record_node_result(
             self.node_id,
             command,
             member_session_id=self.session_id,
@@ -129,11 +137,10 @@ class GroupAgentTools:
                 member_session_id=self.session_id,
                 active_dispatch_id=self.active_dispatch_id,
             )
-        _, parent_group = self._require_roles()
-        if parent_group is None:
+        _, parent_groups = self._require_roles()
+        if not parent_groups:
             raise GroupPermissionError("group leader cannot ask themselves for help")
-        group, dispatch, help_request = self.delegation.record_help_request(
-            parent_group.id,
+        group, dispatch, help_request = self.delegation.record_node_help_request(
             self.node_id,
             command,
             member_session_id=self.session_id,
@@ -156,11 +163,11 @@ class GroupAgentTools:
     ):
         resolved_settings = settings if settings is not None else read_group_settings()
         if is_leader is None or is_member is None:
-            led_group, parent_group = self.repo.node_group_roles(self.node_id)
+            led_group, parent_groups = self.repo.node_group_roles(self.node_id)
             if is_leader is None:
                 is_leader = led_group is not None
             if is_member is None:
-                is_member = parent_group is not None
+                is_member = bool(parent_groups)
         items = [("listGroup", ListGroup, self.list_group)]
         if is_leader:
             items.extend([
@@ -255,8 +262,8 @@ def build_group_context_message(
     if not (graph_directory / "groups.sqlite3").is_file():
         return None
     repository = GroupRepository(graph_directory, access_role=access_role)
-    led_group, parent_group = repository.node_group_roles(node_id)
-    if led_group is None and parent_group is None:
+    led_group, parent_groups = repository.node_group_roles(node_id)
+    if led_group is None and not parent_groups:
         return None
     resolved_settings = settings if settings is not None else read_group_settings()
     snapshot = inspect_node_groups(
@@ -264,6 +271,7 @@ def build_group_context_message(
         repository,
         node_id,
         actor_session_id=session_id,
+        active_dispatch_id=active_dispatch_id,
     )
 
     def _compact_member(m: dict[str, Any]) -> dict[str, Any]:
@@ -280,6 +288,15 @@ def build_group_context_message(
             item["sub_group"] = m["sub_group"]
         return item
 
+    def _compact_parent(parent_snap: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "group_id": parent_snap["group_id"],
+            "group_name": parent_snap["group_name"],
+            "leader_id": parent_snap["leader_id"],
+            "leader_name": parent_snap["leader_name"],
+            "members": [_compact_member(m) for m in parent_snap["members"]],
+        }
+
     payload: dict[str, Any] = {
         "group_id": snapshot["group_id"],
         "group_name": snapshot["group_name"],
@@ -291,25 +308,23 @@ def build_group_context_message(
         "members": [_compact_member(m) for m in snapshot["members"]],
     }
     if "parent_group" in snapshot:
-        parent_snap = snapshot["parent_group"]
-        payload["parent_group"] = {
-            "group_id": parent_snap["group_id"],
-            "group_name": parent_snap["group_name"],
-            "leader_id": parent_snap["leader_id"],
-            "leader_name": parent_snap["leader_name"],
-            "members": [_compact_member(m) for m in parent_snap["members"]],
-        }
+        payload["parent_group"] = _compact_parent(snapshot["parent_group"])
+    if "parent_groups" in snapshot:
+        payload["parent_groups"] = [_compact_parent(item) for item in snapshot["parent_groups"]]
     if active_dispatch_id:
         payload["active_task_id"] = active_dispatch_id
-    elif parent_group is not None:
+    elif parent_groups:
         delegation = GroupDelegation(graph_directory, repository)
+        parent_ids = [group.id for group in parent_groups]
         session_dispatch = (
-            delegation.latest_session_dispatch(parent_group.id, node_id, session_id, active_only=True)
-            or delegation.latest_session_dispatch(parent_group.id, node_id, session_id, active_only=False)
+            delegation.latest_session_dispatch_across_groups(parent_ids, node_id, session_id, active_only=True)
+            or delegation.latest_session_dispatch_across_groups(parent_ids, node_id, session_id, active_only=False)
         )
         if session_dispatch is not None:
             payload["session_task"] = {
                 "task_id": session_dispatch.id,
+                "group_id": session_dispatch.group_id,
+                "leader_node_id": session_dispatch.leader_node_id,
                 "title": session_dispatch.title,
                 "status": session_dispatch.status,
                 "leader_session_id": session_dispatch.leader_session_id,
@@ -336,10 +351,10 @@ def bind_group_tools(
     if not (graph_directory / "groups.sqlite3").is_file():
         return False
     repository = GroupRepository(graph_directory, access_role=access_role)
-    led_group, parent_group = repository.node_group_roles(node_id)
-    if led_group is None and parent_group is None:
+    led_group, parent_groups = repository.node_group_roles(node_id)
+    if led_group is None and not parent_groups:
         return False
-    primary_group = led_group if led_group is not None else parent_group
+    primary_group = led_group if led_group is not None else parent_groups[0]
     settings = read_group_settings()
     GroupAgentTools(
         graph_directory,
@@ -354,7 +369,7 @@ def bind_group_tools(
     ).register(
         agent.tools,
         is_leader=led_group is not None,
-        is_member=parent_group is not None,
+        is_member=bool(parent_groups),
         settings=settings,
     )
     built = build_group_context_message(

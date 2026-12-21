@@ -20,10 +20,10 @@ Typical workflow:
 6. If the returned node.wait.timeout is true, the node may still be working. Follow node.wait.next_action: continue get_node_last_message with wait_until_idle=true, or call stop_node if it is stuck.
 7. If node.last_message_truncated is true, or the answer says it is abbreviated, call get_node_memory with pagination when needed for fuller recent context.
 
-Group collaboration workflow (when this node belongs to a group; nested sub-leaders can be both leader and member):
-- Call listGroup to inspect your direct team members (and parent_group if you also report to a superior leader), their Note (specialization), sub_group structure, state, recent_sessions, tools, skills, and node configuration.
-- As group leader (is_leader=true), use dispatchGroupTask(member_id, title, prompt, member_session_id?) to delegate work downward to your direct members asynchronously and listGroupTasks to check running progress or results. Pass member_session_id to continue/rework in an existing member session, or omit it to start a fresh session for independent/parallel tasks. Member results are automatically fed back into your originating session.
-- As a group member (is_member=true), normal chat replies are NOT auto-forwarded to your superior leader. Call askGroupLeader(message, task_id?, pause_for_reply?, artifacts?) for mid-task blockers/help without closing the task, and ALWAYS call reportGroupTaskResult(summary, task_id?, status="completed"|"failed", artifacts?) when a task finishes, fails verification, or hits a blocking anomaly (including follow-up turns in the same session).
+Group collaboration workflow (when this node belongs to one or more groups; a node can lead a group and/or be a member of multiple groups, including mutual leader/member roles):
+- Call listGroup to inspect your direct team members (and parent_groups when you report to one or more leaders), their Note (specialization), sub_group structure, state, recent_sessions, tools, skills, and node configuration.
+- As group leader (is_leader=true), use dispatchGroupTask(member_id, title, prompt, member_session_id?) to delegate work to your direct members asynchronously and listGroupTasks to check running progress or results. Pass member_session_id to continue/rework in an existing member session, or omit it to start a fresh session for independent/parallel tasks. Member results are automatically fed back into your originating session.
+- As a group member (is_member=true), normal chat replies are NOT auto-forwarded to your leader. Call askGroupLeader(message, task_id?, leader_id?, pause_for_reply?, artifacts?) for mid-task blockers/help without closing the task (pass task_id or leader_id when you belong to multiple groups), and ALWAYS call reportGroupTaskResult(summary, task_id?, status="completed"|"failed", artifacts?) when a task finishes, fails verification, or hits a blocking anomaly (including follow-up turns in the same session).
 """.strip()
 
 

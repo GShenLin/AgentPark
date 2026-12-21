@@ -72,8 +72,8 @@ def _open_short_lived_client(req: Any, *, on_update) -> AcpClient:
     )
 
 
-def _mcp_servers_for(req: Any) -> list[dict]:
-    return build_acp_mcp_servers(req)
+def _mcp_servers_for(req: Any, *, mcp_capabilities: dict | None = None) -> list[dict]:
+    return build_acp_mcp_servers(req, mcp_capabilities=mcp_capabilities)
 
 
 def fork_acp_session(config_path: str, config: dict, source_dir: Path, destination: Path) -> None:
@@ -104,7 +104,10 @@ def fork_acp_session(config_path: str, config: dict, source_dir: Path, destinati
                 {
                     "sessionId": source_sid,
                     "cwd": source_req.cwd,
-                    "mcpServers": _mcp_servers_for(source_req),
+                    "mcpServers": _mcp_servers_for(
+                        source_req,
+                        mcp_capabilities=caps.get("mcpCapabilities") if isinstance(caps, dict) else None,
+                    ),
                 },
             )
             new_sid = string_field(response, "sessionId")
@@ -256,7 +259,10 @@ def load_acp_session_history(
             params = {
                 "sessionId": native_session_id,
                 "cwd": req.cwd,
-                "mcpServers": _mcp_servers_for(req),
+                "mcpServers": _mcp_servers_for(
+                    req,
+                    mcp_capabilities=caps.get("mcpCapabilities") if isinstance(caps, dict) else None,
+                ),
             }
             if caps.get("loadSession") is True:
                 response = client.request("session/load", params)
