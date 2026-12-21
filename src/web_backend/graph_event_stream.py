@@ -18,7 +18,7 @@ class _AsyncWaiter:
 
 
 class GraphEventStreamStore:
-    def __init__(self, *, history_limit: int = 1024) -> None:
+    def __init__(self, *, history_limit: int = 4096) -> None:
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
         self._versions: dict[str, int] = {}
@@ -121,6 +121,23 @@ class GraphEventStreamStore:
                 return dict(self._global_history[idx])
         return None
 
+    def _pick_global_batch_locked(self, target_version: int, max_batch: int = 64) -> list[dict[str, Any]]:
+        if self._global_version <= target_version or not self._global_history:
+            return []
+        oldest_version = int(self._global_history[0].get("global_version") or 0)
+        expected_version = target_version + 1
+        if oldest_version > expected_version:
+            return [{
+                "event": "stream_gap",
+                "from_global_version": expected_version,
+                "to_global_version": oldest_version - 1,
+                "global_version": oldest_version - 1,
+            }]
+        start_idx = max(0, expected_version - oldest_version)
+        limit = max(1, int(max_batch or 1))
+        end_idx = min(len(self._global_history), start_idx + limit)
+        return [dict(self._global_history[i]) for i in range(start_idx, end_idx)]
+
     def wait_for_change(self, graph_id: str, last_version: int, timeout: float = 15.0) -> dict[str, Any]:
         safe_graph_id = self._graph_id(graph_id)
         target_version = int(last_version or 0)
@@ -174,6 +191,41 @@ class GraphEventStreamStore:
                 except asyncio.TimeoutError:
                     with self._lock:
                         return self._pick_global_event_locked(target_version)
+        finally:
+            with self._lock:
+                self._async_waiters.discard(waiter)
+
+    async def wait_for_global_changes_async(
+        self,
+        last_version: int,
+        timeout: float = 15.0,
+        max_batch: int = 64,
+    ) -> list[dict[str, Any]]:
+        """Await and drain up to ``max_batch`` global events in a single lock/wake cycle."""
+        target_version = int(last_version or 0)
+        deadline = time.monotonic() + max(0.1, float(timeout or 0.1))
+        waiter = _AsyncWaiter(asyncio.get_running_loop())
+        with self._lock:
+            batch = self._pick_global_batch_locked(target_version, max_batch)
+            if batch:
+                return batch
+            self._async_waiters.add(waiter)
+        try:
+            while True:
+                with self._lock:
+                    batch = self._pick_global_batch_locked(target_version, max_batch)
+                    if batch:
+                        return batch
+                    waiter.event.clear()
+                    waiter.notified = False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                try:
+                    await asyncio.wait_for(waiter.event.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    with self._lock:
+                        return self._pick_global_batch_locked(target_version, max_batch)
         finally:
             with self._lock:
                 self._async_waiters.discard(waiter)

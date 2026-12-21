@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
+import stat as stat_mod
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from fastapi import Request
@@ -28,6 +31,49 @@ NODE_REFERENCE_FIELDS = {
 }
 
 
+_NODE_PRIVACY_CACHE_MAX = 2048
+_NODE_PRIVACY_CACHE: OrderedDict[str, tuple[int, int, int, bool]] = OrderedDict()
+_NODE_PRIVACY_LOCK = Lock()
+
+
+def _cached_node_is_private(config_path: str) -> bool:
+    if not config_path:
+        return False
+    norm = os.path.normcase(os.path.abspath(config_path))
+    try:
+        st = os.stat(config_path)
+    except (FileNotFoundError, NotADirectoryError):
+        with _NODE_PRIVACY_LOCK:
+            _NODE_PRIVACY_CACHE.pop(norm, None)
+        return False
+    if not stat_mod.S_ISREG(st.st_mode):
+        return False
+    sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with _NODE_PRIVACY_LOCK:
+        cached = _NODE_PRIVACY_CACHE.get(norm)
+        if cached is not None and cached[:3] == sig:
+            _NODE_PRIVACY_CACHE.move_to_end(norm)
+            return cached[3]
+    try:
+        is_private = node_config_service.read_persistent_strict(config_path).get("private") is True
+    except NodeConfigReadError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    with _NODE_PRIVACY_LOCK:
+        _NODE_PRIVACY_CACHE[norm] = (*sig, is_private)
+        _NODE_PRIVACY_CACHE.move_to_end(norm)
+        if len(_NODE_PRIVACY_CACHE) > _NODE_PRIVACY_CACHE_MAX:
+            _NODE_PRIVACY_CACHE.popitem(last=False)
+    return is_private
+
+
+def _invalidate_node_privacy(config_path: str) -> None:
+    if not config_path:
+        return
+    norm = os.path.normcase(os.path.abspath(config_path))
+    with _NODE_PRIVACY_LOCK:
+        _NODE_PRIVACY_CACHE.pop(norm, None)
+
+
 class NodeVisibilityService(HostBoundService):
     def _node_config_for_visibility(self, graph_id: str, node_id: str) -> tuple[str, str, str]:
         safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
@@ -37,12 +83,7 @@ class NodeVisibilityService(HostBoundService):
 
     def _node_is_private(self, graph_id: str, node_id: str) -> bool:
         _safe_graph_id, _safe_node_id, config_path = self._node_config_for_visibility(graph_id, node_id)
-        if not config_path or not os.path.isfile(config_path):
-            return False
-        try:
-            return node_config_service.read_persistent_strict(config_path).get("private") is True
-        except NodeConfigReadError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return _cached_node_is_private(config_path)
 
     def private_node_ids(self, graph_id: str) -> set[str]:
         safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
@@ -54,13 +95,8 @@ class NodeVisibilityService(HostBoundService):
             if entry == "agents":
                 continue
             config_path = os.path.join(graph_dir, entry, "config.json")
-            if not os.path.isfile(config_path):
-                continue
-            try:
-                if node_config_service.read_persistent_strict(config_path).get("private") is True:
-                    private_ids.add(entry)
-            except NodeConfigReadError as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            if _cached_node_is_private(config_path):
+                private_ids.add(entry)
         return private_ids
 
     def require_node_visible(
@@ -106,6 +142,7 @@ class NodeVisibilityService(HostBoundService):
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         except NodeConfigWriteError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        _invalidate_node_privacy(config_path)
         self.graph_runtime._log_graph_event(
             safe_graph_id,
             "node_visibility_changed",
@@ -231,13 +268,18 @@ class NodeVisibilityService(HostBoundService):
         payload = dict(event or {})
         if has_owner_access(request):
             return payload
-        private_ids = self.private_node_ids(graph_id)
-        if not private_ids:
+        referenced = {
+            str(payload.get(key) or "").strip()
+            for key in NODE_REFERENCE_FIELDS
+            if str(payload.get(key) or "").strip()
+        }
+        if not referenced:
             return payload
-        for key in NODE_REFERENCE_FIELDS:
-            if str(payload.get(key) or "").strip() in private_ids:
+        safe_graph_id = self.graph_runtime._sanitize_graph_id(graph_id)
+        for node_id in referenced:
+            if self._node_is_private(safe_graph_id, node_id):
                 return {
-                    "graph_id": self.graph_runtime._sanitize_graph_id(graph_id),
+                    "graph_id": safe_graph_id,
                     "event": "graph_changed",
                     "version": int(payload.get("version") or 0),
                 }

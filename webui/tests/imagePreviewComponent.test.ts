@@ -196,7 +196,7 @@ describe('ImageLightbox and ImagePreview interactions', () => {
     expect(img.classList.contains('is-pannable')).toBe(false)
 
     // Click zoom in button twice -> 150% (overflowX=250, overflowY=150)
-    const zoomInButton = document.body.querySelectorAll<HTMLButtonElement>('.image-lightbox-controls button')[2]!
+    const zoomInButton = document.body.querySelectorAll<HTMLButtonElement>('.image-viewer-controls button')[2]!
     zoomInButton.click()
     await nextTick()
     zoomInButton.click()

@@ -197,30 +197,35 @@ class GraphApiDomain(DomainBase):
             while True:
                 if request is not None and await request.is_disconnected():
                     break
-                item = await self.core.graph_events.wait_for_global_change_async(last_version, timeout=15.0)
-                if not isinstance(item, dict):
+                batch = await self.core.graph_events.wait_for_global_changes_async(last_version, timeout=15.0, max_batch=64)
+                if not batch:
                     yield ": keep-alive\n\n"
                     continue
-                last_version = int(item.get("global_version") or last_version)
-                if str(item.get("event") or "").strip() == "stream_gap":
-                    yield encode_event(item)
-                    continue
-                graph_id = self.graph_runtime._sanitize_graph_id(item.get("graph_id") or self.default_graph_id)
-                try:
-                    self.require_graph_visible(graph_id, request)
-                    if str(item.get("event") or "").strip() in {"node_live", "node_session_draft_changed"}:
-                        if item.get("event") == "node_session_draft_changed" and not has_owner_access(request):
-                            continue
-                        node_id = str(item.get("node_instance_id") or item.get("node_id") or "").strip()
-                        self.core.node_ops.require_node_visible(node_id, graph_id, request)
-                except HTTPException as exc:
-                    if exc.status_code == 404:
+                frames: list[str] = []
+                for item in batch:
+                    last_version = int(item.get("global_version") or last_version)
+                    event_name = str(item.get("event") or "").strip()
+                    if event_name == "stream_gap":
+                        frames.append(encode_event(item))
                         continue
-                    raise
-                payload = self.sanitize_graph_event_for_request(graph_id, item, request)
-                payload["graph_id"] = graph_id
-                payload["global_version"] = last_version
-                yield encode_event(payload)
+                    graph_id = self.graph_runtime._sanitize_graph_id(item.get("graph_id") or self.default_graph_id)
+                    try:
+                        self.require_graph_visible(graph_id, request)
+                        if event_name in {"node_live", "node_session_draft_changed"}:
+                            if event_name == "node_session_draft_changed" and not has_owner_access(request):
+                                continue
+                            node_id = str(item.get("node_instance_id") or item.get("node_id") or "").strip()
+                            self.core.node_ops.require_node_visible(node_id, graph_id, request)
+                    except HTTPException as exc:
+                        if exc.status_code == 404:
+                            continue
+                        raise
+                    payload = self.sanitize_graph_event_for_request(graph_id, item, request)
+                    payload["graph_id"] = graph_id
+                    payload["global_version"] = last_version
+                    frames.append(encode_event(payload))
+                if frames:
+                    yield "".join(frames)
 
         return StreamingResponse(
             events(),

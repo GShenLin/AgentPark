@@ -98,3 +98,30 @@ def test_async_global_waiter_receives_publish_and_evict_clears_graph():
     asyncio.run(exercise())
     store.evict_graph("g1")
     assert store.get("g1") == {"graph_id": "g1", "version": 0}
+
+
+def test_async_global_batch_drain_coalesces_burst_and_reports_gap():
+    import asyncio
+
+    store = GraphEventStreamStore()
+    assert store._history_limit == 4096
+    for i in range(100):
+        store.publish("g1", {"event": "node_live", "seq": i})
+
+    async def exercise():
+        first_batch = await store.wait_for_global_changes_async(0, timeout=0.5, max_batch=64)
+        second_batch = await store.wait_for_global_changes_async(first_batch[-1]["global_version"], timeout=0.5, max_batch=64)
+        return first_batch, second_batch
+
+    first_batch, second_batch = asyncio.run(exercise())
+    assert len(first_batch) == 64
+    assert len(second_batch) == 36
+    assert [e["seq"] for e in first_batch + second_batch] == list(range(100))
+
+    small = GraphEventStreamStore(history_limit=2)
+    for i in range(4):
+        small.publish("g1", {"event": "node_live", "seq": i})
+    gap_batch = asyncio.run(small.wait_for_global_changes_async(0, timeout=0.1, max_batch=16))
+    assert len(gap_batch) == 1 and gap_batch[0]["event"] == "stream_gap"
+    after_gap = asyncio.run(small.wait_for_global_changes_async(gap_batch[0]["global_version"], timeout=0.1, max_batch=16))
+    assert [e["seq"] for e in after_gap] == [2, 3]

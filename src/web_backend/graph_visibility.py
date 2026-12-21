@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
+from threading import Lock
 
 from fastapi import Request
 
@@ -13,18 +15,50 @@ from .service_host import HostBoundService
 from .shared import HTTPException
 
 
+_GRAPH_PRIVACY_CACHE_MAX = 256
+_GRAPH_PRIVACY_CACHE: OrderedDict[str, tuple[int, int, int, bool]] = OrderedDict()
+_GRAPH_PRIVACY_LOCK = Lock()
+
+
+def _cached_graph_is_private(config_path: str) -> bool:
+    norm = os.path.normcase(os.path.abspath(config_path))
+    try:
+        st = os.stat(config_path)
+    except FileNotFoundError:
+        with _GRAPH_PRIVACY_LOCK:
+            _GRAPH_PRIVACY_CACHE.pop(norm, None)
+        return False
+    sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with _GRAPH_PRIVACY_LOCK:
+        cached = _GRAPH_PRIVACY_CACHE.get(norm)
+        if cached is not None and cached[:3] == sig:
+            _GRAPH_PRIVACY_CACHE.move_to_end(norm)
+            return cached[3]
+    try:
+        is_private = read_graph_config(config_path).get("private") is True
+    except GraphConfigReadError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    with _GRAPH_PRIVACY_LOCK:
+        _GRAPH_PRIVACY_CACHE[norm] = (*sig, is_private)
+        _GRAPH_PRIVACY_CACHE.move_to_end(norm)
+        if len(_GRAPH_PRIVACY_CACHE) > _GRAPH_PRIVACY_CACHE_MAX:
+            _GRAPH_PRIVACY_CACHE.popitem(last=False)
+    return is_private
+
+
+def _invalidate_graph_privacy(config_path: str) -> None:
+    norm = os.path.normcase(os.path.abspath(config_path))
+    with _GRAPH_PRIVACY_LOCK:
+        _GRAPH_PRIVACY_CACHE.pop(norm, None)
+
+
 class GraphVisibilityService(HostBoundService):
     def _graph_config_path(self, graph_id: str) -> str:
         return os.path.join(runtime_paths._get_graphs_dir(), graph_id, "config.json")
 
     def _graph_is_private(self, graph_id: str) -> bool:
         config_path = self._graph_config_path(graph_id)
-        if not os.path.exists(config_path):
-            return False
-        try:
-            return read_graph_config(config_path).get("private") is True
-        except GraphConfigReadError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return _cached_graph_is_private(config_path)
 
     def require_graph_visible(self, graph_id: str, request: Request | None = None) -> None:
         safe_id = self.graph_runtime._sanitize_graph_id(graph_id)
@@ -63,6 +97,7 @@ class GraphVisibilityService(HostBoundService):
                 write_graph_config(config_path, graph)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            _invalidate_graph_privacy(config_path)
         return {"ok": True, "graph_id": safe_id, "private": private}
 
 

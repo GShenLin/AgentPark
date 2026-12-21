@@ -5,6 +5,7 @@ import { copyPreviewImage, savePreviewImage } from '../imagePreviewActions'
 import { useElementFullscreen } from '../composables/useElementFullscreen'
 import { useImageViewport } from '../composables/useImageViewport'
 import ActionButton from './ActionButton.vue'
+import ImageViewerControls from './ImageViewerControls.vue'
 
 const NOTICE_AUTO_DISMISS_MS = 2500
 
@@ -248,18 +249,17 @@ defineExpose({
     }"
   >
     <div v-if="!isControlledFullscreen && isFullscreen" class="image-preview-standalone-toolbar">
-      <button type="button" class="image-preview-tool" :aria-label="t('image.zoomOut')" :title="t('image.zoomOut')" :disabled="!canZoomOut" @click="zoomOut">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" /></svg>
-      </button>
-      <button type="button" class="image-preview-tool image-preview-zoom-readout" :aria-label="t('image.zoomReset')" :title="t('image.zoomReset')" :disabled="!canZoomOut" @click="resetZoom">
-        {{ zoomPercent }}%
-      </button>
-      <button type="button" class="image-preview-tool" :aria-label="t('image.zoomIn')" :title="t('image.zoomIn')" :disabled="!canZoomIn" @click="zoomIn">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>
-      </button>
-      <button type="button" class="image-preview-tool" :aria-label="t('image.exitFullscreen')" :title="t('image.exitFullscreen')" @click="standaloneFullscreen.exit()">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /></svg>
-      </button>
+      <ImageViewerControls
+        :zoom-percent="zoomPercent"
+        :can-zoom-in="canZoomIn"
+        :can-zoom-out="canZoomOut"
+        :fullscreen="isFullscreen"
+        :show-enter-fullscreen="false"
+        @zoom-in="zoomIn"
+        @zoom-out="zoomOut"
+        @reset-zoom="resetZoom"
+        @toggle-fullscreen="standaloneFullscreen.exit()"
+      />
     </div>
 
     <div ref="stage" class="image-preview-stage" @wheel.prevent="handleWheel">
@@ -311,146 +311,53 @@ defineExpose({
 </template>
 
 <style scoped>
-.image-preview {
-  position: relative;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
+.image-preview { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .image-preview.is-standalone-fullscreen,
 .image-preview:fullscreen {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  width: 100%;
-  height: 100%;
+  position: fixed; inset: 0; z-index: 10000; width: 100%; height: 100%;
   background: var(--ui-dialog-background, var(--bg-primary));
 }
-
 .image-preview-standalone-toolbar {
-  position: absolute;
-  top: max(12px, env(safe-area-inset-top, 0px));
-  right: max(12px, env(safe-area-inset-right, 0px));
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px;
-  border: 1px solid var(--ui-dialog-border);
-  border-radius: 12px;
+  position: absolute; top: max(12px, env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); z-index: 4;
+  display: flex; align-items: center; gap: 6px; padding: 6px;
+  border: 1px solid var(--ui-dialog-border); border-radius: 12px;
   background: color-mix(in srgb, var(--ui-dialog-background, var(--bg-primary)) 88%, transparent);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.22));
+  backdrop-filter: blur(8px); box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.22));
 }
-
-.image-preview-tool {
-  display: inline-grid;
-  place-items: center;
-  min-width: 30px;
-  height: 30px;
-  padding: 0 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
-}
-
-.image-preview-tool:hover:not(:disabled) {
-  border-color: var(--border-light);
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.image-preview-tool:disabled { cursor: default; opacity: 0.45; }
-.image-preview-tool svg { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
-.image-preview-zoom-readout { min-width: 48px; }
-
 .image-preview-stage {
-  position: relative;
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  user-select: none;
-  touch-action: none;
+  position: relative; display: flex; flex: 1; align-items: center; justify-content: center;
+  min-width: 0; min-height: 0; overflow: hidden; user-select: none; touch-action: none;
 }
-
 .image-preview-content {
-  display: block;
-  width: auto;
-  height: auto;
-  min-width: 0;
-  min-height: 0;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: 8px;
-  transform-origin: center center;
-  user-select: none;
-  -webkit-user-drag: none;
-  cursor: default;
+  display: block; width: auto; height: auto; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%;
+  object-fit: contain; border-radius: 8px; transform-origin: center center;
+  user-select: none; -webkit-user-drag: none; cursor: default;
 }
-
 .image-preview.is-fullscreen .image-preview-content { border-radius: 0; }
 .image-preview-content.is-animating { transition: transform 140ms ease-out; }
 .image-preview-content.is-pannable { cursor: grab; }
 .image-preview-content.is-dragging { cursor: grabbing; transition: none; }
-
 .image-preview-feedback {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  z-index: 3;
-  max-width: min(460px, calc(100% - 32px));
-  margin: 0;
-  padding: 7px 14px;
-  border: 1px solid var(--ui-dialog-border);
-  border-radius: 999px;
+  position: absolute; left: 50%; bottom: 16px; z-index: 3; max-width: min(460px, calc(100% - 32px));
+  margin: 0; padding: 7px 14px; border: 1px solid var(--ui-dialog-border); border-radius: 999px;
   background: color-mix(in srgb, var(--ui-dialog-background, var(--bg-primary)) 92%, transparent);
   color: var(--ui-dialog-text, var(--text-primary));
-  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.22));
-  backdrop-filter: blur(8px);
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: center;
-  overflow-wrap: anywhere;
-  transform: translateX(-50%);
-  pointer-events: none;
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.22)); backdrop-filter: blur(8px);
+  font-size: 13px; line-height: 1.4; text-align: center; overflow-wrap: anywhere;
+  transform: translateX(-50%); pointer-events: none;
 }
-
 .image-preview-error {
   border-color: var(--ui-danger-border, rgba(239, 68, 68, 0.45));
   background: color-mix(in srgb, var(--ui-danger-background, var(--ui-dialog-background, #0b1220)) 92%, transparent);
   color: var(--ui-danger-text, #ef4444);
 }
-
 .image-preview-feedback-enter-active,
 .image-preview-feedback-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
 .image-preview-feedback-enter-from,
 .image-preview-feedback-leave-to { opacity: 0; transform: translate(-50%, 6px); }
-
 .image-preview-menu {
-  position: fixed;
-  z-index: 10001;
-  display: grid;
-  min-width: 150px;
-  padding: 5px;
-  color: var(--ui-dialog-text, var(--text-primary));
-  background: var(--ui-dialog-background, var(--bg-primary));
-  border: 1px solid var(--ui-dialog-border);
-  border-radius: var(--ui-control-radius, 8px);
-  box-shadow: var(--ui-dialog-shadow);
+  position: fixed; z-index: 10001; display: grid; min-width: 150px; padding: 5px;
+  color: var(--ui-dialog-text, var(--text-primary)); background: var(--ui-dialog-background, var(--bg-primary));
+  border: 1px solid var(--ui-dialog-border); border-radius: var(--ui-control-radius, 8px); box-shadow: var(--ui-dialog-shadow);
 }
 </style>
