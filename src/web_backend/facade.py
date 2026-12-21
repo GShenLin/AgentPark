@@ -193,6 +193,11 @@ class WebBackendFacade:
             self.core.remote_workspace_api.close()
         except Exception:
             pass
+        try:
+            from src.node_storage.rotating_event_log import flush_graph_event_logs
+            flush_graph_event_logs(timeout=3.0)
+        except Exception:
+            pass
 
     def build(self) -> FastAPI:
         self.register_routes()

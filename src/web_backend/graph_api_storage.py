@@ -132,7 +132,11 @@ class GraphApiStorage(HostBoundService):
         if not os.path.isdir(source_dir):
             return
         for entry in os.listdir(source_dir):
-            if entry in {"config.json", "runner.events.jsonl", "runtime.events.jsonl", ".layout.lock", OWNERSHIP_MARKER, LOCK_FILENAME}:
+            if (
+                entry in {"config.json", "runner.events.jsonl", "runtime.events.jsonl", ".layout.lock", OWNERSHIP_MARKER, LOCK_FILENAME}
+                or entry.startswith("runner.events.jsonl.")
+                or entry.startswith("runtime.events.jsonl.")
+            ):
                 continue
             src_path = os.path.join(source_dir, entry)
             dst_path = os.path.join(graph_dir, entry)

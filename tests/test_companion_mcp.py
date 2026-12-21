@@ -961,6 +961,8 @@ def test_runtime_log_appends_without_stream_publish(monkeypatch, tmp_path):
         node_type_id="agent_node",
         message="running",
     )
+    from src.node_storage.rotating_event_log import flush_graph_event_logs
+    assert flush_graph_event_logs(timeout=3.0) is True
 
     events_path = graphs_dir / "default" / "runtime.events.jsonl"
     events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]

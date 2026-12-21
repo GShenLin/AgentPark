@@ -1,9 +1,11 @@
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 use memchr::memchr_iter;
 use pyo3::exceptions::PyIOError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 pub const FINGERPRINT_LEN: usize = 64;
 
@@ -146,5 +148,72 @@ pub fn read_jsonl_tail_lines(py: Python<'_>, path: &str, limit: usize) -> PyResu
         Ok(reversed_lines)
     });
 
+    result.map_err(|e| PyIOError::new_err(e.to_string()))
+}
+
+fn rotate_file_backups(path: &str, backup_count: usize) -> std::io::Result<()> {
+    if backup_count == 0 {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    }
+    let oldest = format!("{path}.{backup_count}");
+    if Path::new(&oldest).exists() {
+        let _ = std::fs::remove_file(&oldest);
+    }
+    for idx in (1..backup_count).rev() {
+        let src = format!("{path}.{idx}");
+        let dst = format!("{path}.{}", idx + 1);
+        if Path::new(&src).exists() {
+            let _ = std::fs::remove_file(&dst);
+            std::fs::rename(&src, &dst)?;
+        }
+    }
+    let first = format!("{path}.1");
+    if Path::new(path).exists() {
+        let _ = std::fs::remove_file(&first);
+        std::fs::rename(path, &first)?;
+    }
+    Ok(())
+}
+
+/// Appends a pre-serialized UTF-8 JSONL batch, rotating `path -> path.1..path.<backup_count>`
+/// when `current_size > 0 && current_size + payload.len() > max_bytes`.
+#[pyfunction]
+#[pyo3(signature = (path, payload, max_bytes=20971520, backup_count=3))]
+pub fn append_jsonl_batch_rotating(
+    py: Python<'_>,
+    path: &str,
+    payload: &Bound<'_, PyBytes>,
+    max_bytes: u64,
+    backup_count: usize,
+) -> PyResult<bool> {
+    let data = payload.as_bytes().to_vec();
+    if data.is_empty() {
+        return Ok(false);
+    }
+    let path_owned = path.to_string();
+    let result = py.allow_threads(move || -> std::io::Result<bool> {
+        if let Some(parent) = Path::new(&path_owned).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let mut rotated = false;
+        if max_bytes > 0 {
+            if let Ok(meta) = std::fs::metadata(&path_owned) {
+                let current_len = meta.len();
+                if current_len > 0 && current_len.saturating_add(data.len() as u64) > max_bytes {
+                    rotate_file_backups(&path_owned, backup_count)?;
+                    rotated = true;
+                }
+            }
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path_owned)?;
+        file.write_all(&data)?;
+        Ok(rotated)
+    });
     result.map_err(|e| PyIOError::new_err(e.to_string()))
 }

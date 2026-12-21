@@ -12,6 +12,7 @@ extract_runtime_usage_incremental = getattr(_native, "extract_runtime_usage_incr
 scan_record_ids = getattr(_native, "scan_record_ids", None)
 scan_jsonl_lines_for_roles = getattr(_native, "scan_jsonl_lines_for_roles", None)
 read_jsonl_tail_lines = getattr(_native, "read_jsonl_tail_lines", None)
+append_jsonl_batch_rotating = getattr(_native, "append_jsonl_batch_rotating", None)
 
 
 def is_available() -> bool:

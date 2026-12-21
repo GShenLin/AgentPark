@@ -8,6 +8,8 @@ from .node_config_store import NodeConfigStore, NodeDeletingError
 from .node_output_resources import project_output_resources
 from .node_output_hold_store import node_output_hold_store
 from .node_mid_turn_inputs import consume_mid_turn_user_inputs as _consume_node_mid_turn_user_inputs
+from .rotating_event_log import enqueue_graph_event_jsonl as _enqueue_graph_event_jsonl
+from .rotating_event_log import flush_graph_event_logs
 
 
 _JSONL_LOCKS = WeakValueDictionary()

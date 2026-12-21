@@ -29,6 +29,7 @@ fn _agentpark_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(jsonl_scanner::scan_record_ids, m)?)?;
     m.add_function(wrap_pyfunction!(jsonl_scanner::scan_jsonl_lines_for_roles, m)?)?;
     m.add_function(wrap_pyfunction!(jsonl_range::read_jsonl_tail_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(jsonl_range::append_jsonl_batch_rotating, m)?)?;
     m.add_class::<ncc_tracker::NativeNccTracker>()?;
     m.add_class::<vector_index::NativeVectorIndex>()?;
     #[cfg(windows)]

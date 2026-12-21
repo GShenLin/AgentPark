@@ -60,7 +60,7 @@ class GraphRuntimeRegistry(HostBoundService):
             config_path = self._node_config_path(node_id, safe_id)
             if config_path:
                 payload["node_runtime"] = self._node_runtime_event_payload(node_id, config_path)
-        state_store._append_jsonl_line(self._graph_event_log_path(safe_id), payload)
+        state_store._enqueue_graph_event_jsonl(self._graph_event_log_path(safe_id), payload)
         self.core.graph_events.publish(safe_id, payload)
 
     def _append_runtime_log(self, graph_id: str, event: str, **fields) -> None:
@@ -76,7 +76,7 @@ class GraphRuntimeRegistry(HostBoundService):
             if not isinstance(k, str) or not k.strip() or v is None:
                 continue
             payload[k] = v
-        state_store._append_jsonl_line(self._runtime_log_path(safe_id), payload)
+        state_store._enqueue_graph_event_jsonl(self._runtime_log_path(safe_id), payload)
 
     def _sanitize_graph_id(self, graph_id: str | None) -> str:
         raw = str(graph_id or "").strip()
