@@ -1,42 +1,78 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$WorkspaceRoot
+    [string]$WorkspaceRoot,
+    [switch]$ForceRebuild
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
-$nodeWindowRoot = Join-Path ([System.IO.Path]::GetFullPath($WorkspaceRoot)) 'desktop\node-window'
-$manifest = Get-Content -LiteralPath (Join-Path $nodeWindowRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$expectedVersion = [string]$manifest.devDependencies.electron
-if ($expectedVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw 'The node window Electron dependency must use an exact version.'
-}
-$electronRoot = Join-Path $nodeWindowRoot 'node_modules\electron'
 
-function Test-NodeWindowRuntime {
-    foreach ($relative in @('package.json', 'dist\version', 'dist\electron.exe', 'path.txt')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $electronRoot $relative) -PathType Leaf)) { return $false }
+$root = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+$hostRoot = Join-Path $root 'desktop\tauri-host'
+$binDir = Join-Path $hostRoot 'bin'
+$binaryPath = Join-Path $binDir 'AgentParkDesktop.exe'
+$manifestPath = Join-Path $hostRoot 'Cargo.toml'
+
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    throw "Tauri desktop host manifest is missing: $manifestPath"
+}
+
+function Test-DesktopHostUpToDate {
+    if ($ForceRebuild -or -not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
+        return $false
     }
-    $installed = Get-Content -LiteralPath (Join-Path $electronRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $binaryVersion = (Get-Content -LiteralPath (Join-Path $electronRoot 'dist\version') -Raw -Encoding UTF8).Trim().TrimStart('v')
-    $entryPath = (Get-Content -LiteralPath (Join-Path $electronRoot 'path.txt') -Raw -Encoding UTF8).Trim()
-    return $installed.version -eq $expectedVersion -and $binaryVersion -eq $expectedVersion -and $entryPath -eq 'electron.exe'
+    $binaryTime = (Get-Item -LiteralPath $binaryPath).LastWriteTimeUtc
+    $watchPaths = @(
+        (Join-Path $hostRoot 'Cargo.toml'),
+        (Join-Path $hostRoot 'Cargo.lock'),
+        (Join-Path $hostRoot 'build.rs'),
+        (Join-Path $hostRoot 'tauri.conf.json'),
+        (Join-Path $hostRoot 'capabilities'),
+        (Join-Path $hostRoot 'permissions'),
+        (Join-Path $hostRoot 'src'),
+        (Join-Path $hostRoot 'assets'),
+        (Join-Path $hostRoot 'icons')
+    )
+    foreach ($item in $watchPaths) {
+        if (-not (Test-Path -LiteralPath $item)) { continue }
+        $entry = Get-Item -LiteralPath $item
+        if ($entry.PSIsContainer) {
+            foreach ($file in Get-ChildItem -LiteralPath $item -Recurse -File) {
+                if ($file.LastWriteTimeUtc -gt $binaryTime) { return $false }
+            }
+        } elseif ($entry.LastWriteTimeUtc -gt $binaryTime) {
+            return $false
+        }
+    }
+    return $true
 }
 
-if (Test-NodeWindowRuntime) {
-    Write-Host "[INFO] Node window runtime already ready: Electron $expectedVersion"
+if (Test-DesktopHostUpToDate) {
+    Write-Host "[INFO] Desktop host runtime already up to date: $binaryPath"
     exit 0
 }
 
-Write-Host "[INFO] Installing node window runtime: Electron $expectedVersion"
-# Include dev dependencies and run Electron's download hook even under production
-# npm settings. npm uses the checked-in lockfile and its existing download config.
-& npm.cmd ci --prefix $nodeWindowRoot --include=dev --include=optional --ignore-scripts=false --no-audit
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+if (Test-Path -LiteralPath $cargoBin -PathType Container) {
+    $env:Path = "$cargoBin;$env:Path"
+}
+$cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+if (-not $cargoCmd) {
+    throw 'Rust cargo toolchain not found. Install Rust via winget install Rustlang.Rustup and re-run.'
+}
+
+Write-Host "[INFO] Building Tauri desktop host: $hostRoot"
+& $cargoCmd.Source build --release --manifest-path $manifestPath
 if ($LASTEXITCODE -ne 0) {
-    throw "Node window runtime installation failed (npm exit code $LASTEXITCODE)."
+    throw "Tauri desktop host build failed (cargo exit code $LASTEXITCODE)."
 }
-if (-not (Test-NodeWindowRuntime)) {
-    throw 'npm completed but the expected Electron runtime is missing or has the wrong version.'
+
+$builtBinary = Join-Path $hostRoot 'target\release\AgentParkDesktop.exe'
+if (-not (Test-Path -LiteralPath $builtBinary -PathType Leaf)) {
+    throw "Cargo succeeded but expected binary is missing: $builtBinary"
 }
-Write-Host "[INFO] Node window runtime ready: Electron $expectedVersion"
+
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+Copy-Item -LiteralPath $builtBinary -Destination $binaryPath -Force
+Write-Host "[INFO] Desktop host runtime ready: $binaryPath"

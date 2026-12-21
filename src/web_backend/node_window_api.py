@@ -13,6 +13,11 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
+from src.desktop_host import (
+    DESKTOP_HOST_SETUP_HINT,
+    desktop_host_env,
+    desktop_host_executable,
+)
 from src.workspace_settings import get_workspace_root
 from .request_access import is_local_request
 from .node_window_alerts import NodeWindowAlerts
@@ -101,20 +106,18 @@ class NodeWindowApi:
         if os.name != "nt":
             raise HTTPException(501, "当前智能体悬浮窗宿主支持 Windows。")
         root = Path(get_workspace_root())
-        host = root / "desktop" / "node-window"
-        executable = host / "node_modules" / "electron" / "dist" / "electron.exe"
+        executable = desktop_host_executable(root)
         if not executable.is_file():
-            raise HTTPException(503, "智能体窗口运行环境尚未安装，请运行 npm ci --prefix desktop/node-window。")
+            raise HTTPException(503, f"智能体窗口运行环境尚未安装，请运行 {DESKTOP_HOST_SETUP_HINT}。")
         receipts = root / ".runtime" / "node-windows"
         receipts.mkdir(parents=True, exist_ok=True)
         receipt_id = uuid.uuid4().hex
         receipt = receipts / f"{receipt_id}.json"
-        env = dict(os.environ)
-        env.pop("ELECTRON_RUN_AS_NODE", None)
+        env = desktop_host_env(root)
         try:
             with (receipts / "host.log").open("ab") as log:
                 subprocess.Popen(
-                    [str(executable), str(host), f"--origin=http://127.0.0.1:{port}",
+                    [str(executable), f"--origin=http://127.0.0.1:{port}",
                      f"--graph={graph}", f"--node={node}", f"--receipt={receipt_id}",
                      *([f"--session={session_id}"] if session_id else []),
                      *([f"--interaction={request_id}"] if request_id else [])],

@@ -9,7 +9,8 @@ defineProps<{ canUseDeviceChat: boolean }>()
 
 const overlay = (typeof navigator === 'undefined' ? undefined
   : (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay)
-const setCaptionTone = overlay?.visible ? window.agentParkWorkspaceWindow?.setCaptionTone : undefined
+const setCaptionTone = window.agentParkWorkspaceWindow?.setCaptionTone
+const hasNativeCaptionOverlay = Boolean(overlay?.visible && setCaptionTone)
 const restartStatus = ref<'idle' | 'restarting' | 'succeeded' | 'failed'>('idle')
 let successTimer: ReturnType<typeof setTimeout> | undefined
 let stopRestart: (() => void) | undefined
@@ -40,7 +41,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header class="topbar" :class="{ 'native-caption': setCaptionTone }">
+  <header class="topbar" :class="{ 'native-caption': hasNativeCaptionOverlay }">
     <div class="brand">
       <img class="brand-symbol" :src="brandIcon" width="28" height="28" alt="" />
       <span>{{ t('topbar.title') }}</span>

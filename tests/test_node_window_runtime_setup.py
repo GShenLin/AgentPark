@@ -1,9 +1,10 @@
-"""Exercise the Windows startup installer without network or the real node_modules."""
+"""Exercise the Windows Tauri desktop host build script without invoking real cargo."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -12,53 +13,70 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/ensure_node_window_runti
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows desktop runtime setup')
 
 
-@pytest.mark.parametrize('scenario,success,installs', [
-    ('installed', True, False),
-    ('missing', True, True),
-    ('old_binary', True, True),
-    ('missing_executable', True, True),
-    ('npm_failure', False, True),
-    ('incomplete_install', False, True),
+@pytest.mark.parametrize('scenario,success,builds', [
+    ('up_to_date', True, False),
+    ('missing_binary', True, True),
+    ('stale_binary', True, True),
+    ('cargo_failure', False, True),
+    ('missing_output', False, True),
 ])
-def test_runtime_installation_is_verified_and_only_runs_when_needed(tmp_path, scenario, success, installs):
+def test_tauri_host_build_is_verified_and_only_runs_when_needed(tmp_path, scenario, success, builds):
     root = tmp_path / 'workspace with spaces'
-    host = root / 'desktop/node-window'
-    host.mkdir(parents=True)
-    (host / 'package.json').write_text(json.dumps({'devDependencies': {'electron': '44.7.0'}}))
-    electron = host / 'node_modules/electron'
-    if scenario in {'installed', 'old_binary', 'missing_executable'}:
-        (electron / 'dist').mkdir(parents=True)
-        (electron / 'package.json').write_text('{"version":"44.7.0"}')
-        (electron / 'path.txt').write_text('electron.exe')
-        (electron / 'dist/version').write_text('44.6.0' if scenario == 'old_binary' else '44.7.0')
-        if scenario != 'missing_executable':
-            (electron / 'dist/electron.exe').touch()
+    host = root / 'desktop/tauri-host'
+    (host / 'src').mkdir(parents=True)
+    manifest = host / 'Cargo.toml'
+    manifest.write_text('[package]\nname = "agentpark-desktop"\nversion = "0.1.0"\n', encoding='utf-8')
+    src_file = host / 'src/main.rs'
+    src_file.write_text('fn main() {}\n', encoding='utf-8')
+
+    bin_path = host / 'bin/AgentParkDesktop.exe'
+    if scenario in {'up_to_date', 'stale_binary'}:
+        bin_path.parent.mkdir(parents=True, exist_ok=True)
+        bin_path.write_bytes(b'old-exe')
+        now = time.time()
+        if scenario == 'up_to_date':
+            os.utime(src_file, (now - 120, now - 120))
+            os.utime(manifest, (now - 120, now - 120))
+            os.utime(bin_path, (now - 10, now - 10))
+        else:
+            os.utime(bin_path, (now - 120, now - 120))
+            os.utime(src_file, (now - 10, now - 10))
+
     binaries = tmp_path / 'bin'
     binaries.mkdir()
-    installer = binaries / 'fake_install.py'
-    installer.write_text('''import json, os, pathlib, sys
-host = pathlib.Path(sys.argv[3])
-(host / 'npm-args.json').write_text(json.dumps(sys.argv[1:]))
+    fake_cargo = binaries / 'fake_cargo.py'
+    fake_cargo.write_text('''import json, os, pathlib, sys
+manifest = pathlib.Path(sys.argv[sys.argv.index('--manifest-path') + 1])
+host = manifest.parent
+(host / 'cargo-args.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')
 scenario = os.environ['RUNTIME_TEST_SCENARIO']
-if scenario == 'npm_failure': sys.exit(17)
-if scenario == 'incomplete_install': sys.exit(0)
-electron = host / 'node_modules/electron'
-(electron / 'dist').mkdir(parents=True, exist_ok=True)
-(electron / 'package.json').write_text('{"version":"44.7.0"}')
-(electron / 'path.txt').write_text('electron.exe')
-(electron / 'dist/version').write_text('44.7.0')
-(electron / 'dist/electron.exe').touch()
+if scenario == 'cargo_failure':
+    sys.exit(17)
+if scenario == 'missing_output':
+    sys.exit(0)
+out = host / 'target/release/AgentParkDesktop.exe'
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_bytes(b'new-exe')
 ''', encoding='utf-8')
-    (binaries / 'npm.cmd').write_text(
-        f'@echo off\n"{sys.executable}" "{installer}" %*\nexit /b %errorlevel%\n', encoding='utf-8')
-    env = {**os.environ, 'PATH': str(binaries) + os.pathsep + os.environ['PATH'],
-           'RUNTIME_TEST_SCENARIO': scenario, 'NODE_ENV': 'production', 'npm_config_ignore_scripts': 'true'}
-    result = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-                             str(SCRIPT), '-WorkspaceRoot', str(root)],
-                            env=env, capture_output=True, timeout=15)
+    (binaries / 'cargo.cmd').write_text(
+        f'@echo off\n"{sys.executable}" "{fake_cargo}" %*\nexit /b %errorlevel%\n', encoding='utf-8')
+    env = {
+        **os.environ,
+        'PATH': str(binaries) + os.pathsep + os.environ['PATH'],
+        'USERPROFILE': str(tmp_path / 'no-real-cargo'),
+        'RUNTIME_TEST_SCENARIO': scenario,
+    }
+    result = subprocess.run(
+        ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+         str(SCRIPT), '-WorkspaceRoot', str(root)],
+        env=env, capture_output=True, timeout=20,
+    )
     assert (result.returncode == 0) is success, result.stdout + result.stderr
-    invocation = host / 'npm-args.json'
-    assert invocation.exists() is installs
-    if installs:
-        assert json.loads(invocation.read_text()) == ['ci', '--prefix', str(host), '--include=dev', '--include=optional',
-                                                      '--ignore-scripts=false', '--no-audit']
+    invocation = host / 'cargo-args.json'
+    assert invocation.exists() is builds
+    if builds:
+        assert json.loads(invocation.read_text(encoding='utf-8')) == [
+            'build', '--release', '--manifest-path', str(manifest),
+        ]
+    if success and builds:
+        assert bin_path.read_bytes() == b'new-exe'

@@ -1,4 +1,4 @@
-"""Own one Electron overlay via atomic local mailboxes, without a web server."""
+"""Own one native Tauri overlay via atomic local mailboxes, without a web server."""
 import json
 import os
 import subprocess
@@ -7,17 +7,22 @@ import uuid
 import time
 from pathlib import Path
 
+from src.desktop_host import (
+    DESKTOP_HOST_SETUP_HINT,
+    desktop_host_env,
+    desktop_host_executable,
+)
+
 
 class AnnotationHost:
     def __init__(self, root: Path):
         self.identity = uuid.uuid4().hex
         if os.name != 'nt':
             raise RuntimeError('桌面标注目前支持 Windows。')
-        executable = root / 'desktop/node-window/node_modules/electron/dist/electron.exe'
+        executable = desktop_host_executable(root)
         if not executable.is_file():
-            raise RuntimeError('桌面运行环境未安装，请运行 npm ci --prefix desktop/node-window。')
-        env = dict(os.environ)
-        env.pop('ELECTRON_RUN_AS_NODE', None)
+            raise RuntimeError(f'桌面运行环境未安装，请运行 {DESKTOP_HOST_SETUP_HINT}。')
+        env = desktop_host_env(root)
         self._lock = threading.Lock()
         self.mailbox = root / '.runtime/annotations' / self.identity
         self.mailbox.mkdir(parents=True)
@@ -25,8 +30,7 @@ class AnnotationHost:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('ab') as log:
             self.process = subprocess.Popen(
-                [str(executable), str(root / 'desktop/screen-annotations/main.cjs'),
-                 f'--annotation-id={self.identity}', f'--owner-pid={os.getpid()}'],
+                [str(executable), f'--annotation-id={self.identity}', f'--owner-pid={os.getpid()}'],
                 cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )

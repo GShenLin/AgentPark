@@ -215,20 +215,20 @@ def test_invalid_capability_and_extra_command_fields_rejected(tray_api):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows desktop host")
 @pytest.mark.parametrize("open_workspace", [False, True])
-def test_host_launch_is_hidden_and_removes_electron_node_mode(tmp_path, monkeypatch, open_workspace):
+def test_host_launch_is_hidden_and_passes_workspace_root(tmp_path, monkeypatch, open_workspace):
     monkeypatch.setattr(desktop_runtime, "get_workspace_root", lambda: str(tmp_path))
-    executable = tmp_path / "desktop/node-window/node_modules/electron/dist/electron.exe"
+    executable = tmp_path / "desktop/tauri-host/bin/AgentParkDesktop.exe"
     executable.parent.mkdir(parents=True)
     executable.touch()
     launch = Mock()
     monkeypatch.setattr(desktop_runtime.subprocess, "Popen", launch)
-    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
     desktop_runtime.launch_desktop_tray(9898, "a" * 64, open_workspace=open_workspace)
     args, kwargs = launch.call_args
+    assert args[0][0] == str(executable)
     assert "--origin=http://127.0.0.1:9898" in args[0]
     assert "--tray" in args[0]
     assert ("--open-workspace" in args[0]) is open_workspace
-    assert "ELECTRON_RUN_AS_NODE" not in kwargs["env"]
+    assert kwargs["env"]["AGENTPARK_WORKSPACE_ROOT"] == str(tmp_path.resolve())
     assert kwargs["creationflags"] & desktop_runtime.subprocess.CREATE_NO_WINDOW
 
 

@@ -124,7 +124,7 @@ def main():
             held.close()
         # Scope cleanup to executables from the disposable extraction and kit.
         for proc in psutil.process_iter(["name"]):
-            if proc.info["name"].lower() not in ("agentpark.exe","electron.exe","agentparkupdater.exe"):
+            if proc.info["name"].lower() not in ("agentpark.exe","agentparkdesktop.exe","electron.exe","agentparkupdater.exe"):
                 continue
             try:
                 if Path(proc.exe()).is_relative_to(work):

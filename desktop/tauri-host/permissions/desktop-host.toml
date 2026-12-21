@@ -1,0 +1,26 @@
+[[permission]]
+identifier = "allow-desktop-host"
+description = "Allow loopback AgentPark WebUI to invoke workspace and node window commands."
+commands.allow = [
+  "workspace_close",
+  "workspace_set_caption_tone",
+  "node_window_ready",
+  "node_window_fail",
+  "node_window_visibility",
+  "node_window_set_mode",
+  "node_window_retarget",
+  "node_window_toggle_full_screen",
+  "node_window_minimize",
+  "node_window_drag_start",
+  "node_window_drag_move",
+  "node_window_drag_end",
+  "node_window_resize_start",
+  "node_window_resize_move",
+  "node_window_resize_end",
+  "node_window_get_always_on_top",
+  "node_window_set_always_on_top",
+  "node_window_copy_text",
+  "node_window_open_in_browser",
+  "node_window_open_in_workspace",
+  "node_window_close",
+]

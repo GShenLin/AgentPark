@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from src.config_loader import ConfigLoader
+from src.desktop_host import desktop_host_executable
 from .fast_actor.contracts import DEFAULT_FAST_PROVIDER
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -17,12 +18,10 @@ def diagnose_desktop_environment(*, provider_id: str = DEFAULT_FAST_PROVIDER) ->
         'platform': os.name,
         'windows_supported': os.name == 'nt',
     }
-    hud_exe = PROJECT_ROOT / 'desktop/node-window/node_modules/electron/dist/electron.exe'
-    hud_script = PROJECT_ROOT / 'desktop/screen-annotations/main.cjs'
+    hud_exe = desktop_host_executable(PROJECT_ROOT)
     checks['hud_overlay'] = {
-        'ready': bool(os.name == 'nt' and hud_exe.is_file() and hud_script.is_file()),
-        'electron_present': hud_exe.is_file(),
-        'script_present': hud_script.is_file(),
+        'ready': bool(os.name == 'nt' and hud_exe.is_file()),
+        'desktop_host_present': hud_exe.is_file(),
     }
     try:
         import cv2  # noqa: F401

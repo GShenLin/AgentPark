@@ -5,20 +5,23 @@ from pathlib import Path
 
 import uvicorn
 
+from src.desktop_host import (
+    DESKTOP_HOST_SETUP_HINT,
+    desktop_host_env,
+    desktop_host_executable,
+)
 from src.workspace_settings import get_workspace_root
 
 
 def launch_desktop_tray(port: int, token: str, *, open_workspace: bool = False) -> None:
     root = Path(get_workspace_root())
-    host = root / "desktop" / "node-window"
-    executable = host / "node_modules" / "electron" / "dist" / "electron.exe"
+    executable = desktop_host_executable(root)
     if not executable.is_file():
-        raise RuntimeError("Desktop runtime missing; run npm ci --prefix desktop/node-window")
+        raise RuntimeError(f"Desktop runtime missing; run {DESKTOP_HOST_SETUP_HINT}")
     logs = root / ".runtime" / "node-windows"
     logs.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env.pop("ELECTRON_RUN_AS_NODE", None)
-    command = [str(executable), str(host), "--tray", f"--origin=http://127.0.0.1:{port}", f"--token={token}"]
+    env = desktop_host_env(root)
+    command = [str(executable), "--tray", f"--origin=http://127.0.0.1:{port}", f"--token={token}"]
     if open_workspace:
         command.append("--open-workspace")
     with (logs / "host.log").open("ab") as log:

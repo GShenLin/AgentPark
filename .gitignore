@@ -109,3 +109,8 @@ config/
 *.p12
 *.pfx
 *.sqlite3
+
+# Tauri desktop host build artifacts
+/desktop/tauri-host/target/
+/desktop/tauri-host/bin/
+

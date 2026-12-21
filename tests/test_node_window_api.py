@@ -13,7 +13,7 @@ from src.web_backend.graph_event_stream import GraphEventStreamStore
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(node_window_api, "get_workspace_root", lambda: str(tmp_path))
-    executable = tmp_path / "desktop/node-window/node_modules/electron/dist/electron.exe"
+    executable = tmp_path / "desktop/tauri-host/bin/AgentParkDesktop.exe"
     executable.parent.mkdir(parents=True)
     executable.touch()
     core = SimpleNamespace(graph_events=GraphEventStreamStore(), node_ops=SimpleNamespace(
@@ -39,16 +39,16 @@ def client(app, host='127.0.0.1'):
     return TestClient(app, base_url='http://127.0.0.1:8788', client=(host, 12345))
 
 
-def test_launch_uses_bound_listener_not_host_header_and_waits_for_readiness(setup, monkeypatch):
-    app, calls, _, _ = setup
-    monkeypatch.setenv('ELECTRON_RUN_AS_NODE', '1')
+def test_launch_uses_bound_listener_not_host_header_and_waits_for_readiness(setup):
+    app, calls, executable, _ = setup
     response = client(app).post('/api/nodes/instances/Agent%20A/open-window?graph_id=图', headers={'host': 'attacker.example:9999'})
     assert response.status_code == 200
     argv, kwargs = calls[0]
+    assert argv[0] == str(executable)
     assert '--origin=http://127.0.0.1:8788' in argv
     assert '--graph=图' in argv and '--node=Agent A' in argv
     assert not any(arg.startswith('--session=') for arg in argv)
-    assert 'ELECTRON_RUN_AS_NODE' not in kwargs['env']
+    assert kwargs['env']['AGENTPARK_WORKSPACE_ROOT'] == str(executable.parents[3].resolve())
     assert not kwargs.get('shell')
 
 
@@ -70,13 +70,13 @@ def test_missing_host_is_actionable_not_a_fake_success(setup):
     executable.unlink()
     response = client(app).post('/api/nodes/instances/Agent/open-window')
     assert response.status_code == 503
-    assert 'npm ci' in response.json()['detail']
+    assert 'ensure_node_window_runtime.ps1' in response.json()['detail']
     assert not calls
 
 
 def test_renderer_failure_is_propagated(setup, monkeypatch):
     app, _, executable, _ = setup
-    root = executable.parents[5]
+    root = executable.parents[3]
 
     def launch(argv, **_kwargs):
         receipt = next(arg.removeprefix('--receipt=') for arg in argv if arg.startswith('--receipt='))

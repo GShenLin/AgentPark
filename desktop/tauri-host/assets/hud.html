@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>AgentPark 桌面控制状态</title>
+  <link rel="stylesheet" href="hud.css">
+</head>
+<body>
+  <div id="pill">
+    <span class="dot" id="dot"></span>
+    <span id="status">AgentPark 正在控制桌面</span>
+    <span id="step"></span>
+    <button id="pauseBtn" type="button">暂停 (Esc)</button>
+    <button id="stopBtn" type="button">停止 (Esc×2)</button>
+  </div>
+  <script src="hud.js"></script>
+</body>
+</html>

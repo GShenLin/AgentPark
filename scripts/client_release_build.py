@@ -18,7 +18,9 @@ WIN_VERSION = r"(?m)^WINDOWS_BUILD = (\d+)$"
 ANDROID_CODE = r"(?m)^ *versionCode (\d+)$"
 ANDROID_NAME = r"(?m)^ *versionName '([0-9]+\.[0-9]+\.[0-9]+)'$"
 PUBLIC_CONFIG = "config/config.json"
-DESKTOP = "desktop/node-window"
+DESKTOP_ASSETS = "desktop/node-window/assets"
+DESKTOP_HOST = "desktop/tauri-host"
+DESKTOP_HOST_BIN = "desktop/tauri-host/bin/AgentParkDesktop.exe"
 ASSET_DIRS = (".agents/skills", "agent", "docs", "nodes", "functions", "theme", "plugins", "prompt", "instruction")
 
 
@@ -71,19 +73,20 @@ def payload(source, tree, scratch):
             shutil.rmtree(dest)
         if (source / name).is_dir():
             shutil.copytree(source / name, dest)
-    desktop = tree / DESKTOP
-    fresh = source / DESKTOP
-    runtime = "node_modules/electron/dist"
-    same_runtime = (desktop / "package-lock.json").read_bytes() == (fresh / "package-lock.json").read_bytes()
-    if same_runtime:
-        shutil.move(desktop / runtime, scratch / "electron")
-    else:
-        subprocess.run(["npm.cmd", "ci"], cwd=fresh, check=True)
-        shutil.move(fresh / runtime, scratch / "electron")
-    shutil.rmtree(desktop)
-    shutil.copytree(fresh, desktop, ignore=shutil.ignore_patterns("node_modules", "*.test.cjs"))
-    (desktop / runtime).parent.mkdir(parents=True)
-    shutil.move(scratch / "electron", desktop / runtime)
+    desktop_root = tree / "desktop"
+    if desktop_root.exists():
+        shutil.rmtree(desktop_root)
+    if (source / DESKTOP_ASSETS).is_dir():
+        shutil.copytree(source / DESKTOP_ASSETS, tree / DESKTOP_ASSETS)
+    host_src = source / DESKTOP_HOST
+    built_exe = source / DESKTOP_HOST_BIN
+    if not built_exe.is_file():
+        ps = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+              str(source / "scripts/ensure_node_window_runtime.ps1"), "-WorkspaceRoot", str(source)]
+        subprocess.run(ps, cwd=source, check=True)
+    target_exe = tree / DESKTOP_HOST_BIN
+    target_exe.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(built_exe, target_exe)
     for name in ("SOUL.md", "IDENTITY.md", "config/modelProvider.README.md"):
         shutil.copyfile(source / name, tree / name)
     config = json.loads((source / PUBLIC_CONFIG).read_bytes())
