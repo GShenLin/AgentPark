@@ -46,7 +46,11 @@ vi.mock('../src/queuedMessagesApi', async importOriginal => ({
   ...await importOriginal<typeof import('../src/queuedMessagesApi')>(),
   readMessageQueue: vi.fn(async () => ({ items: [] })),
 }))
-const processApi = vi.hoisted(() => ({ getHarnessProcess: vi.fn(), controlHarnessProcess: vi.fn() }))
+const processApi = vi.hoisted(() => ({
+  getHarnessProcess: vi.fn(),
+  listGraphHarnessProcesses: vi.fn(),
+  controlHarnessProcess: vi.fn(),
+}))
 vi.mock('../src/harnessApi', () => ({ ...processApi, harnessNodeTypes: new Set(['codex_node']) }))
 
 type Element = { type: string; children: Element[]; parent: Element | null; props: Record<string, any>; text: string }
@@ -405,10 +409,19 @@ function bubble(target: Element, name: 'onClick' | 'onPointerdown') {
 }
 
 test('Harness status, error and blank space open the card; process buttons act without opening or dragging', async () => {
-  processApi.getHarnessProcess.mockResolvedValue({ state: 'error', error: 'Provider configuration error' })
-  processApi.controlHarnessProcess.mockResolvedValue({ state: 'ready', error: '' })
+  processApi.listGraphHarnessProcesses.mockResolvedValue({
+    graph_id: 'graph',
+    processes: [{ harness_id: 'codex', graph_id: 'graph', node_id: 'Agent', state: 'error', error: 'Provider configuration error' }],
+  })
+  processApi.controlHarnessProcess.mockResolvedValue({
+    harness_id: 'codex',
+    graph_id: 'graph',
+    node_id: 'Agent',
+    state: 'ready',
+    error: '',
+  })
   const c = mountCard(false, 'codex_node', false)
-  await nextTick(); await nextTick()
+  await nextTick(); await nextTick(); await nextTick()
   const controls = walk(c.root).find(node => node.props.class === 'harness-process-controls')!
   const status = walk(controls).find(node => node.props.role === 'status')!
   const error = walk(controls).find(node => node.props.role === 'alert')!

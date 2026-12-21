@@ -168,6 +168,8 @@ async function deleteRoom(id: string) {
 async function poll() {
   clearTimeout(timer)
   if (controller.signal.aborted || polling === api) return
+  const hidden = typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden')
+  if (hidden) return
   const source = api
   const revision = dialogRevision
   polling = source
@@ -183,7 +185,10 @@ async function poll() {
   } finally {
     if (polling === source) {
       polling = undefined
-      if (!controller.signal.aborted) timer = setTimeout(poll, unavailable ? 10000 : 2000)
+      const stillHidden = typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden')
+      if (!controller.signal.aborted && !stillHidden) {
+        timer = setTimeout(poll, unavailable ? 10000 : 2000)
+      }
     }
   }
 }

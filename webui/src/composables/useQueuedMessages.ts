@@ -1,5 +1,17 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { changeQueuedMessage, readMessageQueue, type MessageQueue, type QueueAction, type QueueTarget } from '../queuedMessagesApi'
+import { subscribeAppEvents } from './useAppEventStream'
+
+const ACTIVE_QUEUE_POLL_MS = 1500
+const IDLE_QUEUE_POLL_MS = 6000
+const QUEUE_WAKE_EVENTS = new Set([
+  'emit_enqueued',
+  'node_session_enqueued',
+  'node_dequeue',
+  'node_input_committed',
+  'executor_task_finished',
+  'stream_gap',
+])
 
 export function useQueuedMessages(target: () => QueueTarget, refreshKey: () => unknown,
   onCreatedSession?: (id: string) => void) {
@@ -12,6 +24,17 @@ export function useQueuedMessages(target: () => QueueTarget, refreshKey: () => u
   let revision = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
+
+  const isDocumentHidden = () =>
+    typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden')
+
+  function nextDelay(): number {
+    const current = queue.value
+    if (current && (current.items.length > 0 || current.state === 'working')) {
+      return ACTIVE_QUEUE_POLL_MS
+    }
+    return IDLE_QUEUE_POLL_MS
+  }
 
   async function refresh() {
     const selection = target(), generation = epoch, version = ++revision
@@ -27,10 +50,34 @@ export function useQueuedMessages(target: () => QueueTarget, refreshKey: () => u
     }
   }
   async function poll() {
+    if (disposed || isDocumentHidden()) return
     const generation = epoch
     await refresh()
-    if (!disposed && epoch === generation) timer = setTimeout(poll, 1500)
+    if (!disposed && epoch === generation && !isDocumentHidden()) {
+      timer = setTimeout(poll, nextDelay())
+    }
   }
+  const onVisibilityChange = () => {
+    if (isDocumentHidden()) {
+      clearTimeout(timer)
+      timer = undefined
+      return
+    }
+    clearTimeout(timer)
+    void poll()
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+  const unsubscribe = subscribeAppEvents(event => {
+    if (disposed || isDocumentHidden()) return
+    const eventName = String(event.event || '').trim()
+    if (!QUEUE_WAKE_EVENTS.has(eventName)) return
+    const selection = target()
+    if (eventName !== 'stream_gap' && (event.graph_id !== selection.graph || event.node_instance_id !== selection.node)) return
+    clearTimeout(timer)
+    void poll()
+  })
   async function act(id: string, action: QueueAction): Promise<boolean> {
     if (busyId.value) return false
     const selection = target(), generation = epoch
@@ -66,6 +113,12 @@ export function useQueuedMessages(target: () => QueueTarget, refreshKey: () => u
     void poll()
   }, { immediate: true })
   watch(refreshKey, () => { void refresh() })
-  onScopeDispose(() => { disposed = true; ++epoch; clearTimeout(timer) })
+  onScopeDispose(() => {
+    disposed = true
+    ++epoch
+    clearTimeout(timer)
+    unsubscribe()
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
   return { queue, error, busyId, act, refresh }
 }

@@ -1,48 +1,61 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import ActionButton from './ActionButton.vue'
-import { controlHarnessProcess, getHarnessProcess, type HarnessProcess } from '../harnessApi'
+import { controlHarnessProcess } from '../harnessApi'
+import {
+  patchHarnessProcess,
+  subscribeHarnessProcess,
+  type HarnessProcessSubscription,
+} from '../composables/useHarnessProcessStore'
 import { t } from '../i18n'
 
 const props = defineProps<{ nodeId: string; graphId: string }>()
-const state = ref<HarnessProcess | null>(null)
-const error = ref('')
+const subscription = shallowRef<HarnessProcessSubscription | null>(null)
+const actionError = ref('')
 const pending = ref<'start' | 'stop' | ''>('')
 let disposed = false
 let generation = 0
 let actionGeneration = 0
-let timer: ReturnType<typeof setTimeout> | undefined
 
-async function refresh(version: number) {
-  try {
-    const result = await getHarnessProcess(props.nodeId, props.graphId)
-    if (!disposed && version === generation) { state.value = result; error.value = '' }
-  } catch (value) {
-    if (!disposed && version === generation) error.value = value instanceof Error ? value.message : String(value)
-  } finally {
-    if (!disposed && version === generation) timer = setTimeout(() => refresh(version), 2000)
-  }
+const state = computed(() => subscription.value?.state.value ?? null)
+const error = computed(() => actionError.value || subscription.value?.error.value || '')
+
+function bind(graphId: string, nodeId: string) {
+  subscription.value?.release()
+  subscription.value = graphId && nodeId ? subscribeHarnessProcess(graphId, nodeId) : null
 }
+
 async function act(action: 'start' | 'stop') {
   pending.value = action
-  error.value = ''
+  actionError.value = ''
   const version = generation
   const actionVersion = ++actionGeneration
   try {
     const result = await controlHarnessProcess(props.nodeId, props.graphId, action)
-    if (!disposed && version === generation && actionVersion === actionGeneration) state.value = result
+    if (!disposed && version === generation && actionVersion === actionGeneration) {
+      patchHarnessProcess(result)
+    }
   } catch (value) {
-    if (!disposed && version === generation && actionVersion === actionGeneration) error.value = value instanceof Error ? value.message : String(value)
-  } finally { if (version === generation && actionVersion === actionGeneration) pending.value = '' }
+    if (!disposed && version === generation && actionVersion === actionGeneration) {
+      actionError.value = value instanceof Error ? value.message : String(value)
+    }
+  } finally {
+    if (version === generation && actionVersion === actionGeneration) pending.value = ''
+  }
 }
-watch(() => [props.nodeId, props.graphId], () => {
+
+watch(() => [props.nodeId, props.graphId] as const, ([nodeId, graphId]) => {
   generation++
-  if (timer) clearTimeout(timer)
-  state.value = null
+  actionError.value = ''
   pending.value = ''
-  void refresh(generation)
+  bind(graphId, nodeId)
 }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer) })
+
+onBeforeUnmount(() => {
+  disposed = true
+  subscription.value?.release()
+  subscription.value = null
+})
 </script>
 
 <template>

@@ -131,6 +131,13 @@ export function discoverAcp(config: AcpConfig, change?: [string, string | boolea
 export function listHarnessProcesses(id: string): Promise<{ processes: HarnessProcess[] }> {
   return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/processes`)
 }
+export function listGraphHarnessProcesses(
+  graphId: string,
+  nodeIds?: string[],
+): Promise<{ graph_id: string; processes: HarnessProcess[] }> {
+  const query = nodeIds && nodeIds.length > 0 ? `?node_ids=${encodeURIComponent(nodeIds.join(','))}` : ''
+  return requestApiJson(getActiveApiBase(), `/api/graphs/${encodeURIComponent(graphId)}/harness-processes${query}`)
+}
 export function getHarnessProcess(nodeId: string, graphId: string): Promise<HarnessProcess> {
   return requestApiJson(getActiveApiBase(), `/api/nodes/instances/${encodeURIComponent(nodeId)}/harness-process?graph_id=${encodeURIComponent(graphId)}`)
 }

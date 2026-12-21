@@ -71,3 +71,49 @@ def test_process_management_requires_owner_and_harness_node(api):
     assert remote.get('/api/harnesses/pi/processes').status_code == 403
     path.write_text(json.dumps({'type_id': 'agent_node'}), encoding='utf8')
     assert TestClient(app, client=('127.0.0.1', 123)).get(url).status_code == 400
+
+
+def test_graph_processes_batches_many_nodes_in_single_request(tmp_path, monkeypatch):
+    graph_dir = tmp_path / 'g'
+    graph_dir.mkdir()
+    for idx in range(25):
+        node_dir = graph_dir / f'codex_{idx}'
+        node_dir.mkdir()
+        (node_dir / 'config.json').write_text(json.dumps({'type_id': 'codex_node'}), encoding='utf8')
+    plain = graph_dir / 'plain_agent'
+    plain.mkdir()
+    (plain / 'config.json').write_text(json.dumps({'type_id': 'agent_node'}), encoding='utf8')
+
+    manager = HarnessProcesses()
+    monkeypatch.setattr(HarnessProcesses, 'instance', lambda: manager)
+
+    def resolve(graph, node):
+        candidate = graph_dir / node / 'config.json'
+        if not candidate.is_file():
+            raise HTTPException(404)
+        return node
+
+    graph = SimpleNamespace(
+        _sanitize_graph_id=lambda g: g or 'g',
+        _graph_dir=lambda g: str(graph_dir),
+        _resolve_existing_node_id=resolve,
+        _node_config_path=lambda node, g: str(graph_dir / node / 'config.json'),
+    )
+    domain = HarnessApiDomain(SimpleNamespace(graph_runtime=graph))
+    app = FastAPI()
+    app.get('/api/graphs/{graph_id}/harness-processes')(domain.graph_processes)
+
+    local = TestClient(app, client=('127.0.0.1', 123))
+    resp = local.get('/api/graphs/g/harness-processes?node_ids=codex_0,codex_1,plain_agent,missing_node')
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body['graph_id'] == 'g'
+    assert [item['node_id'] for item in body['processes']] == ['codex_0', 'codex_1']
+    assert all(item['harness_id'] == 'codex' and item['state'] == 'stopped' for item in body['processes'])
+
+    full = local.get('/api/graphs/g/harness-processes')
+    assert full.status_code == 200
+    assert len(full.json()['processes']) == 25
+
+    remote = TestClient(app, client=('203.0.113.7', 123))
+    assert remote.get('/api/graphs/g/harness-processes').status_code == 403

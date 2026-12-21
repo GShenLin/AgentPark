@@ -3,6 +3,19 @@ import type { MessageEnvelope } from '../api'
 import { readSessionHistory, readSessionLive, stopSessionTurn, type SessionLive, type SessionTarget } from '../nodeSessionsApi'
 import { subscribeAppEvents } from './useAppEventStream'
 
+const ACTIVE_LIVE_POLL_MS = 450
+const INITIAL_LIVE_POLL_MS = 1100
+const IDLE_LIVE_POLL_MS = 4000
+const LIVE_WAKE_EVENTS = new Set([
+  'emit_enqueued',
+  'node_session_enqueued',
+  'node_dequeue',
+  'node_input_committed',
+  'executor_task_finished',
+  'work_persisted_alert',
+  'stream_gap',
+])
+
 export function useNodeSessionChat(target: SessionTarget, sessionId: string, report: (message: string) => void,
   onHistory?: (messages: MessageEnvelope[]) => void) {
   // History is replaced as a snapshot and is never edited in place while the
@@ -22,16 +35,22 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
   let polling = false
   let refreshRequested = false
 
+  const isDocumentHidden = () =>
+    typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden')
+
   function refresh() {
+    if (isDocumentHidden()) return
     if (polling) {
       refreshRequested = true
       return
     }
     clearTimeout(timer)
+    timer = undefined
     void poll()
   }
 
   async function poll() {
+    if (controller.signal.aborted || isDocumentHidden()) return
     polling = true
     const signal = controller.signal
     try {
@@ -71,9 +90,19 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
       polling = false
       if (!signal.aborted) {
         loading.value = false
-        const delay = refreshRequested ? 0 : live.value?.active_turn_id ? 450 : 1100
-        refreshRequested = false
-        timer = setTimeout(poll, delay)
+        if (!isDocumentHidden()) {
+          const snapshot = live.value
+          const active = !!snapshot?.active_turn_id || snapshot?.node_state === 'working'
+          const delay = refreshRequested
+            ? 0
+            : active
+              ? ACTIVE_LIVE_POLL_MS
+              : snapshot === null
+                ? INITIAL_LIVE_POLL_MS
+                : IDLE_LIVE_POLL_MS
+          refreshRequested = false
+          timer = setTimeout(poll, delay)
+        }
       }
     }
   }
@@ -87,11 +116,35 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
     finally { stopping.value = false }
   }
 
+  const onVisibilityChange = () => {
+    if (isDocumentHidden()) {
+      clearTimeout(timer)
+      timer = undefined
+      return
+    }
+    refresh()
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+
   const unsubscribe = subscribeAppEvents(event => {
-    if (event.graph_id === target.graphId && event.node_instance_id === target.nodeId && event.session_id === sessionId
-      && (event.event === 'node_session_enqueued' || event.event === 'work_persisted_alert')) refresh()
+    const eventName = String(event.event || '').trim()
+    if (!LIVE_WAKE_EVENTS.has(eventName)) return
+    if (eventName === 'stream_gap') {
+      refresh()
+      return
+    }
+    if (event.graph_id !== target.graphId || event.node_instance_id !== target.nodeId) return
+    if (event.session_id && event.session_id !== sessionId) return
+    refresh()
   })
-  onScopeDispose(() => { unsubscribe(); controller.abort(); clearTimeout(timer) })
+  onScopeDispose(() => {
+    unsubscribe()
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    controller.abort()
+    clearTimeout(timer)
+  })
   void poll()
   return {
     messages, renderedCompletionId, live, loading, problem, stopping, stop, refresh,

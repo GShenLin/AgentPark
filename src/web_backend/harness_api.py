@@ -218,6 +218,51 @@ class HarnessApiDomain(DomainBase):
                 "node_id": context.values["node_instance_id"],
                 **HarnessProcesses.instance().status_tree(context.node_directory)}
 
+    def graph_processes(self, graph_id: str, request: Request, node_ids: str = ""):
+        self._require_owner(request)
+        graph = self.graph_runtime._sanitize_graph_id(graph_id)
+        requested = [item.strip() for item in str(node_ids or "").split(",") if item.strip()]
+        if not requested:
+            graph_dir = self.graph_runtime._graph_dir(graph) if hasattr(self.graph_runtime, "_graph_dir") else ""
+            if graph_dir and os.path.isdir(graph_dir):
+                requested = [
+                    entry for entry in sorted(os.listdir(graph_dir))
+                    if os.path.isfile(os.path.join(graph_dir, entry, "config.json"))
+                ]
+        targets: list[tuple[str, str, str]] = []
+        seen: set[str] = set()
+        for raw_node_id in requested:
+            try:
+                node = self.graph_runtime._resolve_existing_node_id(graph, raw_node_id)
+            except HTTPException:
+                continue
+            if node in seen:
+                continue
+            seen.add(node)
+            path = self.graph_runtime._node_config_path(node, graph)
+            config = _read_json_dict(path)
+            if not config or config.get("_delete_requested"):
+                continue
+            harness_id = next((item.id for item in DESCRIPTORS if item.node_type == config.get("type_id")), None)
+            if config.get("type_id") == "acp_agent_node":
+                harness_id = "acp_agent"
+            if harness_id is None:
+                continue
+            targets.append((node, harness_id, os.path.dirname(path)))
+        manager = HarnessProcesses.instance()
+        dirs = [node_dir for _, _, node_dir in targets]
+        if hasattr(manager, "status_trees"):
+            statuses = manager.status_trees(dirs)
+        else:
+            statuses = {node_dir: manager.status_tree(node_dir) for node_dir in dirs}
+        return {
+            "graph_id": graph,
+            "processes": [
+                {"harness_id": harness_id, "graph_id": graph, "node_id": node, **statuses[node_dir]}
+                for node, harness_id, node_dir in targets
+            ],
+        }
+
     def control_process(self, node_id: str, payload: HarnessProcessOperation,
                         request: Request, graph_id: str = ""):
         self._require_owner(request)

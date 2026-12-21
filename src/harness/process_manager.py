@@ -121,6 +121,30 @@ class HarnessProcesses:
                     best = current
         return best
 
+    def status_trees(self, directories: list[str]) -> dict[str, dict]:
+        """Compute status_tree for many node directories with a single process-table snapshot."""
+        priority = {"stopped": 0, "error": 1, "stopping": 2, "ready": 3, "starting": 4, "running": 5}
+        with self.lock:
+            snapshot = list(self.processes.items())
+        resolved_status: list[tuple[Path, dict]] = []
+        for path, entry in snapshot:
+            with entry.guard:
+                if entry.state == "ready" and not entry.adapter.is_alive():
+                    entry.state, entry.error = "error", "Harness process exited unexpectedly."
+                resolved_status.append((path, {"state": entry.state, "error": entry.error}))
+        results: dict[str, dict] = {}
+        for directory in directories:
+            root = Path(directory).resolve()
+            sessions_root = root / "sessions"
+            best = {"state": "stopped", "error": ""}
+            for path, current in resolved_status:
+                if path == root or path.is_relative_to(sessions_root):
+                    if priority.get(current["state"], -1) >= priority.get(best["state"], -1):
+                        if current["state"] != best["state"] or current["error"]:
+                            best = current
+            results[directory] = best
+        return results
+
     @contextmanager
     def _prepared(self, entry: _Process, context: HarnessContext):
         installation = entry.harness_id
