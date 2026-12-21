@@ -46,12 +46,14 @@ class ReflexEngine:
         probe_limit: float = PROBE_LIMIT,
         wait_on_focus_loss: bool = False,
         on_foreground_wait: Callable[[bool], None] | None = None,
+        pause_token: HumanInterruptToken | None = None,
     ):
         self.seconds = seconds
         self.frame_age_limit = frame_age_limit
         self.probe_limit = probe_limit
         self.wait_on_focus_loss = wait_on_focus_loss
         self.on_foreground_wait = on_foreground_wait
+        self.pause_token = pause_token
         self.token = HumanInterruptToken()
         self.cancel = self.token.combine(upstream)
         self.condition = threading.Condition()
@@ -117,6 +119,11 @@ class ReflexEngine:
         probe_interval = .040 if live_mode else .012
         consecutive_timeouts = 0
         while not self.cancel.is_set():
+            if self.pause_token is not None and self.pause_token.is_paused:
+                with self.condition:
+                    self.signal = None
+                    self.condition.wait_for(lambda: self.cancel.is_set() or not self.pause_token.is_paused, 0.05)
+                continue
             started = perf_counter()
             checked, controls = inputs.snapshot(live=True)
             if self.cancel.is_set():
@@ -185,7 +192,8 @@ class ReflexEngine:
             if frame is None:
                 continue
             with self.condition:
-                if self.awaiting_foreground or not self.context or frame.captured < self.valid_from:
+                if (self.awaiting_foreground or (self.pause_token is not None and self.pause_token.is_paused)
+                        or not self.context or frame.captured < self.valid_from):
                     continue
                 revision, tuning = self.revision, self.tuning
             match, roi = detector.detect(frame.pixels)
@@ -226,8 +234,27 @@ class ReflexEngine:
         def expired():
             return self.cancel.is_set() or perf_counter() >= deadline
 
+        was_paused = False
         while not self.cancel.is_set():
             now = perf_counter()
+            if self.pause_token is not None and self.pause_token.is_paused:
+                with self.condition:
+                    if not was_paused:
+                        was_paused = True
+                        self.signal = None
+                    suspend = getattr(scheduler, 'suspend', None)
+                    if callable(suspend):
+                        suspend(now)
+                    else:
+                        scheduler.release()
+                    self.condition.wait_for(lambda: self.cancel.is_set() or not self.pause_token.is_paused, 0.05)
+                continue
+            if was_paused:
+                was_paused = False
+                with self.condition:
+                    self.valid_from = now
+                    self.feedback.last = now
+                    self.condition.notify_all()
             if now >= deadline:
                 self.token.trigger('duration')
                 break
@@ -321,6 +348,7 @@ class ReflexEngine:
             self.scheduler = make_scheduler(inputs, self.origin)
             raise_if_cancel_requested(self.cancel)
             unregister = register_cancel_callback(self.cancel, self._wake)
+            unsub_pause = self.pause_token.on_pause_change(lambda _p: self._wake()) if self.pause_token is not None else None
             try:
                 with self.stream.run(self.token):
                     try:
@@ -337,6 +365,8 @@ class ReflexEngine:
                             self.condition.notify_all()
                             self.scheduler.release()
             finally:
+                if callable(unsub_pause):
+                    unsub_pause()
                 unregister()
                 self.token.trigger('closed')
                 self._wake()

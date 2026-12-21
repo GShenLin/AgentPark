@@ -20,6 +20,7 @@ from .tool_execution_result import build_user_stopped_result
 from .tool_execution_result import normalize_tool_execution_result
 from .tool_result_processing import process_tool_result
 from .tool_result_processing import process_tool_result_outcome
+from .tool_image_artifacts import materialize_tool_images
 from .tool_timeout_config import resolve_tool_timeout_seconds
 from .tool_timeout_config import ToolTimeoutConfigError
 from src.runtime_cancellation import CancellationRequested
@@ -184,7 +185,13 @@ class BaseTool:
             ):
                 tool_result = build_user_stopped_result(tool_name=call.name)
             processed = process_tool_result_outcome(tool_result.model_output())
-            cleaned_result = processed.cleaned_result
+            materialized = materialize_tool_images(
+                self.agent,
+                tool_name=call.name,
+                call_id=call.call_id,
+                outcome=processed,
+            )
+            cleaned_result = materialized.cleaned_result
             status = tool_result.status
             error = tool_result.error
             finish_checkpoint = getattr(self.agent, "_record_tool_call_finished", None)
@@ -198,7 +205,8 @@ class BaseTool:
                     duration_ms=elapsed_ms(started_at),
                     error=error,
                     result=cleaned_result,
-                    diagnostics=processed.diagnostics,
+                    diagnostics=materialized.diagnostics,
+                    tool_images=materialized.tool_images,
                 ),
             )
             cleaned_result = _attach_memory_persistence_warning(cleaned_result, event_feedback)
@@ -209,11 +217,19 @@ class BaseTool:
 
                 def completed(final_result):
                     final = process_tool_result_outcome(final_result.model_output())
+                    final_materialized = materialize_tool_images(
+                        self.agent,
+                        tool_name=call.name,
+                        call_id=call.call_id,
+                        outcome=final,
+                    )
                     if callable(finish_checkpoint):
                         finish_checkpoint(call, status=final_result.status, error=final_result.error)
                     emit_tool_event(event_callback, build_tool_call_end(
                         call, status=final_result.status, duration_ms=elapsed_ms(started_at),
-                        error=final_result.error, result=final.cleaned_result, diagnostics=final.diagnostics,
+                        error=final_result.error, result=final_materialized.cleaned_result,
+                        diagnostics=final_materialized.diagnostics,
+                        tool_images=final_materialized.tool_images,
                     ))
 
                 task.on_completed(completed)
@@ -221,10 +237,10 @@ class BaseTool:
                 func_name=call.name,
                 call_id=call.call_id,
                 cleaned_result=model_output,
-                images=processed.images,
+                images=materialized.images,
                 status=status,
                 error=error,
-                diagnostics=processed.diagnostics,
+                diagnostics=materialized.diagnostics,
             )
         finally:
             self._end_tool_call_cancellation(call.call_id, call_cancel_event)

@@ -45,6 +45,7 @@ class ToolLifecycleEvent:
     result_tail_preview: str | None = None
     result_tail_preview_truncated: bool | None = None
     diagnostics: tuple[str, ...] = ()
+    tool_images: tuple[dict[str, Any], ...] = ()
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -80,6 +81,8 @@ class ToolLifecycleEvent:
             payload["result_tail_preview_truncated"] = self.result_tail_preview_truncated
         if self.diagnostics:
             payload["diagnostics"] = list(self.diagnostics)
+        if self.tool_images:
+            payload["tool_images"] = [dict(item) for item in self.tool_images]
         return payload
 
 
@@ -141,6 +144,7 @@ def build_tool_call_end(
     error: str | None = None,
     result: Any = None,
     diagnostics: tuple[str, ...] = (),
+    tool_images: tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
     result_preview = build_tool_result_preview(result)
     result_tail_preview = build_tool_result_tail_preview(result)
@@ -159,6 +163,7 @@ def build_tool_call_end(
         result_tail_preview=result_tail_preview.text,
         result_tail_preview_truncated=result_tail_preview.truncated,
         diagnostics=tuple(diagnostics or ()),
+        tool_images=tuple(tool_images or ()),
     ).to_payload()
 
 

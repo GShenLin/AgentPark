@@ -1,5 +1,5 @@
 import type { MemoryTurnSummary, LatestTurnProgressSummary, MessageEnvelope } from '../apiTypes'
-import { messageKey, normalizeMemoryRole, toolGroupParts, type FeedMessageEntry, type FeedProgressGroupEntry, type FeedTurnEntry } from './memoryFeedTools'
+import { isToolImageMessage, messageKey, normalizeMemoryRole, toolGroupParts, type FeedMessageEntry, type FeedProgressGroupEntry, type FeedTurnEntry } from './memoryFeedTools'
 
 export type TurnProgressBlock = FeedProgressGroupEntry & {
   sealed: boolean
@@ -10,6 +10,10 @@ export type TurnProgressBlock = FeedProgressGroupEntry & {
 }
 
 export type TurnContentBlock = FeedMessageEntry | TurnProgressBlock
+
+function isPinnedTurnMessage(message: MessageEnvelope) {
+  return normalizeMemoryRole(message.role || '') === 'system' || isToolImageMessage(message)
+}
 
 /** Fold intermediate dialogue only after its final assistant record is persisted. */
 export function memoryTurnSegments(
@@ -32,12 +36,12 @@ export function memoryTurnSegments(
           itemCount += part.lazyLoad ? part.summary!.item_count : part.messages.length
           toolCount += part.lazyLoad ? part.summary!.tool_count : toolGroupParts(part).length
           lazyLoad ||= part.lazyLoad
-        } else if (normalizeMemoryRole(part.message.role || '') !== 'system') {
+        } else if (!isPinnedTurnMessage(part.message)) {
           messages.push(part.message)
           itemCount += 1
         }
       }
-      const firstProcess = pending.find(part => part.type === 'progress_group' || normalizeMemoryRole(part.message.role || '') !== 'system')
+      const firstProcess = pending.find(part => part.type === 'progress_group' || !isPinnedTurnMessage(part.message))
       let completed: TurnProgressBlock | undefined
       if (itemCount) {
         completed = {
@@ -48,7 +52,7 @@ export function memoryTurnSegments(
         }
       }
       for (const part of pending) {
-        if (part.type === 'message' && normalizeMemoryRole(part.message.role || '') === 'system') blocks.push(part)
+        if (part.type === 'message' && isPinnedTurnMessage(part.message)) blocks.push(part)
         else if (completed) { blocks.push(completed); completed = undefined }
       }
       blocks.push(block)

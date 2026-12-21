@@ -26,7 +26,7 @@ from ..node_memory_records import (
     write_markdown_records as _write_markdown_records,
 )
 from ..node_memory_transaction import run_memory_transaction as _run_node_memory_transaction, wait_for_memory_transaction
-from ..node_tool_history import build_tool_call_history_envelope
+from ..node_tool_history import build_tool_call_history_envelope, build_tool_image_history_envelope
 from .deletion import _clear_node_memory_unlocked
 
 
@@ -121,6 +121,9 @@ def append_node_tool_call_entry(memory_path: str, messages_path: str, event: dic
     if not isinstance(event, dict):
         return
     append_node_memory_entry(memory_path, messages_path, "tool", build_tool_call_history_envelope(event))
+    image_envelope = build_tool_image_history_envelope(event)
+    if image_envelope is not None:
+        append_node_memory_entry_once(memory_path, messages_path, "assistant_progress", image_envelope)
 
 
 def replace_node_memory_records(

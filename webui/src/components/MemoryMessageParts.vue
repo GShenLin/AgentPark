@@ -73,6 +73,16 @@ function isAssistantProgressMeta(part: unknown) {
   return !!(part && typeof part === 'object' && String((part as any).type || '') === 'meta' && String((part as any)?.meta?.kind || '') === 'assistant_progress')
 }
 
+function isToolImageMeta(part: unknown) {
+  return !!(part && typeof part === 'object' && String((part as any).type || '') === 'meta' && String((part as any)?.meta?.kind || '') === 'tool_image')
+}
+
+function toolImageCaption(part: unknown) {
+  if (!isToolImageMeta(part)) return ''
+  const meta = (part as any).meta || {}
+  return String(meta.caption || meta.tool_name || '').trim()
+}
+
 const copyContent = computed(() => memoryClipboardMessage(props.message))
 const canCopy = computed(() => !!copyContent.value.text || copyContent.value.attachments.length > 0)
 
@@ -152,6 +162,7 @@ void renderFeedMarkdown
               :data="responseMetadataPartData(entry.part)"
             />
             <div v-else-if="isAssistantProgressMeta(entry.part)" class="progress-context-note">{{ t('memory.excludedFromContext') }}</div>
+            <div v-else-if="isToolImageMeta(entry.part)" v-show="toolImageCaption(entry.part)" class="tool-image-caption">{{ toolImageCaption(entry.part) }}</div>
             <div v-else-if="skillSelectionPart(entry.part).length" class="feed-skill-selection">
               {{ skillSelectionPart(entry.part).map(name => `@${name}`).join(' · ') }}
             </div>
@@ -187,6 +198,7 @@ void renderFeedMarkdown
 .feed-text.markdown-part { white-space: normal; }
 .feed-skill-selection { align-self: flex-start; padding: 2px 7px; border-radius: 6px; background: var(--bg-secondary); color: var(--text-accent); font-size: 12px; overflow-wrap: anywhere; }
 .progress-context-note { align-self: flex-start; padding: 2px 7px; border-radius: 999px; color: rgba(125, 211, 252, 0.9); background: rgba(14, 116, 144, 0.16); font-size: var(--theme-panel-memory-panel-font-small, 11px); }
+.tool-image-caption { align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; color: var(--text-secondary); font-size: var(--theme-panel-memory-panel-font-small, 11px); line-height: 1.35; overflow-wrap: anywhere; }
 .feed-structured { margin: 0; padding: 8px; border-radius: 8px; background: var(--bg-secondary); overflow: auto; font-size: var(--theme-panel-memory-panel-font-ui, 12px); }
 :deep(.feed-text.markdown-part p) { margin: 0 0 8px 0; }
 :deep(.feed-text.markdown-part p:last-child) { margin-bottom: 0; }

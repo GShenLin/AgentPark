@@ -25,9 +25,10 @@ from .vision_response import VisualResponseError, VisualStreamError, can_review_
 
 
 class LivePlan:
-    def __init__(self, view, client, goal, steering, budget, trace, hud):
+    def __init__(self, view, client, goal, steering, budget, trace, hud, *, pause_token=None):
         self.view, self.client, self.budget = view, client, budget
         self.trace, self.hud = trace, hud
+        self.pause_token = pause_token
         self.advisor = self.attempt = None
         self.debrief_requested = False
         self.goal, self.steering = goal, steering
@@ -67,6 +68,8 @@ class LivePlan:
         schema_hint = ''
         prior_watch = None
         while self.calls < self.budget:
+            if self.pause_token is not None:
+                self.pause_token.wait_if_paused(engine.cancel)
             frame, invalidated, state, motion = self.observations.next_frame(engine, previous)
             previous = frame.seq
             observed = self.observations.observe(frame, state, motion, self.observations.sweep)
@@ -324,9 +327,9 @@ class LivePlan:
                 if self.hud:
                     self.hud.update_status('已切回游戏，继续运行', step=f'实时 {self.calls}')
 
-        engine = ReflexEngine(float('inf'), Tuning(threshold=scope.threshold), cancel,
-                              frame_age_limit=LIVE_FRAME_GAP_TOLERANCE, probe_limit=.450,
-                              wait_on_focus_loss=True, on_foreground_wait=on_foreground_wait)
+        engine = ReflexEngine(
+            float('inf'), Tuning(threshold=scope.threshold), cancel, frame_age_limit=LIVE_FRAME_GAP_TOLERANCE,
+            probe_limit=.450, wait_on_focus_loss=True, on_foreground_wait=on_foreground_wait, pause_token=self.pause_token)
         stream = reflex.WgcStream(window, observation)
         stream.max_frame_age = LIVE_FRAME_GAP_TOLERANCE
         def retain_evidence(frame):

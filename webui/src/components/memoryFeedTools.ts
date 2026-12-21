@@ -88,6 +88,14 @@ export function messageParts(message: MessageEnvelope) {
   return Array.isArray((message as any)?.parts) ? ((message as any).parts as unknown[]) : []
 }
 
+export function isToolImageMessage(message: MessageEnvelope) {
+  return messageParts(message).some(
+    (part) => !!part && typeof part === 'object'
+      && String((part as any).type || '') === 'meta'
+      && String((part as any)?.meta?.kind || '') === 'tool_image',
+  )
+}
+
 export function responseMetadataPartData(part: unknown) {
   return (part as any)?.data as Record<string, unknown> | undefined
 }

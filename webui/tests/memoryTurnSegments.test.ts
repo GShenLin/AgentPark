@@ -98,4 +98,64 @@ describe('persisted answer processing containers', () => {
     expect(html).not.toContain('progress-group-list')
     expect(loadTurnDetails).not.toHaveBeenCalled()
   })
+
+  it('keeps tool_image messages directly visible outside collapsed progress before and after lazy load', async () => {
+    const toolImage: MessageEnvelope = {
+      id: 'tool-image-call-1',
+      role: 'assistant_progress',
+      parts: [
+        {
+          type: 'meta',
+          meta: {
+            kind: 'tool_image',
+            context_policy: 'exclude',
+            tool_name: 'get_window_state',
+            call_id: 'call-1',
+            caption: 'get_window_state · Desktop (1280x720)',
+          },
+        },
+        {
+          type: 'resource',
+          resource: {
+            id: 'res-1',
+            uri: 'E:\\Project\\AgentPark\\memories\\default\\Agent\\tool_images\\shot.jpg',
+            kind: 'image',
+            mime: 'image/jpeg',
+            name: 'shot.jpg',
+            source: 'tool_image',
+          },
+        },
+      ],
+    }
+    const imageTurnSummary: MemoryTurnSummary = {
+      turn_id: 'u1', revision: 'v-img', running: false, item_count: 2, tool_count: 2, has_metadata: false,
+      progress_segments: [
+        { after_message_id: null, item_count: 1, tool_count: 1 },
+        { after_message_id: 'tool-image-call-1', item_count: 1, tool_count: 1 },
+        { after_message_id: 'a1', item_count: 0, tool_count: 0 },
+      ],
+    }
+    const lazyBlocks = memoryTurnSegments(turn([toolImage, message('a1', 'assistant')], imageTurnSummary), imageTurnSummary, false)
+    const loadedBlocks = memoryTurnSegments(
+      turn([message('t1', 'tool'), toolImage, message('t2', 'tool'), message('a1', 'assistant')], imageTurnSummary),
+      imageTurnSummary,
+      true,
+    )
+    expect(lazyBlocks.map(b => b.type === 'message' ? b.message.id : b.key)).toEqual(
+      loadedBlocks.map(b => b.type === 'message' ? b.message.id : b.key),
+    )
+    expect(loadedBlocks.map(b => b.type === 'message' ? b.message.id : b.messages.map(m => m.id))).toEqual([
+      ['t1', 't2'], 'tool-image-call-1', 'a1',
+    ])
+
+    const html = await renderToString(createSSRApp({ render: () => h(MemoryTurnGroup, {
+      entry: turn([toolImage, message('a1', 'assistant')], imageTurnSummary),
+      markdownPreview: true,
+      loadTurnDetails: vi.fn(),
+    }) }))
+    expect(html).toContain('get_window_state · Desktop (1280x720)')
+    expect(html).toContain('<img')
+    expect(html).toContain('shot.jpg')
+    expect(html).not.toContain('progress-group-list')
+  })
 })

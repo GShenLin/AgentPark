@@ -33,6 +33,17 @@ function isToolCallPart(part: MessagePart) {
   return String((part as any)?.type || '') === 'tool_call'
 }
 
+function isMetaPart(part: MessagePart) {
+  return String((part as any)?.type || '') === 'meta'
+}
+
+function toolImageCaption(part: MessagePart) {
+  if (!isMetaPart(part)) return ''
+  const meta = (part as any)?.meta
+  if (!meta || typeof meta !== 'object' || String(meta.kind || '') !== 'tool_image') return ''
+  return String(meta.caption || meta.tool_name || '').trim()
+}
+
 function partText(part: MessagePart) {
   return String((part as any)?.text || '')
 }
@@ -71,6 +82,10 @@ const markdownInteractions = useMarkdownInteractions({ message: () => props.mess
           v-else-if="isResponseMetadataPart(entry.part)"
           :data="responseMetadataPartData(entry.part)"
         />
+        <div v-else-if="isMetaPart(entry.part as MessagePart) && toolImageCaption(entry.part as MessagePart)" class="mobile-tool-image-caption">
+          {{ toolImageCaption(entry.part as MessagePart) }}
+        </div>
+        <template v-else-if="isMetaPart(entry.part as MessagePart)"></template>
         <pre v-else class="bubble-structured">{{ JSON.stringify(entry.part, null, 2) }}</pre>
       </template>
     </template>
@@ -169,6 +184,14 @@ const markdownInteractions = useMarkdownInteractions({ message: () => props.mess
   color: rgba(242, 247, 255, 0.58);
   font-size: 13px;
   line-height: 1.5;
+}
+
+.mobile-tool-image-caption {
+  color: rgba(242, 247, 255, 0.68);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 :deep(.mobile-resource-part .feed-resource-image),

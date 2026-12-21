@@ -13,6 +13,7 @@ import MemoryTurnUsage from './MemoryTurnUsage.vue'
 import { memoryTurnSegments } from './memoryTurnSegments'
 import {
   feedRoleClass,
+  isToolImageMessage,
   memoryRoleLabel,
   type FeedTurnEntry,
 } from './memoryFeedTools'
@@ -42,7 +43,7 @@ const tokenUsage = computed(() => new Map(props.entry.dialogueMessages.map(messa
 const contentBlocks = computed(() => {
   const blocks = memoryTurnSegments(displayEntry.value, details.summary.value, details.loaded.value)
   return workspacePreferences.progress === 'answers'
-    ? blocks.filter(block => block.type === 'message' && feedRoleClass(block.message.role || '') !== 'progress')
+    ? blocks.filter(block => block.type === 'message' && (feedRoleClass(block.message.role || '') !== 'progress' || isToolImageMessage(block.message)))
     : blocks
 })
 const loading = details.loading

@@ -20,10 +20,10 @@ const reply = value => {
   fs.writeFileSync(base + '.tmp', JSON.stringify(value), 'utf8')
   fs.renameSync(base + '.tmp', base + '.json')
 }
-const emitStop = () => {
-  const payload = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, reason: 'hud_stop_button' }
-  const tmp = path.join(mailbox, 'stop.tmp')
-  const target = path.join(mailbox, 'stop.json')
+const emitMailboxSignal = (filename, reason) => {
+  const payload = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, reason }
+  const tmp = path.join(mailbox, `${filename}.tmp`)
+  const target = path.join(mailbox, `${filename}.json`)
   fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8')
   for (let i = 0; i < 6; i++) {
     try {
@@ -36,6 +36,8 @@ const emitStop = () => {
     }
   }
 }
+const emitStop = () => emitMailboxSignal('stop', 'hud_stop_button')
+const emitPause = () => emitMailboxSignal('pause', 'hud_pause_button')
 function clear() { clearTimeout(expiry); if (win && !win.isDestroyed()) win.hide(); drawingDisplay = null }
 function hideHud() { if (hudWin && !hudWin.isDestroyed()) hudWin.hide() }
 function quit() { clear(); hideHud(); app.quit() }
@@ -52,7 +54,7 @@ async function render(id, drawing, viewport) {
 async function ensureHudWindow() {
   if (hudWin && !hudWin.isDestroyed()) return hudWin
   const primary = screen.getPrimaryDisplay()
-  const pillW = 360, pillH = 44
+  const pillW = 460, pillH = 44
   const x = Math.round(primary.bounds.x + (primary.bounds.width - pillW) / 2)
   const y = primary.bounds.y + 14
   hudWin = new BrowserWindow({
@@ -78,7 +80,11 @@ async function command(input) {
   if (input.action === 'hud') {
     if (input.visible) {
       const pill = await ensureHudWindow()
-      pill.webContents.send('hud:update', { text: String(input.text || 'AgentPark 正在控制桌面'), step: String(input.step || '') })
+      pill.webContents.send('hud:update', {
+        text: String(input.text || 'AgentPark 正在控制桌面'),
+        step: String(input.step || ''),
+        paused: Boolean(input.paused),
+      })
       pill.showInactive()
     } else {
       hideHud()
@@ -131,6 +137,10 @@ app.whenReady().then(async () => {
       pending.delete(message.id)
       if (message.error) waiting.reject(new Error(message.error)); else waiting.resolve()
     }
+  })
+  ipcMain.on('hud:pause', (event) => {
+    if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return
+    emitPause()
   })
   ipcMain.on('hud:stop', (event) => {
     if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return

@@ -33,6 +33,17 @@ class Availability(Contract):
     indicator: str = Field(min_length=1, max_length=100)
 
 
+_PANEL_HINTS = (
+    '背包', '物品', '装备', '菜单', '面板', '界面', '状态', '属性', '护腕', '商店', '制作', '图鉴',
+    'inventory', 'backpack', 'bag', 'menu', 'panel', 'equipment', 'gear', 'loadout', 'status',
+)
+
+
+def _is_panel_inspection(place: str, evidence: str) -> bool:
+    blob = f'{place} {evidence}'.lower()
+    return any(hint in blob for hint in _PANEL_HINTS)
+
+
 @dataclass(frozen=True)
 class Evidence:
     revision: int
@@ -49,6 +60,7 @@ class Evidence:
     approaches: tuple[dict, ...] = ()
     waypoint: dict | None = None
     path: dict | None = None
+    inspected_panels: tuple[dict, ...] = ()
 
     def marker_context(self):
         if not self.markers:
@@ -76,6 +88,7 @@ class MissionEvidence:
         self._path = PassageHistory()
         self._examples: OrderedDict[str, dict] = OrderedDict()
         self._availability: OrderedDict[str, dict] = OrderedDict()
+        self._inspected_panels: OrderedDict[str, dict] = OrderedDict()
         self._approaches = Approaches()
         self._waypoints = WaypointHistory()
         self._results = deque(maxlen=12)
@@ -116,8 +129,11 @@ class MissionEvidence:
                 self._path = PassageHistory()
                 self._demonstrations.clear()
                 self._examples.clear()
+                self._inspected_panels.clear()
                 self._approaches.change_objective(event['after'])
                 self._waypoints = WaypointHistory()
+            elif event['credited'] and event['effect'] in ('verified_action', 'objective_changed'):
+                self._inspected_panels.clear()
             self._waypoints.observe(event, waypoint, viewport)
             self._approaches.record(event)
             self._path.observe(event)
@@ -135,6 +151,22 @@ class MissionEvidence:
                 self._availability.move_to_end(subject)
                 if len(self._availability) > 8:
                     self._availability.popitem(last=False)
+                if availability.state == 'unavailable':
+                    self._inspected_panels.clear()
+            if (event.get('effect') == 'maintenance' and not event.get('credited')
+                    and not event.get('milestone') and not event.get('limitation')
+                    and _is_panel_inspection(str(event.get('place') or ''), str(event.get('evidence') or ''))):
+                panel_name = str(event.get('place') or 'menu').strip() or 'menu'
+                self._inspected_panels[panel_name.casefold()] = dict(
+                    panel=panel_name, checked_at=event['after'],
+                    controls=list(event.get('controls') or ()),
+                    evidence=str(event.get('evidence') or '')[:120],
+                )
+                self._inspected_panels.move_to_end(panel_name.casefold())
+                if len(self._inspected_panels) > 6:
+                    self._inspected_panels.popitem(last=False)
+            elif event.get('limitation'):
+                self._inspected_panels.clear()
             result = dict(index=event['after'], place=event['place'], effect=event['effect'],
                           evidence=event['evidence'], credited=event['credited'])
             if event.get('limitation'):
@@ -197,4 +229,5 @@ class MissionEvidence:
                             tuple(self._branches.values()), tuple(self._demonstrations),
                             tuple(self._markers), self._last_marker_view, tuple(self._traversals),
                             tuple(self._examples.values()), tuple(self._availability.values()),
-                            tuple(self._approaches.confirmed), self._waypoints.context(), self._path.context())
+                            tuple(self._approaches.confirmed), self._waypoints.context(), self._path.context(),
+                            tuple(self._inspected_panels.values()))

@@ -143,6 +143,7 @@ class FastDesktopActor:
                 while turn < limit:
                     turn += 1
                     run.check()
+                    token.wait_if_paused(run)
                     revision, new_steers = steering.drain_with_revision()
                     cancel = TurnCancellation(run, steering, revision)
                     timing = FastActorTurnTiming(turn)
@@ -173,7 +174,7 @@ class FastDesktopActor:
                                 return finish('blocked', 'Lost the authorized gameplay observation.')
                             if gameplay.live:
                                 plan = LivePlan(view, self.vision_client, goal, active_steering[-4:],
-                                                limit-turn+1, trace, hud)
+                                                limit-turn+1, trace, hud, pause_token=token)
                                 plan.advisor, plan.attempt = advisor, self.attempt
                                 scene = Scene.from_view(owner, view)
                                 self.live_memory.bind(scene, plan)

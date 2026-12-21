@@ -293,6 +293,11 @@ class Attempt:
                 prompt += ('\nRecent UI status, local to the indicated view and place. A preview, offer or '
                            'selection does not show activation. Check for changes after any player or Actor input. '
                            + json.dumps(facts.availability[-4:], ensure_ascii=False, separators=(',', ':')))
+            if facts.inspected_panels:
+                prompt += ('\nAlready inspected menus/panels with no actionable item or progress since last milestone '
+                           '(DO NOT reopen these menus or inventory/backpack unless the current goal explicitly '
+                           'requires that panel, you gained new items/milestones, or a visible denial appeared): '
+                           + json.dumps(facts.inspected_panels[-4:], ensure_ascii=False, separators=(',', ':')))
             if facts.markers:
                 prompt += ('\nPreviously visible location labels. These are historical, not proof of current '
                            'position or a save. Use recent landmarks when resuming after a defeat. '
@@ -333,6 +338,10 @@ class Attempt:
                    'availability before reusing an unproductive action. Read in-game control labels '
                    'without changing settings. When safe, test an uncertain, reversible game control in isolation '
                    'and observe the result. Avoid guessing consequential or irreversible actions. '
+                   'Do NOT open inventory, backpack, or pause/status menus to "check equipment", "test a key", '
+                   'or "gather evidence" unless the goal explicitly asks for that panel or the screen shows an '
+                   'explicit missing-item/equipment denial. Once a key is known to open a menu or inventory, '
+                   'never probe it again during traversal or combat. '
                    'Act on available skills first. In contact prioritize immediate survival over menu study, '
                    'naming the app, or navigation. Use local conditional reactions and finite interruptible '
                    'actions when model latency exceeds the response window. Reassess when contact breaks. '

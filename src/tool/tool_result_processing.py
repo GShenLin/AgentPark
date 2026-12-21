@@ -35,10 +35,17 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                         or result_data.get('mime_type') not in {'image/png', 'image/jpeg', 'image/webp'}
                         or result_data.get('detail') not in {'high', 'original'}):
                     raise ValueError('Invalid local_image tool result')
+                image_path = str(result_data['image_path'])
+                caption = os.path.basename(image_path)
+                if isinstance(result_data.get('width'), int) and isinstance(result_data.get('height'), int):
+                    caption = f"{caption} ({result_data['width']}x{result_data['height']})" if caption else f"{result_data['width']}x{result_data['height']}"
                 image_data = {
-                    'base64': result_data['base64_image'], 'path': result_data['image_path'],
+                    'base64': result_data['base64_image'], 'path': image_path,
                     'mime_type': result_data['mime_type'], 'detail': result_data['detail'],
-                    'placement': 'tool_output',
+                    'placement': 'tool_output', 'source_kind': 'local_image',
+                    'caption': caption,
+                    **({'width': result_data['width']} if isinstance(result_data.get('width'), int) else {}),
+                    **({'height': result_data['height']} if isinstance(result_data.get('height'), int) else {}),
                 }
                 cleaned_result = json.dumps(
                     {key: value for key, value in result_data.items() if key != 'base64_image'},
@@ -54,7 +61,23 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                     if not isinstance(encoded, str) or not encoded:
                         raise ValueError('Computer Use screenshot must contain base64 image text')
                     historical = result_data.get('read_only') is True or screenshot.get('historical') is True
+                    window_info = screenshot.get('window') if isinstance(screenshot.get('window'), dict) else {}
+                    window_title = str(window_info.get('title') or '').strip()
+                    if len(window_title) > 60:
+                        window_title = window_title[:57] + '...'
+                    dims = f"{screenshot['width']}x{screenshot['height']}" if screenshot.get('width') and screenshot.get('height') else ''
+                    caption_parts = [part for part in (window_title, f"({dims})" if dims else '') if part]
+                    shot_id = str(screenshot.get('id') or screenshot.get('screenshotId') or '').strip()
+                    artifact_key = (
+                        f"cu_state:{shot_id}" if shot_id
+                        else f"cu_hist:{window_info.get('id', '')}:{screenshot.get('seq', '')}:{screenshot.get('at_ms', '')}"
+                    )
                     images.append({'base64': encoded, 'path': '', 'mime_type': screenshot['mime_type'],
+                                   'source_kind': 'computer_use_state',
+                                   'artifact_key': artifact_key,
+                                   'caption': ' '.join(caption_parts),
+                                   **({'width': screenshot['width']} if isinstance(screenshot.get('width'), int) else {}),
+                                   **({'height': screenshot['height']} if isinstance(screenshot.get('height'), int) else {}),
                                    'desktop_frame': 'sample' if historical and not result_data.get('actor_status') else 'state',
                                    'label': f"Screenshot {screenshot['image_order']}: window {screenshot['window']['id']}, screenshotId={screenshot['id']}. Coordinates are relative to this image."})
                     if screenshot.get('width') and screenshot.get('height'):
@@ -80,9 +103,15 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                 roi = result_data.get('roi')
                 if not isinstance(roi, dict) or not isinstance(roi.get('base64_image'), str) or not roi['base64_image']:
                     raise ValueError('Computer Use ROI must contain base64 image text')
+                obs_id = str(result_data.get('observation_id') or '').strip()
                 images.append({
                     'base64': roi['base64_image'],
                     'desktop_frame': 'roi',
+                    'source_kind': 'computer_use_roi',
+                    'artifact_key': f"cu_roi:{obs_id}:{roi.get('origin_x')}:{roi.get('origin_y')}:{roi.get('width')}:{roi.get('height')}",
+                    'caption': f"({roi['origin_x']},{roi['origin_y']}) {roi['width']}x{roi['height']}",
+                    **({'width': roi['width']} if isinstance(roi.get('width'), int) else {}),
+                    **({'height': roi['height']} if isinstance(roi.get('height'), int) else {}),
                     'path': '',
                     'mime_type': roi['mime_type'],
                     'label': (

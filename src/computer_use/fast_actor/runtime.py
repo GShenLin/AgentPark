@@ -14,7 +14,7 @@ from src.runtime_cancellation import cancel_source_from_agent, combine_cancel_so
 from src.tool_contracts import current_tool_task, report_tool_progress
 from ..contracts import ComputerUseError
 from ..human_guard import HumanInterruptToken
-from ..runtime import get_service, owner_for_agent
+from ..runtime import get_service, owner_for_agent, suspend_direct_session
 from .advisory import ParallelAdvisor
 from .progress import ProgressLedger
 from .reference_search import search_public_references
@@ -324,6 +324,9 @@ def dispatch_fast_task(
             else:
                 actor.live_memory = previous
         run = ActiveDesktopRun(goal.strip(), advisor)
+        prior_stop, prior_detail = suspend_direct_session(owner, keep_hud=True)
+        if prior_stop:
+            run.token.trigger(prior_stop, prior_detail)
         register_active_run(owner, run)
         try:
             if options:

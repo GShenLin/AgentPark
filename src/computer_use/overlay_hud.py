@@ -37,13 +37,26 @@ class DesktopOverlayHud:
         self._watcher: threading.Thread | None = None
         self._stop_watcher = threading.Event()
         self._token: HumanInterruptToken | None = None
+        self._unsub_pause = None
         self._last_stop_id = ''
+        self._last_pause_id = ''
+        self._paused = False
+        self._last_text = ''
+        self._last_step = ''
 
     def start(self, token: HumanInterruptToken, *, label: str = 'AgentPark 正在控制桌面', required=False) -> bool:
         if os.name != 'nt' and self._host_factory is None:
             return False
         with self._lock:
+            old_unsub, self._unsub_pause = self._unsub_pause, None
+            if callable(old_unsub):
+                old_unsub()
             self._token = token
+            self._paused = bool(token.is_paused)
+            self._last_text = label
+            self._last_step = ''
+            if hasattr(token, 'on_pause_change'):
+                self._unsub_pause = token.on_pause_change(self.set_paused)
             if self._host is not None and getattr(self._host, 'process', None) is not None and self._host.process.poll() is not None:
                 try:
                     self._host.close()
@@ -66,7 +79,7 @@ class DesktopOverlayHud:
                 self._watcher.start()
         # Confirm the stop control synchronously before any input. Subsequent
         # cosmetic updates must never put Electron's mailbox RTT between two edges.
-        self._send_status(self._host, self._status(label, ''), required)
+        self._send_status(self._host, self._status(label, '', paused=bool(token.is_paused)), required)
         with self._updates:
             self._visible = True
             self._required = required
@@ -78,8 +91,14 @@ class DesktopOverlayHud:
         return True
 
     @staticmethod
-    def _status(text, step):
-        return {'action': 'hud', 'visible': True, 'text': text[:80], 'step': step[:24]}
+    def _status(text, step, *, paused: bool = False):
+        if paused:
+            display = '已暂停 · 单击 Esc 继续 / 双击停止'
+            step_label = '已暂停'
+        else:
+            display = text[:80]
+            step_label = step[:24]
+        return {'action': 'hud', 'visible': True, 'text': display, 'step': step_label, 'paused': paused}
 
     @staticmethod
     def _send_status(host, payload, required):
@@ -94,8 +113,17 @@ class DesktopOverlayHud:
 
     def update_status(self, text: str, *, step: str = '') -> None:
         with self._updates:
+            self._last_text = text
+            self._last_step = step
             if self._visible:
-                self._pending = self._status(text, step)
+                self._pending = self._status(text, step, paused=self._paused)
+                self._updates.notify()
+
+    def set_paused(self, paused: bool) -> None:
+        with self._updates:
+            self._paused = bool(paused)
+            if self._visible:
+                self._pending = self._status(self._last_text or 'AgentPark 正在控制桌面', self._last_step, paused=self._paused)
                 self._updates.notify()
 
     def _write_status(self) -> None:
@@ -134,13 +162,17 @@ class DesktopOverlayHud:
         with self._updates:
             self._visible = False
             self._pending = None
+            self._paused = False
             self._updates.wait_for(lambda: not self._writing)
+            old_unsub, self._unsub_pause = self._unsub_pause, None
             self._token = None
             host = self._host
+        if callable(old_unsub):
+            old_unsub()
         if host is None:
             return
         try:
-            host.command({'action': 'hud', 'visible': False, 'text': '', 'step': ''})
+            host.command({'action': 'hud', 'visible': False, 'text': '', 'step': '', 'paused': False})
         except Exception as exc:
             LOGGER.debug('Desktop HUD hide skipped: %s', exc)
 
@@ -149,13 +181,17 @@ class DesktopOverlayHud:
         with self._updates:
             self._pending = None
             self._visible = False
+            self._paused = False
             self._updates.notify_all()
             writer, self._writer = self._writer, None
             host = self._host
             self._host = None
+            old_unsub, self._unsub_pause = self._unsub_pause, None
             self._token = None
             watcher = self._watcher
             self._watcher = None
+        if callable(old_unsub):
+            old_unsub()
         if watcher is not None and watcher.is_alive():
             watcher.join(timeout=0.5)
         if writer is not None:
@@ -193,6 +229,17 @@ class DesktopOverlayHud:
                     if token is not None:
                         token.trigger('guard_failed', 'Desktop stop signal unreadable.')
                     return
+            pause_file = host.mailbox / 'pause.json'
+            if pause_file.exists():
+                try:
+                    payload = json.loads(pause_file.read_text(encoding='utf-8'))
+                    pause_id = str(payload.get('id') or '')
+                    if pause_id and pause_id != self._last_pause_id:
+                        self._last_pause_id = pause_id
+                        if token is not None and hasattr(token, 'toggle_pause'):
+                            token.toggle_pause('hud_pause_button')
+                except (OSError, ValueError, AttributeError) as exc:
+                    LOGGER.debug('Desktop pause signal unreadable: %s', exc)
             self._stop_watcher.wait(0.01)
 
     # ComputerUseService listener callbacks

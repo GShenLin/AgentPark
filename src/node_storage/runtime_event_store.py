@@ -103,6 +103,9 @@ def normalize_runtime_event(event: dict[str, Any]) -> dict[str, Any]:
         diagnostics = _normalize_diagnostics(event.get("diagnostics"))
         if diagnostics:
             normalized["diagnostics"] = diagnostics
+        tool_images = event.get("tool_images")
+        if isinstance(tool_images, list) and tool_images:
+            normalized["tool_images"] = [dict(item) for item in tool_images if isinstance(item, dict)]
         memory_persistence_warning = str(event.get("memory_persistence_warning") or "").strip()
         if memory_persistence_warning:
             normalized["memory_persistence_warning"] = memory_persistence_warning
