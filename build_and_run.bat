@@ -46,6 +46,8 @@ set "START_TICKS=!NOW_TICKS!"
 if not defined AGENTPARK_STARTUP_LOG set "AGENTPARK_STARTUP_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\startup-%RANDOM%-%RANDOM%.log"
 set "AGENTPARK_STARTING=1"
 set "AGENTPARK_REPAIR_COUNT=0"
+set "WORKSPACE_STOPPED=!AGENTPARK_RESTART_PREPARED!"
+set "AGENTPARK_RESTART_PREPARED="
 > "%AGENTPARK_STARTUP_LOG%" echo ===== AgentPark startup %date% %time% =====
 echo [INFO] Startup transcript: %AGENTPARK_STARTUP_LOG%
 
@@ -65,7 +67,7 @@ powershell -NoProfile -Command "Get-Content -LiteralPath $env:AGENTPARK_STARTUP_
 if defined AGENTPARK_SERVER_LAUNCHED (
     echo [ERROR] Server readiness failed. Inspect "!AGENTPARK_WEB_STDERR!"
     >> "%AGENTPARK_STARTUP_LOG%" echo [ERROR] Server readiness failed. Inspect "!AGENTPARK_WEB_STDERR!"
-    call :stop_existing_workspace_processes >> "%AGENTPARK_STARTUP_LOG%" 2>&1
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENTPARK_WORKSPACE_ROOT%\scripts\restart_agentpark.ps1" -WorkspaceRoot "%AGENTPARK_WORKSPACE_ROOT%" -FailedLaunch >> "%AGENTPARK_STARTUP_LOG%" 2>&1
     if errorlevel 1 (
         echo [ERROR] Failed to stop the incomplete server; recovery stopped.
         goto startup_failed
@@ -214,12 +216,13 @@ if not defined AGENTPARK_DEPENDENCY_UPDATE_FAILED (
 endlocal
 
 :launch_prepared_server
-if "!AGENTPARK_RESTART_PREPARED!-!AGENTPARK_REPAIR_COUNT!" neq "1-0" (
+if not "!WORKSPACE_STOPPED!"=="1" (
     call :progress "Stopping previous workspace processes..."
     call :stop_existing_workspace_processes
     if errorlevel 1 exit /b !errorlevel!
 )
-set "AGENTPARK_RESTART_PREPARED="
+rem A repair retry must never stop a server that appeared after the initial stop.
+set "WORKSPACE_STOPPED=1"
 call :progress "Starting AgentPark and waiting for health check..."
 call :start_background_server
 if errorlevel 1 (

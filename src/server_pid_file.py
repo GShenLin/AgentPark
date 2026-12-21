@@ -1,10 +1,11 @@
-import atexit
 import json
 import os
 import sys
 import time
-from typing import Any
+from contextlib import ExitStack, contextmanager
+from typing import Any, Iterator
 
+from src.file_transaction import LockBusyError, interprocess_file_lock
 from src.workspace_settings import get_workspace_root
 
 
@@ -72,18 +73,17 @@ def remove_server_pid_file(pid_path: str, expected_pid: int | None = None) -> No
     os.remove(pid_path)
 
 
-def install_server_pid_file(host: str, port: int, workspace_root: str | None = None) -> str:
-    pid_path = write_server_pid_file(host, port, workspace_root=workspace_root)
-    expected_pid = os.getpid()
-
-    def _cleanup() -> None:
+@contextmanager
+def server_instance_lock(workspace_root: str | None = None) -> Iterator[None]:
+    # Keep the lock file separate from the PID file, which is atomically replaced.
+    lock_path = os.path.join(get_runtime_state_dir(workspace_root), "agentpark-server.lock")
+    with ExitStack() as stack:
         try:
-            remove_server_pid_file(pid_path, expected_pid=expected_pid)
-        except Exception as exc:
-            print(f"[server] failed to remove pid file {pid_path}: {exc}", file=sys.stderr)
-
-    atexit.register(_cleanup)
-    return pid_path
+            stack.enter_context(interprocess_file_lock(lock_path, blocking=False))
+        except LockBusyError as exc:
+            raise SystemExit(f"[server] AgentPark is already running for this workspace: {lock_path}") from exc
+        stack.callback(remove_server_pid_file, get_server_pid_file_path(workspace_root), expected_pid=os.getpid())
+        yield
 
 
 __all__ = [
@@ -93,7 +93,7 @@ __all__ = [
     "build_server_pid_payload",
     "get_runtime_state_dir",
     "get_server_pid_file_path",
-    "install_server_pid_file",
+    "server_instance_lock",
     "remove_server_pid_file",
     "write_server_pid_file",
 ]

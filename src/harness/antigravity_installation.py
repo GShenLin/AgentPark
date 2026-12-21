@@ -12,7 +12,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import tempfile
+import uuid
 from urllib.parse import urlparse
 
 from src.providers.curl_transport import CurlHttpTransport
@@ -121,14 +121,16 @@ def mutate(root: Path, action: str) -> str:
                                       max_response_bytes=512 * 1024 * 1024).raise_for_status().content
     if hashlib.sha512(data).hexdigest() != info["sha512"].lower():
         raise ValueError("Antigravity download failed SHA512 verification.")
-    with tempfile.TemporaryDirectory(prefix="staging-", dir=root) as staging:
-        candidate = Path(staging) / target.name
+    candidate = root / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    try:
         candidate.write_bytes(data)
         candidate.chmod(0o755)
         actual = version([str(candidate)], root)
         if actual != info["version"]:
             raise ValueError(f"Antigravity binary version mismatch: expected {info['version']}, found {actual}.")
         os.replace(candidate, target)
+    finally:
+        candidate.unlink(missing_ok=True)
     _clear_models_cache()
     return f"Installed official Antigravity CLI {info['version']}; SHA512 verified."
 

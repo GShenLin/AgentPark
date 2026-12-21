@@ -58,12 +58,8 @@ impl TrayManager {
 
     pub fn launch_tray(self: &Arc<Self>, app: &AppHandle, target: TrayTarget) -> Result<(), String> {
         let existing = self.trays.lock().unwrap().get(&target.origin).cloned();
-        let mut refresh_on_ready = false;
         if let Some(prev) = existing {
-            let (same_token, is_restarting) = {
-                let g = prev.lock().unwrap();
-                (g.target.token == target.token, g.restarting)
-            };
+            let same_token = prev.lock().unwrap().target.token == target.token;
             if same_token {
                 if target.open_workspace {
                     let _ = app
@@ -72,12 +68,8 @@ impl TrayManager {
                 }
                 return Ok(());
             }
-            if is_restarting {
-                self.take_over(app, prev, target);
-                return Ok(());
-            }
-            refresh_on_ready = true;
-            self.dispose_entry(&target.origin, &prev);
+            self.take_over(app, prev, target);
+            return Ok(());
         }
 
         let tray_id = stable_label("tray", &target.origin);
@@ -149,14 +141,6 @@ impl TrayManager {
                 Ok(()) => {
                     if state_ready.lock().unwrap().disposed {
                         return;
-                    }
-                    if refresh_on_ready {
-                        if let Err(err) = app_ready
-                            .state::<WorkspaceManager>()
-                            .refresh(&app_ready, &origin_key)
-                        {
-                            report_error(&state_ready, &err);
-                        }
                     }
                     if open_ws {
                         mgr_ready.open_workspace_action(&app_ready, &origin_key);
@@ -237,20 +221,12 @@ impl TrayManager {
             trays.is_empty()
         };
         dispose_state(entry);
+        let _ = app.remove_tray_by_id(&stable_label("tray", origin));
         if should_quit {
             self.quitting.store(true, Ordering::SeqCst);
             app.state::<WorkspaceManager>().hide_all_or_close(app);
             app.exit(0);
         }
-    }
-
-    fn dispose_entry(&self, origin: &str, entry: &Arc<Mutex<TrayState>>) {
-        let mut trays = self.trays.lock().unwrap();
-        if trays.get(origin).map(|c| Arc::ptr_eq(c, entry)).unwrap_or(false) {
-            trays.remove(origin);
-        }
-        drop(trays);
-        dispose_state(entry);
     }
 
     pub fn dispose_all(&self) {
@@ -293,6 +269,7 @@ impl TrayManager {
                     link.dispose();
                     return;
                 }
+                let was_restarting = g.restarting;
                 let prev = std::mem::replace(&mut g.channel, link.clone());
                 g.candidate = None;
                 g.target = next.clone();
@@ -300,10 +277,17 @@ impl TrayManager {
                 g.poll_stop.store(true, Ordering::SeqCst);
                 let next_poll = Arc::new(AtomicBool::new(false));
                 g.poll_stop = next_poll.clone();
-                finish_restart_locked(&app_c, &mut g, "succeeded");
+                if was_restarting {
+                    finish_restart_locked(&app_c, &mut g, "succeeded");
+                } else {
+                    g.last_snapshot = None;
+                    update_tooltip_locked(&g);
+                }
                 (next.origin.clone(), next_poll)
             };
-            if let Err(err) = app_c.state::<WorkspaceManager>().refresh(&app_c, &origin) {
+            if next.open_workspace {
+                let _ = app_c.state::<WorkspaceManager>().open(&app_c, &origin, None);
+            } else if let Err(err) = app_c.state::<WorkspaceManager>().refresh(&app_c, &origin) {
                 report_error(&entry, &err);
             }
             mgr.refresh_snapshot(&app_c, &entry).await;

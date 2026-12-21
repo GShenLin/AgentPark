@@ -168,7 +168,8 @@ def test_resolve_local_client_host_maps_wildcard_to_loopback():
 
 
 @pytest.mark.parametrize("flag, open_workspace", [("--no-browser", False), ("--open-workspace", True)])
-def test_fast_api_main_uses_workspace_server_defaults(monkeypatch, flag, open_workspace):
+def test_fast_api_main_uses_workspace_server_defaults(monkeypatch, flag, open_workspace, tmp_path):
+    monkeypatch.setenv("AGENTPARK_WORKSPACE_ROOT", str(tmp_path))
     import src.fast_api as fast_api
 
     captured = {}
@@ -187,7 +188,7 @@ def test_fast_api_main_uses_workspace_server_defaults(monkeypatch, flag, open_wo
         lambda path: captured.update({"memories_root": path}) or path,
     )
     monkeypatch.setattr(fast_api, "find_available_server_port", lambda host, port: 9103)
-    monkeypatch.setattr(fast_api, "install_server_pid_file", lambda host, port: captured.update({"pid_host": host, "pid_port": port}) or "pid-file")
+    monkeypatch.setattr(fast_api, "write_server_pid_file", lambda host, port: captured.update({"pid_host": host, "pid_port": port}) or "pid-file")
     monkeypatch.setattr(fast_api, "create_app", lambda **kwargs: fake_app)
     monkeypatch.setattr(
         fast_api,

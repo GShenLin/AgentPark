@@ -314,3 +314,30 @@ def test_restart_stop_phase_rejects_foreign_listener_when_listener_port_is_prese
         assert f"Preserved server port {foreign_port} is occupied" in combined
     finally:
         foreign_sock.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows failed-launch cleanup")
+def test_failed_launch_cleanup_preserves_other_server_without_pid_file(tmp_path):
+    root = tmp_path / "concurrent server"
+    _stage_restart_workspace(root)
+    runtime = root / ".runtime"
+    runtime.mkdir()
+    (runtime / "startup-process.pid").write_text(str(os.getpid() + 1000000), encoding="utf-8")
+    entry = root / "src" / "fast_api.py"
+    entry.parent.mkdir()
+    entry.write_text("import time; time.sleep(60)", encoding="utf-8")
+    server = subprocess.Popen([sys.executable, str(entry), "--workspace-root", str(root)], cwd=root)
+    try:
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                   str(root / "scripts" / "restart_agentpark.ps1"), "-WorkspaceRoot", str(root), "-FailedLaunch"]
+        result = subprocess.run(command, cwd=root, capture_output=True, timeout=20)
+        assert result.returncode != 0 and b"Refusing failed-launch cleanup" in result.stderr, result.stderr
+        assert server.poll() is None
+        (runtime / "startup-process.pid").write_text(str(server.pid), encoding="utf-8")
+        result = subprocess.run(command, cwd=root, capture_output=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        server.wait(timeout=5)
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait(timeout=5)

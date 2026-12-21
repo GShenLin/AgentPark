@@ -13,7 +13,7 @@ from src.project_process_environment import apply_project_process_environment
 from src.packaged_restart import is_packaged_windows, wait_for_previous_server
 from src.runtime_supervision import runtime_supervisor
 from src.desktop_runtime import DesktopServer
-from src.server_pid_file import get_server_pid_file_path, install_server_pid_file, remove_server_pid_file
+from src.server_pid_file import get_server_pid_file_path, remove_server_pid_file, server_instance_lock, write_server_pid_file
 from src.web_backend import create_app
 from src.node_storage import runtime_paths
 from src.workspace_session_shutdown import start_workspace_session_shutdown
@@ -170,6 +170,11 @@ def main(argv=None):
         provided_root = os.path.abspath(args.workspace_root)
         if os.path.normcase(provided_root) != os.path.normcase(expected_root):
             raise ValueError(f"--workspace-root must match the resolved workspace root: {expected_root}")
+    with server_instance_lock(get_workspace_root()):
+        _serve_workspace(args, preserve_listener)
+
+
+def _serve_workspace(args: argparse.Namespace, preserve_listener: bool) -> None:
     from src.context_compaction_migration import migrate_workspace_compaction
     backups = migrate_workspace_compaction()
     if backups:
@@ -180,7 +185,7 @@ def main(argv=None):
     os.environ["AGENTPARK_SERVER_HOST"] = str(args.host)
     os.environ["AGENTPARK_SERVER_PORT"] = str(actual_port)
     runtime_paths.configure_graphs_dir(read_storage_settings()["memories_root"])
-    pid_path = install_server_pid_file(args.host, actual_port)
+    pid_path = write_server_pid_file(args.host, actual_port)
     print(f"[server] pid file: {pid_path}")
     _run_server(
         create_app(server_port=actual_port),

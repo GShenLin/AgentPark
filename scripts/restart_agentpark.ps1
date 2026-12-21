@@ -4,7 +4,9 @@ param(
 
     [int]$StopTimeoutSeconds = 15,
 
-    [int[]]$ProtectedProcessIds = @()
+    [int[]]$ProtectedProcessIds = @(),
+
+    [switch]$FailedLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -176,7 +178,28 @@ foreach ($proc in $projectProcesses) {
     Add-ProcessCandidate -Map $candidates -ProcessId ([int]$proc.ProcessId) -Reason 'command-line-scan' -Root $root -ProcessSnapshot $processSnapshot
 }
 
-$projectWrapperProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectWrapperProcess -ProcessInfo $_ -Root $root })
+if ($FailedLaunch) {
+    # The batch launcher holds startup-launch.lock until readiness/cleanup completes.
+    # A Windows venv may run the actual server as a child of the launched interpreter.
+    $launchFile = Join-Path $runtimeDir 'startup-process.pid'
+    $launchId = [int](Get-Content -LiteralPath $launchFile -Raw -Encoding UTF8)
+    if ($launchId -le 0) { throw "Invalid startup PID in $launchFile" }
+    foreach ($candidateId in @($candidates.Keys)) {
+        if ($candidates[$candidateId].Kind -ne 'server') {
+            $candidates.Remove($candidateId)
+            continue
+        }
+        $proc = $processSnapshot[$candidateId]
+        if ($null -eq $proc -or ($candidateId -ne $launchId -and [int]$proc.ParentProcessId -ne $launchId)) {
+            throw "Refusing failed-launch cleanup: server PID $candidateId does not belong to launch $launchId."
+        }
+    }
+}
+
+$projectWrapperProcesses = @()
+if (-not $FailedLaunch) {
+    $projectWrapperProcesses = @($processSnapshot.Values | Where-Object { Test-ProjectWrapperProcess -ProcessInfo $_ -Root $root })
+}
 foreach ($proc in $projectWrapperProcesses) {
     $wrapperProcessId = [int]$proc.ProcessId
     if ($protectedWrapperIds.Contains($wrapperProcessId)) {
@@ -192,6 +215,7 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
 } else {
     $processIds = @($candidates.Keys | Sort-Object)
     foreach ($processId in $processIds) {
+        if ($FailedLaunch) { break }
         $procInfo = Get-CimProcessById -ProcessId ([int]$processId)
         if ($null -eq $procInfo) {
             continue
@@ -251,6 +275,11 @@ if ($candidates.Count -eq 0 -and $wrapperProcessIds.Count -eq 0) {
             Stop-Process -Id $wrapperProcessId -Force -ErrorAction SilentlyContinue
         }
     }
+}
+
+if ($FailedLaunch) {
+    Write-Host '[INFO] Failed launch cleanup complete.'
+    return
 }
 
 $preservedPort = $null

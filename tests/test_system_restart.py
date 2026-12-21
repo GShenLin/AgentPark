@@ -63,7 +63,8 @@ def test_restart_detaches_and_preserves_listener(monkeypatch, tmp_path):
     assert kwargs["stdout"].name == str(tmp_path / ".runtime" / "restart.log")
 
 
-def test_restarted_server_keeps_actual_listener(monkeypatch):
+def test_restarted_server_keeps_actual_listener(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENTPARK_WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setattr("src.context_compaction_migration.migrate_workspace_compaction", lambda: [])
     monkeypatch.setenv("AGENTPARK_RESTART_LISTENER", "1")
     monkeypatch.setenv("AGENTPARK_SERVER_HOST", "0.0.0.0")
@@ -74,7 +75,7 @@ def test_restarted_server_keeps_actual_listener(monkeypatch):
     monkeypatch.setattr(fast_api, "find_available_server_port", find_port)
     monkeypatch.setattr(fast_api, "read_storage_settings", lambda: {"memories_root": "/unused"})
     monkeypatch.setattr(fast_api.runtime_paths, "configure_graphs_dir", lambda _: None)
-    monkeypatch.setattr(fast_api, "install_server_pid_file", Mock(return_value="pid"))
+    monkeypatch.setattr(fast_api, "write_server_pid_file", Mock(return_value="pid"))
     monkeypatch.setattr(fast_api, "create_app", lambda **kwargs: SimpleNamespace())
     run = Mock()
     monkeypatch.setattr(fast_api, "_run_server", run)

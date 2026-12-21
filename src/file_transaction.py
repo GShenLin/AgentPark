@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import threading
@@ -151,7 +152,7 @@ def run_with_interprocess_lock(lock_path: str, func: Callable[[], T]) -> T:
         return func()
     active.append(safe_key)
     try:
-        with _interprocess_file_lock(lock_path):
+        with interprocess_file_lock(lock_path):
             return func()
     finally:
         active.pop()
@@ -172,20 +173,29 @@ def _active_file_lock_keys() -> list[str]:
     return active
 
 
+class LockBusyError(BlockingIOError):
+    """Another process already owns a requested non-blocking lock."""
+
+
 @contextmanager
-def _interprocess_file_lock(lock_path: str):
+def interprocess_file_lock(lock_path: str, *, blocking: bool = True):
     parent = os.path.dirname(lock_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(lock_path, "a+b") as handle:
-        _lock_file_region(handle)
+        try:
+            _lock_file_region(handle, blocking=blocking)
+        except OSError as exc:
+            if not blocking and exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise LockBusyError(f"Lock already held: {lock_path}") from exc
+            raise
         try:
             yield
         finally:
             _unlock_file_region(handle)
 
 
-def _lock_file_region(handle) -> None:
+def _lock_file_region(handle, *, blocking: bool) -> None:
     handle.seek(0, os.SEEK_END)
     if handle.tell() == 0:
         handle.write(b"\0")
@@ -194,12 +204,12 @@ def _lock_file_region(handle) -> None:
         import msvcrt
 
         handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
         return
 
     import fcntl
 
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def _unlock_file_region(handle) -> None:
