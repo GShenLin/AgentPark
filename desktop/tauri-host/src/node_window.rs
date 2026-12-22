@@ -164,6 +164,9 @@ impl NodeWindowManager {
             .resizable(is_interaction)
             .visible(false)
             .data_directory(self.profile_dir())
+            // Keep WebView2's native HTML5 drag-and-drop (session/queue reordering and file drops);
+            // Tauri's default Windows drag-drop handler revokes WebView2's OLE drop target.
+            .disable_drag_drop_handler()
             .initialization_script(&init_script)
             .on_navigation(move |nav_url| is_same_origin(nav_url.as_str(), &origin_nav))
             .on_new_window(move |new_url, _| {

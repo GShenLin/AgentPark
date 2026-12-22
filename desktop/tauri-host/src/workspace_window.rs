@@ -88,6 +88,9 @@ impl WorkspaceManager {
             .decorations(true)
             .visible(true)
             .data_directory(self.profile_dir())
+            // Keep WebView2's native HTML5 drag-and-drop (session/queue reordering and file drops);
+            // Tauri's default Windows drag-drop handler revokes WebView2's OLE drop target.
+            .disable_drag_drop_handler()
             .initialization_script(&workspace_bridge_script())
             .on_navigation(move |url| {
                 let url_str = url.as_str();

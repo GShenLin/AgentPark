@@ -41,6 +41,9 @@ pub fn run(root: PathBuf, target: PeerBoardTarget) -> Result<(), String> {
                 .inner_size(1440.0, 960.0)
                 .min_inner_size(780.0, 540.0)
                 .data_directory(profile)
+                // Keep WebView2's native HTML5 drag-and-drop (session/queue reordering and file drops);
+                // Tauri's default Windows drag-drop handler revokes WebView2's OLE drop target.
+                .disable_drag_drop_handler()
                 .initialization_script(&workspace_bridge_script())
                 .on_navigation(move |next| board_window.allows_navigation(next))
                 .on_new_window(|next, _| {
