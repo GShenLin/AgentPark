@@ -1,4 +1,5 @@
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,8 @@ from nodes.acp_agent_node import Node
 from src.harness import install_manager
 from src.harness.acp_targets import TARGETS, parse_config
 from src.harness.adapters import acp_agent
-from src.harness.registry import INSTALLATIONS, descriptor
+from src.harness.jobs import HarnessJobs
+from src.harness.registry import INSTALLATIONS, UNMANAGED_INSTALLATIONS, descriptor
 from src.web_backend import harness_api
 from src.web_backend.route_registry import ApiRouteRegistry
 
@@ -37,6 +39,45 @@ def test_canvas_target_resolves_managed_stdio_launch(key, command, args):
     install = descriptor(target.installation)
     assert install in INSTALLATIONS and install.executable == command
     assert target.launch_args('interactive') == target.launch_args('yolo') == args
+
+
+def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypatch):
+    monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(tmp_path))
+    monkeypatch.setenv('PATH', '')
+    monkeypatch.setattr(install_manager, 'find_node_runtime', lambda: pytest.fail('external cli should not probe node'))
+    monkeypatch.setattr(install_manager, 'file_lease', lambda *_, **__: pytest.fail('external cli should not lock'))
+    monkeypatch.setattr(install_manager, 'check_updates', lambda *_, **__: pytest.fail('external cli should not check npm updates'))
+
+    assert descriptor('kit') not in INSTALLATIONS
+    assert descriptor('kit').installation in UNMANAGED_INSTALLATIONS
+    assert install_manager.managed_argv('kit') is None
+    assert install_manager.resolve_command('kit') == 'kit'
+    assert install_manager.check_installation('kit')['status'] == 'missing'
+    with pytest.raises(install_manager.HarnessExecutableNotFound):
+        install_manager.command_argv('kit')
+
+    jobs = HarnessJobs()
+    for action in ('install', 'upgrade', 'uninstall', 'prepare_runtime'):
+        for method in (jobs.start, install_manager.mutate_installation):
+            with pytest.raises(ValueError, match='managed outside AgentPark'):
+                method('kit', action)
+    assert not jobs.list()
+
+    # Use an existing executable that supports --version on every platform.
+    monkeypatch.setattr(install_manager.shutil, 'which', lambda name: sys.executable if name == 'kit' else None)
+    status = install_manager.check_installation('kit', include_updates=True)
+    assert status['status'] == 'ready' and status['source'] == 'external'
+    assert status['executable_path'] == sys.executable and status['version']
+    assert not status['can_upgrade'] and not status['can_uninstall'] and not status['needs_node_runtime']
+    request = SimpleNamespace(acp_config=('kit', {}), approval_mode='interactive', graph_id='default')
+    context = SimpleNamespace(values={'_leased_installation': 'kit'})
+    argv, _ = acp_agent.Adapter().launch_config(request, context)
+    assert argv == [sys.executable, 'acp']
+
+    # Failing --version must surface as an explicit error instead of silent fallback.
+    monkeypatch.setattr(install_manager, 'run_process', lambda *_, **__: '')
+    failed = install_manager.check_installation('kit')
+    assert failed['status'] == 'error' and 'no version' in failed['error']
 
 
 def test_canvas_requires_explicit_target_instead_of_publishing_static_options():

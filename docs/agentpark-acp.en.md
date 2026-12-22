@@ -83,7 +83,7 @@ python -m pytest -q tests/test_acp_agent_configuration.py tests/test_acp_agent_s
 
 Create an **ACP Agent** (`acp_agent_node`) on the visual board to drive external ACP v1 agents alongside AgentPark's native runtime and collaboration groups:
 
-- **10 Pre-registered ACP Targets + Built-in AgentPark Agent**: Antigravity, OpenCode, Qwen Code, Kimi Code CLI, Codex ACP, Claude Agent ACP, DeepSeek Harness, MiniMax Code, Gemini CLI, WorkBuddy Code CLI, and the built-in AgentPark Agent.
+- **11 Pre-registered ACP Targets + Built-in AgentPark Agent**: Antigravity, OpenCode, Qwen Code, Kimi Code CLI, Kit, Codex ACP, Claude Agent ACP, DeepSeek Harness, MiniMax Code, Gemini CLI, WorkBuddy Code CLI, and the built-in AgentPark Agent.
 - **Full Multi-Session Workflow**: `session/new`, `session/resume`, `session/load`, `session/list`, and `session/fork` with managed process reuse.
 - **Live Controls & Slash Commands**: Dynamic `configOptions`, mode/model switching, and `availableCommands`.
 - **Host Capabilities & Approvals**: Scoped `fs/read_text_file`, `fs/write_text_file`, and `terminal/*`, interactive permission dialogs (or opt-in YOLO mode), structured user questions, and built-in Git diff review.

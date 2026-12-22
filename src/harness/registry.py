@@ -59,7 +59,13 @@ AGENTPARK_ACP = HarnessDescriptor(
     "agentpark", "AgentPark Agent", "acp_agent_node", "", "agentpark", "acp", "", "persistent",
     installation="builtin", acp_args=(),
 )
-RUNTIMES = (AGENTPARK_ACP, *INSTALLATIONS)
+# Kit ships as a standalone binary. Discover it on PATH, outside the package manager.
+KIT_ACP = HarnessDescriptor(
+    "kit", "Kit", "acp_agent_node", "", "kit", "acp", "https://github.com/speakeasy-api/kit", "persistent",
+    installation="external", acp_args=("acp",),
+)
+UNMANAGED_INSTALLATIONS = frozenset({"builtin", "external"})
+RUNTIMES = (AGENTPARK_ACP, *INSTALLATIONS, KIT_ACP)
 _DESCRIPTORS = {item.id: item for item in RUNTIMES}
 
 
@@ -72,6 +78,8 @@ def descriptor(harness_id: str) -> HarnessDescriptor:
 
 def require_installable(harness_id: str) -> None:
     spec = descriptor(harness_id)
+    if spec.installation == "external":
+        raise ValueError(f"{spec.name} is managed outside AgentPark. Install it on PATH.")
     if spec.installation == "builtin":
         raise ValueError(f"{spec.name} is built into AgentPark and cannot be installed, upgraded or uninstalled separately.")
 

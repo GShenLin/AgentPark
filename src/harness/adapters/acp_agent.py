@@ -26,7 +26,7 @@ from ..acp_sessions import BRANCH_SELECTIONS_FILENAME, load_acp_branch_selection
 from ..acp_targets import TARGETS
 from ..acp_turn import run_acp_turn
 from ..install_manager import command_argv, install_root, runtime_installations
-from ..registry import AGENTPARK_ACP, descriptor
+from ..registry import AGENTPARK_ACP, UNMANAGED_INSTALLATIONS, descriptor
 from .cli_session import string_field, write_json
 from .resident import ResidentCliAdapter
 
@@ -154,7 +154,7 @@ class Adapter(ResidentCliAdapter):
             lock_paths = [
                 str(install_root(item).parent / f"{item}.lock")
                 for item in installations
-                if descriptor(item).installation != "builtin"
+                if descriptor(item).installation not in UNMANAGED_INSTALLATIONS
             ]
             node_directory = str(Path(pending_ctx.node_directory).resolve()) if pending_ctx is not None else ""
             self.client = client = AcpClient.open_broker(

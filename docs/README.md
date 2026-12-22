@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 理解平台 | Provider、运行时 / Harness / ACP、智能体、多会话、预设、Graph、Group 如何配合 | [平台概念](platform-concepts.md) |
 | 第一次运行 | 安装、启动、配置模型、第一个智能体对话与 Git / 知识库体验 | [GettingStart](GettingStart.md) |
-| 定义行为 | 模型提供商、OAuth / 原生 CLI 账号、10 个 Harness 与 10 个 ACP 目标 | [模型与 Harness](settings/models.md)、[Harness 与 ACP 合同](harness.md)、[预设与 Companion](settings/presets-companion.md) |
+| 定义行为 | 模型提供商、OAuth / 原生 CLI 账号、10 个 Harness 与 11 个 ACP 目标 | [模型与 Harness](settings/models.md)、[Harness 与 ACP 合同](harness.md)、[预设与 Companion](settings/presets-companion.md) |
 | 组合能力 | Toolset、Skill、MCP、Plugin、本地知识库与 Git 工作区 | [Toolset](settings/toolsets.md)、[Skills](settings/skills.md)、[Knowledge](settings/knowledge.md) |
 | 编排执行 | 画板连线、定时任务、协作组与运行事件 | [工作流与事件](workflows.md)、[协作组指南](agent-groups-guide.md)、[运行事件与偏好](settings/events-theme.md) |
 | 跨端与互联 | Android 独立节点、Windows 小窗、个人账号、设备消息、远程执行与同步 | [Android 客户端](android.md)、[独立小窗](node-windows.md)、[个人账号](personal-accounts.md)、[设备消息](device-chat.md)、[设备互联与同步](settings/connectivity.md) |

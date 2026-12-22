@@ -2,7 +2,7 @@
 
 [模型与 Harness 设置](settings/models.md#harness) · [平台概念](platform-concepts.md) · [架构概览](architecture/agentpark-architecture-overview.md) · [文档索引](README.md)
 
-AgentPark 将**智能体画板边界**、**外部 Agent 运行时（Harness / ACP）**与**模型凭据路由**严格解耦，让你可以在同一张画板上同时编排自有智能体、10 个 Provider 绑定 Harness，以及 10 个原生账号 ACP 目标。
+AgentPark 将**智能体画板边界**、**外部 Agent 运行时（Harness / ACP）**与**模型凭据路由**严格解耦，让你可以在同一张画板上同时编排自有智能体、10 个 Provider 绑定 Harness，以及 11 个原生账号 ACP 目标。
 
 ```mermaid
 flowchart LR
@@ -12,9 +12,9 @@ flowchart LR
     PR["AgentPark 模型提供商与模型"]
     N1 --> GW --> PR
   end
-  subgraph ACP["原生账号 ACP（acp_agent_node · 10 个目标）"]
+  subgraph ACP["原生账号 ACP（acp_agent_node · 11 个目标）"]
     N2["ACP Agent 智能体\n（多会话 · 实时配置 · 斜杠命令 · 中途引导）"]
-    CLI["本机外部 CLI（原生登录账号与模型目录）\nAntigravity / OpenCode / Qwen / Kimi / Codex / Claude\nDeepSeek / MiniMax / Gemini CLI / WorkBuddy"]
+    CLI["本机外部 CLI（原生登录账号与模型目录）\nAntigravity / OpenCode / Qwen / Kimi / Kit / Codex / Claude\nDeepSeek / MiniMax / Gemini CLI / WorkBuddy"]
     N2 <-->|ACP v1 JSON-RPC over stdio| CLI
   end
 ```
@@ -55,7 +55,7 @@ flowchart LR
 
 ### 使用外部 CLI 的原生账号
 
-如果希望直接使用外部编程 CLI **自带的原生账号、订阅套餐与模型目录**，可在画板创建 **ACP Agent（`acp_agent_node`）**，选择以下 10 个由 `src/harness/acp_targets.py` 动态注册的 ACP v1 目标：
+如果希望直接使用外部编程 CLI **自带的原生账号、订阅套餐与模型目录**，可在画板创建 **ACP Agent（`acp_agent_node`）**，选择以下 11 个由 `src/harness/acp_targets.py` 动态注册的 ACP v1 目标：
 
 | ACP 目标 | 启动命令与参数 | 说明 |
 | --- | --- | --- |
@@ -63,6 +63,7 @@ flowchart LR
 | **OpenCode** | `opencode acp` | 支持原生配置项与模式切换 |
 | **Qwen Code** | `qwen --acp` | 独立 ACP 安装项 |
 | **Kimi Code CLI** | `kimi acp` | 独立 ACP 安装项 |
+| **[Kit](https://github.com/speakeasy-api/kit#install)** | `kit acp` | 请自行安装并配置 Kit，确保后端用户可通过 `PATH` 运行 `kit --version`。AgentPark 不负责安装或升级 Kit。 |
 | **Codex ACP** | `codex-acp` | 复用工作区托管或系统 `codex` CLI（Windows 自动解析原生 `.exe`） |
 | **Claude Agent ACP** | `claude-agent-acp` | Claude Agent 官方 ACP 适配器 |
 | **DeepSeek Harness** | `dsh --profile acp` | 原生 DeepSeek 账号 |

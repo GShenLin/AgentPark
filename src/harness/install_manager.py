@@ -15,7 +15,7 @@ from src.runtime_cancellation import CancellationRequested
 from src.workspace_settings import get_workspace_root
 from .process import run_process
 from .file_lock import HarnessBusyError, file_lease
-from .registry import AGENTPARK_ACP, descriptor, require_installable
+from .registry import AGENTPARK_ACP, UNMANAGED_INSTALLATIONS, descriptor, require_installable
 from .node_runtime import (NodeRuntime, NodeRuntimeSecurityError, can_auto_install_node,
                            find_node_runtime, node_executable, resolve_node_runtime)
 from .installation import (NpmInstallation, close_persistent_native_clients,
@@ -51,6 +51,8 @@ def managed_argv(harness_id: str, *, runtime: NodeRuntime | None = None) -> list
 
 def _managed_argv(harness_id: str, root: Path, *, runtime: NodeRuntime | None = None) -> list[str] | None:
     spec = descriptor(harness_id)
+    if spec.installation != "npm" or not spec.package:
+        return None
     package_root = root / "node_modules" / spec.package
     manifest = package_root / "package.json"
     if not manifest.exists():
@@ -80,8 +82,10 @@ def _npm_entry_argv(harness_id: str, target: Path, *, runtime: NodeRuntime | Non
     return [str(target)]
 
 
-def _probe_version(argv: list[str], *, runtime: NodeRuntime | None = None) -> str:
-    active = runtime if runtime is not None else find_node_runtime()
+def _probe_version(
+    argv: list[str], *, runtime: NodeRuntime | None = None, use_node_runtime: bool = True
+) -> str:
+    active = runtime if runtime is not None else (find_node_runtime() if use_node_runtime else None)
     env = active.process_env() if active is not None else None
     kwargs = {"env": env} if env is not None else {}
     version = run_process([*argv, "--version"], cwd=get_workspace_root(), timeout=20, **kwargs).strip()
@@ -119,6 +123,11 @@ def command_argv(harness_id: str, *, runtime: NodeRuntime | None = None) -> list
     if spec.installation == "hermes-python":
         from .hermes_installation import command
         return command(install_root(harness_id))
+    if spec.installation == "external":
+        executable = shutil.which(spec.executable)
+        if not executable:
+            raise HarnessExecutableNotFound(f"{spec.name} is not installed.")
+        return [executable]
     managed = managed_argv(harness_id, runtime=runtime)
     if managed:
         return managed
@@ -157,6 +166,12 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
             from .hermes_installation import check
             return {**asdict(spec), **flags, "needs_node_runtime": False,
                     **check(install_root(harness_id), include_updates=include_updates)}
+        if spec.installation == "external":
+            executable = shutil.which(spec.executable)
+            if not executable:
+                return result
+            return {**result, "status": "ready", "source": "external", "executable_path": executable,
+                    "version": _probe_version([executable], use_node_runtime=False)[:300]}
         try:
             active_runtime = find_node_runtime()
         except CancellationRequested:
@@ -213,8 +228,8 @@ def runtime_installations(harness_id: str) -> tuple[str, ...]:
 @contextmanager
 def runtime_lease(harness_id: str):
     """Lease runtime files for this operation. Residents may retain them via pop_all()."""
-    if descriptor(harness_id).installation == "builtin":
-        # A built-in runtime has no installation files under the npm updater.
+    if descriptor(harness_id).installation in UNMANAGED_INSTALLATIONS:
+        # Built-in and externally managed runtimes have no AgentPark-owned installation files.
         with ExitStack() as leases:
             yield leases
         return

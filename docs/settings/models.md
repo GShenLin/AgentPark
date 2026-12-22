@@ -154,7 +154,7 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 <a id="harness"></a>
 ## Agent 管理（Harness 与 ACP）
 
-入口：**系统设置 → Agent 管理（`harness`）**。这里管理外部原生 Agent 运行时的检查、安装、原地升级与卸载，分为 **10 个 Provider 绑定 Harness** 与 **通用 ACP Agent（10 个原生账号目标）** 两类。
+入口：**系统设置 → Agent 管理（`harness`）**。这里管理外部原生 Agent 运行时的检查、安装、原地升级与卸载，分为 **10 个 Provider 绑定 Harness** 与 **通用 ACP Agent（10 个托管目标）** 两类。Kit 由用户自行安装，不在此处管理。
 
 ### 10 个 Provider 绑定 Harness
 
@@ -175,9 +175,9 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 | **Pi** | `pi_node` | 常驻 RPC 进程、实时事件与显式 JSONL 会话 |
 | **Hermes Agent** | `hermes_agent_node` | 独立 Python 环境中运行真实 `AIAgent` SDK |
 
-### 通用 ACP Agent（`acp_agent_node` · 10 个原生账号目标）
+### 通用 ACP Agent（`acp_agent_node` · 11 个原生账号目标）
 
-安装好目标 CLI 后，在画板创建 **ACP Agent**，即可使用外部 CLI 各自的原生账号与模型目录驱动以下 **10 个 ACP 目标**：**Antigravity、OpenCode、Qwen Code、Kimi Code CLI、Codex ACP、Claude Agent ACP、DeepSeek Harness、MiniMax Code、Gemini CLI、WorkBuddy Code CLI**。支持完整多会话（新建/恢复/加载/分叉）、实时配置项与斜杠命令、交互审批/YOLO 及运行中打断引导。详见 [Harness 与 ACP 技术指南](../harness.md)。
+安装好目标 CLI 后，在画板创建 **ACP Agent**，即可使用外部 CLI 各自的原生账号与模型目录驱动以下 **11 个 ACP 目标**：**Antigravity、OpenCode、Qwen Code、Kimi Code CLI、Kit、Codex ACP、Claude Agent ACP、DeepSeek Harness、MiniMax Code、Gemini CLI、WorkBuddy Code CLI**。支持完整多会话（新建/恢复/加载/分叉）、实时配置项与斜杠命令、交互审批/YOLO 及运行中打断引导。详见 [Harness 与 ACP 技术指南](../harness.md)。
 
 各智能体选择的 Provider/Model 决定实际模型请求；原生执行器内的路由别名或能力标识不能当作上游模型或免费额度承诺。模型可用性应通过当前 Provider 目录和实际请求验证。
 
