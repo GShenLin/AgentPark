@@ -1,5 +1,6 @@
 use crate::bridges::workspace_bridge_script;
 use crate::contract::{is_same_origin, stable_label};
+use crate::peer_board::PeerBoardWindow;
 use crate::webview2_policy::attach_permission_policy;
 use crate::win32_native::{open_external_url, set_titlebar_dark_mode};
 use serde::{Deserialize, Serialize};
@@ -223,28 +224,28 @@ fn push_node_request(win: &WebviewWindow, req: &WorkspaceNodeRequest) {
     }
 }
 
-fn verify_workspace_sender(
-    window: &WebviewWindow,
-    manager: &WorkspaceManager,
-) -> Result<(), String> {
-    let Some(expected_origin) = manager.origin_for_label(window.label()) else {
-        return Err("Untrusted workspace window sender.".to_string());
+fn verify_workspace_sender(window: &WebviewWindow) -> Result<(), String> {
+    let current = window.url().map_err(|e| e.to_string())?;
+    let trusted = if let Some(board) = window.try_state::<PeerBoardWindow>() {
+        board.accepts_sender(window.label(), &current)
+    } else {
+        window
+            .try_state::<WorkspaceManager>()
+            .and_then(|manager| manager.origin_for_label(window.label()))
+            .is_some_and(|origin| is_same_origin(current.as_str(), &origin))
     };
-    let current = window.url().map(|u| u.to_string()).unwrap_or_default();
-    if !is_same_origin(&current, &expected_origin) {
+    if !trusted {
         return Err("Untrusted workspace window sender.".to_string());
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn workspace_close(
-    window: WebviewWindow,
-    manager: tauri::State<'_, WorkspaceManager>,
-) -> Result<(), String> {
-    verify_workspace_sender(&window, &manager)?;
-    if window.is_focused().unwrap_or(false) {
-        let _ = window.hide();
+pub fn workspace_close(window: WebviewWindow) -> Result<(), String> {
+    verify_workspace_sender(&window)?;
+    if window.is_focused().map_err(|e| e.to_string())? {
+        // Follow the caption close path: the tray retains its workspace, standalone boards exit.
+        window.close().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -252,10 +253,9 @@ pub fn workspace_close(
 #[tauri::command]
 pub fn workspace_set_caption_tone(
     window: WebviewWindow,
-    manager: tauri::State<'_, WorkspaceManager>,
     tone: String,
 ) -> Result<(), String> {
-    verify_workspace_sender(&window, &manager)?;
+    verify_workspace_sender(&window)?;
     if tone != "dark" && tone != "light" {
         return Ok(());
     }
