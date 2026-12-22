@@ -97,6 +97,16 @@ def verify_disconnected_turn(thread: object, turn_id: str) -> dict[str, Any]:
 _TERMINAL_ITEM_STATUSES = frozenset({"completed", "failed", "interrupted", "declined", "cancelled"})
 
 
+class CodexRestartVerificationError(RuntimeError):
+    """Raised when Codex restart recovery cannot prove safe completion; preserves checkpoint evidence."""
+
+    preserve_restart_checkpoint = True
+
+    def __init__(self, message: str, *, evidence: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.evidence = dict(evidence or {})
+
+
 def _is_item_finished(item: dict[str, Any]) -> bool:
     if item.get("completedAtMs") is not None:
         return True
@@ -104,18 +114,45 @@ def _is_item_finished(item: dict[str, Any]) -> bool:
     return status in _TERMINAL_ITEM_STATUSES
 
 
-def reconcile_restart_recovery(thread: object, *, target_turn_id: str = "", error_type: type[Exception]) -> str:
+def reconcile_restart_recovery(
+    thread: object,
+    *,
+    target_turn_id: str = "",
+    expected_thread_id: str = "",
+    error_type: type[Exception] = CodexRestartVerificationError,
+) -> str:
     """Verify an exact Codex turn after restart; never settle using another turn's answer."""
     resolved_turn_id = str(target_turn_id or "").strip()
+    actual_thread_id = str(thread.get("id") or "").strip() if isinstance(thread, dict) else ""
+    expected_tid = str(expected_thread_id or "").strip()
+
+    def _raise(msg: str, *, status: str) -> None:
+        evidence = {
+            "expected_thread_id": expected_tid,
+            "actual_thread_id": actual_thread_id,
+            "target_turn_id": resolved_turn_id,
+            "status": status,
+        }
+        if issubclass(error_type, CodexRestartVerificationError):
+            raise error_type(msg, evidence=evidence)
+        raise error_type(msg)
+
+    if expected_tid and expected_tid != actual_thread_id:
+        _raise(
+            f"Codex restart recovery thread mismatch ({actual_thread_id!r} != {expected_tid!r}); refusing automatic settlement.",
+            status="thread_mismatch",
+        )
     if not resolved_turn_id:
-        raise error_type(
-            "Codex restart recovery has no persisted native turn_id to verify; refusing automatic settlement or replay."
+        _raise(
+            "Codex restart recovery has no persisted native turn_id to verify; refusing automatic settlement or replay.",
+            status="missing_turn_id",
         )
     report = verify_disconnected_turn(thread, resolved_turn_id)
     if report["status"] != "completed":
-        raise error_type(
+        _raise(
             f"Codex restart recovery requires verification and refused automatic replay "
-            f"(turn_id={resolved_turn_id}, status={report['status']})."
+            f"(turn_id={resolved_turn_id}, status={report['status']}).",
+            status=str(report["status"]),
         )
     turns = thread.get("turns") if isinstance(thread, dict) else None
     matched = next(
@@ -123,20 +160,38 @@ def reconcile_restart_recovery(thread: object, *, target_turn_id: str = "", erro
         None,
     )
     if matched is None:
-        raise error_type(f"Codex restart recovery could not locate exact turn {resolved_turn_id!r}.")
+        _raise(
+            f"Codex restart recovery could not locate exact turn {resolved_turn_id!r}.",
+            status="unknown_unverified",
+        )
     text = _completed_turn_text(matched)
     if not text:
-        raise error_type(
+        _raise(
             f"Codex restart recovery found completed turn {resolved_turn_id!r} with no assistant text; "
-            "refusing to substitute another turn's response."
+            "refusing to substitute another turn's response.",
+            status="completed_empty",
         )
     return text
-def run_active_turn(client, thread_id, text, *, error_type, event_handler, cancel_source, consume_user_inputs):
+
+
+def run_active_turn(
+    client,
+    thread_id,
+    text,
+    *,
+    error_type,
+    event_handler,
+    cancel_source,
+    consume_user_inputs,
+    on_turn_started=None,
+):
     result = client.request("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout=30.0)
     turn = result.get("turn")
     turn_id = turn.get("id") if isinstance(turn, dict) else None
     if not isinstance(turn_id, str) or not turn_id:
         raise error_type("Codex app-server did not return a turn id.")
+    if callable(on_turn_started):
+        on_turn_started(turn_id)
     collector = CodexTurnCollector(thread_id, turn_id, error_type)
     return _drive_turn_loop(
         client,
@@ -147,6 +202,7 @@ def run_active_turn(client, thread_id, text, *, error_type, event_handler, cance
         cancel_source=cancel_source,
         consume_user_inputs=consume_user_inputs,
         error_type=error_type,
+        on_turn_started=on_turn_started,
     )
 
 
@@ -160,6 +216,7 @@ def reattach_active_turn(
     event_handler,
     cancel_source,
     consume_user_inputs,
+    on_turn_started=None,
 ):
     """Reattach to an already-running turn from a resume snapshot without issuing a duplicate turn/start."""
     in_progress = find_in_progress_turn(thread_snapshot)
@@ -173,6 +230,7 @@ def reattach_active_turn(
                 event_handler=event_handler,
                 cancel_source=cancel_source,
                 consume_user_inputs=consume_user_inputs,
+                on_turn_started=on_turn_started,
             )
         return _last_completed_turn_text(thread_snapshot)
 
@@ -203,6 +261,7 @@ def reattach_active_turn(
         cancel_source=cancel_source,
         consume_user_inputs=consume_user_inputs,
         error_type=error_type,
+        on_turn_started=on_turn_started,
     )
 
 
@@ -216,10 +275,16 @@ def _drive_turn_loop(
     cancel_source,
     consume_user_inputs,
     error_type,
+    on_turn_started=None,
 ):
     interrupted = False
     pending = list(initial_pending)
     refused_turn = None
+
+    def _notify_turn_bound(turn_id: str | None) -> None:
+        tid = str(turn_id or "").strip()
+        if tid and callable(on_turn_started):
+            on_turn_started(tid)
 
     def poll():
         nonlocal refused_turn
@@ -228,6 +293,7 @@ def _drive_turn_loop(
             return
         if collector.active_turn is None:
             collector.start_user_turn(client, "\n\n".join(pending))
+            _notify_turn_bound(collector.active_turn)
             pending.clear()
             return
         expected = collector.active_turn
@@ -254,6 +320,7 @@ def _drive_turn_loop(
         else:
             if response.get("turnId") != expected:
                 raise error_type("Codex steer acknowledged a different turn.")
+            _notify_turn_bound(expected)
             pending.clear()
 
     while True:
@@ -282,11 +349,16 @@ def _drive_turn_loop(
             if not pending:
                 return final_text
             collector.start_user_turn(client, "\n\n".join(pending))
+            _notify_turn_bound(collector.active_turn)
             pending.clear()
+        prev_active = collector.active_turn
         collector.resume_ready(client)
+        if collector.active_turn and collector.active_turn != prev_active:
+            _notify_turn_bound(collector.active_turn)
 
 
 __all__ = [
+    "CodexRestartVerificationError",
     "find_in_progress_turn",
     "reattach_active_turn",
     "reconcile_restart_recovery",

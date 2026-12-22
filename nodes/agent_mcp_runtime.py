@@ -7,15 +7,27 @@ from typing import Any, Callable, Iterable
 
 import anyio
 
-from nodes.agent_mcp_loader import McpServerDefinition, McpServerLoadError
+from nodes.agent_mcp_loader import (
+    McpServerDefinition, McpServerLoadError,
+    parse_mcp_optional_string as _optional_string,
+    parse_mcp_read_timeout as _read_timeout,
+    parse_mcp_required_string as _required_string,
+    parse_mcp_string_list as _string_list,
+    parse_mcp_string_map_optional as _string_map_optional,
+    parse_mcp_timeout_seconds as _timeout_seconds,
+    parse_mcp_transport_name as _transport_name,
+)
 from nodes.agent_mcp_results import compact_mcp_tool_result, exception_summary, normalize_mcp_call_result
 from src.mcp.lifecycle import mark_mcp_failed, mark_mcp_ready, mark_mcp_starting
-from src.mcp.mcp_tasks import extract_mcp_task_handle, follow_mcp_task_async, send_mcp_task_rpc, server_supports_mcp_tasks, validate_mcp_tool_result
+from src.mcp.mcp_task_input import mcp_task_input_handler_for_agent, sdk_elicitation_callback_for_agent
+from src.mcp.mcp_tasks import (
+    build_task_call_params, extract_mcp_task_handle, extract_tool_task_support,
+    follow_mcp_task_async, inspect_mcp_task_capabilities, send_mcp_task_rpc, validate_mcp_tool_result,
+)
 from src.mcp.tool_list_cache import DEFAULT_MCP_TOOL_LIST_TTL_SECONDS, cached_mcp_tool_list
 from src.runtime_cancellation import CancellationRequested, current_tool_call_cancel_source, is_cancel_requested
 from src.tool.tool_execution_result import build_error_result
 from src.tool.tool_tasks import report_tool_progress
-from src.value_parsing import parse_optional_float_value
 
 
 @dataclass(frozen=True)
@@ -73,15 +85,13 @@ def materialize_mcp_server_tools(
                         f"MCP tool name collision for {function_name}: {previous} and {identity}"
                     )
                 used_names[function_name] = identity
-                materialized.append(
-                    McpMaterializedTool(
-                        server_name=server.name,
-                        remote_tool_name=remote_name,
-                        function_name=function_name,
-                        declaration=_build_tool_declaration(server, remote_tool, function_name),
-                        callable=_build_tool_callable(client, server, remote_name, function_name),
-                    )
-                )
+                materialized.append(McpMaterializedTool(
+                    server_name=server.name, remote_tool_name=remote_name, function_name=function_name,
+                    declaration=_build_tool_declaration(server, remote_tool, function_name),
+                    callable=_build_tool_callable(
+                        client, server, remote_name, function_name, task_support=extract_tool_task_support(remote_tool)
+                    ),
+                ))
                 materialized_count += 1
             mark_mcp_ready(server.name, transport=transport, tool_count=materialized_count)
         except CancellationRequested:
@@ -91,6 +101,50 @@ def materialize_mcp_server_tools(
             mark_mcp_failed(server.name, f"{type(load_error).__name__}: {load_error}", transport=transport)
             raise load_error from exc
     return materialized
+
+
+def _unwrap_exception_group(exc: BaseException) -> BaseException:
+    current = exc
+    while isinstance(current, BaseExceptionGroup) and len(current.exceptions) == 1:
+        current = current.exceptions[0]
+    return current
+
+
+async def _run_cancellable_op(coro_factory: Callable[[], Any], cancel_source: Any) -> Any:
+    """Run an operation inside a local cancel scope without cancelling the owning transport/session."""
+    if cancel_source is None:
+        return await coro_factory()
+    if is_cancel_requested(cancel_source):
+        raise CancellationRequested("Operation cancelled.")
+    result: dict[str, Any] = {}
+    error_box: list[BaseException] = []
+    cancelled = False
+    async with anyio.create_task_group() as task_group:
+        async def execute() -> None:
+            try:
+                result["value"] = await coro_factory()
+            except BaseException as exc:
+                if not isinstance(exc, anyio.get_cancelled_exc_class()):
+                    error_box.append(exc)
+            finally:
+                task_group.cancel_scope.cancel()
+
+        async def watch_cancellation() -> None:
+            nonlocal cancelled
+            while True:
+                if is_cancel_requested(cancel_source):
+                    cancelled = True
+                    task_group.cancel_scope.cancel()
+                    return
+                await anyio.sleep(0.05)
+
+        task_group.start_soon(execute)
+        task_group.start_soon(watch_cancellation)
+    if cancelled:
+        raise CancellationRequested("Operation cancelled.")
+    if error_box:
+        raise error_box[0]
+    return result.get("value")
 
 
 class McpServerClient:
@@ -103,45 +157,25 @@ class McpServerClient:
         return cached_mcp_tool_list(key, lambda: anyio.run(self._list_tools_async), ttl_seconds=ttl)
 
     def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> Any:
+        return self._call_tool_with_context(tool_name, arguments)
+
+    def _call_tool_with_context(
+        self, tool_name: str, arguments: dict[str, Any], *, task_support: str = "", agent: Any = None
+    ) -> Any:
         return anyio.run(
-            self._call_tool_with_cancel_async,
-            tool_name,
-            arguments,
-            current_tool_call_cancel_source(),
+            lambda: self._call_tool_with_cancel_async(
+                tool_name, arguments, current_tool_call_cancel_source(), task_support=task_support, agent=agent
+            )
         )
 
     async def _call_tool_with_cancel_async(
-        self,
-        tool_name: str,
-        arguments: dict[str, Any],
-        cancel_source: Any,
+        self, tool_name: str, arguments: dict[str, Any], cancel_source: Any, *, task_support: str = "", agent: Any = None
     ) -> Any:
-        if cancel_source is None:
-            return await self._call_tool_async(tool_name, arguments)
-
-        result: dict[str, Any] = {}
-        cancelled = False
-
-        async with anyio.create_task_group() as task_group:
-            async def execute() -> None:
-                result["value"] = await self._call_tool_async(tool_name, arguments)
-                task_group.cancel_scope.cancel()
-
-            async def watch_cancellation() -> None:
-                nonlocal cancelled
-                while True:
-                    if is_cancel_requested(cancel_source):
-                        cancelled = True
-                        task_group.cancel_scope.cancel()
-                        return
-                    await anyio.sleep(0.05)
-
-            task_group.start_soon(execute)
-            task_group.start_soon(watch_cancellation)
-
-        if cancelled:
+        if cancel_source is not None and is_cancel_requested(cancel_source):
             raise CancellationRequested("Operation cancelled.")
-        return result.get("value")
+        return await self._call_tool_async(
+            tool_name, arguments, task_support=task_support, agent=agent, cancel_source=cancel_source
+        )
 
     async def _list_tools_async(self) -> list[Any]:
         async def op(session):
@@ -151,49 +185,90 @@ class McpServerClient:
         return await self._with_session(op)
 
     async def _call_tool_async(
-        self,
-        tool_name: str,
-        arguments: dict[str, Any],
+        self, tool_name: str, arguments: dict[str, Any], *, task_support: str = "", agent: Any = None, cancel_source: Any = None
     ) -> Any:
+        active_cancel = cancel_source if cancel_source is not None else current_tool_call_cancel_source()
+        sdk_elicitation_cb = sdk_elicitation_callback_for_agent(
+            agent, server_name=self.server.name, tool_name=tool_name, cancel_source=active_cancel
+        )
+
         async def progress(value, total, message):
             report_tool_progress({"server": self.server.name, "remote_tool": tool_name,
                                   "progress": value, "total": total, "message": message})
 
         async def op(session, init_result=None):
-            if server_supports_mcp_tasks(init_result) and callable(getattr(session, "send_request", None)):
-                raw_result = await send_mcp_task_rpc(
-                    session, "tools/call", {"name": tool_name, "arguments": arguments or {}}
+            caps = inspect_mcp_task_capabilities(init_result)
+            if task_support == "required" and not caps.supports_tool_call:
+                raise RuntimeError(
+                    f"MCP tool {tool_name!r} requires task execution, but server {self.server.name!r} does not support task-augmented tools/call."
                 )
-                task_handle = extract_mcp_task_handle(raw_result)
+            use_task_rpc = (
+                caps.supports_tool_call
+                and callable(getattr(session, "send_request", None))
+                and (caps.dialect == "mrtr" or (caps.dialect == "sdk" and task_support in {"required", "optional"}))
+            )
+            if use_task_rpc:
+                on_input = (
+                    mcp_task_input_handler_for_agent(
+                        agent, server_name=self.server.name, tool_name=tool_name, cancel_source=active_cancel
+                    )
+                    if caps.dialect == "mrtr"
+                    else None
+                )
+                call_params = build_task_call_params(
+                    tool_name, arguments, dialect=caps.dialect, task_support=task_support, enable_elicitation=on_input is not None
+                )
+                raw_result = await _run_cancellable_op(
+                    lambda: send_mcp_task_rpc(session, "tools/call", call_params), active_cancel
+                )
+                task_handle = extract_mcp_task_handle(raw_result, dialect=caps.dialect)
                 if task_handle is not None:
                     return await follow_mcp_task_async(
                         lambda method, params: send_mcp_task_rpc(session, method, params),
-                        task_handle,
-                        server_name=self.server.name,
-                        tool_name=tool_name,
-                        on_progress=report_tool_progress,
-                        cancel_source=current_tool_call_cancel_source(),
+                        task_handle, server_name=self.server.name, tool_name=tool_name, dialect=caps.dialect,
+                        supports_cancel=caps.supports_cancel, sdk_elicitation_enabled=sdk_elicitation_cb is not None,
+                        on_progress=report_tool_progress, on_input_required=on_input, cancel_source=active_cancel,
                     )
-                return validate_mcp_tool_result(raw_result)
-            return await session.call_tool(tool_name, arguments or {}, progress_callback=progress)
+                return validate_mcp_tool_result(raw_result, dialect=caps.dialect)
+            return await _run_cancellable_op(
+                lambda: session.call_tool(tool_name, arguments or {}, progress_callback=progress), active_cancel
+            )
 
-        result = await self._with_session(op, tool_execution=True)
+        session_kwargs: dict[str, Any] = {"tool_execution": True}
+        if sdk_elicitation_cb is not None:
+            session_kwargs["elicitation_callback"] = sdk_elicitation_cb
+        if active_cancel is not None:
+            import inspect
+            if "cancel_source" in inspect.signature(self._with_session).parameters:
+                session_kwargs["cancel_source"] = active_cancel
+        try:
+            result = await self._with_session(op, **session_kwargs)
+        except BaseExceptionGroup as eg:
+            raise _unwrap_exception_group(eg) from None
         return normalize_mcp_call_result(result)
 
-    async def _with_session(self, op: Callable[[Any], Any], *, tool_execution: bool = False) -> Any:
+    async def _with_session(
+        self, op: Callable[..., Any], *, tool_execution: bool = False, elicitation_callback: Any = None, cancel_source: Any = None
+    ) -> Any:
         try:
             from mcp import ClientSession
         except ImportError as exc:
             raise McpServerLoadError("Python package `mcp` is required for MCP server support.") from exc
 
-        # The owning ToolTask supplies reporting deadlines without closing the MCP
-        # session. Discovery keeps bounded reads; execution can finish at any time.
         read_timeout = None if tool_execution else _read_timeout(self.server.config)
         stream_read_timeout = None if tool_execution else _timeout_seconds(self.server.config, "sseReadTimeout", 300)
+        session_kwargs: dict[str, Any] = {"read_timeout_seconds": read_timeout}
+        if elicitation_callback is not None:
+            session_kwargs["elicitation_callback"] = elicitation_callback
+
+        async def run_session(read_stream: Any, write_stream: Any) -> Any:
+            async with ClientSession(read_stream, write_stream, **session_kwargs) as session:
+                init_result = await _run_cancellable_op(session.initialize, cancel_source)
+                return await _invoke_session_op(op, session, init_result)
+
         transport = _transport_name(self.server.config)
         if transport == "stdio":
             from mcp.client.stdio import StdioServerParameters, stdio_client
-
             params = StdioServerParameters(
                 command=_required_string(self.server.config, "command", self.server.name),
                 args=_string_list(self.server.config.get("args"), "args", self.server.name),
@@ -201,36 +276,23 @@ class McpServerClient:
                 cwd=_optional_string(self.server.config.get("cwd"), "cwd", self.server.name),
             )
             async with stdio_client(params) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    init_result = await session.initialize()
-                    return await _invoke_session_op(op, session, init_result)
-
+                return await run_session(read_stream, write_stream)
         if transport == "sse":
             from mcp.client.sse import sse_client
-
             async with sse_client(
                 _required_string(self.server.config, "url", self.server.name),
                 headers=_string_map_optional(self.server.config.get("headers"), "headers", self.server.name),
-                timeout=_timeout_seconds(self.server.config, "timeout", 30),
-                sse_read_timeout=stream_read_timeout,
+                timeout=_timeout_seconds(self.server.config, "timeout", 30), sse_read_timeout=stream_read_timeout,
             ) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    init_result = await session.initialize()
-                    return await _invoke_session_op(op, session, init_result)
-
+                return await run_session(read_stream, write_stream)
         if transport == "streamable-http":
             from mcp.client.streamable_http import streamablehttp_client
-
             async with streamablehttp_client(
                 _required_string(self.server.config, "url", self.server.name),
                 headers=_string_map_optional(self.server.config.get("headers"), "headers", self.server.name),
-                timeout=_timeout_seconds(self.server.config, "timeout", 30),
-                sse_read_timeout=stream_read_timeout,
+                timeout=_timeout_seconds(self.server.config, "timeout", 30), sse_read_timeout=stream_read_timeout,
             ) as (read_stream, write_stream, _get_session_id):
-                async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    init_result = await session.initialize()
-                    return await _invoke_session_op(op, session, init_result)
-
+                return await run_session(read_stream, write_stream)
         raise McpServerLoadError(f"MCP server {self.server.name}: unsupported transport {transport!r}")
 
 
@@ -243,29 +305,23 @@ def _as_mcp_server_load_error(server: McpServerDefinition, exc: Exception) -> Mc
 
 
 def _build_tool_callable(
-    client: McpServerClient,
-    server: McpServerDefinition,
-    remote_tool_name: str,
-    function_name: str,
+    client: McpServerClient, server: McpServerDefinition, remote_tool_name: str, function_name: str, *, task_support: str = ""
 ) -> Callable[..., Any]:
     def call_mcp_tool(agent=None, **arguments):
         report_tool_progress({"server": server.name, "remote_tool": remote_tool_name, "state": "waiting_for_server"})
         try:
-            result = client.call_tool(remote_tool_name, dict(arguments or {}))
+            args = dict(arguments or {})
+            call_ctx = getattr(client, "_call_tool_with_context", None)
+            result = call_ctx(remote_tool_name, args, task_support=task_support, agent=agent) if callable(call_ctx) else client.call_tool(remote_tool_name, args)
         except CancellationRequested:
             raise
         except Exception as exc:
             return build_error_result(
                 "exception", tool_name=function_name, error=exception_summary(exc),
-                result={"source": "mcp", "phase": "call_tool", "server": server.name,
-                        "remote_tool": remote_tool_name},
+                result={"source": "mcp", "phase": "call_tool", "server": server.name, "remote_tool": remote_tool_name},
             )
         return compact_mcp_tool_result(
-            server=server,
-            remote_tool_name=remote_tool_name,
-            function_name=function_name,
-            result=result,
-            agent=agent,
+            server=server, remote_tool_name=remote_tool_name, function_name=function_name, result=result, agent=agent,
         )
 
     call_mcp_tool.__name__ = function_name
@@ -285,20 +341,11 @@ def _build_tool_declaration(server: McpServerDefinition, remote_tool: Any, funct
         details.append(f"Title: {title}")
     if description:
         details.append(str(description))
-    return {
-        "type": "function",
-        "function": {
-            "name": function_name,
-            "description": "\n".join(details),
-            "parameters": parameters,
-        },
-    }
+    return {"type": "function", "function": {"name": function_name, "description": "\n".join(details), "parameters": parameters}}
 
 
 def _tool_attr(tool: Any, name: str) -> Any:
-    if isinstance(tool, dict):
-        return tool.get(name)
-    return getattr(tool, name, None)
+    return tool.get(name) if isinstance(tool, dict) else getattr(tool, name, None)
 
 
 def _materialized_function_name(server_name: str, tool_name: str) -> str:
@@ -314,81 +361,8 @@ def _safe_function_part(value: str) -> str:
 
 
 def _tool_filter_keys(server_name: str, remote_tool_name: str, function_name: str) -> set[str]:
-    return {
-        str(remote_tool_name or "").strip(),
-        str(function_name or "").strip(),
-        f"{str(server_name or '').strip()}:{str(remote_tool_name or '').strip()}",
-        f"{str(server_name or '').strip()}.{str(remote_tool_name or '').strip()}",
-    }
-
-
-def _transport_name(config: dict[str, Any]) -> str:
-    value = config.get("transport")
-    if value is None or value == "":
-        return "stdio"
-    if not isinstance(value, str):
-        raise McpServerLoadError("MCP server transport must be a string")
-    return value.strip()
-
-
-def _read_timeout(config: dict[str, Any]) -> timedelta | None:
-    value = config.get("readTimeoutSeconds")
-    if value in (None, ""):
-        return None
-    return timedelta(seconds=_positive_float(value, "readTimeoutSeconds"))
-
-
-def _timeout_seconds(config: dict[str, Any], key: str, default: float) -> float:
-    value = config.get(key)
-    if value in (None, ""):
-        return float(default)
-    return _positive_float(value, key)
-
-
-def _positive_float(value: Any, field: str) -> float:
-    try:
-        parsed = parse_optional_float_value(f"MCP field {field}", value, minimum_exclusive=0)
-    except ValueError as exc:
-        raise McpServerLoadError(str(exc)) from exc
-    if parsed is None:
-        raise McpServerLoadError(f"MCP field {field} must be a positive number")
-    return parsed
-
-
-def _required_string(config: dict[str, Any], field: str, server_name: str) -> str:
-    value = _optional_string(config.get(field), field, server_name)
-    if not value:
-        raise McpServerLoadError(f"MCP server {server_name}: field {field} is required")
-    return value
-
-
-def _optional_string(value: Any, field: str, server_name: str) -> str | None:
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be a string")
-    return value.strip()
-
-
-def _string_list(value: Any, field: str, server_name: str) -> list[str]:
-    if value in (None, ""):
-        return []
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be a string array")
-    return [item for item in value]
-
-
-def _string_map_optional(value: Any, field: str, server_name: str) -> dict[str, str] | None:
-    if value in (None, ""):
-        return None
-    if not isinstance(value, dict):
-        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be an object")
-    result: dict[str, str] = {}
-    for key, item in value.items():
-        if not isinstance(key, str) or not isinstance(item, str):
-            raise McpServerLoadError(f"MCP server {server_name}: field {field} must contain string values")
-        result[key] = item
-    return result
+    s, r = str(server_name or "").strip(), str(remote_tool_name or "").strip()
+    return {r, str(function_name or "").strip(), f"{s}:{r}", f"{s}.{r}"}
 
 
 async def _invoke_session_op(op: Callable[..., Any], session: Any, init_result: Any) -> Any:

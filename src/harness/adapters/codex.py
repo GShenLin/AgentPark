@@ -117,6 +117,9 @@ class Adapter:
             "cancel_source": cancel_source,
             "consume_user_inputs": ctx.get("consume_user_inputs"),
         }
+        trace_id = str(ctx.get("task_id") or "").strip()
+        if trace_id:
+            run_kwargs["trace_id"] = trace_id
         if ctx.get("restart_recovery") is not None:
             run_kwargs["restart_recovery"] = ctx.get("restart_recovery")
         if spec.approval_policy != "never":

@@ -260,3 +260,72 @@ def _context_role(value: object) -> str:
 
 def _stable_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def parse_mcp_transport_name(config: dict[str, Any]) -> str:
+    value = config.get("transport")
+    if value is None or value == "":
+        return "stdio"
+    if not isinstance(value, str):
+        raise McpServerLoadError("MCP server transport must be a string")
+    return value.strip()
+
+
+def parse_mcp_positive_float(value: Any, field: str) -> float:
+    from src.value_parsing import parse_optional_float_value
+
+    try:
+        parsed = parse_optional_float_value(f"MCP field {field}", value, minimum_exclusive=0)
+    except ValueError as exc:
+        raise McpServerLoadError(str(exc)) from exc
+    if parsed is None:
+        raise McpServerLoadError(f"MCP field {field} must be a positive number")
+    return parsed
+
+
+def parse_mcp_timeout_seconds(config: dict[str, Any], key: str, default: float) -> float:
+    value = config.get(key)
+    return float(default) if value in (None, "") else parse_mcp_positive_float(value, key)
+
+
+def parse_mcp_read_timeout(config: dict[str, Any]):
+    from datetime import timedelta
+
+    value = config.get("readTimeoutSeconds")
+    return None if value in (None, "") else timedelta(seconds=parse_mcp_positive_float(value, "readTimeoutSeconds"))
+
+
+def parse_mcp_optional_string(value: Any, field: str, server_name: str) -> str | None:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be a string")
+    return value.strip()
+
+
+def parse_mcp_required_string(config: dict[str, Any], field: str, server_name: str) -> str:
+    value = parse_mcp_optional_string(config.get(field), field, server_name)
+    if not value:
+        raise McpServerLoadError(f"MCP server {server_name}: field {field} is required")
+    return value
+
+
+def parse_mcp_string_list(value: Any, field: str, server_name: str) -> list[str]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be a string array")
+    return list(value)
+
+
+def parse_mcp_string_map_optional(value: Any, field: str, server_name: str) -> dict[str, str] | None:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, dict):
+        raise McpServerLoadError(f"MCP server {server_name}: field {field} must be an object")
+    result: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise McpServerLoadError(f"MCP server {server_name}: field {field} must contain string values")
+        result[key] = item
+    return result

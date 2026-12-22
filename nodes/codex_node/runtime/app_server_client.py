@@ -140,36 +140,20 @@ class CodexAppServerClient:
         ephemeral: bool | None = None,
     ) -> CodexThreadStartResult:
         method, params = build_thread_start_params(
-            model=model,
-            model_provider=model_provider,
-            provider_config=provider_config,
-            cwd=cwd,
-            sandbox=sandbox,
-            base_instructions=base_instructions,
-            developer_instructions=developer_instructions,
-            reasoning_effort=reasoning_effort,
-            reasoning_summary=reasoning_summary,
-            web_search=web_search,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            service_tier=service_tier,
-            resume_thread_id=resume_thread_id,
-            mcp_servers=mcp_servers,
+            model=model, model_provider=model_provider, provider_config=provider_config,
+            cwd=cwd, sandbox=sandbox, base_instructions=base_instructions,
+            developer_instructions=developer_instructions, reasoning_effort=reasoning_effort,
+            reasoning_summary=reasoning_summary, web_search=web_search,
+            approval_policy=approval_policy, approvals_reviewer=approvals_reviewer,
+            service_tier=service_tier, resume_thread_id=resume_thread_id, mcp_servers=mcp_servers,
             disable_implicit_project_trust=disable_implicit_project_trust,
-            isolated_dynamic_tools=isolated_dynamic_tools,
-            dynamic_tools=dynamic_tools,
-            ephemeral=ephemeral,
+            isolated_dynamic_tools=isolated_dynamic_tools, dynamic_tools=dynamic_tools, ephemeral=ephemeral,
         )
         result = self.request(method, params, timeout=30.0)
         started = parse_thread_start_result(
-            result,
-            model=model,
-            model_provider=model_provider,
-            reasoning_effort=reasoning_effort,
-            service_tier=service_tier,
-            resume_thread_id=resume_thread_id,
-            isolated_dynamic_tools=isolated_dynamic_tools,
-            error_type=CodexAppServerError,
+            result, model=model, model_provider=model_provider, reasoning_effort=reasoning_effort,
+            service_tier=service_tier, resume_thread_id=resume_thread_id,
+            isolated_dynamic_tools=isolated_dynamic_tools, error_type=CodexAppServerError,
         )
         self.last_thread_start = started
         return started
@@ -215,9 +199,18 @@ class CodexAppServerClient:
         event_handler: Callable[[dict[str, Any]], None] | None = None,
         cancel_source: object = None,
         consume_user_inputs=None,
+        on_turn_started: Callable[[str], None] | None = None,
     ) -> str:
-        return run_active_turn(self, thread_id, text, error_type=CodexAppServerError,
-            event_handler=event_handler, cancel_source=cancel_source, consume_user_inputs=consume_user_inputs)
+        return run_active_turn(
+            self,
+            thread_id,
+            text,
+            error_type=CodexAppServerError,
+            event_handler=event_handler,
+            cancel_source=cancel_source,
+            consume_user_inputs=consume_user_inputs,
+            on_turn_started=on_turn_started,
+        )
 
     def reattach_turn(
         self,
@@ -228,6 +221,7 @@ class CodexAppServerClient:
         event_handler: Callable[[dict[str, Any]], None] | None = None,
         cancel_source: object = None,
         consume_user_inputs=None,
+        on_turn_started: Callable[[str], None] | None = None,
     ) -> str:
         return reattach_active_turn(
             self,
@@ -238,6 +232,7 @@ class CodexAppServerClient:
             event_handler=event_handler,
             cancel_source=cancel_source,
             consume_user_inputs=consume_user_inputs,
+            on_turn_started=on_turn_started,
         )
 
     def is_alive(self) -> bool:

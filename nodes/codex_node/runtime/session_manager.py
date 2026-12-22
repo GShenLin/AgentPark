@@ -9,14 +9,19 @@ import threading
 from dataclasses import dataclass
 from typing import Callable
 
-from .active_turn import find_in_progress_turn, reconcile_restart_recovery
+from .active_turn import CodexRestartVerificationError, find_in_progress_turn, reconcile_restart_recovery
 from .app_server_client import CodexAppServerClient, CodexAppServerError
+from .capabilities import CodexCapabilityCache, CodexRuntimeCapabilities, probe_codex_capabilities
 from .model_catalog import resolve_codex_runtime_model
 from .server_requests import CodexServerRequestHandlers
 from src.harness.responses_gateway import HarnessResponsesGateway
 from src.harness.responses_gateway import GatewayLease
-from .thread_state import read_selected_thread_id
-from .thread_state import write_selected_thread_id
+from .thread_state import (
+    clear_active_turn_state,
+    read_selected_thread_id,
+    write_active_turn_state,
+    write_selected_thread_id,
+)
 
 
 SESSION_SIGNATURE_VERSION = 1
@@ -91,6 +96,7 @@ class CodexSessionManager:
         self._lock = threading.RLock()
         self._sessions: dict[str, _ManagedSession] = {}
         self._catalog_clients: dict[str, CodexAppServerClient] = {}
+        self._capability_cache = CodexCapabilityCache()
 
     @classmethod
     def instance(cls) -> "CodexSessionManager":
@@ -118,13 +124,23 @@ class CodexSessionManager:
         consume_user_inputs=None,
         server_request_handlers: CodexServerRequestHandlers | None = None,
         restart_recovery: object = None,
+        trace_id: str = "",
     ) -> str:
         with self._lock:
-            session = self._session_for(spec, server_request_handlers=server_request_handlers)
+            try:
+                session = self._session_for(spec, server_request_handlers=server_request_handlers)
+            except Exception as exc:
+                if restart_recovery is not None:
+                    raise CodexRestartVerificationError(
+                        f"Codex restart recovery failed to resume session: {exc}",
+                        evidence={"stage": "session_resume", "error": f"{type(exc).__name__}: {exc}"},
+                    ) from exc
+                raise
             session.turn_lock.acquire()
         set_handlers = getattr(session.client, "set_server_request_handlers", None)
         if callable(set_handlers):
             set_handlers(server_request_handlers)
+        started_turn_id: list[str] = []
         try:
             with self._gateway.observe_requests(session.lease.token, event_handler):
                 resume_snapshot = session.pending_resume_thread
@@ -132,34 +148,57 @@ class CodexSessionManager:
                 if restart_recovery is not None:
                     snapshot = resume_snapshot
                     if snapshot is None and callable(getattr(session.client, "read_thread", None)):
-                        snapshot = session.client.read_thread(session.thread_id)
-                    target_turn_id = (
-                        str(restart_recovery.get("turn_id") or "").strip()
-                        if isinstance(restart_recovery, dict)
-                        else ""
+                        try:
+                            snapshot = session.client.read_thread(session.thread_id)
+                        except CodexAppServerError as exc:
+                            raise CodexRestartVerificationError(
+                                f"Codex restart recovery failed to read thread snapshot: {exc}",
+                                evidence={"thread_id": session.thread_id, "error": str(exc)},
+                            ) from exc
+                    target_turn_id = ""
+                    expected_thread_id = ""
+                    if isinstance(restart_recovery, dict):
+                        target_turn_id = str(restart_recovery.get("native_turn_id") or restart_recovery.get("turn_id") or "").strip()
+                        expected_thread_id = str(restart_recovery.get("native_thread_id") or "").strip()
+                    result_text = reconcile_restart_recovery(
+                        snapshot, target_turn_id=target_turn_id, expected_thread_id=expected_thread_id,
+                        error_type=CodexRestartVerificationError,
                     )
-                    return reconcile_restart_recovery(
-                        snapshot,
-                        target_turn_id=target_turn_id,
-                        error_type=CodexAppServerError,
+                    # Do NOT clear active_turn_state yet; wait until post-execution durably persists the reply.
+                    return result_text
+
+                def _record_started(tid: str) -> None:
+                    started_turn_id.append(tid)
+                    write_active_turn_state(
+                        spec.state_path, thread_id=session.thread_id, turn_id=tid, trace_id=trace_id,
                     )
+
+                import inspect
                 reattach_fn = getattr(session.client, "reattach_turn", None)
                 if resume_snapshot is not None and callable(reattach_fn):
-                    return reattach_fn(
-                        session.thread_id,
-                        resume_snapshot,
-                        text,
-                        event_handler=event_handler,
-                        cancel_source=cancel_source,
-                        consume_user_inputs=consume_user_inputs,
-                    )
-                return session.client.run_turn(
-                    session.thread_id,
-                    text,
-                    event_handler=event_handler,
-                    cancel_source=cancel_source,
-                    consume_user_inputs=consume_user_inputs,
-                )
+                    reattach_kwargs: dict[str, object] = {
+                        "event_handler": event_handler,
+                        "cancel_source": cancel_source,
+                        "consume_user_inputs": consume_user_inputs,
+                    }
+                    if "on_turn_started" in inspect.signature(reattach_fn).parameters:
+                        reattach_kwargs["on_turn_started"] = _record_started
+                    reattached_text = reattach_fn(session.thread_id, resume_snapshot, text, **reattach_kwargs)
+                    if started_turn_id:
+                        clear_active_turn_state(spec.state_path, expected_turn_id=started_turn_id[-1])
+                    return reattached_text
+
+                run_kwargs: dict[str, object] = {
+                    "event_handler": event_handler,
+                    "cancel_source": cancel_source,
+                    "consume_user_inputs": consume_user_inputs,
+                }
+                if "on_turn_started" in inspect.signature(session.client.run_turn).parameters:
+                    run_kwargs["on_turn_started"] = _record_started
+                result_text = session.client.run_turn(session.thread_id, text, **run_kwargs)
+                if started_turn_id:
+                    clear_active_turn_state(spec.state_path, expected_turn_id=started_turn_id[-1])
+                return result_text
         finally:
             if callable(set_handlers):
                 set_handlers(None)
@@ -179,6 +218,39 @@ class CodexSessionManager:
 
     def read_thread(self, command: str, thread_id: str) -> dict:
         return self._catalog_client(command).read_thread(thread_id)
+
+    def inspect_capabilities(
+        self, command: str, *, cli_version: str = "", provider_id: str = "", account_id: str = "",
+        workspace_key: str = "", thread_id: str = "", feature_names=None, force_refresh: bool = False,
+    ) -> CodexRuntimeCapabilities:
+        frozen_names = tuple(feature_names) if feature_names is not None else None
+        if not force_refresh:
+            cached = self._capability_cache.get(
+                executable_path=command, cli_version=cli_version, provider_id=provider_id,
+                account_id=account_id, workspace_key=workspace_key, thread_id=thread_id, feature_names=frozen_names,
+            )
+            if cached is not None:
+                return cached
+        probe_epoch = self._capability_cache.epoch
+        client = self._catalog_client(command)
+        caps = probe_codex_capabilities(
+            client.request, executable_path=getattr(client, "command", command), cli_version=cli_version,
+            provider_id=provider_id, account_id=account_id, workspace_key=workspace_key,
+            thread_id=thread_id, feature_names=frozen_names,
+        )
+        return self._capability_cache.put(
+            executable_path=command, capabilities=caps, thread_id=thread_id,
+            feature_names=frozen_names, expected_epoch=probe_epoch,
+        )
+
+    def invalidate_capabilities(
+        self, *, command: str | None = None, cli_version: str | None = None, provider_id: str | None = None,
+        account_id: str | None = None, workspace_key: str | None = None, thread_id: str | None = None,
+    ) -> int:
+        return self._capability_cache.invalidate(
+            executable_path=command, cli_version=cli_version, provider_id=provider_id,
+            account_id=account_id, workspace_key=workspace_key, thread_id=thread_id,
+        )
 
     def close_all(self) -> None:
         with self._lock:

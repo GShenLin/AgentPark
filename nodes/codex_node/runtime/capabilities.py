@@ -170,10 +170,11 @@ def probe_codex_capabilities(
     thread_id: str = "",
     feature_names: Iterable[str] | None = None,
 ) -> CodexRuntimeCapabilities:
+    frozen_names = tuple(feature_names) if feature_names is not None else None
     models = tuple(read_codex_model_catalog(request))
     features, warnings = probe_experimental_features(
         request,
-        names=feature_names,
+        names=frozen_names,
         thread_id=thread_id,
         compact=True,
     )
@@ -193,20 +194,35 @@ def probe_codex_capabilities(
 
 
 class CodexCapabilityCache:
-    """Thread-safe cache keyed by (executable_path, cli_version, provider_id, account_id, workspace_key)."""
+    """Thread-safe cache keyed by runtime, workspace, thread_id, and normalized feature_names, with invalidation epoch."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._entries: dict[tuple[str, str, str, str, str], CodexRuntimeCapabilities] = {}
+        self._epoch = 0
+        self._entries: dict[tuple[str, str, str, str, str, str, tuple[str, ...]], CodexRuntimeCapabilities] = {}
+
+    @property
+    def epoch(self) -> int:
+        with self._lock:
+            return self._epoch
 
     @staticmethod
+    def _normalize_names(feature_names: Iterable[str] | None) -> tuple[str, ...]:
+        if feature_names is None:
+            return ()
+        return tuple(sorted({str(n or "").strip() for n in feature_names if str(n or "").strip()}))
+
+    @classmethod
     def _key(
+        cls,
         executable_path: str,
         cli_version: str,
         provider_id: str,
         account_id: str,
         workspace_key: str,
-    ) -> tuple[str, str, str, str, str]:
+        thread_id: str = "",
+        feature_names: Iterable[str] | None = None,
+    ) -> tuple[str, str, str, str, str, str, tuple[str, ...]]:
         raw_exec = str(executable_path or "").strip()
         norm_exec = (
             os.path.normcase(os.path.abspath(raw_exec))
@@ -219,6 +235,8 @@ class CodexCapabilityCache:
             str(provider_id or "").strip(),
             str(account_id or "").strip(),
             str(workspace_key or "").strip(),
+            str(thread_id or "").strip(),
+            cls._normalize_names(feature_names),
         )
 
     def get(
@@ -229,21 +247,34 @@ class CodexCapabilityCache:
         provider_id: str = "",
         account_id: str = "",
         workspace_key: str = "",
+        thread_id: str = "",
+        feature_names: Iterable[str] | None = None,
     ) -> CodexRuntimeCapabilities | None:
-        key = self._key(executable_path, cli_version, provider_id, account_id, workspace_key)
+        key = self._key(executable_path, cli_version, provider_id, account_id, workspace_key, thread_id, feature_names)
         with self._lock:
             return self._entries.get(key)
 
-    def put(self, *, executable_path: str, capabilities: CodexRuntimeCapabilities) -> CodexRuntimeCapabilities:
+    def put(
+        self,
+        *,
+        executable_path: str,
+        capabilities: CodexRuntimeCapabilities,
+        thread_id: str = "",
+        feature_names: Iterable[str] | None = None,
+        expected_epoch: int | None = None,
+    ) -> CodexRuntimeCapabilities:
         key = self._key(
             executable_path,
             capabilities.cli_version,
             capabilities.provider_id,
             capabilities.account_id,
             capabilities.workspace_key,
+            thread_id,
+            feature_names,
         )
         with self._lock:
-            self._entries[key] = capabilities
+            if expected_epoch is None or expected_epoch == self._epoch:
+                self._entries[key] = capabilities
         return capabilities
 
     def invalidate(
@@ -254,9 +285,11 @@ class CodexCapabilityCache:
         provider_id: str | None = None,
         account_id: str | None = None,
         workspace_key: str | None = None,
+        thread_id: str | None = None,
     ) -> int:
         norm_exec = self._key(executable_path, "", "", "", "")[0] if executable_path is not None else None
         with self._lock:
+            self._epoch += 1
             removed = 0
             for key in list(self._entries):
                 if norm_exec is not None and key[0] != norm_exec:
@@ -269,12 +302,15 @@ class CodexCapabilityCache:
                     continue
                 if workspace_key is not None and key[4] != str(workspace_key).strip():
                     continue
+                if thread_id is not None and key[5] != str(thread_id).strip():
+                    continue
                 del self._entries[key]
                 removed += 1
             return removed
 
     def clear(self) -> None:
         with self._lock:
+            self._epoch += 1
             self._entries.clear()
 
 

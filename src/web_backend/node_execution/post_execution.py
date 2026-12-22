@@ -13,13 +13,10 @@ from src.node_storage.node_run_terminal import build_node_run_terminal_event
 from src.node_storage.node_session_store import SESSION_NODE_TYPES, record_session_completion
 from src.node_storage.node_state_machine import parse_node_state
 from src.node_storage.state_store import (
-    _complete_node_config_work_with_held_output,
-    _preview_text,
-    _read_json_dict,
-    _set_node_config_last_output,
-    _set_node_config_runtime_event,
-    _touch_node_config_last_run_at,
+    _complete_node_config_work_with_held_output, _preview_text, _read_json_dict,
+    _set_node_config_last_output, _set_node_config_runtime_event, _touch_node_config_last_run_at,
 )
+from src.runtime_cancellation import CancellationRequested
 from src.runtime_events.workspace_changes import diff_workspace_snapshot
 from src.work_alert_settings import read_work_alert_settings, resolve_completion_popup_enabled
 
@@ -27,7 +24,7 @@ from ..node_request_tracking import record_node_request_completion_or_log
 from ..node_runtime_event_sink import NODE_RUNTIME_EVENTS_FILENAME
 from ..route_parser import NodeRouteParser
 from .context_builder import IterationState
-from .turn_executor import TurnOutcome
+from .turn_executor import TurnOutcome, complete_codex_restart_recovery, preserve_codex_restart_recovery
 
 
 def _collect_propagation_tasks(
@@ -183,6 +180,8 @@ def finalize_node_turn(
     wake_event: Any,
 ) -> None:
     if st.finish_stop_requested():
+        if outcome.deferred_codex_restart_recovery:
+            preserve_codex_restart_recovery(runner, st, CancellationRequested("Node run cancelled before reply persistence."))
         if outcome.group_notification is not None:
             outcome.group_notification.complete(error="Node run cancelled before reply persistence.")
         if outcome.group_task_meta is not None:
@@ -200,30 +199,18 @@ def finalize_node_turn(
 
     output_message = outcome.output_message
     output_full = envelope_text(output_message).strip()
-    final_message = (
-        output_full
-        or st.pending_full
-        or envelope_preview(output_message)
-        or envelope_preview(st.pending_message)
-    )
-    record_node_request_completion_or_log(
-        st.config_path,
-        request_id=st.trace_id,
-        depth=st.depth,
-        role="assistant",
-        message=final_message,
-        state="idle",
-        log_error=runner._log_graph_event,
-        graph_id=st.safe_graph_id,
-        node_id=st.entry,
-        node_type_id=st.type_id,
-    )
-    st.clear_unscoped_turn()
-    _set_node_config_runtime_event(st.config_path, None)
-    _set_node_config_last_output(st.config_path, final_message, output_message)
-
+    final_message = output_full or st.pending_full or envelope_preview(output_message) or envelope_preview(st.pending_message)
+    codex_recovery_finalized = False
     completion_cursor = None
     try:
+        record_node_request_completion_or_log(
+            st.config_path, request_id=st.trace_id, depth=st.depth, role="assistant",
+            message=final_message, state="idle", log_error=runner._log_graph_event,
+            graph_id=st.safe_graph_id, node_id=st.entry, node_type_id=st.type_id,
+        )
+        st.clear_unscoped_turn()
+        _set_node_config_runtime_event(st.config_path, None)
+        _set_node_config_last_output(st.config_path, final_message, output_message)
         if output_message.get("id") not in st.runtime_event_sink.committed_assistant_ids:
             st.persist_memory("assistant", output_message)
         for sidecar in outcome.memory_sidecars:
@@ -233,6 +220,9 @@ def finalize_node_turn(
         if st.type_id in SESSION_NODE_TYPES:
             completion_cursor = record_session_completion(st.config_path, st.session_id)
     except NodeMemoryPersistenceError as memory_error:
+        if outcome.deferred_codex_restart_recovery and not codex_recovery_finalized:
+            codex_recovery_finalized = True
+            preserve_codex_restart_recovery(runner, st, memory_error)
         runner._log_memory_persistence_error(
             st.safe_graph_id, st.entry, st.type_id, st.trace_id, st.depth, memory_error
         )
@@ -242,15 +232,21 @@ def finalize_node_turn(
             group_tasks_runtime = getattr(runner.core, "group_tasks", None)
             if group_tasks_runtime is not None:
                 group_tasks_runtime.handle_turn_runtime_error(
-                    st.safe_graph_id,
-                    st.entry,
-                    outcome.group_task_meta["group_id"],
-                    outcome.group_task_meta["dispatch_id"],
-                    error=f"Reply persistence failed: {memory_error}",
+                    st.safe_graph_id, st.entry, outcome.group_task_meta["group_id"],
+                    outcome.group_task_meta["dispatch_id"], error=f"Reply persistence failed: {memory_error}",
                     member_session_id=st.session_id,
                 )
         st.live_store.clear(st.safe_graph_id, st.live_key)
         raise
+    except Exception as post_error:
+        if outcome.deferred_codex_restart_recovery and not codex_recovery_finalized:
+            codex_recovery_finalized = True
+            preserve_codex_restart_recovery(runner, st, post_error)
+        raise
+
+    if outcome.deferred_codex_restart_recovery and not codex_recovery_finalized:
+        codex_recovery_finalized = True
+        complete_codex_restart_recovery(runner, st)
 
     if outcome.group_notification is not None:
         outcome.group_notification.complete(reply=output_full)

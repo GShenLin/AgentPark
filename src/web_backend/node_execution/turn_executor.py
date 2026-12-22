@@ -39,20 +39,15 @@ class TurnOutcome:
     group_notification: GroupNotificationRun | None
     group_reply: str | None
     group_task_meta: dict[str, str] | None = None
+    deferred_codex_restart_recovery: bool = False
 
 
 def _handle_cancelled(runner: Any, st: IterationState) -> None:
     try:
-        st.runtime_event_sink.handle(
-            build_node_run_terminal_event(
-                trace_id=st.trace_id,
-                status="cancelled",
-                provider_id=str(st.cfg.get("provider_id") or ""),
-                started_epoch_ms=st.started_epoch_ms,
-                duration_ms=int((time.monotonic() - st.started) * 1000),
-                error="Node run cancelled.",
-            )
-        )
+        st.runtime_event_sink.handle(build_node_run_terminal_event(
+            trace_id=st.trace_id, status="cancelled", provider_id=str(st.cfg.get("provider_id") or ""),
+            started_epoch_ms=st.started_epoch_ms, duration_ms=int((time.monotonic() - st.started) * 1000), error="Node run cancelled.",
+        ))
         st.finish_stop_requested()
     finally:
         st.live_store.clear(st.safe_graph_id, st.live_key)
@@ -138,28 +133,80 @@ def _handle_failure(runner: Any, st: IterationState, exc: Exception) -> None:
     st.live_store.clear(st.safe_graph_id, st.live_key)
 
 
-def _complete_restart_recovery(runner: Any, st: IterationState) -> None:
+def _complete_restart_recovery(runner: Any, st: IterationState) -> dict[str, Any]:
     try:
         cleanup = runner.core.restart_recovery.complete_node_recovery(st.restart_recovery)
         runner._log_graph_event(
-            st.safe_graph_id,
-            "restart_recovery_completed",
-            trace_id=st.trace_id,
-            node_instance_id=st.entry,
-            node_type_id=st.type_id,
+            st.safe_graph_id, "restart_recovery_completed", trace_id=st.trace_id,
+            node_instance_id=st.entry, node_type_id=st.type_id,
             restart_id=str(st.restart_recovery.get("restart_id") or ""),
-            checkpoint_removed=bool(cleanup.get("removed")),
+            matched=bool(cleanup.get("matched")), checkpoint_removed=bool(cleanup.get("removed")),
         )
+        return cleanup if isinstance(cleanup, dict) else {"matched": False, "removed": False}
     except Exception as cleanup_error:
         runner._log_graph_event(
-            st.safe_graph_id,
-            "restart_recovery_cleanup_failed",
-            trace_id=st.trace_id,
-            node_instance_id=st.entry,
-            node_type_id=st.type_id,
-            restart_id=str(st.restart_recovery.get("restart_id") or ""),
-            error=f"{type(cleanup_error).__name__}: {cleanup_error}",
+            st.safe_graph_id, "restart_recovery_cleanup_failed", trace_id=st.trace_id,
+            node_instance_id=st.entry, node_type_id=st.type_id,
+            restart_id=str(st.restart_recovery.get("restart_id") or ""), error=f"{type(cleanup_error).__name__}: {cleanup_error}",
         )
+        return {"matched": False, "removed": False, "error": f"{type(cleanup_error).__name__}: {cleanup_error}"}
+
+
+def _preserve_restart_recovery_for_verification(runner: Any, st: IterationState, exc: Exception) -> dict[str, Any]:
+    try:
+        mark = getattr(runner.core.restart_recovery, "mark_node_recovery_needs_verification", None)
+        result: dict[str, Any] = {"matched": False, "preserved": False}
+        if callable(mark):
+            evidence: dict[str, Any] = {
+                "trace_id": st.trace_id, "session_id": st.session_id,
+                "native_thread_id": str(st.restart_recovery.get("native_thread_id") or ""),
+                "native_turn_id": str(st.restart_recovery.get("native_turn_id") or ""),
+            }
+            if isinstance(getattr(exc, "evidence", None), dict):
+                evidence.update(getattr(exc, "evidence"))
+            raw = mark(st.restart_recovery, reason=f"{type(exc).__name__}: {exc}", evidence=evidence)
+            if isinstance(raw, dict):
+                result = raw
+        runner._log_graph_event(
+            st.safe_graph_id, "restart_recovery_needs_verification", trace_id=st.trace_id,
+            node_instance_id=st.entry, node_type_id=st.type_id,
+            restart_id=str(st.restart_recovery.get("restart_id") or ""),
+            matched=bool(result.get("matched")), preserved=bool(result.get("preserved")), error=f"{type(exc).__name__}: {exc}",
+        )
+        return result
+    except Exception as mark_error:
+        runner._log_graph_event(
+            st.safe_graph_id, "restart_recovery_cleanup_failed", trace_id=st.trace_id,
+            node_instance_id=st.entry, node_type_id=st.type_id,
+            restart_id=str(st.restart_recovery.get("restart_id") or ""), error=f"{type(mark_error).__name__}: {mark_error}",
+        )
+        return {"matched": False, "preserved": False}
+
+
+def complete_codex_restart_recovery(runner: Any, st: IterationState) -> None:
+    """Complete Codex restart recovery and clear active_turn_id ONLY when recovery matched & succeeded."""
+    cleanup = _complete_restart_recovery(runner, st)
+    if not cleanup.get("matched"):
+        return
+    if isinstance(st.restart_recovery, dict):
+        target_turn_id = str(st.restart_recovery.get("native_turn_id") or "").strip()
+        if target_turn_id and st.config_path:
+            from nodes.codex_node.runtime.thread_state import THREAD_STATE_FILENAME, clear_active_turn_state
+            from src.node_storage.node_session_store import session_directory
+            try:
+                state_path = str(session_directory(st.config_path, st.session_id) / THREAD_STATE_FILENAME)
+                clear_active_turn_state(state_path, expected_turn_id=target_turn_id)
+            except Exception as clear_error:
+                runner._log_graph_event(
+                    st.safe_graph_id, "codex_active_turn_clear_failed", trace_id=st.trace_id, node_instance_id=st.entry,
+                    node_type_id=st.type_id, restart_id=str(st.restart_recovery.get("restart_id") or ""),
+                    error=f"{type(clear_error).__name__}: {clear_error}",
+                )
+
+
+def preserve_codex_restart_recovery(runner: Any, st: IterationState, exc: Exception) -> None:
+    """Quarantine Codex restart recovery checkpoint when post-execution stops or fails persistence."""
+    _preserve_restart_recovery_for_verification(runner, st, exc)
 
 
 def _should_capture_workspace_changes(runner: Any, st: IterationState) -> bool:
@@ -174,7 +221,9 @@ def _should_capture_workspace_changes(runner: Any, st: IterationState) -> bool:
 def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOutcome | None:
     group_notification: GroupNotificationRun | None = None
     group_task_meta: dict[str, str] | None = None
-    restart_recovery_started = False
+    has_restart_recovery = isinstance(st.restart_recovery, dict)
+    non_codex_recovery_started = False
+    preserve_restart_checkpoint = False
     group_delivery_error: str | None = None
     group_reply: str | None = None
     try:
@@ -272,7 +321,7 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
             st.context["runtime_event_context_fragments"] = []
         if st.stop_requested():
             raise NodeStopRequested()
-        restart_recovery_started = isinstance(st.restart_recovery, dict)
+        non_codex_recovery_started = has_restart_recovery and st.type_id != "codex_node"
         st.context["record_agent_preparation"] = st.runtime_event_sink.record_agent_preparation
         if _should_capture_workspace_changes(runner, st):
             local_working_path = resolve_local_working_path(st.context, st.cfg)
@@ -288,6 +337,11 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
                 persist_input=st.source != "emit" and not delivery_owns_input_persistence(st.pending_item),
             )
         if st.finish_stop_requested():
+            if has_restart_recovery and st.type_id == "codex_node":
+                preserve_restart_checkpoint = True
+                _preserve_restart_recovery_for_verification(
+                    runner, st, CancellationRequested("Codex restart recovery stopped before settlement.")
+                )
             return None
         output_message = normalize_envelope((routed or {}).get("message"), default_role="assistant")
         output_message["trace_id"] = st.trace_id
@@ -298,45 +352,43 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
         memory_sidecars = (routed or {}).get("memory_sidecars") if isinstance(routed, dict) else []
         if not isinstance(memory_sidecars, list):
             memory_sidecars = []
+        deferred_codex_recovery = has_restart_recovery and st.type_id == "codex_node"
         return TurnOutcome(
-            output_message=output_message,
-            routed_items=routed_items,
-            memory_sidecars=memory_sidecars,
-            group_notification=group_notification,
-            group_reply=group_reply,
-            group_task_meta=group_task_meta,
+            output_message=output_message, routed_items=routed_items, memory_sidecars=memory_sidecars,
+            group_notification=group_notification, group_reply=group_reply,
+            group_task_meta=group_task_meta, deferred_codex_restart_recovery=deferred_codex_recovery,
         )
-    except CancellationRequested:
+    except CancellationRequested as exc:
+        if has_restart_recovery and st.type_id == "codex_node":
+            preserve_restart_checkpoint = True
+            _preserve_restart_recovery_for_verification(runner, st, exc)
         group_delivery_error = "Node run cancelled before completing notification work."
         if group_task_meta is not None:
             group_tasks_runtime = getattr(runner.core, "group_tasks", None)
             if group_tasks_runtime is not None:
                 group_tasks_runtime.handle_turn_cancelled(
-                    st.safe_graph_id,
-                    st.entry,
-                    group_task_meta["group_id"],
-                    group_task_meta["dispatch_id"],
-                    reason="Node run cancelled.",
+                    st.safe_graph_id, st.entry, group_task_meta["group_id"],
+                    group_task_meta["dispatch_id"], reason="Node run cancelled.",
                 )
         _handle_cancelled(runner, st)
         return None
     except Exception as exc:
+        if has_restart_recovery and (st.type_id == "codex_node" or getattr(exc, "preserve_restart_checkpoint", False)):
+            preserve_restart_checkpoint = True
+            _preserve_restart_recovery_for_verification(runner, st, exc)
         group_delivery_error = f"{type(exc).__name__}: {exc}"
         if group_task_meta is not None:
             group_tasks_runtime = getattr(runner.core, "group_tasks", None)
             if group_tasks_runtime is not None:
                 group_tasks_runtime.handle_turn_runtime_error(
-                    st.safe_graph_id,
-                    st.entry,
-                    group_task_meta["group_id"],
-                    group_task_meta["dispatch_id"],
-                    error=group_delivery_error,
-                    member_session_id=st.session_id,
+                    st.safe_graph_id, st.entry, group_task_meta["group_id"],
+                    group_task_meta["dispatch_id"], error=group_delivery_error, member_session_id=st.session_id,
                 )
         _handle_failure(runner, st, exc)
         return None
     finally:
-        if restart_recovery_started:
+        # Non-codex recovery completes only if execution actually started; Codex waits until reply persistence.
+        if non_codex_recovery_started and not preserve_restart_checkpoint:
             _complete_restart_recovery(runner, st)
         st.runtime_event_sink.close()
         runner.core.node_cancellations.end(st.config_path, st.cancel_event)

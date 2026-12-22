@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import copy
-import json
 import os
-import re
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from src.file_transaction import atomic_write_text, run_with_interprocess_lock
+from src.file_transaction import run_with_interprocess_lock
 from src.workspace_settings import get_workspace_cache_dir
 
 from src.node_storage import runtime_paths
@@ -18,12 +15,10 @@ from src.node_storage.node_event_sequence import bump_node_event_seq
 from src.node_storage.node_state_machine import parse_node_state
 from src.node_storage.node_session_turns import inflight_sessions
 from .restart_recovery_contract import (
-    RESTART_RECOVERY_SCHEMA_VERSION,
-    RESTART_TAG_KIND,
-    RESTORED_RUNTIME_FIELDS,
-    RestartRecoveryError,
-    build_restart_checkpoint,
-    validate_restart_checkpoint,
+    RESTART_RECOVERY_SCHEMA_VERSION, RESTART_TAG_KIND, RESTORED_RUNTIME_FIELDS, RestartRecoveryError,
+    build_needs_verification_record, build_restart_checkpoint, filename_component, now_iso,
+    read_json_object, remove_file_if_exists, require_tag_identity, resolve_inside,
+    validate_json_payload, validate_restart_checkpoint, validate_restart_tag, write_json_object,
 )
 from src.node_storage.runtime_state_memory_store import runtime_state_memory_store
 from .restart_pending_messages import build_restart_pending_messages
@@ -31,6 +26,7 @@ from .restart_pending_messages import build_restart_pending_messages
 
 RESTART_CACHE_DIRNAME = "restart"
 RESTART_STATE_DIRNAME = "state"
+RESTART_VERIFICATION_DIRNAME = "needs_verification"
 RESTART_LOCK_FILENAME = ".restart-recovery.lock"
 
 
@@ -78,6 +74,56 @@ class RestartRecoveryCoordinator:
             return {"matched": True, "removed": True, "restart_id": restart_id}
 
         return run_with_interprocess_lock(self._lock_path(), complete)
+
+    def mark_node_recovery_needs_verification(
+        self, reference: object, *, reason: str, evidence: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Quarantine one session's restart checkpoint & evidence without blocking sibling sessions or new captures."""
+        if not isinstance(reference, dict):
+            return {"matched": False, "preserved": False}
+        restart_id = str(reference.get("restart_id") or "").strip()
+        graph_id = str(reference.get("graph_id") or "").strip()
+        node_id = str(reference.get("node_id") or "").strip()
+        session_id = str(reference.get("session_id") or "default").strip() or "default"
+        if not restart_id or not graph_id or not node_id:
+            return {"matched": False, "preserved": False}
+
+        def preserve() -> dict[str, Any]:
+            tag_path = self._tag_path(graph_id, node_id)
+            tag = self._read_json_object(tag_path, required=False)
+            if not tag or str(tag.get("restart_id") or "").strip() != restart_id:
+                return {"matched": False, "preserved": False}
+            remaining = tag.get("remaining_session_ids")
+            if remaining is not None and session_id not in remaining:
+                return {"matched": False, "preserved": False}
+            state_path = self._resolve_state_path(tag)
+            checkpoint = self._read_json_object(state_path, required=False)
+            quarantine_path = self._verification_path(restart_id, graph_id, node_id, session_id)
+            record = build_needs_verification_record(
+                restart_id=restart_id, graph_id=graph_id, node_id=node_id, session_id=session_id,
+                tag=tag, checkpoint=checkpoint, reason=reason, evidence=evidence,
+            )
+            self._write_json(quarantine_path, record)
+            if remaining is not None and len(remaining) > 1:
+                next_remaining = [key for key in remaining if key != session_id]
+                self._write_json(tag_path, {**tag, "remaining_session_ids": next_remaining})
+                return {"matched": True, "preserved": True, "restart_id": restart_id, "record_path": quarantine_path}
+            # Atomically mark tag completed before deleting state/tag so an interrupted delete never leaves an orphan tag.
+            self._write_json(tag_path, {**tag, "status": "completed", "completed_at": self._now()})
+            self._remove_file(state_path)
+            self._remove_file(tag_path)
+            return {"matched": True, "preserved": True, "restart_id": restart_id, "record_path": quarantine_path}
+
+        return run_with_interprocess_lock(self._lock_path(), preserve)
+
+    def list_needs_verification_records(self) -> list[dict[str, Any]]:
+        folder = os.path.join(self._restart_dir(), RESTART_VERIFICATION_DIRNAME)
+        if not os.path.isdir(folder):
+            return []
+        return [
+            self._read_json_object(str(p), required=True)
+            for p in sorted(Path(folder).glob("*.json"), key=lambda item: item.name.lower())
+        ]
 
     def _capture_running_nodes_locked(self, validate_only: bool) -> dict[str, Any]:
         restart_id = uuid.uuid4().hex
@@ -188,14 +234,16 @@ class RestartRecoveryCoordinator:
                     self._remove_file(str(tag_path))
                     completed_cleaned += 1
                     continue
+                if tag.get("status") == "needs_verification":
+                    continue
                 if tag.get("status") == "claimed" and tag.get("claimed_by_runtime_owner_id") == owner_id:
                     already_claimed += 1
                     continue
                 checkpoint = self._read_json_object(self._resolve_state_path(tag), required=True)
                 validate_restart_checkpoint(checkpoint, tag)
-                self._claim_and_enqueue(str(tag_path), tag, checkpoint, owner_id)
-                recovered += 1
-                recovered_graphs.add(str(tag["graph_id"]))
+                if self._claim_and_enqueue(str(tag_path), tag, checkpoint, owner_id):
+                    recovered += 1
+                    recovered_graphs.add(str(tag["graph_id"]))
             except Exception as exc:
                 failures.append({"tag_path": str(tag_path), "error": f"{type(exc).__name__}: {exc}"})
         # A graph runner can execute every node in its graph. Restore every
@@ -207,15 +255,10 @@ class RestartRecoveryCoordinator:
                 self.core.graph_runtime._wake_graph_runner(graph_id)
             except Exception as exc:
                 failures.append({"graph_id": graph_id, "error": f"{type(exc).__name__}: {exc}"})
-        return {
-            "ok": not failures,
-            "recovered": recovered,
-            "claimed": already_claimed,
-            "completed_cleaned": completed_cleaned,
-            "failures": failures,
-        }
+        return {"ok": not failures, "recovered": recovered, "claimed": already_claimed,
+                "completed_cleaned": completed_cleaned, "failures": failures}
 
-    def _claim_and_enqueue(self, tag_path: str, tag: dict[str, Any], checkpoint: dict[str, Any], owner_id: str) -> None:
+    def _claim_and_enqueue(self, tag_path: str, tag: dict[str, Any], checkpoint: dict[str, Any], owner_id: str) -> bool:
         graph_id = str(tag["graph_id"])
         node_id = str(tag["node_id"])
         config_path = self._config_path_from_relative(str(tag["config_relative_path"]))
@@ -223,6 +266,10 @@ class RestartRecoveryCoordinator:
         actual_node_id = str(persistent.get("node_id") or Path(config_path).parent.name).strip()
         if actual_node_id != node_id:
             raise RestartRecoveryError(f"restart checkpoint node identity changed: {node_id} != {actual_node_id}")
+        expected_type = str(tag.get("node_type_id") or "").strip()
+        actual_type = str(persistent.get("type_id") or "").strip()
+        if expected_type and actual_type and actual_type != expected_type:
+            raise RestartRecoveryError(f"restart checkpoint node type changed: {expected_type} != {actual_type}")
         current = runtime_state_memory_store.snapshot(config_path)
         if parse_node_state(current.get("state")) != "idle" or isinstance(current.get("inflight"), dict):
             raise RestartRecoveryError(f"node is not idle before restart recovery: {graph_id}/{node_id}")
@@ -238,6 +285,13 @@ class RestartRecoveryCoordinator:
                 or any(not isinstance(key, str) or key not in turns for key in remaining)
                 or len(set(remaining)) != len(remaining)):
             raise RestartRecoveryError("restart checkpoint contains invalid remaining session IDs")
+        # Idempotently exclude sessions already archived in needs_verification (e.g. crash between quarantine write & tag update).
+        restart_id = str(tag["restart_id"])
+        remaining = [key for key in remaining if not os.path.isfile(self._verification_path(restart_id, graph_id, node_id, key))]
+        if not remaining:
+            self._remove_file(self._resolve_state_path(tag))
+            self._remove_file(tag_path)
+            return False
         if snapshot.get("inflight_sessions"):
             claimed_tag["remaining_session_ids"] = remaining
         self._write_json(tag_path, claimed_tag)
@@ -263,13 +317,11 @@ class RestartRecoveryCoordinator:
 
             runtime_state_memory_store.update(config_path, restore)
             self.core.graph_runtime._log_graph_event(
-                graph_id,
-                "restart_recovery_enqueued",
-                node_instance_id=node_id,
+                graph_id, "restart_recovery_enqueued", node_instance_id=node_id,
                 trace_id=str(turns[remaining[0]].get("trace_id") or ""),
-                restart_id=str(tag["restart_id"]),
-                recovered_pending_count=len(pending),
+                restart_id=restart_id, recovered_pending_count=len(pending),
             )
+            return True
         except Exception:
             runtime_state_memory_store.replace(config_path, current)
             retry_tag = dict(tag)
@@ -300,24 +352,8 @@ class RestartRecoveryCoordinator:
                 if node_id and type_id:
                     yield graph_id, node_id, type_id, config_path
 
-    def _validate_tag(self, tag: dict[str, Any], tag_path: str) -> None:
-        if tag.get("schema_version") != RESTART_RECOVERY_SCHEMA_VERSION or tag.get("kind") != RESTART_TAG_KIND:
-            raise RestartRecoveryError(f"invalid restart tag contract: {tag_path}")
-        graph_id = str(tag.get("graph_id") or "").strip()
-        node_id = str(tag.get("node_id") or "").strip()
-        restart_id = str(tag.get("restart_id") or "").strip()
-        if not graph_id or not node_id or not restart_id:
-            raise RestartRecoveryError(f"restart tag identity is incomplete: {tag_path}")
-        if tag.get("status") not in {"pending", "claimed", "completed"}:
-            raise RestartRecoveryError(f"restart tag status is invalid: {tag_path}")
-        self._require_tag_identity(tag, graph_id, node_id, tag_path)
-
-    def _require_tag_identity(self, tag: dict[str, Any], graph_id: str, node_id: str, tag_path: str) -> None:
-        expected_name = os.path.basename(self._tag_path(graph_id, node_id))
-        if os.path.basename(tag_path) != expected_name:
-            raise RestartRecoveryError(f"restart tag filename does not match identity: {tag_path}")
-        if str(tag.get("graph_id") or "") != graph_id or str(tag.get("node_id") or "") != node_id:
-            raise RestartRecoveryError(f"restart tag filename collision: {tag_path}")
+    _validate_tag = staticmethod(validate_restart_tag)
+    _require_tag_identity = staticmethod(require_tag_identity)
 
     def _restart_dir(self) -> str:
         cache_dir = self._cache_dir_override or get_workspace_cache_dir()
@@ -330,12 +366,14 @@ class RestartRecoveryCoordinator:
         return os.path.join(self._restart_dir(), RESTART_LOCK_FILENAME)
 
     def _tag_path(self, graph_id: str, node_id: str) -> str:
-        filename = f"{self._filename_component(graph_id)}_{self._filename_component(node_id)}.json"
-        return os.path.join(self._restart_dir(), filename)
+        return os.path.join(self._restart_dir(), f"{self._filename_component(graph_id)}_{self._filename_component(node_id)}.json")
 
     def _state_path(self, restart_id: str, graph_id: str, node_id: str) -> str:
-        filename = f"{restart_id}_{self._filename_component(graph_id)}_{self._filename_component(node_id)}.json"
-        return os.path.join(self._restart_dir(), RESTART_STATE_DIRNAME, filename)
+        return os.path.join(self._restart_dir(), RESTART_STATE_DIRNAME, f"{restart_id}_{self._filename_component(graph_id)}_{self._filename_component(node_id)}.json")
+
+    def _verification_path(self, restart_id: str, graph_id: str, node_id: str, session_id: str) -> str:
+        name = f"{self._filename_component(restart_id)}_{self._filename_component(graph_id)}_{self._filename_component(node_id)}_{self._filename_component(session_id)}.json"
+        return os.path.join(self._restart_dir(), RESTART_VERIFICATION_DIRNAME, name)
 
     def _resolve_state_path(self, tag: dict[str, Any]) -> str:
         relative = str(tag.get("state_path") or "").strip().replace("/", os.sep)
@@ -346,58 +384,13 @@ class RestartRecoveryCoordinator:
     def _config_path_from_relative(self, relative: str) -> str:
         return self._resolve_inside(self._graphs_dir(), relative.replace("/", os.sep), "node config path")
 
-    @staticmethod
-    def _resolve_inside(root: str, relative: str, label: str) -> str:
-        root_path = os.path.realpath(root)
-        target = os.path.realpath(os.path.join(root_path, relative))
-        try:
-            common = os.path.commonpath([os.path.normcase(root_path), os.path.normcase(target)])
-        except ValueError as exc:
-            raise RestartRecoveryError(f"{label} escapes its root") from exc
-        if common != os.path.normcase(root_path):
-            raise RestartRecoveryError(f"{label} escapes its root")
-        return target
-
-    @staticmethod
-    def _filename_component(value: object) -> str:
-        text = str(value or "").strip()
-        safe = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", text).rstrip(". ").strip()
-        if not safe:
-            raise RestartRecoveryError("restart tag identity component is empty")
-        return safe
-
-    @staticmethod
-    def _read_json_object(path: str, *, required: bool) -> dict[str, Any]:
-        if not os.path.isfile(path):
-            if required:
-                raise RestartRecoveryError(f"restart recovery file not found: {path}")
-            return {}
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if not isinstance(payload, dict):
-            raise RestartRecoveryError(f"restart recovery file must contain an object: {path}")
-        return payload
-
-    @staticmethod
-    def _write_json(path: str, payload: dict[str, Any]) -> None:
-        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-
-    @staticmethod
-    def _validate_json_payload(payload: dict[str, Any]) -> None:
-        json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-    @staticmethod
-    def _remove_file(path: str) -> None:
-        if path and os.path.isfile(path):
-            os.remove(path)
-
-    @staticmethod
-    def _now() -> str:
-        return datetime.now().astimezone().isoformat(timespec="microseconds")
+    _resolve_inside = staticmethod(resolve_inside)
+    _filename_component = staticmethod(filename_component)
+    _read_json_object = staticmethod(read_json_object)
+    _write_json = staticmethod(write_json_object)
+    _validate_json_payload = staticmethod(validate_json_payload)
+    _remove_file = staticmethod(remove_file_if_exists)
+    _now = staticmethod(now_iso)
 
 
-__all__ = [
-    "RESTART_RECOVERY_SCHEMA_VERSION",
-    "RestartRecoveryCoordinator",
-    "RestartRecoveryError",
-]
+__all__ = ["RESTART_RECOVERY_SCHEMA_VERSION", "RestartRecoveryCoordinator", "RestartRecoveryError"]

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
+import re
 from datetime import datetime
 from typing import Any
 
+from src.file_transaction import atomic_write_text
 from src.node_storage.node_session_turns import inflight_sessions
 
 
@@ -111,12 +114,120 @@ def validate_restart_checkpoint(checkpoint: dict[str, Any], tag: dict[str, Any])
         raise RestartRecoveryError("restart checkpoint has no recoverable inflight item")
 
 
+def resolve_inside(root: str, relative: str, label: str) -> str:
+    root_path = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(root_path, relative))
+    try:
+        common = os.path.commonpath([os.path.normcase(root_path), os.path.normcase(target)])
+    except ValueError as exc:
+        raise RestartRecoveryError(f"{label} escapes its root") from exc
+    if common != os.path.normcase(root_path):
+        raise RestartRecoveryError(f"{label} escapes its root")
+    return target
+
+
+def filename_component(value: object) -> str:
+    text = str(value or "").strip()
+    safe = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", text).rstrip(". ").strip()
+    if not safe:
+        raise RestartRecoveryError("restart tag identity component is empty")
+    return safe
+
+
+def read_json_object(path: str, *, required: bool) -> dict[str, Any]:
+    if not os.path.isfile(path):
+        if required:
+            raise RestartRecoveryError(f"restart recovery file not found: {path}")
+        return {}
+    with open(path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, dict):
+        raise RestartRecoveryError(f"restart recovery file must contain an object: {path}")
+    return payload
+
+
+def write_json_object(path: str, payload: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+
+def validate_json_payload(payload: dict[str, Any]) -> None:
+    json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+def remove_file_if_exists(path: str) -> None:
+    if path and os.path.isfile(path):
+        os.remove(path)
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="microseconds")
+
+
+def build_needs_verification_record(
+    *,
+    restart_id: str,
+    graph_id: str,
+    node_id: str,
+    session_id: str,
+    tag: dict[str, Any],
+    checkpoint: dict[str, Any],
+    reason: str,
+    evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": RESTART_RECOVERY_SCHEMA_VERSION,
+        "kind": "agentpark_restart_needs_verification",
+        "restart_id": restart_id,
+        "graph_id": graph_id,
+        "node_id": node_id,
+        "session_id": session_id,
+        "node_type_id": str(tag.get("node_type_id") or ""),
+        "status": "needs_verification",
+        "verification_reason": str(reason or "").strip(),
+        "verification_evidence": dict(evidence or {}),
+        "marked_at": now_iso(),
+        "tag_snapshot": dict(tag),
+        "checkpoint_snapshot": checkpoint,
+    }
+
+
+def require_tag_identity(tag: dict[str, Any], graph_id: str, node_id: str, tag_path: str) -> None:
+    expected_name = f"{filename_component(graph_id)}_{filename_component(node_id)}.json"
+    if os.path.basename(tag_path) != expected_name:
+        raise RestartRecoveryError(f"restart tag filename does not match identity: {tag_path}")
+    if str(tag.get("graph_id") or "") != graph_id or str(tag.get("node_id") or "") != node_id:
+        raise RestartRecoveryError(f"restart tag filename collision: {tag_path}")
+
+
+def validate_restart_tag(tag: dict[str, Any], tag_path: str) -> None:
+    if tag.get("schema_version") != RESTART_RECOVERY_SCHEMA_VERSION or tag.get("kind") != RESTART_TAG_KIND:
+        raise RestartRecoveryError(f"invalid restart tag contract: {tag_path}")
+    graph_id = str(tag.get("graph_id") or "").strip()
+    node_id = str(tag.get("node_id") or "").strip()
+    restart_id = str(tag.get("restart_id") or "").strip()
+    if not graph_id or not node_id or not restart_id:
+        raise RestartRecoveryError(f"restart tag identity is incomplete: {tag_path}")
+    if tag.get("status") not in {"pending", "claimed", "completed", "needs_verification"}:
+        raise RestartRecoveryError(f"restart tag status is invalid: {tag_path}")
+    require_tag_identity(tag, graph_id, node_id, tag_path)
+
+
 __all__ = [
     "RESTART_RECOVERY_SCHEMA_VERSION",
     "RESTART_TAG_KIND",
     "RESTORED_RUNTIME_FIELDS",
     "RestartRecoveryError",
+    "build_needs_verification_record",
     "build_restart_checkpoint",
     "build_restart_model_state",
+    "filename_component",
+    "now_iso",
+    "read_json_object",
+    "remove_file_if_exists",
+    "require_tag_identity",
+    "resolve_inside",
+    "validate_json_payload",
     "validate_restart_checkpoint",
+    "validate_restart_tag",
+    "write_json_object",
 ]
