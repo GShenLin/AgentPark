@@ -42,7 +42,7 @@ Start with a single Agent conversation — pick a model, assign a working direct
 | Capability | What You Can Do |
 | --- | --- |
 | **Dual-View Visual Workspace** | Switch cleanly between focused **Multi-Session Chat** and the interactive **Visual Board**; manage projects, presets, skills, and scheduled tasks from one unified sidebar. |
-| **Built-in Agent + 10 Harnesses + 10 ACP Targets** | Run AgentPark's own runtime alongside **Codex, Claude Code, OpenClaw, DeepSeek Harness, MiniMax Code, OpenCode, Antigravity, Gemini CLI, Pi, and Hermes Agent**, or drive **10 native ACP targets** with multi-session and live mid-turn steering. |
+| **Built-in Agent + 10 Harnesses + 11 ACP Targets** | Run AgentPark's own runtime alongside **Codex, Claude Code, OpenClaw, DeepSeek Harness, MiniMax Code, OpenCode, Antigravity, Gemini CLI, Pi, and Hermes Agent**, or drive **11 native ACP targets** with multi-session and live mid-turn steering. |
 | **Multi-Agent Collaboration Groups** | Group multiple Agents (even across different runtimes) with a shared objective, member roles, task dependencies, verification evidence, and automatic parallel sessions. |
 | **Built-in Git View &amp; Workspace Tools** | Review status, inspect and edit side-by-side diffs inline, stage/commit/fetch/pull/push on local or `LinkToRemote` workspaces, plus async console sessions and Windows Computer Use. |
 | **Verifiable Knowledge &amp; Lasting Memory** | Build local folder knowledge bases (PDF, Markdown, TXT, Word, Excel) with hybrid search and exact citations; combine background context compaction with traceable node-level long-term memory. |
@@ -151,7 +151,7 @@ AgentPark separates **Model Providers** from **Agent Runtimes**, letting you mix
 | **11 Model Provider Adapters** | `openai`, `claude`, `gemini`, `doubao` (Volcengine Ark), `deepseek`, `kimi`, `grok`, `zhipu`, `agnes`, `hyper3d`, `alpha_matting` |
 | **Credential &amp; OAuth Modes** | API Key aliases (`.auth/`), named accounts, official OAuth (`openai`, `anthropic`, `kimi`, `xai`, `deepseek`, `doubao`), **ChatGPT Subscription OAuth** (`chatgpt_plan`, including Android), **Codex OAuth &amp; local credential sync**, **Vertex ADC**, and **10 Local Native CLI Accounts** |
 | **10 Provider-Bound Harnesses** | **Codex**, **Claude Code**, **OpenClaw**, **DeepSeek Harness**, **MiniMax Code**, **OpenCode CLI**, **Antigravity CLI**, **Gemini CLI**, **Pi**, **Hermes Agent** — routed through AgentPark's short-lived local gateway leases so upstream keys never leak into CLI configs |
-| **10 Native ACP Targets (`acp_agent_node`)** | **Antigravity**, **OpenCode**, **Qwen Code**, **Kimi Code CLI**, **Codex ACP**, **Claude Agent ACP**, **DeepSeek Harness**, **MiniMax Code**, **Gemini CLI**, **WorkBuddy Code CLI** — using native accounts with **multi-session (`new` / `resume` / `load` / `fork`)**, live config/mode controls, slash commands, interactive or YOLO approvals, and **mid-turn steering** |
+| **11 Native ACP Targets (`acp_agent_node`)** | **Antigravity**, **OpenCode**, **Qwen Code**, **Kimi Code CLI**, **Kit**, **Codex ACP**, **Claude Agent ACP**, **DeepSeek Harness**, **MiniMax Code**, **Gemini CLI**, **WorkBuddy Code CLI** — using native accounts with **multi-session (`new` / `resume` / `load` / `fork`)**, live config/mode controls, slash commands, interactive or YOLO approvals, and **mid-turn steering** |
 
 [Use the built-in AgentPark Agent over ACP](docs/agentpark-acp.en.md) ([简体中文](docs/agentpark-acp.md)) from the board or an editor. Open the model menu to refresh available models.
 
@@ -194,7 +194,7 @@ Deep dive: [Model Providers &amp; Harness Settings](docs/settings/models.md) · 
 | Core objects, directories &amp; lifecycle | [Platform Concepts](docs/platform-concepts.md) |
 | Visual workflows, triggers, Cron &amp; events | [Workflows &amp; Events](docs/workflows.md) |
 | Multi-agent squads, tasks &amp; handoffs | [Collaboration Groups](docs/agent-groups-guide.md) |
-| 10 Harnesses &amp; 10 Native ACP targets | [Harnesses &amp; ACP](docs/harness.md) |
+| 10 Harnesses &amp; 11 Native ACP targets | [Harnesses &amp; ACP](docs/harness.md) |
 | Standalone Android app &amp; APK builds | [Android Client](docs/android.md) |
 | Desktop node windows &amp; Windows updates | [Node Windows](docs/node-windows.md) · [Windows Updates](docs/windows-update.md) |
 | Device interconnection, Device Chat &amp; accounts | [Connectivity &amp; Sync](docs/settings/connectivity.md) · [Device Chat](docs/device-chat.md) · [Personal Accounts](docs/personal-accounts.md) |

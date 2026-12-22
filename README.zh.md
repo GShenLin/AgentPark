@@ -42,7 +42,7 @@
 | 能力维度 | 你可以做什么 |
 | --- | --- |
 | **双视图现代工作台** | 在专注的**多会话对话视图**与**可视化画板视图**间一键切换；通过左侧目录统一管理项目、智能体、技能、专家预设与定时任务。 |
-| **自有 Agent + 10 个 Harness + 10 个原生 ACP** | 在同一张画板上混编自有 Agent 与 **Codex、Claude Code、OpenClaw、DeepSeek Harness、MiniMax Code、OpenCode、Antigravity、Gemini CLI、Pi、Hermes Agent**，或直接通过 **ACP 节点**驱动 10 种原生账号执行器（支持多会话与中途打断引导）。 |
+| **自有 Agent + 10 个 Harness + 11 个原生 ACP** | 在同一张画板上混编自有 Agent 与 **Codex、Claude Code、OpenClaw、DeepSeek Harness、MiniMax Code、OpenCode、Antigravity、Gemini CLI、Pi、Hermes Agent**，或直接通过 **ACP 节点**驱动 11 种原生账号执行器（支持多会话与中途打断引导）。 |
 | **多智能体协作组** | 框选智能体按 **`G`** 建组，共享目标、角色分工、任务依赖与验收证据；支持多会话的 Agent / Codex / ACP 成员会为就绪任务自动开启并行会话。 |
 | **内置 Git 视图与工程工具** | 直接查看暂存/未暂存/未跟踪文件、并排 Diff 行内编辑保存、提交与拉取推送（同时支持本机和 `LinkToRemote` 远端工作区）；内置异步命令会话与 Windows Computer Use。 |
 | **可溯源知识库与长期记忆** | 本地文件夹知识库支持 PDF、Markdown、TXT、Word、Excel 混合检索并标明精确出处；自有智能体支持后台对话压缩与可追溯的智能体长期记忆。 |
@@ -151,7 +151,7 @@ AgentPark 将**模型连接**与**执行运行时**清晰解耦，支持在一�
 | **11 种模型提供商适配器** | `openai`、`claude`、`gemini`、`doubao`（火山方舟）、`deepseek`、`kimi`、`grok`、`zhipu`、`agnes`、`hyper3d`、`alpha_matting` |
 | **授权与账号体系** | 本机密钥别名（`.auth/`）、命名多账号、官方 OAuth（`openai`、`anthropic`、`kimi`、`xai`、`deepseek`、`doubao`）、**ChatGPT 套餐 OAuth**（`chatgpt_plan`，含 Android 端）、**Codex OAuth 与本机凭据同步**、**Vertex ADC**，以及 **10 种本机原生 CLI 账号目录** |
 | **10 个 Provider 绑定 Harness** | **Codex**、**Claude Code**、**OpenClaw**、**DeepSeek Harness**、**MiniMax Code**、**OpenCode CLI**、**Antigravity CLI**、**Gemini CLI**、**Pi**、**Hermes Agent** —— 经由 AgentPark 本地短期租约网关路由请求，上游密钥不会写入外部 CLI 配置 |
-| **10 个原生 ACP 目标（`acp_agent_node`）** | **Antigravity**、**OpenCode**、**Qwen Code**、**Kimi Code CLI**、**Codex ACP**、**Claude Agent ACP**、**DeepSeek Harness**、**MiniMax Code**、**Gemini CLI**、**WorkBuddy Code CLI** —— 使用各自原生账号与模型目录，完整支持**多会话（新建/恢复/加载/分叉）**、实时配置与模式切换、斜杠命令、交互审批/YOLO 以及**中途打断与引导（Steering）** |
+| **11 个原生 ACP 目标（`acp_agent_node`）** | **Antigravity**、**OpenCode**、**Qwen Code**、**Kimi Code CLI**、**Kit**、**Codex ACP**、**Claude Agent ACP**、**DeepSeek Harness**、**MiniMax Code**、**Gemini CLI**、**WorkBuddy Code CLI** —— 使用各自原生账号与模型目录，完整支持**多会话（新建/恢复/加载/分叉）**、实时配置与模式切换、斜杠命令、交互审批/YOLO 以及**中途打断与引导（Steering）** |
 
 在画板或编辑器中[通过 ACP 使用内置的 AgentPark Agent](docs/agentpark-acp.md)。展开模型菜单即可刷新可用模型。
 
@@ -194,7 +194,7 @@ AgentPark 将**模型连接**与**执行运行时**清晰解耦，支持在一�
 | 核心对象、目录边界与生效时机 | [平台概念](docs/platform-concepts.md) |
 | 画板连线、触发器、定时任务与运行事件 | [工作流与事件](docs/workflows.md) |
 | 多智能体协作组、任务依赖与交接 | [协作组指南](docs/agent-groups-guide.md) |
-| 10 个 Harness 与 10 个原生 ACP 目标 | [Harness 与 ACP 技术指南](docs/harness.md) |
+| 10 个 Harness 与 11 个原生 ACP 目标 | [Harness 与 ACP 技术指南](docs/harness.md) |
 | Android 独立节点架构与 APK 构建 | [Android 客户端](docs/android.md) |
 | Windows 悬浮小窗与便携版一键更新 | [独立小窗](docs/node-windows.md) · [Windows 更新](docs/windows-update.md) |
 | 设备互联、设备聊天、个人账号与同步 | [设备互联与同步](docs/settings/connectivity.md) · [设备消息](docs/device-chat.md) · [个人账号](docs/personal-accounts.md) |

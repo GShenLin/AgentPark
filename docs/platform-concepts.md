@@ -44,7 +44,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | **自有 Agent（`agent_node`）** | AgentPark Provider / Model | 标准 AI 智能体 | 完整支持 Toolset、Skill、MCP、Knowledge、对话压缩、长期记忆、多会话与 Git 视图 |
 | **Provider 绑定 Harness** | 经由 AgentPark 本地短期租约网关路由到所选 Provider / Model | Codex、Claude Code、OpenClaw、DeepSeek Harness、MiniMax Code、OpenCode、Antigravity、Gemini CLI、Pi、Hermes Agent（共 10 个） | 保留原生工具与会话；上游 API Key 不写入 CLI 配置 |
-| **原生账号 ACP（`acp_agent_node`）** | 使用执行器本机的原生登录账号与模型目录 | Antigravity、OpenCode、Qwen Code、Kimi CLI、Codex ACP、Claude ACP、DeepSeek、MiniMax、Gemini CLI、WorkBuddy（共 10 个） | 支持 ACP 多会话（新建/恢复/加载/分叉）、实时配置/模式切换、斜杠命令、交互审批与中途引导 |
+| **原生账号 ACP（`acp_agent_node`）** | 使用执行器本机的原生登录账号与模型目录 | Antigravity、OpenCode、Qwen Code、Kimi CLI、Kit、Codex ACP、Claude ACP、DeepSeek、MiniMax、Gemini CLI、WorkBuddy（共 11 个） | 支持 ACP 多会话（新建/恢复/加载/分叉）、实时配置/模式切换、斜杠命令、交互审批与中途引导 |
 
 ## 三种组织执行的方式
 

@@ -41,6 +41,7 @@ def test_capability_flags_match_interactive_and_plugin_harnesses():
     assert supports_terminal_launch("codex_acp") is False
     assert supports_terminal_launch("claude_acp") is False
     assert supports_terminal_launch("agentpark") is False
+    assert supports_terminal_launch("kit") is False
 
     assert supports_plugins("deepseek_harness") is True
     assert supports_plugins("claude") is True
@@ -56,6 +57,7 @@ def test_capability_flags_match_interactive_and_plugin_harnesses():
     assert supports_plugins("workbuddy_cli") is True
     assert supports_plugins("codex_acp") is False
     assert supports_plugins("ark_cli") is False
+    assert supports_plugins("kit") is False
 
 
 def test_interactive_launch_spec_uses_cli_specific_arguments(monkeypatch):
@@ -77,6 +79,8 @@ def test_interactive_launch_spec_uses_cli_specific_arguments(monkeypatch):
 
     with pytest.raises(ValueError, match="non-interactive"):
         interactive_launch_spec("codex_acp")
+    with pytest.raises(ValueError, match="non-interactive"):
+        interactive_launch_spec("kit")
 
 
 def test_launch_harness_terminal_spawns_new_console_on_windows(monkeypatch, tmp_path):
