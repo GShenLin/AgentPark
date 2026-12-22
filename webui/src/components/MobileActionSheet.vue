@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import DialogCloseButton from './DialogCloseButton.vue'
 
-defineProps<{ title: string; bottom?: boolean }>()
+defineProps<{ title: string; bottom?: boolean; preventBackdropClose?: boolean }>()
 const open = defineModel<boolean>('open', { required: true })
 const dialog = ref<HTMLDialogElement | null>(null)
 watch([dialog, open], ([element, visible]) => {
@@ -15,7 +15,7 @@ watch([dialog, open], ([element, visible]) => {
 
 <template>
   <dialog ref="dialog" class="mobile-action-sheet" :class="{ 'at-bottom': bottom }" :aria-label="title"
-    @click.self="open = false" @cancel.prevent="open = false">
+    @click.self="!preventBackdropClose && (open = false)" @cancel.prevent="open = false">
     <section class="sheet-surface">
       <header>
         <h2>{{ title }}</h2>

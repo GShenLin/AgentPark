@@ -23,7 +23,7 @@ from .egress import PeerEgress
 from .egress_journal import EgressJournal
 from .portal_ice import PORTAL_SIGNAL, PortalFailure
 from .portal_auth import SESSION_SECONDS
-from .coordinator_connection import coordinator_connection, failure_summary
+from .coordinator_connection import coordinator_connection, failure_summary, reconnect_message
 from .coordinator_session import CoordinatorSession
 from .diagnostics import record_failure
 from .device_chat import DeviceChat
@@ -326,10 +326,7 @@ class PeerNetworkService:
                 raise
             except Exception as exc:
                 self.enrollment_state = "disconnected"
-                if isinstance(exc, ssl.SSLCertVerificationError):
-                    self.coordinator_error = "服务器 TLS 证书不受本机信任，请改用公网可信域名，或配置根证书 / coordinator-pin.local.json。"
-                else:
-                    self.coordinator_error = "设备连接已断开，正在自动重连。"
+                self.coordinator_error = reconnect_message(exc)
                 record_failure("peer_coordinator_disconnected", exc, generation=generation,
                                peer_id=self.identity.peer_id)
                 LOGGER.warning("Peer coordinator connection failed: %s", failure_summary(exc))

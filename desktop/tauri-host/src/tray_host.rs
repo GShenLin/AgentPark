@@ -2,8 +2,9 @@ use crate::contract::{stable_label, TrayTarget};
 use crate::tray_channel::{
     monitor_restart_failure, validate_snapshot, TrayChannel, TrayNodeSnapshot, TraySnapshot,
 };
+use crate::tray_icons::{normal_icon, TrayFlash};
 use crate::tray_menu::{
-    build_connecting_menu, build_restarting_menu, build_snapshot_menu, decode_tray_icons,
+    build_connecting_menu, build_restarting_menu, build_snapshot_menu,
     format_hms_local,
 };
 use crate::win32_native::{open_external_url, show_error_box};
@@ -32,7 +33,7 @@ struct TrayState {
     last_snapshot: Option<TraySnapshot>,
     last_result: String,
     menu_nodes: HashMap<String, TrayNodeSnapshot>,
-    flash_stop: Option<Arc<AtomicBool>>,
+    flash: Option<TrayFlash>,
     poll_stop: Arc<AtomicBool>,
 }
 
@@ -40,18 +41,15 @@ pub struct TrayManager {
     root: PathBuf,
     quitting: Arc<AtomicBool>,
     normal_icon: Image<'static>,
-    hidden_icon: Image<'static>,
     trays: Mutex<HashMap<String, Arc<Mutex<TrayState>>>>,
 }
 
 impl TrayManager {
     pub fn new(root: PathBuf, quitting: Arc<AtomicBool>) -> Self {
-        let (normal_icon, hidden_icon) = decode_tray_icons();
         Self {
             root,
             quitting,
-            normal_icon,
-            hidden_icon,
+            normal_icon: normal_icon(),
             trays: Mutex::new(HashMap::new()),
         }
     }
@@ -122,7 +120,7 @@ impl TrayManager {
             last_snapshot: None,
             last_result: String::new(),
             menu_nodes: HashMap::new(),
-            flash_stop: None,
+            flash: None,
             poll_stop: poll_stop.clone(),
         }));
         *entry_slot.lock().unwrap() = Some(state.clone());
@@ -503,25 +501,16 @@ impl TrayManager {
         if g.unread == count { return; }
         g.unread = count;
         update_tooltip_locked(g);
-        if count > 0 && g.flash_stop.is_none() {
-            let stop = Arc::new(AtomicBool::new(false));
-            g.flash_stop = Some(stop.clone());
-            let (tray, normal, hidden) = (g.tray.clone(), self.normal_icon.clone(), self.hidden_icon.clone());
-            let _ = tray.set_icon(Some(hidden.clone()));
-            tauri::async_runtime::spawn(async move {
-                let mut visible = false;
-                loop {
-                    tokio::time::sleep(Duration::from_millis(600)).await;
-                    if stop.load(Ordering::SeqCst) { break; }
-                    visible = !visible;
-                    let _ = tray.set_icon(Some(if visible { normal.clone() } else { hidden.clone() }));
-                }
-            });
-        } else if count == 0 {
-            if let Some(stop) = g.flash_stop.take() {
-                stop.store(true, Ordering::SeqCst);
+        if count > 0 && g.flash.is_none() {
+            match TrayFlash::start(g.tray.clone(), self.normal_icon.clone()) {
+                Ok(flash) => g.flash = Some(flash),
+                Err(err) => eprintln!("Desktop tray flash: {err}"),
             }
-            let _ = g.tray.set_icon(Some(self.normal_icon.clone()));
+        } else if count == 0 {
+            g.flash = None;
+            if let Err(err) = g.tray.set_icon(Some(self.normal_icon.clone())) {
+                eprintln!("Desktop tray restore: {err}");
+            }
         }
     }
 }
@@ -558,7 +547,7 @@ fn dispose_state(entry: &Arc<Mutex<TrayState>>) {
     g.disposed = true;
     g.poll_stop.store(true, Ordering::SeqCst);
     if let Some(stop) = g.stop_monitor.take() { stop.store(true, Ordering::SeqCst); }
-    if let Some(stop) = g.flash_stop.take() { stop.store(true, Ordering::SeqCst); }
+    g.flash = None;
     if let Some(cand) = g.candidate.take() { cand.dispose(); }
     g.channel.dispose();
     let _ = g.tray.set_visible(false);

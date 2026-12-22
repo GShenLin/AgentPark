@@ -24,7 +24,7 @@ def node(root, graph, name, state="idle"):
     directory = root / graph / name
     directory.mkdir(parents=True)
     node_config_service.write(str(directory / "config.json"), {
-        "node_id": name, "name": name, "type_id": "agent_node", "state": state,
+        "node_id": name, "DisplayName": name, "type_id": "agent_node", "state": state,
     })
     return directory
 
@@ -43,7 +43,7 @@ def test_recent_uses_successful_commits_deduplicates_and_limits(tmp_path, monkey
         save(directory)
     save(directories[0])
     # Opening/updating configuration cannot bump recency.
-    node_config_service.patch_persistent_fields(str(directories[1] / "config.json"), {"name": "edited"})
+    node_config_service.patch_persistent_fields(str(directories[1] / "config.json"), {"DisplayName": "edited"})
     result = build_tray_snapshot(tmp_path)
     assert len(result.recent) == 10
     assert [item.node_id for item in result.recent[:3]] == ["node-0", "node-11", "node-10"]
@@ -102,7 +102,9 @@ def test_rename_move_and_deletion_follow_node_storage(tmp_path):
     new = tmp_path / "h" / "renamed"
     new.parent.mkdir()
     directory.rename(new)
-    node_config_service.patch_persistent_fields(str(new / "config.json"), {"node_id": "new", "name": "New name"})
+    node_config_service.replace_node_identity(
+        str(new / "config.json"), node_id="new", graph_id="h", name="New name",
+    )
     item = build_tray_snapshot(tmp_path).recent[0]
     assert (item.graph_id, item.node_id, item.name) == ("h", "new", "New name")
     (new / "config.json").unlink()

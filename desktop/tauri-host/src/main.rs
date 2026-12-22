@@ -11,6 +11,7 @@ mod node_window_commands;
 mod peer_board;
 mod tray_channel;
 mod tray_host;
+mod tray_icons;
 mod tray_menu;
 mod webview2_policy;
 mod win32_native;

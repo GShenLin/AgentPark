@@ -19,6 +19,7 @@ import PortalWelcome from './PortalWelcome.vue'
 import PortalOfflineHistory from './PortalOfflineHistory.vue'
 import type { Device, Enrollment } from './portalDirectoryTypes'
 import { CoordinatorUnavailable, readPortalDirectory } from './portalDirectoryApi'
+import { clearPairingDraft } from './portalPairingDraft'
 import { deviceDirectoryPath, isExplicitPhoneLogin, portalLoginPath, portalSignInCode, withPhoneLogin } from './portalLocation'
 import { signInToPortal } from './portalSignIn'
 import { usePortalQrMode } from './usePortalQrMode'
@@ -182,6 +183,7 @@ async function refreshDevicePicker(showProgress = false) {
 }
 
 function clearDirectory() {
+  clearPairingDraft()
   devices.value = []
   enrollments.value = []
   personalAccount.value = ''
@@ -225,6 +227,7 @@ async function loadDevices(expectedDeviceId?: string) {
   passwordAccount.value = data.password_account === true
   personalAccount.value = data.personal_account ?? ''
   canManagePairs.value = data.administrator === true
+  if (!canManagePairs.value) clearPairingDraft()
   boundDeviceId.value = boundId
   devices.value = data.devices
   enrollments.value = data.enrollments

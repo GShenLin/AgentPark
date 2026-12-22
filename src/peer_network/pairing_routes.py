@@ -28,10 +28,18 @@ def register_pairing(app, registry, admissions, auth):
         await registry.publish_remote_directory()
         await registry.publish_chat_directory(admissions)
 
-    def approved(peer):
-        row = admissions.records.get(peer)
-        if row is None or row.state != "approved":
-            raise ValueError("设备码无效或设备尚未获准接入此设备中心。")
+    def require_registered(*devices: tuple[str, PeerId]) -> None:
+        missing = []
+        for label, peer in devices:
+            row = admissions.records.get(peer)
+            if row is None or row.state != "approved":
+                missing.append(label)
+        if missing:
+            raise ValueError(
+                f"此设备中心未找到{'、'.join(missing)}的设备码。"
+                "请在对应设备的「设置 → 设备互联」中核对授权服务器 IP，启用云端互联并保存。"
+                "连接成功后，重新复制本机设备码再试。"
+            )
 
     def administrator(request):
         if not auth.require_session(request).administrator:
@@ -48,8 +56,7 @@ def register_pairing(app, registry, admissions, auth):
         auth.require_origin(request)
         async with lock:
             try:
-                approved(payload.first)
-                approved(payload.second)
+                require_registered(("第一台设备", payload.first), ("第二台设备", payload.second))
                 book.admin(payload.first, payload.second, payload.linked)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
@@ -66,7 +73,7 @@ def register_pairing(app, registry, admissions, auth):
                 raise ValueError("Invalid pairing command.")
             try:
                 command = PairAction.model_validate(packet["command"])
-                approved(command.target)
+                require_registered(("对方设备", command.target))
                 book.apply(peer, command)
             except ValueError as exc:
                 await registry.send_device(peer, {"kind": "pairing_result", "id": packet["id"], "error": str(exc)})

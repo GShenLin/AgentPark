@@ -57,7 +57,8 @@ def register_account_grants(app, domain):
         url = f"https://{endpoint.netloc}/portal/api/{route}"
         try:
             response = await CurlHttpTransport().request_async(url=url, method="POST", follow_redirects=False,
-                pinned_spki_sha256=coordinator_pin(url), headers={"Content-Type": "application/json"},
+                revocation_best_effort=True, pinned_spki_sha256=coordinator_pin(url),
+                headers={"Content-Type": "application/json"},
                 body=json.dumps({"proof": proof}).encode(), timeout_sec=12)
         except CurlTransportError as exc:
             raise HTTPException(502, "Device center connection failed.") from exc

@@ -14,6 +14,7 @@ import PersonalAuthorization from './PersonalAuthorization.vue'
 import PhoneAccountRegistration from './PhoneAccountRegistration.vue'
 import { personalRequest } from './personalApi'
 import PortalPairing from './PortalPairing.vue'
+import { clearPairingDraft, readPairingDraft } from './portalPairingDraft'
 import PortalDeviceSettings from './PortalDeviceSettings.vue'
 import PortalCodeScanner from './PortalCodeScanner.vue'
 import type { Device, Enrollment } from './portalDirectoryTypes'
@@ -27,7 +28,12 @@ const emit = defineEmits<{
   logout: []; refresh: []; openHistory: []
   qr: [code: string]; clearError: []
 }>()
-const pairingOpen = ref(new URLSearchParams(globalThis.location?.search).get('manage') === 'pairings')
+const pairingOpen = ref(new URLSearchParams(globalThis.location?.search).get('manage') === 'pairings'
+  || (props.managePairs === true && !!readPairingDraft()))
+function closePairing() {
+  pairingOpen.value = false
+  clearPairingDraft()
+}
 const android = /\bAgentParkAndroid\//.test(navigator.userAgent)
 const localPeer = useAndroidLocalPeer()
 const loginHref = computed(() => withPhoneLogin(portalLoginPath, !!props.phoneLogin))
@@ -152,8 +158,9 @@ const boundComputers = computed(() => {
       <PortalCodeScanner :busy="busy" :help="t('portal.phoneScanHelp')" @scan="scanComputer" @clear-error="clearScanError" />
       <p v-if="scanError || error" class="error" role="alert">{{ appErrorMessage(scanError || error) }}</p>
     </MobileActionSheet>
-    <MobileActionSheet v-if="managePairs" v-model:open="pairingOpen" :title="t('pair.admin')">
-      <PortalPairing v-if="pairingOpen && signedIn && !offline" />
+    <MobileActionSheet v-if="managePairs && signedIn && !offline" :open="pairingOpen" :title="t('pair.admin')"
+      prevent-backdrop-close @update:open="closePairing">
+      <PortalPairing v-if="pairingOpen" />
     </MobileActionSheet>
   </main>
 </template>

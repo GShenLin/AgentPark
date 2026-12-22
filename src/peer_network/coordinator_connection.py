@@ -42,6 +42,20 @@ class CoordinatorConnectionError(ConnectionError):
                          f"直连也失败：{failure_summary(direct_error)}")
 
 
+def reconnect_message(error: Exception) -> str:
+    cause = error.direct_error if isinstance(error, CoordinatorConnectionError) else error
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return (
+            "授权服务器 TLS 证书不受本机信任（证书验证失败），正在自动重连。"
+            "请核对服务器地址、系统时间，或改用公网可信域名 / 配置根证书与公钥指纹。"
+        )
+    if isinstance(cause, TimeoutError):
+        return "授权服务器连接超时，正在自动重连。请检查网络和代理设置。"
+    if isinstance(cause, ConnectionRefusedError):
+        return "授权服务器拒绝连接，正在自动重连。请核对服务器 IP 并确认服务已启动。"
+    return "设备连接已断开，正在自动重连。"
+
+
 @asynccontextmanager
 async def coordinator_connection(url: str, *, tls: ssl.SSLContext | None = None,
                                  chat_protocol: str | None = None) -> AsyncIterator[ClientConnection]:

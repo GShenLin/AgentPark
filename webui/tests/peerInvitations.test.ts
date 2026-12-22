@@ -4,6 +4,7 @@ import { renderToString } from 'vue/server-renderer'
 import { expect, it, vi } from 'vitest'
 import PeerInvitations from '../src/components/settings/PeerInvitations.vue'
 import PortalPairing from '../src/portal/PortalPairing.vue'
+import PortalDirectory from '../src/portal/PortalDirectory.vue'
 import { setLocale, useI18n } from '../src/i18n'
 import type { PeerStatus } from '../src/peerNetworkApi'
 
@@ -79,6 +80,7 @@ it('invites an exact device code without loading candidates and rejects incomple
 })
 
 it('lets an administrator link two distinct full codes without a device selector', async () => {
+  const state = history.state
   const fetch = vi.fn(async () => Response.json({ pairs: [] }))
   vi.stubGlobal('fetch', fetch)
   const root = document.createElement('div')
@@ -95,6 +97,7 @@ it('lets an administrator link two distinct full codes without a device selector
     await typeCode(first!, 'a'.repeat(64))
     await typeCode(second!, 'a'.repeat(64))
     expect(root.querySelector('button')).toBeNull()
+    expect(root.querySelector('[role="status"]')).toBeTruthy()
     await typeCode(second!, '  ' + 'B'.repeat(64) + '  ')
     await vi.waitFor(() => expect(root.querySelector('button')).toBeTruthy())
     root.querySelector('button')!.click()
@@ -105,5 +108,92 @@ it('lets an administrator link two distinct full codes without a device selector
       expect(fetch).toHaveBeenCalledTimes(3)
       expect(root.querySelector('button')?.disabled).toBe(false)
     })
-  } finally { app.unmount(); vi.unstubAllGlobals() }
+    expect(history.state).toEqual({ ...state })
+  } finally { app.unmount(); vi.unstubAllGlobals(); history.replaceState(state, '') }
+})
+
+it('keeps registration errors through background refresh until the codes change', async () => {
+  const state = history.state
+  const detail = '此设备中心未找到第二台设备的设备码。'
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => init.method === 'PUT'
+    ? Response.json({ detail }, { status: 400 })
+    : Response.json({ pairs: [] }))
+  vi.stubGlobal('fetch', fetch)
+  vi.useFakeTimers()
+  const root = document.createElement('div')
+  const app = createApp(PortalPairing)
+  app.mount(root)
+  try {
+    expect(root.textContent).toContain(location.hostname)
+    const inputs = root.querySelectorAll('input')
+    inputs.forEach((input, index) => {
+      input.value = (index === 0 ? 'a' : 'b').repeat(64)
+      input.dispatchEvent(new Event('input'))
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    root.querySelector('button')!.click()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe(detail)
+    expect(root.querySelector('button')?.disabled).toBe(false)
+    inputs[1]!.value = 'c'.repeat(64)
+    inputs[1]!.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+  } finally {
+    app.unmount()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    history.replaceState(state, '')
+  }
+})
+
+it('keeps the admin sheet and completed code on return, and clears the draft on explicit close', async () => {
+  const state = history.state
+  const href = location.href
+  history.replaceState({ unrelated: 1 }, '')
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ pairs: [] })))
+  const root = document.createElement('div')
+  document.body.append(root)
+  const mount = () => {
+    const app = createApp(PortalDirectory, {
+      busy: false, error: '', devices: [], enrollments: [], signedIn: true, managePairs: true,
+    })
+    app.mount(root)
+    return app
+  }
+  let app = mount()
+  try {
+    root.querySelector<HTMLButtonElement>('.directory-content button')!.click()
+    await nextTick()
+    const dialog = root.querySelector<HTMLDialogElement>('dialog[open]')!
+    const [first, second] = dialog.querySelectorAll('input')
+    first!.value = 'A'.repeat(64)
+    first!.dispatchEvent(new Event('input'))
+    second!.value = 'invalid paste'
+    second!.dispatchEvent(new Event('input'))
+    await nextTick()
+    window.dispatchEvent(new Event('blur'))
+    window.dispatchEvent(new Event('focus'))
+    dialog.click()
+    await nextTick()
+    expect(dialog.open).toBe(true)
+    expect(location.href).toBe(href)
+    expect(JSON.stringify(history.state)).not.toContain('invalid paste')
+
+    app.unmount()
+    app = mount()
+    await nextTick()
+    const restored = root.querySelector<HTMLDialogElement>('dialog[open]')!
+    expect([...restored.querySelectorAll('input')].map(input => input.value)).toEqual(['a'.repeat(64), ''])
+    restored.querySelector<HTMLButtonElement>('.dialog-close-button')!.click()
+    await nextTick()
+    expect(restored.open).toBe(false)
+    expect(history.state).toEqual({ unrelated: 1 })
+  } finally {
+    app.unmount()
+    root.remove()
+    vi.unstubAllGlobals()
+    history.replaceState(state, '')
+  }
 })

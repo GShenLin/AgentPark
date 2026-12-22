@@ -16,6 +16,16 @@ from src.peer_network import coordinator_connection as transport
 URL = 'wss://203.0.113.10/connect'
 
 
+def test_reconnect_message_distinguishes_certificate_errors_without_disclosing_details():
+    error = ssl.SSLCertVerificationError("private details")
+    for cause in (error, transport.CoordinatorConnectionError(TimeoutError(), error)):
+        message = transport.reconnect_message(cause)
+        assert "证书验证失败" in message and "private details" not in message
+    assert "连接超时" in transport.reconnect_message(TimeoutError())
+    assert "拒绝连接" in transport.reconnect_message(ConnectionRefusedError())
+    assert "证书" not in transport.reconnect_message(ValueError("private details"))
+
+
 def mock_transport(monkeypatch, side_effect, proxy='http://127.0.0.1:7890'):
     monkeypatch.setattr(transport, 'get_proxy', lambda uri: proxy)
     connector = AsyncMock(side_effect=side_effect)

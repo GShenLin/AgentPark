@@ -199,6 +199,33 @@ def test_read_only_personal_ticket_cannot_call_workspace_admin_api():
     call = BoardHttpRequest(method="GET", path="/api/access/accounts")
     assert asyncio.run(dispatcher("a"*64, call, personal_account="b"*32, read_only=True))["status"] == 403
 
+def test_desktop_account_list_uses_coordinator_tls_policy(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from src.web_backend import peer_account_grants
+
+    center = DeviceIdentity.load(tmp_path / "center.json")
+    device = DeviceIdentity.load(tmp_path / "device.json")
+    service = SimpleNamespace(coordinator_connected=True, identity=device, coordinator_public_key=center.public_key,
+                              store=SimpleNamespace(settings=SimpleNamespace(signaling_url="wss://192.0.2.10/connect")))
+    app = FastAPI()
+    peer_account_grants.register_account_grants(app, SimpleNamespace(service=service))
+    pin = bytes(range(32))
+    monkeypatch.setattr(peer_account_grants, "coordinator_pin", lambda url: pin)
+
+    async def request(self, **options):
+        assert options["url"] == "https://192.0.2.10/portal/api/device-member-access"
+        assert options["revocation_best_effort"] is True
+        assert options["pinned_spki_sha256"] == pin
+        assert options["follow_redirects"] is False
+        return CurlResponse('{"members":[]}', 200)
+
+    monkeypatch.setattr(peer_account_grants.CurlHttpTransport, "request_async", request)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 45000)) as client:
+        response = client.get("/api/peers/account-grants")
+        assert response.status_code == 200
+        assert response.json() == {"members": []}
+
+
 @pytest.mark.parametrize("read_only", [False, True])
 def test_personal_board_cannot_change_its_account_access(read_only):
     from src.web_backend.peer_account_grants import register_account_grants

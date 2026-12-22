@@ -54,6 +54,27 @@ def test_cloud_directory_is_private_through_offline_invite_accept_and_removal(tm
             acknowledged(a)
 
 
+def test_admin_pairing_identifies_each_unregistered_device_without_exposing_codes(tmp_path):
+    admissions = DeviceAdmissions(tmp_path / "devices.json")
+    first, second = "a" * 64, "b" * 64
+    admissions.request(first, "Registered", "127.0.0.1")
+    app = create_signaling_app(admissions=admissions, portal_password=PASSWORD)
+    with TestClient(app, base_url=BASE) as client:
+        login(client)
+        for a, b, missing in (
+            (first, second, "第二台设备"),
+            (second, first, "第一台设备"),
+            (second, "c" * 64, "第一台设备、第二台设备"),
+        ):
+            response = client.put("/portal/api/pairings", json={"first": a, "second": b, "linked": True},
+                                  headers={"origin": BASE})
+            assert response.status_code == 400
+            detail = response.json()["detail"]
+            assert f"未找到{missing}的设备码" in detail and "授权服务器 IP" in detail
+            assert a not in detail and b not in detail
+        assert client.get("/portal/api/pairings").json() == {"pairs": []}
+
+
 def test_administrator_can_set_and_remove_a_persistent_pair(tmp_path):
     admissions = DeviceAdmissions(tmp_path / "devices.json")
     first, second = "a" * 64, "b" * 64
