@@ -3,7 +3,7 @@ import { ApiHttpError, getActiveApiBase } from '../api'
 import { readSessionDraft, saveSessionDraft, type SessionDraftSnapshot, type SessionTarget } from '../nodeSessionsApi'
 import { attachmentResource, type MessageAttachment } from './messageAttachments'
 import { subscribeAppEvents } from './useAppEventStream'
-import { isCloudBoard } from '../portal/environment'
+import { isRemoteBoard } from '../portal/environment'
 
 type Draft = { text: string; attachments: MessageAttachment[]; skills: string[] }
 const emptyDraft = (): Draft => ({ text: '', attachments: [], skills: [] })
@@ -208,7 +208,7 @@ const openDrafts = new Map<string, ReturnType<typeof createDraft>>()
 
 export function useNodeSessionDraft(target: SessionTarget, sessionId: string, report: (message: string) => void) {
   const base = getActiveApiBase()
-  const device = isCloudBoard() ? window.location.pathname : base
+  const device = isRemoteBoard() ? window.location.pathname : base
   const key = `agentpark:node-session-draft:${JSON.stringify([device, target.graphId, target.nodeId, sessionId])}`
   let draft = openDrafts.get(key)
   if (!draft) {

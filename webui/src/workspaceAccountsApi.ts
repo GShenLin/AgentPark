@@ -1,5 +1,5 @@
 import { getActiveApiBase, requestApiJson } from './api'
-import { isCloudBoard } from './portal/environment'
+import { isRemoteBoard } from './portal/environment'
 
 export type WorkspaceAccount = { username: string; developer: boolean }
 export type WorkspaceDeviceAccount = {
@@ -7,7 +7,7 @@ export type WorkspaceDeviceAccount = {
 }
 
 export function canSignInToWorkspace() {
-  return !isCloudBoard() && new URL(getActiveApiBase() || window.location.origin, window.location.href).origin === window.location.origin
+  return !isRemoteBoard() && new URL(getActiveApiBase() || window.location.origin, window.location.href).origin === window.location.origin
 }
 
 export function signInToWorkspace(username: string, password: string) {

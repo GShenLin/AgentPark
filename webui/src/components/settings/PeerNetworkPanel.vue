@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { appErrorMessage } from '../../appErrorMessage'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { createVisibleInterval } from '../../utils/visibleInterval'
 import { copyText } from '../../clipboard'
 import { t } from '../../i18n'
-import { peerApi, type PairCommand, type PeerGrant, type PeerLanAddress, type PeerSettings, type PeerStatus } from '../../peerNetworkApi'
+import { peerApi, type PairCommand, type PeerGrant, type PeerSettings, type PeerStatus } from '../../peerNetworkApi'
 import ActionButton from '../ActionButton.vue'
 import DeviceChatAvatar from '../device-chat/DeviceChatAvatar.vue'
 import DeviceChatAvatarSettings from '../device-chat/DeviceChatAvatarSettings.vue'
 import { useLocalDeviceAvatar } from '../device-chat/useLocalDeviceAvatar'
 import BoundAccountAccess from './BoundAccountAccess.vue'
+import PeerDeviceCard from './PeerDeviceCard.vue'
 import PeerInvitations from './PeerInvitations.vue'
-import PeerWorkspacePanel from './PeerWorkspacePanel.vue'
 import RemoteWorkersPanel from './RemoteWorkersPanel.vue'
 
 defineProps<{ hideHeading?: boolean }>()
@@ -40,7 +40,7 @@ const lanIp = ref('')
 const lanPort = ref<number | string>('')
 const lanPortValid = computed(() => typeof lanPort.value === 'number' &&
   Number.isInteger(lanPort.value) && lanPort.value >= 1 && lanPort.value <= 65535)
-const lanPeers = computed(() => status.value?.peers.filter(peer => peer.lan) || [])
+const grantForm = ref<HTMLFieldSetElement | null>(null)
 const sharing = ref(false)
 const {
   avatar, loading: avatarLoading, error: avatarError, load: loadAvatar,
@@ -63,8 +63,6 @@ const dirty = computed(() => grantDraft.value !== savedGrantDraft.value || (
 ))
 watch(dirty, value => emit('dirty', value), { immediate: true })
 watch(() => busy.value || savingAvatar.value, value => emit('busy', value))
-const selectedPeer = ref('')
-const selected = computed(() => status.value?.peers.find(p => p.peer_id === selectedPeer.value))
 const pollTimer = createVisibleInterval(() => {
   if (!busy.value) void load().catch(cause => { if (!disposed) error.value = String(cause) })
 }, 5000)
@@ -126,12 +124,14 @@ async function saveGrant() {
   savedGrantDraft.value = grantDraft.value
   notice.value = t('settingsContent.peer.grantSaved')
 }
-function editPeer(peer: PeerGrant) {
+async function editPeer(peer: PeerGrant) {
   sharing.value = true
   const { peer_id, name, read_only, share_billing, graph_ids } = peer
   grant.value = { peer_id, name, read_only, share_billing, graph_ids }
   graphIds.value = peer.graph_ids.join(', ')
   savedGrantDraft.value = grantDraft.value
+  await nextTick()
+  grantForm.value?.scrollIntoView({ block: 'start' })
 }
 async function copyDeviceCode() {
   if (!status.value) return
@@ -150,17 +150,11 @@ async function addLanDevice() {
   lanIp.value = ''
   notice.value = t('pair.sent')
 }
-function lanEndpoint(address: PeerLanAddress) {
-  const host = address.ip.includes(':') ? `[${address.ip}]` : address.ip
-  return `${host}:${address.port}`
-}
 async function connect(peer: string) { await updateStatus(`/${peer}/connect`, 'POST', {}) }
 async function revoke(peer: string, lan = false) {
   await updateStatus(`/${peer}`, 'DELETE')
-  if (selectedPeer.value === peer) selectedPeer.value = ''
   notice.value = lan ? '已移除局域网设备并撤销本机授权。' : '已撤销授权并关闭与这台设备的连接。'
 }
-const stateLabel: Record<string, string> = { connected: '已连接', connecting: '正在连接', new: '正在协商', disconnected: '未连接', failed: '连接失败', closed: '已断开' }
 onMounted(async () => {
   void loadAvatar()
   await run(load)
@@ -208,6 +202,13 @@ onUnmounted(() => { disposed = true; pollTimer.stop() })
     <p v-if="notice" class="peer-hint" role="status">{{ notice }}</p><p v-if="error" class="peer-hint peer-alert" role="alert">{{ appErrorMessage(error) }}</p>
     <BoundAccountAccess v-if="status?.can_manage_accounts && status.coordinator_connected" />
     <PeerInvitations v-if="status" :status="status" :busy="busy" @act="pairingAction" />
+    <fieldset v-if="status?.peers.length">
+      <legend>{{ t('settingsContent.peer.deviceList') }}</legend>
+      <h4 aria-hidden="true">{{ t('settingsContent.peer.deviceList') }}</h4>
+      <PeerDeviceCard v-for="peer in status.peers" :key="peer.peer_id" :peer="peer" :busy="busy"
+        @edit="editPeer(peer)" @connect="run(() => connect(peer.peer_id))"
+        @revoke="run(() => revoke(peer.peer_id, !!peer.lan))" />
+    </fieldset>
     <form @submit.prevent="run(addLanDevice)">
       <fieldset :disabled="busy || !status">
         <legend>{{ t('settingsContent.peer.lanDevices') }}</legend>
@@ -218,24 +219,13 @@ onUnmounted(() => { disposed = true; pollTimer.stop() })
         <div class="peer-card-actions">
           <ActionButton compact variant="primary" type="submit" :disabled="!lanIp || !lanPortValid">{{ t('pair.invite') }}</ActionButton>
         </div>
-        <article v-for="peer in lanPeers" :key="peer.peer_id">
-          <strong>{{ peer.name }}</strong> · {{ peer.paired ? stateLabel[peer.state] || peer.state : t('pair.available') }}
-          <p v-if="peer.lan" class="peer-hint"><code>{{ lanEndpoint(peer.lan) }}</code></p>
-          <p v-if="peer.error && peer.state !== 'connected'" class="peer-hint">{{ appErrorMessage(peer.error) }}</p>
-          <div class="peer-device-actions">
-            <ActionButton compact type="button" @click="editPeer(peer)">{{ t('settingsContent.peer.editGrant') }}</ActionButton>
-            <ActionButton compact type="button" :disabled="!peer.paired || peer.state === 'connected'" @click="run(() => connect(peer.peer_id))">{{ t('settingsContent.peer.connect') }}</ActionButton>
-            <ActionButton compact type="button" :disabled="peer.state !== 'connected'" @click="sharing = true; selectedPeer = peer.peer_id">{{ t('settingsContent.peer.openWorkspace') }}</ActionButton>
-            <ActionButton compact type="button" @click="run(() => revoke(peer.peer_id, true))">{{ t('settingsContent.peer.removeDevice') }}</ActionButton>
-          </div>
-        </article>
       </fieldset>
     </form>
     <RemoteWorkersPanel />
     <details class="peer-sharing" :open="sharing" @toggle="sharing = ($event.target as HTMLDetailsElement).open">
       <summary>{{ t('settingsContent.peer.sharing') }}</summary>
       <div class="peer-sharing-body">
-        <fieldset :disabled="busy">
+        <fieldset ref="grantForm" :disabled="busy">
           <legend>{{ t('settingsContent.peer.editSharing') }}</legend>
           <h4 aria-hidden="true">{{ t('settingsContent.peer.editSharing') }}</h4>
           <label class="peer-field"><span>{{ t('settingsContent.peer.remoteId') }}</span><input v-model="grant.peer_id" maxlength="64"></label>
@@ -253,18 +243,6 @@ onUnmounted(() => { disposed = true; pollTimer.stop() })
             <ActionButton compact variant="primary" type="button" @click="run(saveGrant)">{{ t('settingsContent.peer.saveGrant') }}</ActionButton>
           </div>
         </fieldset>
-        <article v-for="peer in status?.peers.filter(peer => !peer.lan) || []" :key="peer.peer_id">
-          <strong>{{ peer.name }}</strong> · {{ peer.paired ? stateLabel[peer.state] || peer.state : t('pair.available') }}
-          <p class="peer-hint"><code>{{ peer.peer_id }}</code></p>
-          <p v-if="peer.error && peer.state !== 'connected'" class="peer-hint">{{ appErrorMessage(peer.error) }}</p>
-          <div class="peer-device-actions">
-            <ActionButton compact :disabled="busy" @click="editPeer(peer)">{{ t('settingsContent.peer.editGrant') }}</ActionButton>
-            <ActionButton compact :disabled="busy || !peer.paired || peer.state === 'connected'" @click="run(() => connect(peer.peer_id))">{{ t('settingsContent.peer.connect') }}</ActionButton>
-            <ActionButton compact :disabled="busy || peer.state !== 'connected'" @click="selectedPeer = peer.peer_id">{{ t('settingsContent.peer.openWorkspace') }}</ActionButton>
-            <ActionButton v-if="peer.has_grant" compact :disabled="busy" @click="run(() => revoke(peer.peer_id))">{{ t('settingsContent.peer.revoke') }}</ActionButton>
-          </div>
-        </article>
-        <PeerWorkspacePanel v-if="selected" :key="selected.peer_id" :peer-id="selected.peer_id" :peer-name="selected.name" />
         <p class="peer-hint">{{ t('settingsContent.peer.collaborationHelp', { tool: 'peer_network_tools' }) }}</p>
       </div>
     </details>
@@ -348,11 +326,7 @@ input:not([type=checkbox]), textarea {
 .peer-sharing > summary { font-weight: 600; padding: 12px 16px; }
 summary { cursor: pointer; }
 .peer-sharing-body { display: grid; gap: 12px; padding: 0 16px 16px; }
-.peer-permissions, .peer-device-actions { display: flex; gap: 8px 16px; flex-wrap: wrap; }
-.peer-device-actions { margin-top: 8px; }
-article { border: 1px solid var(--settings-line, var(--border-subtle)); padding: 12px; border-radius: 8px; }
-article p { margin-top: 4px; }
-code { overflow-wrap: anywhere; }
-.peer-connection-actions code, article code { user-select: all; }
+.peer-permissions { display: flex; gap: 8px 16px; flex-wrap: wrap; }
+.peer-connection-actions code { overflow-wrap: anywhere; user-select: all; }
 @media (max-width: 600px) { .peer-field { grid-template-columns: 1fr; gap: 5px; } }
 </style>

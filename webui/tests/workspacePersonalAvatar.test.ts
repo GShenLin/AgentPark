@@ -1,10 +1,11 @@
 import { createRenderer, defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, expect, test, vi } from 'vitest'
 import WorkspacePersonalMenu from '../src/components/WorkspacePersonalMenu.vue'
-import type { ChatDirectory } from '../src/deviceChatApi'
+import type { ChatAvatar } from '../src/deviceChatApi'
 
-const { directory } = vi.hoisted(() => ({ directory: vi.fn<() => Promise<ChatDirectory>>() }))
-vi.mock('../src/deviceChatApi', () => ({ deviceChatApi: () => ({ directory }) }))
+type Profile = { avatar: ChatAvatar }
+const { profile } = vi.hoisted(() => ({ profile: vi.fn<() => Promise<Profile>>() }))
+vi.mock('../src/deviceChatApi', () => ({ deviceChatApi: () => ({ profile }) }))
 
 type HostNode = { tag: string; children: HostNode[]; props: Record<string, unknown>; parent?: HostNode }
 const element = (tag: string): HostNode => ({ tag, children: [], props: {} })
@@ -41,16 +42,16 @@ afterEach(() => {
 
 test.each([true, false])('restores the saved sidebar avatar without opening the menu (authorized at mount: %s)', async initiallyAllowed => {
   vi.stubGlobal('window', new EventTarget())
-  const response = Promise.withResolvers<ChatDirectory>()
-  directory.mockReturnValue(response.promise)
+  const response = Promise.withResolvers<Profile>()
+  profile.mockReturnValue(response.promise)
   const canManage = ref(initiallyAllowed)
   const root = element('root')
   const app = renderer.createApp(defineComponent({
-    setup: () => () => h(WorkspacePersonalMenu, { canManage: canManage.value, canAccessLocalFiles: false, projectsVisible: false }),
+    setup: () => () => h(WorkspacePersonalMenu, { canManage: canManage.value, deviceName: 'Desktop', canSwitchAccount: false }),
   }))
   app.mount(root)
   unmount = () => app.unmount()
-  expect(directory).toHaveBeenCalledTimes(initiallyAllowed ? 1 : 0)
+  expect(profile).toHaveBeenCalledTimes(initiallyAllowed ? 1 : 0)
 
   canManage.value = true
   await nextTick()
@@ -58,9 +59,9 @@ test.each([true, false])('restores the saved sidebar avatar without opening the 
   const avatar = () => button.children.find(child => String(child.props.class).includes('device-chat-avatar'))
   expect(button.props['aria-expanded']).toBe(false)
   expect(avatar()?.props.class).toContain('is-loading')
-  expect(directory).toHaveBeenCalledOnce()
+  expect(profile).toHaveBeenCalledOnce()
 
-  response.resolve({ me: 'local', ready: false, devices: [], avatars: { local: 'wave' } })
+  response.resolve({ avatar: 'wave' })
   await response.promise
   await nextTick()
   expect(avatar()?.props.class).not.toContain('is-loading')

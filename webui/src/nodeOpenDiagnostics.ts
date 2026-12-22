@@ -1,4 +1,5 @@
 import { createBrowserUuid } from './utils/browserId'
+import { isPeerBoard } from './portal/environment'
 import { addFrameAttribution, diagnosticSourceUrl, type AttributionReport, type FrameTiming } from './nodeOpenAttribution'
 
 type Stage = 'selection' | 'selection_watch' | 'board_selection_flush' | 'board_focus' | 'memory_shown' | 'request_start' | 'response_headers' |
@@ -74,6 +75,8 @@ function finish(capture: Capture, switched: boolean) {
 }
 
 export function beginNodeOpenTrace(graphId: string, nodeId: string) {
+  // Local performance traces must not write files on a paired device.
+  if (isPeerBoard()) return
   if (current && !current.closed) finish(current, true)
   const payload: NodeOpenTrace = { trace_id: createBrowserUuid(), graph_id: graphId, node_id: nodeId, started_at: new Date().toISOString(), events: [] }
   const capture: Capture = {

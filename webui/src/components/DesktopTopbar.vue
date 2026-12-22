@@ -5,7 +5,7 @@ import DeviceChatInbox from './device-chat/DeviceChatInbox.vue'
 import { reconnectAppEventStream } from '../composables/useAppEventStream'
 import { t } from '../i18n'
 
-defineProps<{ canUseDeviceChat: boolean }>()
+defineProps<{ canUseDeviceChat: boolean; remoteDevice?: string }>()
 
 const overlay = (typeof navigator === 'undefined' ? undefined
   : (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay)
@@ -52,6 +52,9 @@ onUnmounted(() => {
       </Transition>
     </div>
     <div class="topbar-actions">
+      <span v-if="remoteDevice" class="remote-device" :title="remoteDevice">
+        {{ t('settingsContent.peer.remoteWindow', { name: remoteDevice }) }}
+      </span>
       <DeviceChatInbox v-if="canUseDeviceChat" />
     </div>
   </header>
@@ -87,8 +90,14 @@ onUnmounted(() => {
 
 .topbar-actions {
   display: flex;
+  min-width: 0;
   gap: 6px;
   margin-inline-start: auto;
+}
+.remote-device {
+  margin-inline-start: 12px; padding: 6px 12px; border-radius: 16px;
+  background: var(--ui-primary-background); color: var(--ui-primary-text);
+  font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 
 .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; font-size: 18px; font-weight: var(--desktop-title-weight); letter-spacing: -.02em; }

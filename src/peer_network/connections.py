@@ -179,6 +179,10 @@ class PeerConnections:
             # Resolve grants for every operation, including already established sessions.
             if grant is None:
                 raise PermissionError("Peer authorization has been revoked.")
+            if call.operation == "board_http":
+                if call.http is None or self.service.board_dispatch is None:
+                    raise PermissionError("Remote Board is unavailable.")
+                return await self.service.board_dispatch(peer, call.http, peer_grant=grant)
             return await self.service.dispatch(grant, call)
         link.channel = PeerChannel(channel, dispatch)
 

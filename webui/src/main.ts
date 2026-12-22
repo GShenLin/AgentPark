@@ -8,7 +8,7 @@ import './styles/desktopSurfaces.css'
 import './styles/nodeConfigDisclosures.css'
 import './styles/desktopChat.css'
 import 'katex/dist/katex.min.css'
-import { isCloudPortal } from './portal/environment'
+import { isCloudPortal, isPeerBoard } from './portal/environment'
 import { initializeI18n } from './i18n'
 import { initializeWorkspacePreferences } from './workspacePreferences'
 import { PHONE_PREVIEW_PARAM } from './mobile/phonePreviewLocation'
@@ -28,5 +28,6 @@ const root = window.agentParkNodeWindow
   ? () => import('./DesktopPopupApp.vue')
   : window.self === window.top && new URLSearchParams(window.location.search).get(PHONE_PREVIEW_PARAM) === '1'
     ? () => import('./mobile/PhoneBrowserPreview.vue')
+    : isPeerBoard() ? () => import('./portal/PeerBoardRoot.vue')
     : isCloudPortal() ? () => import('./portal/PortalRoot.vue') : () => import('./App.vue')
 createApp(defineAsyncComponent(root)).mount('#app')

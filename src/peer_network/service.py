@@ -230,6 +230,17 @@ class PeerNetworkService:
             raise PermissionError("Device chat messages must use the durable device chat outbox.")
         if self.workspace_grant(peer) is None:
             raise PermissionError("Device is not paired.")
+        # A paired device can be online in the directory before its data channel opens.
+        # Only establish a connection for the Board's initial access check, never replay writes.
+        if (call.operation == "board_http" and call.http is not None
+                and call.http.method == "GET" and call.http.path == "/api/access/status"
+                and self.connections.status(peer) != "connected"):
+            if not self.paired(peer, lan=True):
+                raise PermissionError("Device is not paired.")
+            await self.connect(peer)
+            await self.connections.wait_connected(peer)
+            if self.workspace_grant(peer) is None or not self.paired(peer, lan=True):
+                raise PermissionError("Device is no longer paired.")
         link = self.connections.links.get(peer)
         if not link or not link.channel or self.connections.status(peer) != "connected":
             raise ConnectionError("Device is not connected. Connect it before sending requests.")

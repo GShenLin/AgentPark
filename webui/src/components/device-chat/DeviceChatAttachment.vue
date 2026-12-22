@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { appErrorMessage } from '../../appErrorMessage'
 import { onScopeDispose, ref } from 'vue'
-import { isCloudBoard } from '../../portal/environment'
+import { isRemoteBoard } from '../../portal/environment'
 import ActionButton from '../ActionButton.vue'
 import ImageLightbox from '../ImageLightbox.vue'
 import type { ChatAttachment } from '../../deviceChatApi'
@@ -11,7 +11,7 @@ const props = defineProps<{ file: ChatAttachment; previewUrl: string | null; dow
 const previewFailed = ref(false)
 const previewOpen = ref(false)
 const useBrowser = typeof navigator !== 'undefined' && /\bAgentParkAndroid\//.test(navigator.userAgent)
-const cloudBoard = isCloudBoard()
+const cloudBoard = isRemoteBoard()
 const error = ref('')
 const downloaded = ref(0)
 const download = ref<AbortController | null>(null)

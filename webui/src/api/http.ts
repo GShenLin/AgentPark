@@ -11,15 +11,15 @@ import type {
 } from '../apiTypes'
 import { setNodeOpenTraceTransport, traceNodeOpenRequest } from '../nodeOpenDiagnostics'
 import { captureBoardRequest } from '../portal/boardRequests'
-import { isCloudBoard } from '../portal/environment'
+import { isRemoteBoard } from '../portal/environment'
 import { createBrowserUuid } from '../utils/browserId'
 import { waitForRestart } from '../utils/serverRestart'
 
-const DEFAULT_API_BASE = isCloudBoard() ? '' : (import.meta as any).env?.VITE_API_BASE || ''
+const DEFAULT_API_BASE = isRemoteBoard() ? '' : (import.meta as any).env?.VITE_API_BASE || ''
 const ACTIVE_REMOTE_KEY = 'agentpark.activeRemoteBaseUrl'
 
 export function readActiveApiBase() {
-  if (isCloudBoard()) return ''
+  if (isRemoteBoard()) return ''
   try {
     return window.localStorage.getItem(ACTIVE_REMOTE_KEY) || DEFAULT_API_BASE
   } catch {
@@ -28,7 +28,7 @@ export function readActiveApiBase() {
 }
 
 export function setActiveApiBase(baseUrl: string) {
-  if (isCloudBoard()) {
+  if (isRemoteBoard()) {
     if (baseUrl) throw new Error('Switch devices from the cloud device list.')
     return
   }
@@ -132,7 +132,7 @@ export async function retryApiNetworkRequest<T>(request: () => Promise<T>) {
 }
 
 export async function requestApiJson(baseUrl: string, path: string, init?: RequestInit) {
-  const boardRequest = isCloudBoard() ? captureBoardRequest(init) : null
+  const boardRequest = isRemoteBoard() ? captureBoardRequest(init) : null
   try {
     if (boardRequest) init = { ...init, signal: boardRequest.signal }
     const diagnostic = traceNodeOpenRequest(path)
@@ -234,7 +234,7 @@ export async function localServerFetch(path: string, init?: RequestInit) {
 
 export async function getAccessStatus(): Promise<AccessStatus> {
   const status = await requestApiJson(readActiveApiBase(), '/api/access/status') as AccessStatus
-  if (!status.username_required && !status.is_local_client && !status.managed_account && !status.account_login_required) {
+  if (!isRemoteBoard() && !status.username_required && !status.is_local_client && !status.managed_account && !status.account_login_required) {
     syncCanonicalAccessUsername(status.username)
   }
   return status

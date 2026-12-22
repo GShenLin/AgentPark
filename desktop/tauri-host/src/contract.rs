@@ -31,7 +31,15 @@ pub struct AnnotationTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerBoardTarget {
+    pub origin: String,
+    pub peer_id: String,
+    pub receipt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchTarget {
+    PeerBoard(PeerBoardTarget),
     Tray(TrayTarget),
     Node(NodeTarget),
     Annotation(AnnotationTarget),
@@ -88,6 +96,17 @@ pub fn parse_origin(raw: Option<&str>) -> Result<String, String> {
 }
 
 pub fn parse_launch(argv: &[String]) -> Result<LaunchTarget, String> {
+    if let Some(peer_id) = read_arg(argv, "peer-board") {
+        let receipt = read_arg(argv, "receipt").unwrap_or("");
+        if !is_hex(peer_id, 64) || !is_hex(receipt, 32) {
+            return Err("Invalid peer Board window target.".to_string());
+        }
+        return Ok(LaunchTarget::PeerBoard(PeerBoardTarget {
+            origin: parse_origin(read_arg(argv, "origin"))?,
+            peer_id: peer_id.to_string(),
+            receipt: receipt.to_string(),
+        }));
+    }
     if let Some(identity) = read_arg(argv, "annotation-id") {
         if !is_hex(identity, 32) {
             return Err("Invalid annotation mailbox identity.".to_string());
@@ -198,6 +217,22 @@ pub fn is_same_origin(url_str: &str, expected_origin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_board_requires_a_loopback_listener_peer_and_receipt() {
+        let mut args = [
+            "--origin=http://127.0.0.1:8766".into(),
+            format!("--peer-board={}", "a".repeat(64)),
+            format!("--receipt={}", "b".repeat(32)),
+        ];
+        assert!(matches!(parse_launch(&args), Ok(LaunchTarget::PeerBoard(_))));
+        assert!(parse_launch(&args[..2]).is_err());
+        args[0] = "--origin=http://192.0.2.5:8766".into();
+        assert!(parse_launch(&args).is_err());
+        args[0] = "--origin=http://127.0.0.1:8766".into();
+        args[1] = "--peer-board=../".into();
+        assert!(parse_launch(&args).is_err());
+    }
 
     #[test]
     fn test_parse_tray_node_and_annotation_launches() {

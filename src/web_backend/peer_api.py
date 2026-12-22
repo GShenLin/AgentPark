@@ -4,12 +4,12 @@ import asyncio
 from dataclasses import asdict
 from pathlib import Path
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import HTTPException, Request, Response
+from fastapi import HTTPException, Path as PathParam, Request, Response
 from pydantic import ValidationError
 
-from src.peer_network.contracts import DeviceSetup, PeerCall, PeerGrant
+from src.peer_network.contracts import BoardHttpRequest, DeviceSetup, PeerCall, PeerGrant
 from src.peer_network.pairing import PairAction
 from src.peer_network.service import PeerNetworkService
 from src.peer_network.delivery import DeliveryJournal
@@ -19,6 +19,7 @@ from src.workspace_accounts import workspace_accounts
 
 from src.node_storage import runtime_paths
 from .android_download import ANDROID_DOWNLOAD_PATH, android_download
+from .node_window_api import launch_desktop_window
 from .peer_account_grants import register_account_grants
 from .peer_operations import PeerOperations
 from .request_access import (
@@ -192,16 +193,38 @@ class PeerApiDomain:
             raise HTTPException(409, str(exc)) from exc
         return self.service.status()
 
+    async def open_board_window(self, peer_id: Annotated[str, PathParam(pattern=r"^[a-f0-9]{64}$")],
+                                request: Request) -> dict:
+        if not is_local_desktop_request(request):
+            raise HTTPException(403, "请从 AgentPark 所在电脑打开远程窗口。")
+        port = request.scope["server"][1]
+        probe = PeerCall(operation="board_http", http=BoardHttpRequest(method="GET", path="/api/access/status"))
+        reply = await self._send_peer_call(peer_id, probe)
+        if type(reply.get("status")) is not int:
+            raise HTTPException(502, "对方设备没有返回有效的工作区状态。")
+        if reply.get("status") != 200:
+            raise HTTPException(409, f"对方设备未允许访问远程工作区（HTTP {reply['status']}）。")
+        await asyncio.to_thread(launch_desktop_window, port, [f"--peer-board={peer_id}"])
+        return {"ok": True}
+
     async def call(self, peer_id: str, payload: dict, request: Request):
         self.require_peer_settings_access(request)
         try:
             call = PeerCall.model_validate(payload)
             if call.operation not in PEER_WORKSPACE_OPERATIONS:
                 self.require_local(request)
-            return await self.service.call(peer_id, call)
         except ValidationError as exc:
             raise HTTPException(400, str(exc)) from exc
-        except (ValueError, RuntimeError, PermissionError, ConnectionError, TimeoutError) as exc:
+        return await self._send_peer_call(peer_id, call)
+
+    async def _send_peer_call(self, peer_id: str, call: PeerCall) -> dict:
+        try:
+            return await self.service.call(peer_id, call)
+        except TimeoutError as exc:
+            raise HTTPException(504, "等待对方设备响应超时。") from exc
+        except (ValueError, RuntimeError, PermissionError, ConnectionError) as exc:
+            if call.operation == "board_http" and str(exc) == "Board transport requires a cloud browser session.":
+                raise HTTPException(409, "对方运行的 AgentPark 尚不支持通过设备互联打开工作区。请在对方电脑更新并重启 AgentPark，无需重新配对。") from exc
             raise HTTPException(409, str(exc)) from exc
 
 
@@ -223,5 +246,6 @@ def register_peer_routes(app, core) -> None:
     register_peer_lan_routes(app, api)
     app.delete("/api/peers/{peer_id}")(api.revoke)
     app.post("/api/peers/{peer_id}/connect")(api.connect)
+    app.post("/api/peers/{peer_id}/open-window")(api.open_board_window)
     app.post("/api/peers/{peer_id}/call")(api.call)
     register_device_chat_routes(app, api)

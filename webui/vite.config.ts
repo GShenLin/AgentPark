@@ -46,8 +46,12 @@ export const sharedConfig = defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id === '\0commonjsHelpers.js') return 'vendor-commonjs'
           if (!id.includes('node_modules')) return undefined
-          if (id.includes('@volcengine/rtc') || id.includes('@sapphi-red/dtln-web')) return 'vendor-rtc'
+          // The echo loader resolves its scripts relative to the page on import.
+          // Keep it out of Board startup until the user opens desktop audio.
+          if (id.includes('@sapphi-red/dtln-web')) return 'vendor-echo'
+          if (id.includes('@volcengine/rtc')) return 'vendor-rtc'
           if (id.includes('marked') || id.includes('katex')) return 'vendor-markdown'
           if (id.includes('@tanstack/vue-virtual') || id.includes('@noble/curves') || id.includes('jsqr') || id.includes('qrcode')) {
             return 'vendor-utils'

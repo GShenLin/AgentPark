@@ -50,6 +50,13 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.unstubAllGlobals() })
 
+it('does not report a remote Board as a local desktop conversation', () => {
+  browser.location = new URL('http://127.0.0.1:8765/peer-board/' + 'a'.repeat(64))
+  mountPresence()
+  expect(usesNativeWorkAlerts()).toBe(false)
+  expect(Socket.instances).toHaveLength(0)
+})
+
 it('keeps a visible conversation registered when it loses keyboard focus', () => {
   mountPresence()
   const socket = Socket.instances[0]!

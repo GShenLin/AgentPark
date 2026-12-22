@@ -47,6 +47,21 @@ function fixture(load = () => Promise.resolve()) {
 }
 const origin = 'http://127.0.0.1:8788'
 
+test('opens a local peer route in its own isolated workspace, leaving the main window in place', async () => {
+  const f = fixture()
+  await f.open(origin)
+  const url = origin + '/peer-board/' + 'a'.repeat(64)
+  const main = f.created[0]
+  assert.equal(main.popup({ url }).action, 'deny')
+  assert.equal(f.created[1].url, url)
+  assert.equal(f.created[1].options.webPreferences.preload, undefined)
+  assert.equal(main.url, origin + '/')
+  assert.deepEqual(f.urls, [])
+  main.popup({ url: url.replace(origin, 'https://other.example') })
+  assert.equal(f.created.length, 2)
+  assert.equal(f.urls.length, 1)
+})
+
 test('refreshes the existing workspace against a restarted server without reopening a hidden window', async () => {
   let finishReload, loading = false
   const f = fixture(() => loading ? new Promise(resolve => { finishReload = resolve }) : Promise.resolve())

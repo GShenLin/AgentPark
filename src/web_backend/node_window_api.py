@@ -103,38 +103,46 @@ class NodeWindowApi:
         return self._launch(agent["graph_id"] or self.core.default_graph_id, agent["node_id"], port, request_id=request_id)
 
     def _launch(self, graph: str, node: str, port: int, *, request_id: str = "", session_id: str = "") -> dict:
-        if os.name != "nt":
-            raise HTTPException(501, "当前智能体悬浮窗宿主支持 Windows。")
-        root = Path(get_workspace_root())
-        executable = desktop_host_executable(root)
-        if not executable.is_file():
-            raise HTTPException(503, f"智能体窗口运行环境尚未安装，请运行 {DESKTOP_HOST_SETUP_HINT}。")
-        receipts = root / ".runtime" / "node-windows"
-        receipts.mkdir(parents=True, exist_ok=True)
-        receipt_id = uuid.uuid4().hex
-        receipt = receipts / f"{receipt_id}.json"
-        env = desktop_host_env(root)
-        try:
-            with (receipts / "host.log").open("ab") as log:
-                subprocess.Popen(
-                    [str(executable), f"--origin=http://127.0.0.1:{port}",
-                     f"--graph={graph}", f"--node={node}", f"--receipt={receipt_id}",
-                     *([f"--session={session_id}"] if session_id else []),
-                     *([f"--interaction={request_id}"] if request_id else [])],
-                    cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                    creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
-                    close_fds=True,
-                )
-            deadline = time.monotonic() + 25
-            while time.monotonic() < deadline:
-                if receipt.exists():
-                    result = json.loads(receipt.read_text(encoding="utf-8"))
-                    if result.get("ok") is not True:
-                        raise HTTPException(502, str(result.get("error") or "智能体窗口未能加载。"))
-                    return {"ok": True, "graph_id": graph, "node_id": node}
-                time.sleep(0.1)
-            raise HTTPException(504, "智能体窗口未在 25 秒内就绪，请查看 .runtime/node-windows/host.log。")
-        except OSError as exc:
-            raise HTTPException(500, f"启动智能体窗口失败：{exc}") from exc
-        finally:
-            receipt.unlink(missing_ok=True)
+        arguments = [f"--graph={graph}", f"--node={node}"]
+        if session_id:
+            arguments.append(f"--session={session_id}")
+        if request_id:
+            arguments.append(f"--interaction={request_id}")
+        launch_desktop_window(port, arguments)
+        return {"ok": True, "graph_id": graph, "node_id": node}
+
+
+def launch_desktop_window(port: int, arguments: list[str]) -> None:
+    if os.name != "nt":
+        raise HTTPException(501, "当前桌面窗口宿主支持 Windows。")
+    root = Path(get_workspace_root())
+    executable = desktop_host_executable(root)
+    if not executable.is_file():
+        raise HTTPException(503, f"桌面窗口运行环境尚未安装，请运行 {DESKTOP_HOST_SETUP_HINT}。")
+    receipts = root / ".runtime" / "node-windows"
+    receipts.mkdir(parents=True, exist_ok=True)
+    receipt_id = uuid.uuid4().hex
+    receipt = receipts / f"{receipt_id}.json"
+    env = desktop_host_env(root)
+    try:
+        with (receipts / "host.log").open("ab") as log:
+            subprocess.Popen(
+                [str(executable), f"--origin=http://127.0.0.1:{port}",
+                 f"--receipt={receipt_id}", *arguments],
+                cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+                close_fds=True,
+            )
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if receipt.exists():
+                result = json.loads(receipt.read_text(encoding="utf-8"))
+                if result.get("ok") is not True:
+                    raise HTTPException(502, str(result.get("error") or "桌面窗口未能加载。"))
+                return
+            time.sleep(0.1)
+        raise HTTPException(504, "桌面窗口未在 25 秒内就绪，请查看 .runtime/node-windows/host.log。")
+    except OSError as exc:
+        raise HTTPException(500, f"启动桌面窗口失败：{exc}") from exc
+    finally:
+        receipt.unlink(missing_ok=True)

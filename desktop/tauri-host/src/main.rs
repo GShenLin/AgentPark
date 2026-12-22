@@ -8,6 +8,7 @@ mod geometry;
 mod layout_store;
 mod node_window;
 mod node_window_commands;
+mod peer_board;
 mod tray_channel;
 mod tray_host;
 mod tray_menu;
@@ -37,7 +38,7 @@ fn dispatch_target(app: &AppHandle, target: LaunchTarget) {
                 eprintln!("Node window launch failed: {err}");
             }
         }
-        LaunchTarget::Annotation(_) => {}
+        LaunchTarget::Annotation(_) | LaunchTarget::PeerBoard(_) => {}
     }
 }
 
@@ -53,6 +54,15 @@ fn main() {
     };
 
     let root = workspace_root();
+
+    // A Board is a standalone host. It must not forward its launch to a retained tray process.
+    if let LaunchTarget::PeerBoard(target) = initial {
+        if let Err(err) = peer_board::run(root, target) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if let LaunchTarget::Annotation(annotation_target) = initial {
         if let Err(err) = annotations::run_annotation_host(root, annotation_target) {

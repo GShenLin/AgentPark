@@ -62,6 +62,9 @@ class GraphVisibilityService(HostBoundService):
 
     def require_graph_visible(self, graph_id: str, request: Request | None = None) -> None:
         safe_id = self.graph_runtime._sanitize_graph_id(graph_id)
+        shared = getattr(getattr(request, "state", None), "shared_graph_ids", None)
+        if shared and safe_id not in shared:
+            raise HTTPException(status_code=404, detail="graph not found")
         if has_owner_access(request):
             return
         if self._graph_is_private(safe_id):

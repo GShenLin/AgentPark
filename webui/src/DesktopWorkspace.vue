@@ -44,7 +44,7 @@ import { t } from './i18n'
 import { normalizeAgentPanelSettings } from './agentPanelSettings'
 import { resolveWorkspaceEscapeAction } from './workspaceKeyboard'
 import { readWorkspaceNodeLink } from './workspaceNodeLink'
-import { isCloudBoard } from './portal/environment'
+import { isPeerBoard, isRemoteBoard } from './portal/environment'
 import WorkspaceHome from './components/WorkspaceHome.vue'
 import WorkspacePhoneLink from './components/WorkspacePhoneLink.vue'
 import { useDesktopNodeDirectory } from './composables/useDesktopNodeDirectory'
@@ -110,7 +110,8 @@ function openGroupChat(graphId: string, chat: AgentGroupChat) {
   groupChatSource.value = null
   activeGroupChat.value = { graphId, chat }
 }
-const arrangementScope = computed(() => JSON.stringify([getActiveApiBase(), props.bootstrap.access.client_id, props.bootstrap.access.username]))
+const pairedBoard = isPeerBoard()
+const arrangementScope = computed(() => JSON.stringify([pairedBoard ? window.location.pathname : getActiveApiBase(), props.bootstrap.access.client_id, props.bootstrap.access.username]))
 const isDeveloper = computed(() => props.bootstrap.access.is_developer === true)
 const projectCreateStatus = ref<string | null>(null)
 const { creating: creatingProject, createNewGraph, createProjectForNode } = useNewGraph({ graphs: projectCatalog, graphStatus: projectCreateStatus })
@@ -172,7 +173,7 @@ function updateDeviceName(name: string) {
   deviceName.value = name
   document.title = name
 }
-const sessionsEnabled = computed(() => isLocalClient.value || (isCloudBoard() && isDeveloper.value))
+const sessionsEnabled = computed(() => isLocalClient.value || (isRemoteBoard() && isDeveloper.value))
 let graphNavigationVersion = 0
 let stopWorkspaceNodeRequests: (() => void) | undefined
 
@@ -523,7 +524,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="desktop-workspace">
-    <DesktopTopbar :can-use-device-chat="isDeveloper" />
+    <DesktopTopbar :can-use-device-chat="isDeveloper && !pairedBoard"
+      :remote-device="pairedBoard ? deviceName : undefined" />
 
     <div class="content">
       <DesktopWorkspaceDirectory
@@ -549,7 +551,7 @@ onBeforeUnmount(() => {
         @open-feature="openDirectoryFeature" @new-project="openProjectForm()"
       >
         <template #footer>
-          <WorkspacePersonalMenu :can-manage="isDeveloper" :device-name="deviceName"
+          <WorkspacePersonalMenu :can-manage="isDeveloper && !pairedBoard" :device-name="deviceName"
             :can-switch-account="canSignInToWorkspace()" @switch-account="$emit('switchAccount')"
             @open-panel="openDirectoryFeature" />
           <WorkspacePhoneLink v-if="bootstrap.access.is_direct_desktop" :can-manage="isDeveloper"

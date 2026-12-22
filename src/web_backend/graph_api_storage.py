@@ -56,7 +56,10 @@ class GraphApiStorage(HostBoundService):
         graphs_dir = runtime_paths._get_graphs_dir()
         graphs = []
         local_request = has_owner_access(request)
+        shared = getattr(getattr(request, "state", None), "shared_graph_ids", None)
         if not os.path.isdir(graphs_dir):
+            if shared and "default" not in shared:
+                return {"graphs": []}
             graphs.append(
                 _graph_list_item(
                     "default", "default", None, private=False, visibility_editable=local_request
@@ -80,7 +83,7 @@ class GraphApiStorage(HostBoundService):
             if payload.get("name"):
                 default_name = str(payload.get("name"))
             default_private = payload.get("private") is True
-        if local_request or not default_private:
+        if (not shared or "default" in shared) and (local_request or not default_private):
             graphs.append(
                 _graph_list_item(
                     "default",
@@ -92,7 +95,7 @@ class GraphApiStorage(HostBoundService):
             )
 
         for entry in os.listdir(graphs_dir):
-            if entry in {"agents", "default"}:
+            if entry in {"agents", "default"} or (shared and entry not in shared):
                 continue
             graph_dir = os.path.join(graphs_dir, entry)
             if not os.path.isdir(graph_dir):

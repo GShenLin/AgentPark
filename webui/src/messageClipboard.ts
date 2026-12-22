@@ -1,7 +1,7 @@
 import { getActiveApiBase } from './api/http'
 import { copyText } from './clipboard'
 import type { MessageAttachment } from './composables/messageAttachments'
-import { isCloudBoard } from './portal/environment'
+import { isRemoteBoard } from './portal/environment'
 
 export type ClipboardMessage = { text: string; attachments: MessageAttachment[] }
 export const MESSAGE_CLIPBOARD_TYPE = 'application/x-agentpark-message'
@@ -9,7 +9,7 @@ export const MESSAGE_CLIPBOARD_TYPE = 'application/x-agentpark-message'
 // File references belong to the backend that owns the original message.
 function resourceScope() {
   const { origin, pathname } = window.location
-  return isCloudBoard() ? origin + pathname : getActiveApiBase() || origin
+  return isRemoteBoard() ? origin + pathname : getActiveApiBase() || origin
 }
 
 export async function writeClipboardMessage(message: ClipboardMessage) {

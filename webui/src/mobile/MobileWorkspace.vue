@@ -54,7 +54,7 @@ import { useWorkAlertPresence } from '../workAlertNodeWindow'
 import { useMobileWorkspace } from './useMobileWorkspace'
 import { useMobileBoardLocation } from './useMobileBoardLocation'
 import { t } from '../i18n'
-import { isCloudBoard } from '../portal/environment'
+import { isRemoteBoard } from '../portal/environment'
 import { phoneDeviceDirectoryPath } from '../portal/portalLocation'
 import { downloadMarkdown } from './downloadMarkdown'
 import { useVoiceComposer } from '../voice/voiceComposer'
@@ -73,7 +73,7 @@ const NodeGitDialog = defineAsyncComponent(() => import('../components/git/NodeG
 const props = defineProps<{ bootstrap: WorkspaceBootstrap }>()
 const emit = defineEmits<{ switchAccount: [] }>()
 provide(mobileWorkspaceKey, true)
-const cloudBoard = isCloudBoard()
+const cloudBoard = isRemoteBoard()
 const offlineHistory = inject(mobileOfflineHistory, null)
 const workspace = useMobileWorkspace({
   onNewCliSession: focusChatInput,

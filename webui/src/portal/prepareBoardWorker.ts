@@ -1,5 +1,5 @@
 /** Registration can run alongside ICE; binding RPC remains connection-owned. */
-export async function prepareBoardWorker(signal?: AbortSignal): Promise<void> {
+export async function prepareBoardWorker(signal?: AbortSignal, scope = '/'): Promise<void> {
   signal?.throwIfAborted()
   if (!navigator.serviceWorker) throw new Error('This browser does not support the cloud Board transport.')
   const worker = navigator.serviceWorker
@@ -12,7 +12,7 @@ export async function prepareBoardWorker(signal?: AbortSignal): Promise<void> {
       abort = () => reject(new DOMException('Board preparation cancelled.', 'AbortError'))
       signal?.addEventListener('abort', abort, { once: true })
     })
-    await Promise.race([worker.register('/portal-sw.js', { scope: '/' }), cancelled])
+    await Promise.race([worker.register('/portal-sw.js', { scope }), cancelled])
     await Promise.race([worker.ready, cancelled])
     if (!worker.controller) {
       const controlled = new Promise<void>(resolve => {

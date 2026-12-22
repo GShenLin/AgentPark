@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowReactive, watch } from 'vue'
-import { getActiveApiBase } from './api'
+import { isLocalDesktop } from './desktopEnvironment'
 
 type NodeTarget = { graphId: string; nodeId: string; sessionId?: string | null }
 const visibleConversations = shallowReactive(new Map<symbol, NodeTarget>())
@@ -11,16 +11,6 @@ export function hasVisibleWorkConversation() {
 export function isWorkConversationVisible(graphId: string, nodeId: string, sessionId: string) {
   return Array.from(visibleConversations.values()).some(target => target.graphId === graphId && target.nodeId === nodeId
     && (target.sessionId === undefined || target.sessionId === sessionId))
-}
-
-function isLocalDesktop() {
-  if (typeof window === 'undefined' || typeof document === 'undefined'
-    || typeof navigator === 'undefined' || !window.location) return false
-  if (!navigator.platform.startsWith('Win')) return false
-  const page = new URL(window.location.href)
-  const api = new URL(getActiveApiBase() || page.origin, page.origin)
-  return page.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(page.hostname)
-    && api.origin === page.origin && api.pathname === '/' && !api.search && !api.hash
 }
 
 /** Native delivery belongs to the backend, including when no browser is running. */

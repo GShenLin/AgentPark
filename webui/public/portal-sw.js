@@ -1,8 +1,49 @@
-/* Routes only requests issued by a cloud Board document to that document's P2P session. */
+/* Route each Board document to its own browser or backend P2P session. */
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
 
-function peerRequest(client, request, overrides = {}) {
+// Leave capacity on the eight-request channel for device messages and other callers.
+const queues = new Map()
+async function pairedRequest(peer, http, body) {
+  let queue = queues.get(peer)
+  if (!queue) queues.set(peer, queue = { active: 0, waiting: [] })
+  if (queue.active >= 6) await new Promise(resolve => queue.waiting.push(resolve))
+  else queue.active++
+  try {
+    const bytes = new Uint8Array(body)
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 16000) binary += String.fromCharCode(...bytes.subarray(i, i + 16000))
+    // Worker-originated fetches never re-enter this worker's fetch handler.
+    const response = await fetch(`/api/peers/${peer}/call`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operation: 'board_http', http: { ...http, body: btoa(binary) } }),
+    })
+    if (!response.ok) {
+      return { status: response.status, body: await response.arrayBuffer(),
+        headers: { 'content-type': response.headers.get('content-type') || 'text/plain' } }
+    }
+    const reply = await response.json()
+    if (!Number.isInteger(reply?.status) || reply.status < 200 || reply.status > 599 ||
+        typeof reply.body !== 'string' || !reply.headers || typeof reply.headers !== 'object') {
+      throw new Error('Invalid remote Board response.')
+    }
+    return { ...reply, body: Uint8Array.from(atob(reply.body), c => c.charCodeAt(0)).buffer }
+  } finally {
+    const next = queue.waiting.shift()
+    if (next) next()
+    else if (--queue.active === 0) queues.delete(peer)
+  }
+}
+
+async function peerRequest(client, request, overrides = {}) {
+  const body = await request.clone().arrayBuffer()
+  if (body.byteLength > 4 * 1024 * 1024) throw new Error('Board request exceeds 4 MiB.')
+  const url = new URL(request.url)
+  const headers = {}
+  for (const key of ['content-type', 'range', 'last-event-id']) if (request.headers.has(key)) headers[key] = request.headers.get(key)
+  Object.assign(headers, overrides)
+  const http = { method: request.method, path: url.pathname + url.search, headers }
+  if (typeof client === 'string') return pairedRequest(client, http, body)
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel()
     const timeout = setTimeout(() => { channel.port1.close(); reject(new Error('Board transport timed out.')) }, 60000)
@@ -11,14 +52,7 @@ function peerRequest(client, request, overrides = {}) {
       if (event.data.error) reject(new Error(event.data.error))
       else resolve(event.data)
     }
-    request.clone().arrayBuffer().then(body => {
-      if (body.byteLength > 4 * 1024 * 1024) throw new Error('Board request exceeds 4 MiB.')
-      const url = new URL(request.url)
-      const headers = {}
-      for (const key of ['content-type', 'range', 'last-event-id']) if (request.headers.has(key)) headers[key] = request.headers.get(key)
-      Object.assign(headers, overrides)
-      client.postMessage({ kind: 'portal-http', method: request.method, path: url.pathname + url.search, headers, body }, [channel.port2, body])
-    }).catch(error => { clearTimeout(timeout); channel.port1.close(); reject(error) })
+    client.postMessage({ kind: 'portal-http', ...http, body }, [channel.port2, body])
   })
 }
 
@@ -61,8 +95,12 @@ async function attachmentResponse(client, request) {
 }
 
 async function boardFetch(event) {
-  const client = await self.clients.get(event.clientId)
-  if (!client || !/^\/board\/[a-f0-9]{64}$/.test(new URL(client.url).pathname)) return fetch(event.request)
+  const source = await self.clients.get(event.clientId)
+  const path = source && new URL(source.url).pathname
+  const paired = self.registration?.scope === self.location.origin + '/peer-board/'
+  const client = paired ? /^\/peer-board\/([a-f0-9]{64})$/.exec(path)?.[1] : source
+  if (paired && !client) return new Response('Remote workspace unavailable', { status: 503 })
+  if (!paired && (!client || !/^\/board\/[a-f0-9]{64}$/.test(path))) return fetch(event.request)
   const url = new URL(event.request.url)
   if (url.pathname === '/api/app/events/stream') {
     let stopped = false

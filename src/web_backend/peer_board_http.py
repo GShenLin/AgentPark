@@ -10,10 +10,11 @@ from urllib.parse import unquote, urlsplit
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from src.peer_network.contracts import BoardHttpRequest
+from src.peer_network.contracts import BoardHttpRequest, PeerGrant
 from src.peer_network.principal import BoundDeviceOwner, CloudBoardAdministrator, PeerPrincipal, WorkspaceBoardPrincipal
 from src.workspace_accounts import workspace_accounts
 from .workspace_account_api import is_standard_workspace_request
+from .paired_board_access import allows_paired_request
 
 
 MAX_HTTP_BODY = 4 * 1024 * 1024
@@ -26,7 +27,6 @@ BOARD_RESPONSE_HEADERS = {
 def allowed_board_request(method: str, path: str) -> bool:
     if "\\" in path or any(part in {".", ".."} for part in path.split("/")):
         return False
-    # Only authenticated portal sessions can issue Board HTTP calls.
     if method in {"GET", "POST", "PUT", "PATCH", "DELETE"} and path.startswith("/api/"):
         return True
     return method == "GET" and path.startswith("/memories/")
@@ -46,7 +46,7 @@ class PeerBoardHttp:
 
     async def __call__(self, browser_id: str, http: BoardHttpRequest, *,
                        personal_account: str | None = None, workspace_grant: str | None = None,
-                       read_only: bool = False) -> dict:
+                       read_only: bool = False, peer_grant: PeerGrant | None = None) -> dict:
         url = urlsplit(http.path)
         path = unquote(url.path)
         if url.scheme or url.netloc or url.fragment or not allowed_board_request(http.method, path):
@@ -60,7 +60,14 @@ class PeerBoardHttp:
             account = replace(account, developer=not read_only)
         if read_only and (http.method != "GET" or not is_standard_workspace_request(http.method, path)):
             return result(403, b'{"detail":"This device is read-only."}', {"content-type": "application/json"})
-        if account is not None:
+        if peer_grant is not None:
+            if peer_grant.peer_id != browser_id or not allows_paired_request(peer_grant, http.method, path):
+                return result(403, b'{"detail":"This operation is not shared with this device."}',
+                              {"content-type": "application/json"})
+            principal_type = PeerPrincipal if peer_grant.read_only else BoundDeviceOwner
+            state = {"peer_principal": principal_type(browser_id, peer_grant.name),
+                     "device_read_only": peer_grant.read_only, "shared_graph_ids": frozenset(peer_grant.graph_ids)}
+        elif account is not None:
             state = {"peer_principal": WorkspaceBoardPrincipal(browser_id, account.username),
                      "workspace_account_selected": True, "workspace_account": account}
         elif personal_account:

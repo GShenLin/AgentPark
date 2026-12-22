@@ -31,7 +31,7 @@ const navigation = new Map([
   ['mobile/MobileWorkspace.vue', new Set(['phoneDeviceDirectoryPath'])],
   ['components/agent-board/NodeConfigSection.vue', new Set(['qrCodeUrl'])],
   ['components/KnowledgeSourceDialog.vue', new Set(['liveLink'])],
-  ['components/settings/HarnessSettingsPanel.vue', new Set(['item.homepage'])],
+  ['components/settings/HarnessCliInstallCard.vue', new Set(['item.homepage'])],
   ['components/settings/LocalModelSettingsPanel.vue', new Set(['current.endpoint'])],
   ['components/settings/PeerNetworkPanel.vue', new Set(['portalUrl'])],
   ['components/WorkspacePhoneLink.vue', new Set(['downloadUrl'])],
@@ -63,7 +63,8 @@ it('requires every file-capable anchor to use shared interception or explicit do
 })
 
 it('does not reintroduce imperative file launches or independent raw URL builders', () => {
-  const declaredLaunches = new Set(['components/DesktopTopbar.vue', 'components/settings/useCodexOfficialAuth.ts'])
+  const declaredLaunches = new Set(['components/DesktopTopbar.vue', 'components/settings/useCodexOfficialAuth.ts',
+    'components/settings/PeerWorkspaceButton.vue'])
   const violations: string[] = []
   for (const filename of files(root).filter(file => /\.(vue|ts)$/.test(file) && !file.endsWith('.test.ts'))) {
     const relative = path.relative(root, filename).replaceAll('\\', '/')

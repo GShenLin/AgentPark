@@ -40,15 +40,10 @@ export interface PeerStatus {
   enrollment_state: 'disconnected' | 'approved' | 'rejected'
   device_name: string
 }
-export interface PeerNode { id: string; name: string; state: string; pending_count: number }
-export interface PeerConversation { text: string; live_message: string; history_complete: boolean; state: string }
 
 export function peerApi<T>(path = '', method = 'GET', payload?: unknown): Promise<T> {
   // Mutations intentionally have no automatic network retries.
   return requestApiJson(getActiveApiBase(), `/api/peers${path}`, {
     method, ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
   }) as Promise<T>
-}
-export function callPeer<T>(peer: string, call: Record<string, unknown>): Promise<T> {
-  return peerApi<T>(`/${encodeURIComponent(peer)}/call`, 'POST', call)
 }

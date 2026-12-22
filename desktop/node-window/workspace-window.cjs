@@ -83,7 +83,22 @@ async function openWorkspace(origin, nodeTarget) {
     if (!sameOrigin(url)) { event.preventDefault(); external(url) }
   })
   win.webContents.on('will-attach-webview', event => event.preventDefault())
-  win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' } })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (sameOrigin(url) && /^\/peer-board\/[a-f0-9]{64}$/.test(new URL(url).pathname)) {
+      // No local workspace preload or IPC bridge in a remote Board.
+      const board = new BrowserWindow({
+        title: 'AgentPark', icon: appIconPath, width: 1440, height: 960, minWidth: 780, minHeight: 540,
+        autoHideMenuBar: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
+          partition: `agentpark-peer-${encodeURIComponent(url)}` },
+      })
+      board.webContents.on('will-navigate', (event, target) => {
+        if (target !== url) { event.preventDefault(); external(target) }
+      })
+      board.webContents.setWindowOpenHandler(({ url: target }) => { external(target); return { action: 'deny' } })
+      board.loadURL(url, revalidatePage).catch(error => { board.destroy(); report(error) })
+    } else external(url)
+    return { action: 'deny' }
+  })
   win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
     const workspacePage = contents === win.webContents && sameOrigin(contents.getURL())
       && details.isMainFrame && sameOrigin(details.requestingUrl)
