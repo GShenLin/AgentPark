@@ -74,6 +74,36 @@ if (-not (Test-Path -LiteralPath $builtBinary -PathType Leaf)) {
     throw "Cargo succeeded but expected binary is missing: $builtBinary"
 }
 
+# A timestamp-triggered build can leave the executable unchanged. Do not open
+# the installed image for writing in that case: a running desktop host locks it.
+# Compare only after cargo succeeds so a stale runtime never masks a build error.
+if (Test-Path -LiteralPath $binaryPath -PathType Leaf) {
+    $builtHash = (Get-FileHash -LiteralPath $builtBinary -Algorithm SHA256).Hash
+    $installedHash = (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash
+    if ($builtHash -eq $installedHash) {
+        Write-Host "[INFO] Desktop host runtime unchanged; verified build matches: $binaryPath"
+        exit 0
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-Copy-Item -LiteralPath $builtBinary -Destination $binaryPath -Force
+# Never overwrite the installed image in place: Windows denies writes while
+# the desktop host is running. Stage on the same volume, then replace the
+# directory entry while retaining the old image for the existing process.
+$deploymentId = [guid]::NewGuid().ToString('N')
+$stagedPath = Join-Path $binDir "AgentParkDesktop.$deploymentId.staged.exe"
+$backupPath = Join-Path $binDir "AgentParkDesktop.$deploymentId.previous.exe"
+try {
+    Copy-Item -LiteralPath $builtBinary -Destination $stagedPath
+    if (Test-Path -LiteralPath $binaryPath -PathType Leaf) {
+        [System.IO.File]::Replace($stagedPath, $binaryPath, $backupPath)
+        Write-Host "[INFO] Previous desktop image retained: $backupPath"
+    } else {
+        [System.IO.File]::Move($stagedPath, $binaryPath)
+    }
+} finally {
+    if (Test-Path -LiteralPath $stagedPath -PathType Leaf) {
+        Remove-Item -LiteralPath $stagedPath -Force
+    }
+}
 Write-Host "[INFO] Desktop host runtime ready: $binaryPath"
