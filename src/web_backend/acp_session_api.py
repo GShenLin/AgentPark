@@ -1,11 +1,16 @@
 """Session-scoped ACP state inspection and live control mutation endpoints."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import threading
+
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
-from src.harness.acp_controls import discover
-from src.harness.acp_session_state import load_session_meta
+from src.harness.acp_controls import discover_session_state
+from src.harness.acp_session_state import load_discovery_cache, load_session_meta, save_discovery_cache
+from src.harness.acp_sessions import load_acp_branch_selections
 from src.harness.acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
 from src.harness.config import load_cli_request
 from src.harness.contracts import HarnessContext
@@ -24,6 +29,19 @@ class AcpControlChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     config_id: str
     value: str | bool
+
+
+_DISCOVERY_LOCKS_GUARD = threading.Lock()
+_DISCOVERY_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+
+
+def _discovery_lock(cache_dir: Path, target_id: str, selections: dict) -> threading.Lock:
+    key = (str(cache_dir.resolve()), target_id, json.dumps(selections, sort_keys=True, ensure_ascii=False))
+    with _DISCOVERY_LOCKS_GUARD:
+        lock = _DISCOVERY_LOCKS.get(key)
+        if lock is None:
+            lock = _DISCOVERY_LOCKS[key] = threading.Lock()
+        return lock
 
 
 class AcpSessionApiDomain(DomainBase):
@@ -85,29 +103,54 @@ class AcpSessionApiDomain(DomainBase):
         )
         req = load_cli_request("acp_agent", ctx, config_override=config)
         meta = load_session_meta(req.state_dir)
-        controls_list = list(meta.get("controls") or [])
-        saved_selections = meta.get("selections") if isinstance(meta.get("selections"), dict) else {}
-        if meta.get("node_selections") != selections:
-            controls_list = []
-            effective_selections = dict(selections)
-        elif target_id == AGENTPARK_ACP.id:
-            effective_selections = saved_selections if controls_list else dict(selections)
+        has_valid_meta = (
+            bool(meta)
+            and (not meta.get("target_id") or meta.get("target_id") == target_id)
+            and meta.get("node_selections") == selections
+        )
+        if has_valid_meta:
+            controls_list = list(meta.get("controls") or [])
+            commands_list = list(meta.get("commands") or [])
+            capabilities = dict(meta.get("capabilities") or {})
+            steering_supported = meta.get("steering_supported") is True
+            saved_selections = meta.get("selections") if isinstance(meta.get("selections"), dict) else {}
+            if target_id == AGENTPARK_ACP.id:
+                effective_selections = saved_selections if controls_list else dict(selections)
+            else:
+                effective_selections = dict(saved_selections)
         else:
-            effective_selections = dict(saved_selections)
-        if refresh and not controls_list:
-            try:
-                controls_list = discover({"target": target_id, "selections": effective_selections})
-            except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
-                raise HTTPException(503, str(exc)) from exc
+            branch_meta = {} if meta else load_acp_branch_selections(req.state_dir)
+            if (
+                isinstance(branch_meta.get("selections"), dict)
+                and branch_meta.get("node_selections") == selections
+            ):
+                effective_selections = dict(branch_meta["selections"])
+            else:
+                effective_selections = dict(selections)
+            cache_dir = Path(config_path).resolve().parent / ".harness" / "acp_agent" / target_id
+            cached = load_discovery_cache(cache_dir, target_id, effective_selections)
+            if cached is None and refresh:
+                with _discovery_lock(cache_dir, target_id, effective_selections):
+                    cached = load_discovery_cache(cache_dir, target_id, effective_selections)
+                    if cached is None:
+                        try:
+                            discovered = discover_session_state({"target": target_id, "selections": effective_selections})
+                        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
+                            raise HTTPException(503, str(exc)) from exc
+                        cached = save_discovery_cache(cache_dir, target_id, effective_selections, discovered)
+            controls_list = list(cached["controls"]) if cached is not None else []
+            commands_list = list(cached["commands"]) if cached is not None else []
+            capabilities = dict(cached["capabilities"]) if cached is not None else {}
+            steering_supported = cached["steering_supported"] is True if cached is not None else False
         return {
             "target_id": target_id,
             "target_label": TARGETS[target_id].label,
-            "session_id": str(meta.get("session_id") or ""),
-            "capabilities": dict(meta.get("capabilities") or {}),
-            "steering_supported": meta.get("steering_supported") is True,
+            "session_id": str(meta.get("session_id") or "") if meta.get("target_id") in (None, "", target_id) else "",
+            "capabilities": capabilities,
+            "steering_supported": steering_supported,
             "controls": controls_list,
-            "commands": list(meta.get("commands") or []),
-            "session_info": dict(meta.get("session_info") or {}),
+            "commands": commands_list,
+            "session_info": dict(meta.get("session_info") or {}) if has_valid_meta else {},
             "selections": effective_selections,
             "live": False,
         }

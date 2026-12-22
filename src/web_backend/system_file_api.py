@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from src.file_transaction import atomic_write_text
 from src.message_protocol import build_resource_part
 from src.native_path_picker import NativePathPickerError, select_native_path
+from src.workspace_directories import list_filesystem_roots, parent_directory_path
 
 from .system_file_read_api import FileReadApiMixin
 from .request_access import has_owner_access, is_local_desktop_request
@@ -237,7 +238,12 @@ class FileSystemApiMixin(FileReadApiMixin):
 
             items.sort(key=lambda x: (0 if x["type"] == "dir" else 1, x["name"].lower()))
 
-            return {"files": items, "current_path": target_path}
+            return {
+                "files": items,
+                "current_path": target_path,
+                "parent_path": parent_directory_path(target_path),
+                "roots": list_filesystem_roots(),
+            }
         except HTTPException:
             raise
         except Exception as e:

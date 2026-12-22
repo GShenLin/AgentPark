@@ -6,36 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .acp_controls import controls as parse_controls
+from .acp_controls import controls as parse_controls, normalize_available_commands
 from .adapters.cli_session import write_json
 from .registry import AGENTPARK_ACP
 
 SESSION_META_FILENAME = "session_meta.json"
-
-
-def normalize_available_commands(raw_commands: object) -> list[dict[str, str]]:
-    if not isinstance(raw_commands, list):
-        return []
-    commands: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for item in raw_commands:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip().lstrip("/")
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        description = str(item.get("description") or "").strip()
-        raw_input = item.get("input")
-        input_hint = ""
-        if isinstance(raw_input, dict):
-            input_hint = str(raw_input.get("hint") or "").strip()
-        commands.append({
-            "name": name,
-            "description": description,
-            "input_hint": input_hint,
-        })
-    return commands
+DISCOVERY_CACHE_FILENAME = "discovery_cache.json"
 
 
 def normalize_pending_tools(raw_tools: object) -> dict[str, dict[str, Any]]:
@@ -68,6 +44,52 @@ def load_session_meta(state_dir: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"ACP session metadata must be an object: {path}")
     return data
+
+
+def load_discovery_cache(
+    cache_dir: Path,
+    target_id: str,
+    selections: dict[str, Any],
+) -> dict[str, Any] | None:
+    path = Path(cache_dir) / DISCOVERY_CACHE_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError(f"ACP discovery cache must be an object: {path}")
+    if data.get("target_id") != target_id or data.get("selections") != selections:
+        return None
+    if not isinstance(data.get("controls"), list) or not isinstance(data.get("commands"), list):
+        return None
+    return {
+        "target_id": target_id,
+        "selections": dict(selections),
+        "capabilities": dict(data.get("capabilities") or {}),
+        "steering_supported": data.get("steering_supported") is True,
+        "controls": [dict(item) for item in data["controls"] if isinstance(item, dict)],
+        "commands": normalize_available_commands(data["commands"]),
+    }
+
+
+def save_discovery_cache(
+    cache_dir: Path,
+    target_id: str,
+    selections: dict[str, Any],
+    discovered: dict[str, Any],
+) -> dict[str, Any]:
+    target_dir = Path(cache_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "target_id": target_id,
+        "selections": dict(selections),
+        "capabilities": dict(discovered.get("capabilities") or {}),
+        "steering_supported": discovered.get("steering_supported") is True,
+        "controls": [dict(item) for item in (discovered.get("controls") or []) if isinstance(item, dict)],
+        "commands": normalize_available_commands(discovered.get("commands")),
+    }
+    write_json(target_dir / DISCOVERY_CACHE_FILENAME, payload)
+    return payload
 
 
 @dataclass

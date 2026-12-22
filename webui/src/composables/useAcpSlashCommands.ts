@@ -7,6 +7,7 @@ export function useAcpSlashCommands(options: {
   getSessionId: () => string
   isEnabled: () => boolean
   isRunning: () => boolean
+  getRefreshKey?: () => string
 }): Ref<AcpSlashCommand[]> {
   const commands = ref<AcpSlashCommand[]>([])
   let controller: AbortController | null = null
@@ -28,6 +29,7 @@ export function useAcpSlashCommands(options: {
     const seq = ++requestSeq
     try {
       const state = await getAcpSessionState(options.getTarget(), options.getSessionId(), {
+        refresh: true,
         signal: currentController.signal,
       })
       if (seq !== requestSeq || currentController.signal.aborted) return
@@ -38,14 +40,22 @@ export function useAcpSlashCommands(options: {
   }
 
   watch(
-    () => [options.isEnabled(), options.getTarget().graphId, options.getTarget().nodeId, options.getSessionId()],
-    ([enabled]) => {
+    () => [
+      options.isEnabled(),
+      options.getTarget().graphId,
+      options.getTarget().nodeId,
+      options.getSessionId(),
+      options.getRefreshKey?.() ?? '',
+    ] as const,
+    ([enabled, graphId, nodeId, sessionId], prev) => {
       if (!enabled) {
         abortPending()
         commands.value = []
         return
       }
-      commands.value = []
+      if (!prev || prev[1] !== graphId || prev[2] !== nodeId || prev[3] !== sessionId) {
+        commands.value = []
+      }
       void refresh()
     },
     { immediate: true },

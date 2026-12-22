@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import queue
+import time
 
+from src.runtime_cancellation import raise_if_cancel_requested
 from .acp_host import AcpClientRpcError
 from .jsonl_process import JsonlProcess
 
@@ -58,6 +61,40 @@ class AcpClient(JsonlProcess):
 
     def notify(self, method: str, params: dict) -> None:
         self._write({"method": method, "params": params})
+
+    def drain_updates(self, *, timeout: float = 0.0, stop_when: Callable[[], bool] | None = None) -> None:
+        """Consume asynchronous session/update notifications outside an active request."""
+        if self._primary_active or self._side_requests:
+            raise RuntimeError("Cannot drain ACP updates while a request is still pending.")
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if stop_when is not None and stop_when():
+                return
+            raise_if_cancel_requested(self.cancel_source)
+            remaining = deadline - time.monotonic()
+            try:
+                if remaining > 0:
+                    value = self.inbox.get(timeout=min(0.05, remaining))
+                else:
+                    value = self.inbox.get_nowait()
+            except queue.Empty:
+                if self.closed.is_set() or remaining <= 0:
+                    return
+                continue
+            if value is None:
+                self.inbox.put_nowait(None)
+                return
+            if isinstance(value, Exception):
+                raise value
+            if not isinstance(value, dict) or value.get("jsonrpc") != "2.0":
+                raise ValueError("ACP stdout must contain JSON-RPC 2.0 objects.")
+            if value.get("method") == "session/update" and "id" not in value:
+                update_params = value.get("params")
+                if not isinstance(update_params, dict):
+                    raise ValueError("ACP session/update requires params.")
+                self.on_update(update_params)
+            elif "method" in value and "id" in value:
+                self._write({"id": value["id"], "error": {"code": -32601, "message": "Client method not supported"}})
 
     def request(self, method: str, params: dict, *, on_poll=None, on_permission=None) -> dict:
         if self._primary_active or self._side_requests:

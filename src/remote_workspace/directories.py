@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.workspace_directories import list_filesystem_roots, parent_directory_path
+
 
 class DirectoryQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -41,11 +43,10 @@ def list_directories(arguments: dict, workspace: str) -> str:
                 entries.append(DirectoryEntry(name=child.name, path=child.path))
                 if len(entries) > 10000:
                     raise ValueError("Directory contains too many subfolders; enter a more specific path.")
-    roots = [Path(f"{letter}:\\") for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-             if os.path.isdir(f"{letter}:\\")] if os.name == "nt" else [Path("/")]
     listing = DirectoryListing(
-        current_path=str(path), parent_path=str(path.parent) if path.parent != path else None,
+        current_path=str(path),
+        parent_path=parent_directory_path(path),
         files=sorted(entries, key=lambda item: item.name.casefold()),
-        roots=[DirectoryEntry(name=str(root), path=str(root)) for root in roots],
+        roots=[DirectoryEntry.model_validate(root) for root in list_filesystem_roots()],
     )
     return listing.model_dump_json()

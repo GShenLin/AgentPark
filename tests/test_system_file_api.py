@@ -148,10 +148,23 @@ def test_list_files_allows_directories_outside_runtime_root(monkeypatch, tmp_pat
 
     result = api.list_files(str(outside))
 
-    assert result == {
-        "files": [{"name": "demo.txt", "path": os.path.abspath(str(outside / "demo.txt")), "type": "file"}],
-        "current_path": os.path.abspath(str(outside)),
-    }
+    expected_path = os.path.abspath(str(outside))
+    assert result["files"] == [{"name": "demo.txt", "path": os.path.abspath(str(outside / "demo.txt")), "type": "file"}]
+    assert result["current_path"] == expected_path
+    assert result["parent_path"] == os.path.dirname(expected_path)
+    assert isinstance(result["roots"], list) and result["roots"]
+    assert all(item["type"] == "dir" and item["name"] and item["path"] for item in result["roots"])
+
+
+def test_list_files_reports_none_parent_at_filesystem_root(monkeypatch, tmp_path):
+    api = _system_api(monkeypatch, tmp_path)
+    root = str(tmp_path.anchor)
+
+    result = api.list_files(root)
+
+    assert result["current_path"] == os.path.abspath(root)
+    assert result["parent_path"] is None
+    assert any(item["path"].upper() == os.path.abspath(root).upper() for item in result["roots"])
 
 
 def test_write_file_creates_files_inside_runtime_root(monkeypatch, tmp_path):

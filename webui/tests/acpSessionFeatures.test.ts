@@ -121,7 +121,7 @@ describe('ACP session features', () => {
     mocks.getAcpSessionState
       .mockResolvedValueOnce({
         target_id: 'opencode',
-        session_id: 's1',
+        session_id: '',
         controls: [],
         commands: [{ name: 'compact', description: 'Compact context' }],
         selections: {},
@@ -136,18 +136,33 @@ describe('ACP session features', () => {
         ],
         selections: {},
       })
+      .mockResolvedValueOnce({
+        target_id: 'opencode',
+        session_id: 's2',
+        controls: [],
+        commands: [{ name: 'help', description: 'Show help' }],
+        selections: {},
+      })
 
     const enabled = ref(true)
     const running = ref(false)
+    const nativeSessionId = ref('')
     const scope = effectScope()
     const commands = scope.run(() => useAcpSlashCommands({
       getTarget: () => ({ graphId: 'default', nodeId: 'acp-1' }),
       getSessionId: () => 'default',
       isEnabled: () => enabled.value,
       isRunning: () => running.value,
+      getRefreshKey: () => nativeSessionId.value,
     }))!
 
     await nextTick(); await nextTick()
+    expect(mocks.getAcpSessionState).toHaveBeenNthCalledWith(
+      1,
+      { graphId: 'default', nodeId: 'acp-1' },
+      'default',
+      expect.objectContaining({ refresh: true }),
+    )
     expect(commands.value).toEqual([{ name: 'compact', description: 'Compact context' }])
 
     running.value = true
@@ -158,6 +173,10 @@ describe('ACP session features', () => {
       { name: 'compact', description: 'Compact context' },
       { name: 'review', description: 'Review diff' },
     ])
+
+    nativeSessionId.value = 's2'
+    await nextTick(); await nextTick()
+    expect(commands.value).toEqual([{ name: 'help', description: 'Show help' }])
 
     enabled.value = false
     await nextTick()

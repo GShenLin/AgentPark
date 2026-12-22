@@ -16,6 +16,7 @@ const emit = defineEmits<{
 type SlashMatch = { query: string; start: number; end: number }
 
 const listId = useId()
+const wrapRef = ref<HTMLElement | null>(null)
 const match = ref<SlashMatch | null>(null)
 const index = ref(0)
 const anchor = ref({ left: 0, bottom: 0, width: 0 })
@@ -47,8 +48,20 @@ function close() {
 }
 
 watch(() => [props.disabled, props.commands?.length], () => {
-  close()
   dismissed = null
+  if (props.disabled || !(props.commands?.length)) {
+    close()
+    return
+  }
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  if (active && wrapRef.value?.contains(active)) {
+    const editor = composerTextInput(active)
+    if (editor) {
+      syncEditor(editor)
+      return
+    }
+  }
+  close()
 })
 
 watch(() => props.text, value => {
@@ -68,10 +81,7 @@ watch(activeChoice, async choice => {
 
 onBeforeUnmount(close)
 
-function sync(event: Event) {
-  if (props.disabled || !(props.commands?.length) || (event as InputEvent).isComposing) return
-  const editor = composerTextInput(event.target)
-  if (!editor) return
+function syncEditor(editor: ComposerTextInput) {
   input = editor
   const current = slashAt(input.value, input.selectionStart, input.selectionEnd)
   if (!current) {
@@ -87,6 +97,13 @@ function sync(event: Event) {
   anchor.value = { left, bottom: window.innerHeight - rect.top + 4, width }
   if (match.value?.query !== current.query) index.value = 0
   match.value = current
+}
+
+function sync(event: Event) {
+  const editor = composerTextInput(event.target)
+  if (editor) input = editor
+  if (props.disabled || !(props.commands?.length) || (event as InputEvent).isComposing || !editor) return
+  syncEditor(editor)
 }
 
 function select(cmd: AcpSlashCommand) {
@@ -134,6 +151,7 @@ function onKeyup(event: KeyboardEvent) {
 
 <template>
   <div
+    ref="wrapRef"
     class="slash-picker-wrap"
     @input="sync"
     @click="sync"

@@ -99,3 +99,36 @@ def test_pending_request_cancellation_stops_child(tmp_path):
         client.close()
     assert client.process.poll() is not None
     assert time.monotonic() - started < 10
+
+
+def test_drain_updates_captures_async_commands_and_stops_early(tmp_path):
+    source = '''import sys, json, time
+req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"sessionId": "s1"}}))
+time.sleep(0.05)
+print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+    "sessionId": "s1",
+    "update": {
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "review", "description": "Review diff", "input": {"hint": "<ref>"}}],
+    },
+}}))
+sys.stdin.readline()
+'''
+    updates = []
+    client = AcpClient(
+        [sys.executable, "-u", "-c", source],
+        cwd=str(tmp_path),
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        on_update=updates.append,
+    )
+    try:
+        assert client.request("session/new", {}) == {"sessionId": "s1"}
+        started = time.monotonic()
+        client.drain_updates(timeout=3.0, stop_when=lambda: bool(updates))
+        elapsed = time.monotonic() - started
+        assert len(updates) == 1
+        assert updates[0]["update"]["sessionUpdate"] == "available_commands_update"
+        assert elapsed < 1.5
+    finally:
+        client.close()

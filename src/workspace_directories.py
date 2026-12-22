@@ -1,9 +1,27 @@
-"""Directory creation contract shared by runtime APIs and remote workers."""
+"""Directory listing and creation contracts shared by runtime APIs and remote workers."""
 import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+
+def list_filesystem_roots() -> list[dict[str, str]]:
+    if os.name == "nt":
+        candidates = (
+            os.listdrives()
+            if hasattr(os, "listdrives")
+            else [f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        )
+        roots = [drive for drive in candidates if os.path.isdir(drive)]
+    else:
+        roots = ["/"]
+    return [{"name": root, "path": root, "type": "dir"} for root in roots]
+
+
+def parent_directory_path(path: str | Path) -> str | None:
+    resolved = Path(path)
+    return str(resolved.parent) if resolved.parent != resolved else None
 
 
 _WINDOWS_RESERVED_NAMES = frozenset({

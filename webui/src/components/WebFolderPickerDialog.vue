@@ -6,6 +6,11 @@ import { useDialogGeometry } from '../composables/useDialogGeometry'
 import { localDirectories, type DirectoryAccess } from '../folderPickerApi'
 import ActionButton from './ActionButton.vue'
 import DialogCloseButton from './DialogCloseButton.vue'
+import {
+  canNavigateUpToRoots,
+  getParentDirectory,
+  shouldShowRootShortcuts,
+} from './folder-picker/folderPickerNavigation'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -29,6 +34,7 @@ const loading = ref(false)
 const loadError = ref('')
 const remoteParent = ref<string | null | undefined>(undefined)
 const roots = ref<FileItem[]>([])
+const showingRoots = ref(false)
 const enteredPath = ref('')
 const newFolderOpen = ref(false)
 const newFolderName = ref('')
@@ -45,41 +51,26 @@ function close() {
 
 useDialogLifecycle(dialog, toRef(props, 'open'), close)
 
-const parentPath = computed(() => remoteParent.value === undefined ? getParentDirectory(currentPath.value) : remoteParent.value)
-const canGoUp = computed(() => {
+const parentPath = computed(() => {
+  if (showingRoots.value) return null
+  return remoteParent.value === undefined ? getParentDirectory(currentPath.value) : remoteParent.value
+})
+const hasParentDirectory = computed(() => {
   const current = String(currentPath.value || '').trim()
   const parent = String(parentPath.value || '').trim()
   return !!parent && parent !== current
 })
-
-function getParentDirectory(value: string) {
-  const current = String(value || '').trim()
-  if (!current) return ''
-
-  if (/^[A-Za-z]:[\\/]?$/.test(current)) {
-    return current.endsWith('\\') || current.endsWith('/') ? current : `${current}\\`
-  }
-  if (current === '/' || current === '\\') return current
-
-  const withoutTrailingSeparator = current.replace(/[\\/]+$/, '')
-  if (withoutTrailingSeparator.startsWith('\\\\')) {
-    const uncParts = withoutTrailingSeparator.slice(2).split(/[\\/]+/).filter(Boolean)
-    if (uncParts.length <= 2) return current
-  }
-
-  const lastSeparator = Math.max(
-    withoutTrailingSeparator.lastIndexOf('/'),
-    withoutTrailingSeparator.lastIndexOf('\\'),
-  )
-  if (lastSeparator < 0) return ''
-  if (lastSeparator === 0) return withoutTrailingSeparator[0]
-
-  const parent = withoutTrailingSeparator.slice(0, lastSeparator)
-  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent
-}
+const canGoUpToRoots = computed(() =>
+  canNavigateUpToRoots(currentPath.value, hasParentDirectory.value, showingRoots.value, roots.value),
+)
+const canGoUp = computed(() => hasParentDirectory.value || canGoUpToRoots.value)
+const showRootShortcuts = computed(() => shouldShowRootShortcuts(currentPath.value, showingRoots.value, roots.value))
+const displayedDirectories = computed(() => (showingRoots.value ? roots.value : directories.value))
+const currentDisplayPath = computed(() => (showingRoots.value ? '此电脑' : currentPath.value))
 
 async function loadDirectory(path: string) {
   const activeRequestId = ++requestId
+  showingRoots.value = false
   loading.value = true
   loadError.value = ''
   try {
@@ -88,12 +79,42 @@ async function loadDirectory(path: string) {
     currentPath.value = String(response.current_path || '').trim()
     enteredPath.value = currentPath.value
     remoteParent.value = 'parent_path' in response ? response.parent_path as string | null : undefined
-    roots.value = 'roots' in response ? response.roots as FileItem[] : []
+    roots.value = Array.isArray(response.roots) ? response.roots : []
     directories.value = (Array.isArray(response.files) ? response.files : [])
       .filter((item) => item.type === 'dir')
   } catch (error: any) {
     if (activeRequestId !== requestId) return
     directories.value = []
+    loadError.value = String(error?.message || error)
+  } finally {
+    if (activeRequestId === requestId) loading.value = false
+  }
+}
+
+function openRootsView() {
+  requestId += 1
+  showingRoots.value = true
+  loading.value = false
+  loadError.value = ''
+  newFolderOpen.value = false
+  newFolderName.value = ''
+  createError.value = ''
+  currentPath.value = ''
+  enteredPath.value = ''
+  remoteParent.value = null
+}
+
+async function refreshRoots() {
+  const activeRequestId = ++requestId
+  showingRoots.value = true
+  loading.value = true
+  loadError.value = ''
+  try {
+    const response = await (props.directoryAccess || localDirectories).list('')
+    if (activeRequestId !== requestId) return
+    roots.value = Array.isArray(response.roots) ? response.roots : []
+  } catch (error: any) {
+    if (activeRequestId !== requestId) return
     loadError.value = String(error?.message || error)
   } finally {
     if (activeRequestId === requestId) loading.value = false
@@ -106,27 +127,37 @@ function enterDirectory(path: string) {
 
 function goUp() {
   if (!canGoUp.value) return
-  void loadDirectory(parentPath.value || '')
+  if (hasParentDirectory.value) {
+    void loadDirectory(parentPath.value || '')
+    return
+  }
+  if (canGoUpToRoots.value) openRootsView()
 }
 
 function refresh() {
+  if (showingRoots.value) {
+    void refreshRoots()
+    return
+  }
   void loadDirectory(currentPath.value)
 }
 
 function selectCurrentDirectory() {
+  if (showingRoots.value) return
   const selectedPath = String(currentPath.value || '').trim()
   if (!selectedPath) return
   emit('select', selectedPath)
 }
 
 async function createFolder() {
-  if (busy.value || !currentPath.value || !newFolderName.value.trim()) return
+  if (busy.value || showingRoots.value || !currentPath.value || !newFolderName.value.trim()) return
   const version = requestId
   creating.value = true
   createError.value = ''
   try {
     const created = await (props.directoryAccess || localDirectories).create(currentPath.value, newFolderName.value)
     if (version !== requestId || !props.open) return
+    showingRoots.value = false
     newFolderOpen.value = false
     newFolderName.value = ''
     creating.value = false
@@ -141,6 +172,7 @@ async function createFolder() {
 watch(
   () => [props.open, props.directoryAccess] as const,
   ([open]) => {
+    showingRoots.value = false
     newFolderOpen.value = false
     newFolderName.value = ''
     createError.value = ''
@@ -167,7 +199,7 @@ watch(loadError, (message) => {
         <header class="folder-picker-head">
           <div class="folder-picker-heading">
             <div class="folder-picker-title">{{ title }}</div>
-            <div class="folder-picker-current" :title="currentPath">{{ currentPath || '加载路径中...' }}</div>
+            <div class="folder-picker-current" :title="currentDisplayPath">{{ currentDisplayPath || '加载路径中...' }}</div>
           </div>
           <DialogCloseButton aria-label="关闭目录选择" :disabled="creating" @click="close" />
         </header>
@@ -177,7 +209,7 @@ watch(loadError, (message) => {
             ↑ 上一级
           </ActionButton>
           <ActionButton compact :disabled="busy" @click="refresh">刷新</ActionButton>
-          <ActionButton compact :disabled="busy || !!loadError || !currentPath" @click="newFolderOpen = !newFolderOpen; createError = ''">新建文件夹</ActionButton>
+          <ActionButton compact :disabled="busy || !!loadError || showingRoots || !currentPath" @click="newFolderOpen = !newFolderOpen; createError = ''">新建文件夹</ActionButton>
         </div>
         <form v-if="newFolderOpen" class="folder-picker-create" @submit.prevent="createFolder">
           <label for="folder-picker-name">文件夹名称</label>
@@ -191,7 +223,7 @@ watch(loadError, (message) => {
           <input v-model="enteredPath" :disabled="busy" aria-label="远程目录路径" placeholder="输入远端绝对目录" />
           <ActionButton compact type="submit" :disabled="busy">前往</ActionButton>
         </form>
-        <div v-if="roots.length" class="folder-picker-toolbar folder-picker-roots">
+        <div v-if="showRootShortcuts" class="folder-picker-toolbar folder-picker-roots">
           <ActionButton v-for="root in roots" :key="root.path" compact :disabled="busy" @click="enterDirectory(root.path)">{{ root.name }}</ActionButton>
         </div>
 
@@ -201,10 +233,12 @@ watch(loadError, (message) => {
             <span>{{ loadError }}</span>
             <ActionButton compact @click="refresh">重试</ActionButton>
           </div>
-          <div v-else-if="directories.length === 0" class="folder-picker-status">当前路径下没有子文件夹。</div>
+          <div v-else-if="displayedDirectories.length === 0" class="folder-picker-status">
+            {{ showingRoots ? '未找到可用磁盘或根目录。' : '当前路径下没有子文件夹。' }}
+          </div>
           <template v-else>
             <button
-              v-for="directory in directories"
+              v-for="directory in displayedDirectories"
               :key="directory.path"
               class="folder-picker-directory"
               type="button"
@@ -223,7 +257,7 @@ watch(loadError, (message) => {
           <ActionButton :disabled="creating" @click="close">取消</ActionButton>
           <ActionButton
             variant="primary"
-            :disabled="busy || !!loadError || !currentPath"
+            :disabled="busy || !!loadError || showingRoots || !currentPath"
             @click="selectCurrentDirectory"
           >
             选择当前文件夹

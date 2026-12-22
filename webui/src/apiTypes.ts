@@ -603,6 +603,8 @@ export type FileItem = {
 export type FileListResponse = {
   files: FileItem[]
   current_path: string
+  parent_path?: string | null
+  roots?: FileItem[]
 }
 
 export type NodeInstanceFile = {

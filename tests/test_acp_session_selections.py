@@ -256,10 +256,16 @@ def test_acp_session_api_ignores_stale_meta_selections_after_node_config_change(
 
     def fake_discover(cfg):
         discovered.append(cfg)
-        return [{"id": "fast-mode", "type": "select", "label": "Speed", "current": "fast",
-                 "options": [{"value": "off", "label": "Standard"}, {"value": "fast", "label": "Fast"}]}]
+        return {
+            "target_id": "codex_acp",
+            "capabilities": {"loadSession": True},
+            "steering_supported": True,
+            "controls": [{"id": "fast-mode", "type": "select", "label": "Speed", "current": "fast",
+                          "options": [{"value": "off", "label": "Standard"}, {"value": "fast", "label": "Fast"}]}],
+            "commands": [{"name": "compact", "description": "Compact context", "input_hint": ""}],
+        }
 
-    monkeypatch.setattr("src.web_backend.acp_session_api.discover", fake_discover)
+    monkeypatch.setattr("src.web_backend.acp_session_api.discover_session_state", fake_discover)
     monkeypatch.setattr(HarnessProcesses, "_instance", HarnessProcesses())
 
     core = SimpleNamespace(
@@ -283,3 +289,134 @@ def test_acp_session_api_ignores_stale_meta_selections_after_node_config_change(
     assert discovered == [{"target": "codex_acp", "selections": {"fast-mode": "fast"}}]
     assert body["selections"] == {"fast-mode": "fast"}
     assert body["controls"][0]["current"] == "fast"
+    assert body["commands"] == [{"name": "compact", "description": "Compact context", "input_hint": ""}]
+    # Existing session_meta.json must remain untouched so Adapter.open still detects node config edits.
+    saved_meta = json.loads((req.state_dir / "session_meta.json").read_text(encoding="utf-8"))
+    assert saved_meta["node_selections"] == {"fast-mode": "on"}
+
+
+def test_acp_session_api_discovers_and_caches_slash_commands_for_new_sessions(tmp_path, monkeypatch):
+    """Opening a fresh ACP session probes slash commands once and caches them across reloads and sibling sessions."""
+    node_dir = tmp_path / "memories" / "default" / "Codex"
+    node_dir.mkdir(parents=True)
+    config_path = node_dir / "config.json"
+    config = {
+        "node_id": "Codex",
+        "type_id": "acp_agent_node",
+        "graph_id": "default",
+        "working_path": str(tmp_path),
+        "acp_config": {"target": "codex_acp", "selections": {"fast-mode": "fast"}},
+    }
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    sess_default = node_session_store.session_directory(str(config_path), node_session_store.DEFAULT_SESSION_ID)
+    sess_default.mkdir(parents=True, exist_ok=True)
+    second_session = node_session_store.create_session(str(config_path), title="Fresh tab")
+
+    discovered = []
+
+    def fake_discover(cfg):
+        discovered.append(cfg)
+        return {
+            "target_id": "codex_acp",
+            "capabilities": {"loadSession": True},
+            "steering_supported": True,
+            "controls": [{"id": "fast-mode", "type": "select", "label": "Speed", "current": cfg["selections"]["fast-mode"],
+                          "options": [{"value": "off", "label": "Standard"}, {"value": "fast", "label": "Fast"}]}],
+            "commands": [{"name": "review", "description": "Review changes", "input_hint": "<target>"}],
+        }
+
+    monkeypatch.setattr("src.web_backend.acp_session_api.discover_session_state", fake_discover)
+    monkeypatch.setattr(HarnessProcesses, "_instance", HarnessProcesses())
+
+    core = SimpleNamespace(
+        access_api=SimpleNamespace(require_developer=lambda _req: None),
+        graph_api=SimpleNamespace(require_graph_visible=lambda _g, _req: None),
+        node_ops=SimpleNamespace(require_node_visible=lambda _n, _g, _req: None),
+        graph_runtime=SimpleNamespace(
+            _sanitize_graph_id=lambda g: g or "default",
+            _resolve_existing_node_id=lambda _g, n: n,
+            _node_config_path=lambda _n, _g: str(config_path),
+        ),
+    )
+    domain = AcpSessionApiDomain(core)
+    app = FastAPI()
+    app.get("/acp-state")(domain.get_acp_session_state)
+
+    with TestClient(app, client=("127.0.0.1", 8000)) as client:
+        # 1. First open of a brand-new session triggers discovery and populates commands.
+        first = client.get("/acp-state", params={"node_id": "Codex", "session_id": node_session_store.DEFAULT_SESSION_ID, "refresh": "true"})
+        assert first.status_code == 200, first.text
+        assert first.json()["commands"] == [{"name": "review", "description": "Review changes", "input_hint": "<target>"}]
+        assert first.json()["steering_supported"] is True
+        assert len(discovered) == 1
+
+        # 2. Re-opening the same session hits discovery_cache.json without another probe.
+        second = client.get("/acp-state", params={"node_id": "Codex", "session_id": node_session_store.DEFAULT_SESSION_ID, "refresh": "true"})
+        assert second.status_code == 200, second.text
+        assert second.json()["commands"] == [{"name": "review", "description": "Review changes", "input_hint": "<target>"}]
+        assert len(discovered) == 1
+
+        # 3. Opening a brand-new sibling session on the same node also hits the cache (even with refresh=false).
+        sibling = client.get("/acp-state", params={"node_id": "Codex", "session_id": second_session["id"]})
+        assert sibling.status_code == 200, sibling.text
+        assert sibling.json()["commands"] == [{"name": "review", "description": "Review changes", "input_hint": "<target>"}]
+        assert len(discovered) == 1
+
+        # 4. Changing node selections invalidates the cache and probes once for the new selections.
+        config["acp_config"]["selections"]["fast-mode"] = "off"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        updated = client.get("/acp-state", params={"node_id": "Codex", "session_id": second_session["id"], "refresh": "true"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["selections"] == {"fast-mode": "off"}
+        assert updated.json()["controls"][0]["current"] == "off"
+        assert len(discovered) == 2
+
+
+def test_discover_session_state_collects_async_commands(tmp_path, monkeypatch):
+    """discover_session_state captures available_commands_update emitted right after session/new."""
+    import sys
+    from contextlib import nullcontext
+    from src.harness import acp_controls
+
+    script = '''import sys, json, time
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req["method"]
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True},
+            "_meta": {"steering": {"supported": True}},
+        }}))
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {
+            "sessionId": "disc-1",
+            "configOptions": [{
+                "id": "model", "type": "select", "name": "Model", "currentValue": "m1",
+                "options": [{"value": "m1", "name": "M1"}],
+            }],
+        }}))
+        time.sleep(0.05)
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "disc-1",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "/status", "description": "Show status", "input": {"hint": "[detail]"}}],
+            },
+        }}))
+'''
+    monkeypatch.setattr(acp_controls, "get_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(acp_controls, "runtime_lease", lambda _id: nullcontext())
+    monkeypatch.setattr(acp_controls, "command_argv", lambda _id: [sys.executable, "-u", "-c", script])
+    monkeypatch.setitem(acp_controls.TARGETS, "codex_acp", SimpleNamespace(
+        installation="codex_acp",
+        label="Codex ACP",
+        configure_env=lambda _env: None,
+        launch_args=lambda _mode, discovery=False: (),
+    ))
+
+    state = acp_controls.discover_session_state({"target": "codex_acp", "selections": {}}, command_settle_seconds=2.0)
+    assert state["controls"][0]["id"] == "model"
+    assert state["commands"] == [{"name": "status", "description": "Show status", "input_hint": "[detail]"}]
+    assert state["steering_supported"] is True
+    assert state["capabilities"] == {"loadSession": True}

@@ -121,6 +121,7 @@ const acpSlashCommands = useAcpSlashCommands({
   getSessionId: () => props.session.id,
   isEnabled: () => canCompose.value && isAcpNode.value,
   isRunning: () => running.value,
+  getRefreshKey: () => cliSessionState.value?.active_session_id ?? '',
 })
 const canSend = computed(() => !draftConflicted.value && !!(text.value.trim() || files.value.length)
   && live.value?.node_state !== 'stop' && !(running.value && workspacePreferences.queueSend === 'wait'))

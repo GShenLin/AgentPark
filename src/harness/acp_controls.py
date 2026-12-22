@@ -19,6 +19,33 @@ def _string(obj, key):
     return obj[key]
 
 
+def normalize_available_commands(raw_commands: object) -> list[dict[str, str]]:
+    if not isinstance(raw_commands, list):
+        return []
+    commands: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_commands:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip().lstrip("/")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        description = str(item.get("description") or "").strip()
+        raw_input = item.get("input")
+        input_hint = ""
+        if isinstance(raw_input, dict):
+            input_hint = str(raw_input.get("hint") or "").strip()
+        elif isinstance(item.get("input_hint"), str):
+            input_hint = item["input_hint"].strip()
+        commands.append({
+            "name": name,
+            "description": description,
+            "input_hint": input_hint,
+        })
+    return commands
+
+
 def _parse_select_options(item: dict, key: str) -> list[dict[str, str]]:
     if not isinstance(item.get('options'), list):
         raise ValueError(f'ACP select control requires options list: {key}')
@@ -208,7 +235,7 @@ def initialize(client, *, client_capabilities: dict | None = None):
     return info
 
 
-def discover(config, change=None):
+def discover_session_state(config, change=None, *, command_settle_seconds: float = 1.0) -> dict:
     target_id, selections = parse_config(config)
     target = TARGETS[target_id]
     deadline = time.monotonic() + 30
@@ -221,14 +248,30 @@ def discover(config, change=None):
     workspace = Path(get_workspace_root()) / '.runtime' / 'acp-discovery' / target_id
     workspace.mkdir(parents=True, exist_ok=True)
     cwd = str(workspace.resolve())
+    discovered_commands: list[dict[str, str]] = []
+    commands_received = False
+
+    def capture_update(params: dict) -> None:
+        nonlocal discovered_commands, commands_received
+        if not isinstance(params, dict):
+            return
+        update = params.get('update')
+        if not isinstance(update, dict):
+            return
+        if update.get('sessionUpdate') == 'available_commands_update':
+            discovered_commands = normalize_available_commands(update.get('availableCommands'))
+            commands_received = True
+
     with runtime_lease(target.installation):
         env = os.environ.copy()
         target.configure_env(env)
         args = target.launch_args("interactive", discovery=True)
         client = AcpClient([*command_argv(target.installation), *args], cwd=cwd, env=env,
-                           on_update=lambda _: None, cancel_source=check_timeout)
+                           on_update=capture_update, cancel_source=check_timeout)
         try:
-            initialize(client)
+            init_info = initialize(client)
+            capabilities = dict(init_info.get('agentCapabilities') or {})
+            steering_supported = supports_steering(init_info)
             params = {'cwd': cwd, 'mcpServers': []}
             if target_id == AGENTPARK_ACP.id:
                 params['_meta'] = {'agentpark': {'selections': selections}}
@@ -241,6 +284,21 @@ def discover(config, change=None):
                 fields = list(apply_control_value(client, session_id, fields_by_id, key, value).values())
                 if not any(f['id'] == key and f['current'] == value for f in fields):
                     raise ValueError(f'ACP did not apply {key}/{value}.')
-            return fields
+            if command_settle_seconds > 0 and not commands_received:
+                client.drain_updates(
+                    timeout=min(command_settle_seconds, max(0.0, deadline - time.monotonic())),
+                    stop_when=lambda: commands_received,
+                )
+            return {
+                'target_id': target_id,
+                'capabilities': capabilities,
+                'steering_supported': steering_supported,
+                'controls': fields,
+                'commands': discovered_commands,
+            }
         finally:
             client.close()
+
+
+def discover(config, change=None):
+    return discover_session_state(config, change=change, command_settle_seconds=0.0)['controls']
