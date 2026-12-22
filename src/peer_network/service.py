@@ -112,7 +112,7 @@ class PeerNetworkService:
     async def configure(self, settings: NetworkSettings) -> None:
         if settings.enabled:
             if not settings.signaling_url:
-                raise ValueError("请填写授权服务器 IP。")
+                raise ValueError("请填写授权服务器地址。")
             get_rtc_backend().ensure_available()
         await self._stop_coordinator()
         await self.connections.close(cloud_only=True)
@@ -326,7 +326,10 @@ class PeerNetworkService:
                 raise
             except Exception as exc:
                 self.enrollment_state = "disconnected"
-                self.coordinator_error = "设备连接已断开，正在自动重连。"
+                if isinstance(exc, ssl.SSLCertVerificationError):
+                    self.coordinator_error = "服务器 TLS 证书不受本机信任，请改用公网可信域名，或配置根证书 / coordinator-pin.local.json。"
+                else:
+                    self.coordinator_error = "设备连接已断开，正在自动重连。"
                 record_failure("peer_coordinator_disconnected", exc, generation=generation,
                                peer_id=self.identity.peer_id)
                 LOGGER.warning("Peer coordinator connection failed: %s", failure_summary(exc))

@@ -22,6 +22,7 @@ export type HarnessInfo = {
   can_uninstall: boolean
   can_upgrade: boolean
   upgrade_error: string
+  needs_node_runtime?: boolean
   can_launch_terminal?: boolean
   supports_plugins?: boolean
 }
@@ -85,7 +86,7 @@ export type HarnessTerminalLaunchResult = {
 export type HarnessJob = {
   id: string
   harness_id: string
-  action: 'install' | 'upgrade' | 'uninstall'
+  action: 'install' | 'upgrade' | 'uninstall' | 'prepare_runtime'
   status: 'running' | 'completed' | 'failed'
   error: string
   output: string

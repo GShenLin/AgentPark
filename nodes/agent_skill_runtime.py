@@ -73,7 +73,7 @@ class SkillRuntime:
             if target != self.active:
                 self._commit(target, persist=True)
             after = set(self.agent.tools.function_map)
-            if {'start_window_watch', 'run_desktop_task'} & (before - after):
+            if {'start_window_watch', 'start_desktop_task', 'run_desktop_task', 'get_window_state'} & (before - after):
                 from src.computer_use.runtime import close_agent_desktop_tasks
                 close_agent_desktop_tasks(self.agent)
             return {

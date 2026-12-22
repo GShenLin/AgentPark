@@ -12,6 +12,7 @@ from typing import Literal, TypedDict
 from src.workspace_settings import get_workspace_root
 from .antigravity_environment import configure_native_environment
 from .install_manager import command_argv, runtime_lease
+from .node_runtime import NodeRuntime, find_node_runtime, format_posix_shell_command
 from .registry import AGENTPARK_ACP, descriptor
 
 _NON_INTERACTIVE_HARNESSES = frozenset({AGENTPARK_ACP.id, "codex_acp", "claude_acp"})
@@ -51,12 +52,22 @@ def _validate_dsh_profile(profile: str) -> str:
     return cleaned
 
 
-def interactive_launch_spec(harness_id: str, *, profile: str = "") -> tuple[list[str], dict[str, str]]:
+def interactive_launch_spec(
+    harness_id: str,
+    *,
+    profile: str = "",
+    node_runtime: NodeRuntime | None = None,
+) -> tuple[list[str], dict[str, str]]:
     if not supports_terminal_launch(harness_id):
         spec = descriptor(harness_id)
         raise ValueError(f"{spec.name} is a non-interactive runtime and cannot be launched as a terminal agent.")
-    argv = list(command_argv(harness_id))
+    active: NodeRuntime | None = None
+    if descriptor(harness_id).installation == "npm":
+        active = node_runtime if node_runtime is not None else find_node_runtime()
+    argv = list(command_argv(harness_id, runtime=active)) if active is not None else list(command_argv(harness_id))
     env = os.environ.copy()
+    if active is not None:
+        active.configure_env(env)
     if harness_id == "openclaw":
         argv.append("chat")
     elif harness_id == "deepseek_harness":
@@ -86,11 +97,11 @@ def _format_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def _launch_macos_terminal(argv: list[str], cwd: str) -> int | None:
+def _launch_macos_terminal(argv: list[str], cwd: str, *, node_runtime: NodeRuntime | None = None) -> int | None:
     osascript = shutil.which("osascript")
     if not osascript:
         return None
-    shell_cmd = f"cd {shlex.quote(cwd)} && {shlex.join(argv)}"
+    shell_cmd = format_posix_shell_command(argv, cwd=cwd, runtime=node_runtime)
     escaped = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
     script = f'tell application "Terminal"\nactivate\ndo script "{escaped}"\nend tell'
     process = subprocess.Popen([osascript, "-e", script], stdin=subprocess.DEVNULL,
@@ -130,7 +141,8 @@ def launch_harness_terminal(
         raise ValueError(f"{spec.name} does not support launching an interactive terminal.")
     target_cwd = _resolve_cwd(cwd)
     with runtime_lease(harness_id):
-        argv, env = interactive_launch_spec(harness_id, profile=profile)
+        node_rt = find_node_runtime() if descriptor(harness_id).installation == "npm" else None
+        argv, env = interactive_launch_spec(harness_id, profile=profile, node_runtime=node_rt)
         command_text = _format_command(argv)
         if os.name == "nt":
             process = subprocess.Popen(
@@ -147,7 +159,7 @@ def launch_harness_terminal(
                 "cwd": target_cwd,
             }
         if sys.platform == "darwin":
-            pid = _launch_macos_terminal(argv, target_cwd)
+            pid = _launch_macos_terminal(argv, target_cwd, node_runtime=node_rt)
             if pid is not None:
                 return {
                     "kind": "terminal",
@@ -169,6 +181,6 @@ def launch_harness_terminal(
         return {
             "kind": "manual",
             "harness_id": harness_id,
-            "command": f"cd {shlex.quote(target_cwd)} && {command_text}",
+            "command": format_posix_shell_command(argv, cwd=target_cwd, runtime=node_rt),
             "cwd": target_cwd,
         }

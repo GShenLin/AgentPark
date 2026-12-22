@@ -177,7 +177,8 @@ class DeepSeekHarnessPluginManager:
             item.name.lower(),
         ))
 
-        if not shutil.which("pnpm"):
+        env_path = env.get("PATH") or env.get("Path")
+        if not shutil.which("pnpm", path=env_path):
             warnings.append("pnpm was not found on PATH; installing or removing external DSH npm/git plugins requires pnpm.")
 
         return CliPluginCatalog(

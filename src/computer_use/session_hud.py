@@ -43,15 +43,30 @@ class _OwnerDirectSession:
             self.monitor = None
         if self.hud is not None:
             self.hud_started = self.hud.start(self.token, label=label, required=False)
-            if self.hud_started:
+            if self.hud_started and self._unsub_cancel is None:
                 self._unsub_cancel = register_cancel_callback(self.token.signal, self._on_triggered)
+
+    def ensure_hud(self, label: str) -> None:
+        if self.hud is None:
+            return
+        if self.hud_started and self.hud.is_active_for(self.token):
+            self.hud.update_status(label, step='', token=self.token)
+            return
+        self.hud_started = self.hud.start(self.token, label=label, required=False)
+        if self.hud_started and self._unsub_cancel is None:
+            self._unsub_cancel = register_cancel_callback(self.token.signal, self._on_triggered)
 
     def _on_triggered(self) -> None:
         # Immediately hide HUD on Double-Esc / Stop even during LLM thinking gaps,
         # while keeping self.token latched so the very next tool call returns interrupted_by_user.
         if self.hud is not None and self.hud_started:
             self.hud_started = False
-            threading.Thread(target=self.hud.hide, name='computer-use-hud-stop-hide', daemon=True).start()
+            threading.Thread(
+                target=self.hud.hide,
+                kwargs={'token': self.token},
+                name='computer-use-hud-stop-hide',
+                daemon=True,
+            ).start()
 
     def cancel_idle(self) -> None:
         timer, self.idle_timer = self.idle_timer, None
@@ -67,8 +82,9 @@ class _OwnerDirectSession:
         if self.monitor is not None:
             self.monitor.stop()
             self.monitor = None
-        if self.hud is not None and self.hud_started and not keep_hud:
-            self.hud.hide()
+        if self.hud is not None and self.hud_started:
+            if not keep_hud or self.token.is_triggered:
+                self.hud.hide(token=self.token)
             self.hud_started = False
 
 
@@ -116,13 +132,21 @@ class DirectDesktopSessionManager:
         timer.start()
 
     def close(self, owner: str, *, keep_hud: bool = False) -> tuple[str | None, str]:
+        reason, detail, _release = self.suspend(owner, keep_hud=keep_hud)
+        return reason, detail
+
+    def suspend(self, owner: str, *, keep_hud: bool = False) -> tuple[str | None, str, Callable[[], None]]:
         with self._lock:
             session = self._sessions.pop(owner, None)
         if session is None:
-            return None, ''
+            return None, '', (lambda: None)
         reason, detail = session.token.reason, session.token.detail
+        kept_hud = bool(keep_hud and session.hud is not None and session.hud_started and not session.token.is_triggered)
         session.close(keep_hud=keep_hud)
-        return reason, detail
+        if kept_hud:
+            hud, token = session.hud, session.token
+            return reason, detail, (lambda: hud.hide(token=token))
+        return reason, detail, (lambda: None)
 
     @contextmanager
     def call_scope(
@@ -161,8 +185,8 @@ class DirectDesktopSessionManager:
 
         if created:
             session.start(label)
-        elif session.hud is not None and session.hud_started:
-            session.hud.update_status(label, step='')
+        else:
+            session.ensure_hud(label)
 
         listener_attached = False
         if service is not None and session.hud is not None and session.hud_started:
@@ -191,7 +215,7 @@ class DirectDesktopSessionManager:
                     should_close = True
                 elif self._sessions.get(owner) is session and session.in_flight == 0:
                     if session.hud is not None and session.hud_started:
-                        session.hud.update_status('AgentPark 正在控制桌面 · 等待下一步', step='')
+                        session.hud.update_status('AgentPark 正在控制桌面 · 等待下一步', step='', token=session.token)
                     self._schedule_idle_locked(owner, session)
             if should_close:
                 session.close(keep_hud=False)

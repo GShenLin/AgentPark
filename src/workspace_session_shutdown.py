@@ -5,11 +5,17 @@ import subprocess
 import time
 from typing import Any
 
+from src.process_broker import shutdown_workspace_process_broker
 from src.workspace_settings import get_workspace_root
 
 
 def start_workspace_session_shutdown(*, reason: str, stop_timeout_seconds: int = 10) -> dict[str, Any]:
     root = os.path.abspath(get_workspace_root())
+    try:
+        shutdown_workspace_process_broker(root)
+    except Exception as exc:
+        import sys
+        print(f"[workspace-shutdown] process broker shutdown warning: {exc}", file=sys.stderr)
     if os.name == "nt":
         return _start_windows_workspace_session_shutdown(
             root=root,

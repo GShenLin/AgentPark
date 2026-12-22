@@ -83,7 +83,8 @@ watch(() => props.item.id, () => {
     <p v-for="failure in job?.restore_errors || []" :key="failure.node_id" role="alert" class="harness-error">{{ t('harness.process.restoreFailed') }} {{ failure.node_id }}: {{ appErrorMessage(failure.error) }}</p>
     <div class="harness-actions">
       <ActionButton compact :disabled="busy" @click="emit('action', 'check')">{{ t('harness.check') }}</ActionButton>
-      <ActionButton v-if="item.update_status === 'available' && item.status === 'ready'" compact variant="primary" :disabled="busy || !item.can_upgrade" @click="emit('action', 'upgrade')">{{ t('harness.upgrade') }}</ActionButton>
+      <ActionButton v-if="item.source === 'external' && item.can_upgrade && item.needs_node_runtime" compact variant="primary" :disabled="busy" @click="emit('action', 'prepare_runtime')">{{ t('harness.prepareRuntime') }}</ActionButton>
+      <ActionButton v-else-if="item.update_status === 'available' && item.status === 'ready'" compact variant="primary" :disabled="busy || !item.can_upgrade" @click="emit('action', 'upgrade')">{{ t('harness.upgrade') }}</ActionButton>
       <ActionButton v-else-if="item.source !== 'external' || item.status !== 'ready'" compact :variant="item.source === 'managed' ? 'default' : 'primary'" :disabled="busy" @click="emit('action', 'install')">{{ item.source === 'managed' ? t('harness.reinstall') : t('harness.install') }}</ActionButton>
       <ActionButton compact :disabled="busy || !item.can_uninstall" @click="emit('action', 'uninstall')">{{ t('harness.uninstall') }}</ActionButton>
       <ActionButton

@@ -80,6 +80,7 @@ def test_managed_cli_precedes_path_and_preserves_native_environment(workspace, m
     shim = modules / ".bin" / ("codex.cmd" if os.name == "nt" else "codex")
     shim.parent.mkdir()
     shim.touch(mode=0o755)
+    monkeypatch.setattr(install_manager, "node_executable", lambda: str(workspace / "node"))
     monkeypatch.setattr(install_manager.shutil, "which", lambda name: str(workspace / name))
     expected = shim
     if os.name == "nt":

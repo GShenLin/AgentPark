@@ -182,12 +182,15 @@ class AcpSessionState:
             return changed
         return False
 
-    def save(self, state_dir: Path) -> None:
-        state_dir.mkdir(parents=True, exist_ok=True)
+    def persisted_dict(self) -> dict[str, Any]:
         metadata = self.to_dict()
         if self.node_selections is not None:
             metadata["node_selections"] = dict(self.node_selections)
-        write_json(state_dir / SESSION_META_FILENAME, metadata)
+        return metadata
+
+    def save(self, state_dir: Path) -> None:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        write_json(state_dir / SESSION_META_FILENAME, self.persisted_dict())
 
     def to_dict(self) -> dict[str, Any]:
         return {

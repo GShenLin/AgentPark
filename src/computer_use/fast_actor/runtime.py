@@ -324,7 +324,9 @@ def dispatch_fast_task(
             else:
                 actor.live_memory = previous
         run = ActiveDesktopRun(goal.strip(), advisor)
-        prior_stop, prior_detail = suspend_direct_session(owner, keep_hud=True)
+        prior_stop, prior_detail, release_handed_off_hud = suspend_direct_session(
+            owner, keep_hud=cfg.enable_hud
+        )
         if prior_stop:
             run.token.trigger(prior_stop, prior_detail)
         register_active_run(owner, run)
@@ -378,6 +380,7 @@ def dispatch_fast_task(
             if getattr(actor, 'attempt', None) and actor.attempt.analyst:
                 actor.attempt.analyst.close()
             unregister_active_run(owner, run)
+            release_handed_off_hud()
             if advisor:
                 advisor.close()
         payload = dict(result.to_tool_payload(), assistance=metadata)

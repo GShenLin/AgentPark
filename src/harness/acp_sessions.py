@@ -21,7 +21,8 @@ from .adapters.cli_session import string_field, write_json
 from .config import load_cli_request
 from .contracts import HarnessContext
 from .install_manager import command_argv, runtime_lease
-from .registry import AGENTPARK_ACP
+from .node_runtime import configure_node_environment
+from .registry import AGENTPARK_ACP, descriptor
 
 
 class AcpSessionUnsupportedError(ValueError):
@@ -65,6 +66,8 @@ def _open_short_lived_client(req: Any, *, on_update) -> AcpClient:
     target_id, _ = req.acp_config
     target = TARGETS[target_id]
     env = os.environ.copy()
+    if descriptor(target.installation).installation == "npm":
+        configure_node_environment(env)
     target.configure_env(env)
     return AcpClient(
         [*command_argv(target.installation), *target.launch_args(req.approval_mode, graph_id=req.graph_id)],

@@ -5,7 +5,6 @@ import asyncio
 import atexit
 import json
 import os
-import shutil
 import threading
 import uuid
 from concurrent.futures import Future
@@ -22,6 +21,7 @@ from claude_agent_sdk import get_session_messages
 from claude_agent_sdk import list_sessions
 
 
+from .cli_path import resolve_claude_cli_path as _resolve_cli_path
 from .contracts import ClaudeSessionSpec
 from .permissions import allow_unattended_tool_use
 from .permissions import needs_permission_callback
@@ -252,6 +252,13 @@ def _agent_options(
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_TELEMETRY": "1",
     }
+    from src.harness.node_runtime import find_node_runtime
+    active_node = find_node_runtime()
+    managed_env = active_node.process_env() if active_node is not None else None
+    if managed_env is not None:
+        managed_path = managed_env.get("PATH") or managed_env.get("Path")
+        if managed_path:
+            env["PATH"] = managed_path
     cli_path = _resolve_cli_path(spec.command)
     settings = json.dumps({"env": env}, ensure_ascii=False, separators=(",", ":"))
     system_prompt: object = {
@@ -280,31 +287,6 @@ def _agent_options(
         extra_args={} if spec.inherit_mcp_servers else {"strict-mcp-config": None},
         effort=spec.reasoning_effort or None,  # type: ignore[arg-type]
     )
-
-
-def _resolve_cli_path(command: str) -> str:
-    value = str(command or "").strip()
-    resolved = shutil.which(value or "claude")
-    if not resolved:
-        raise FileNotFoundError(f"Claude executable was not found: {value or 'claude'}")
-    path = os.path.abspath(resolved)
-    if path.casefold().endswith((".cmd", ".ps1")):
-        executable = os.path.join(
-            os.path.dirname(path),
-            "node_modules",
-            "@anthropic-ai",
-            "claude-code",
-            "bin",
-            "claude.exe",
-        )
-        if os.path.isfile(executable):
-            path = executable
-    if not path.casefold().endswith(".exe") or not os.path.isfile(path):
-        raise ValueError(
-            "Claude Agent SDK on Windows requires the native claude.exe; "
-            f"resolved {value or 'claude'!r} to {path!r}."
-        )
-    return path
 
 
 __all__ = ["ClaudeSessionManager", "ClaudeSessionSpec"]

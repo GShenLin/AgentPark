@@ -172,9 +172,19 @@ class WebBackendFacade:
 
     def _shutdown_services(self) -> None:
         clear_local_mcp_endpoint()
+        workspace_exit = bool(getattr(self.app.state, "workspace_exit_requested", False))
         from src.harness.process_manager import HarnessProcesses
         if HarnessProcesses._instance is not None:
-            HarnessProcesses._instance.close_all()
+            if workspace_exit:
+                HarnessProcesses._instance.close_all()
+            else:
+                HarnessProcesses._instance.detach_all()
+        if workspace_exit:
+            from src.process_broker import shutdown_workspace_process_broker
+            try:
+                shutdown_workspace_process_broker()
+            except Exception as exc:
+                print(f"[ProcessBroker] workspace exit shutdown failed: {exc}")
         self.core.node_windows.interactions.close()
         self.core.node_windows.alerts.close()
         self.core.cron_service.close()

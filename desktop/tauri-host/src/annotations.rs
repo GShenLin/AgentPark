@@ -3,8 +3,9 @@ use crate::bridges::annotation_bridge_script;
 use crate::contract::{is_hex, AnnotationTarget};
 use crate::webview2_policy::{attach_permission_policy, lock_zoom_factor};
 use crate::win32_native::{
-    configure_overlay_window, enumerate_displays, is_process_alive, set_exclude_from_capture,
-    set_physical_bounds_noactivate, show_inactive_topmost, DisplayInfo,
+    configure_overlay_window, enumerate_displays, hide_window_native, is_process_alive,
+    is_window_visible_native, set_exclude_from_capture, set_physical_bounds_noactivate,
+    show_inactive_topmost, DisplayInfo,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -193,10 +194,19 @@ fn bootstrap_overlay(
 
 fn clear_overlay(app: &AppHandle, state: &AnnotationState) {
     state.expiry_gen.fetch_add(1, Ordering::SeqCst);
-    state.overlay_visible.store(false, Ordering::SeqCst);
     *state.drawing_display.lock().unwrap() = None;
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        if let Ok(hwnd) = win.hwnd() {
+            hide_window_native(hwnd);
+        }
         let _ = win.hide();
+        let still_visible = win
+            .hwnd()
+            .map(is_window_visible_native)
+            .unwrap_or(false);
+        state.overlay_visible.store(still_visible, Ordering::SeqCst);
+    } else {
+        state.overlay_visible.store(false, Ordering::SeqCst);
     }
 }
 
@@ -288,10 +298,13 @@ async fn handle_command(
                 }
             }
 
-            if let Ok(hwnd) = win.hwnd() {
+            let shown = if let Ok(hwnd) = win.hwnd() {
                 show_inactive_topmost(hwnd);
-            }
-            state.overlay_visible.store(true, Ordering::SeqCst);
+                is_window_visible_native(hwnd)
+            } else {
+                false
+            };
+            state.overlay_visible.store(shown, Ordering::SeqCst);
             *state.drawing_display.lock().unwrap() = Some(display.id.clone());
 
             let gen = state.expiry_gen.fetch_add(1, Ordering::SeqCst) + 1;

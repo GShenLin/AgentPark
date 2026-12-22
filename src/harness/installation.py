@@ -1,13 +1,15 @@
 """Identify the active npm installation from its launcher, never npm's default prefix."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
 import shutil
 
+from .contracts import HarnessDescriptor
 from .registry import descriptor
+from .updates import HarnessUpdate
 
 # Explicit distributions sharing the Codex runtime contract. Never infer a package
 # to install merely from a command name or the host's platform.
@@ -91,3 +93,42 @@ def upgrade_installation(harness_id: str, managed_root: Path) -> NpmInstallation
     if not executable:
         raise ValueError(f"{spec.name} is not installed.")
     return external_npm_installation(harness_id, executable)
+
+
+def capability_flags(harness_id: str) -> dict[str, bool]:
+    from .plugins.registry import supports_plugins
+    from .terminal_launch import supports_terminal_launch
+    return {
+        "can_launch_terminal": supports_terminal_launch(harness_id),
+        "supports_plugins": supports_plugins(harness_id),
+    }
+
+
+def empty_installation_status(harness_id: str) -> tuple[HarnessDescriptor, dict[str, bool], dict]:
+    spec, flags = descriptor(harness_id), capability_flags(harness_id)
+    status = {
+        **asdict(spec), "status": "missing", "version": "", "source": "none",
+        "executable_path": "", "error": "", "can_uninstall": False,
+        "can_upgrade": False, "upgrade_error": "", "needs_node_runtime": False,
+        **flags, **asdict(HarnessUpdate()),
+    }
+    return spec, flags, status
+
+
+def close_persistent_native_clients(harness_id: str) -> None:
+    """Release persistent native client handles before npm replaces files on disk."""
+    if harness_id == "openclaw":
+        from .openclaw_session import OpenClawSessions
+        if OpenClawSessions._instance is not None:
+            OpenClawSessions._instance.close_all()
+    elif harness_id == "codex":
+        from nodes.codex_node.runtime.session_manager import CodexSessionManager
+        if CodexSessionManager._instance is not None:
+            CodexSessionManager._instance.close_all()
+    elif harness_id == "claude":
+        from .claude_sdk import ensure_sdk_on_path
+        if ensure_sdk_on_path():
+            from nodes.claude_node.runtime.session_manager import ClaudeSessionManager
+            if ClaudeSessionManager._instance is not None:
+                ClaudeSessionManager._instance.close_all()
+                ClaudeSessionManager._instance = None

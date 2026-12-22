@@ -13,7 +13,7 @@ from src.web_backend import provider_auth_api as api
 @pytest.fixture
 def probe(monkeypatch, tmp_path):
     monkeypatch.setattr(workbuddy, "runtime_lease", lambda target_id: nullcontext())
-    monkeypatch.setattr(workbuddy, "command_argv", lambda target_id: ["codebuddy"])
+    monkeypatch.setattr(workbuddy, "command_argv", lambda target_id, **_: ["codebuddy"])
     monkeypatch.setattr(workbuddy, "get_workspace_root", lambda: tmp_path)
 
 
@@ -58,7 +58,7 @@ def test_workbuddy_checks_readiness_without_prompt(probe, monkeypatch, response,
 
 
 def test_workbuddy_reports_missing_cli_without_starting_it(probe, monkeypatch):
-    def missing(target_id):
+    def missing(target_id, **_):
         raise install_manager.HarnessExecutableNotFound(target_id)
 
     monkeypatch.setattr(workbuddy, "command_argv", missing)
@@ -83,7 +83,8 @@ def test_workbuddy_launches_extensionless_npm_entrypoint(monkeypatch, tmp_path, 
     )
     shim = root / "codebuddy.cmd"
     shim.touch()
-    monkeypatch.setattr(install_manager.shutil, "which", {"node": "node-runtime", "codebuddy": str(shim)}.get)
+    monkeypatch.setattr(install_manager, "node_executable", lambda: "node-runtime")
+    monkeypatch.setattr(install_manager.shutil, "which", {"codebuddy": str(shim)}.get)
     assert install_manager.command_argv(target_id) == ["node-runtime", str(entry)]
 
 

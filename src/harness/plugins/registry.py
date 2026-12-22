@@ -6,6 +6,7 @@ from typing import Any
 
 from ..antigravity_environment import configure_native_environment
 from ..install_manager import command_argv, runtime_lease
+from ..node_runtime import configure_node_environment
 from ..registry import descriptor
 from .contracts import CliPluginCapabilities, CliPluginCatalog, CliPluginManager, PluginAction
 from .dsh_plugins import DeepSeekHarnessPluginManager
@@ -50,6 +51,8 @@ def supports_plugins(harness_id: str) -> bool:
 
 def _plugin_env(harness_id: str) -> dict[str, str]:
     env = os.environ.copy()
+    if descriptor(harness_id).installation == "npm":
+        configure_node_environment(env)
     if harness_id == "antigravity":
         configure_native_environment(env)
     elif harness_id == "hermes_agent":

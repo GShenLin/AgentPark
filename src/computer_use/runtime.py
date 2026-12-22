@@ -39,8 +39,8 @@ def owner_for_agent(agent) -> str:
         return owner
 
 
-def suspend_direct_session(owner: str, *, keep_hud: bool = True) -> tuple[str | None, str]:
-    return _direct_sessions.close(owner, keep_hud=keep_hud)
+def suspend_direct_session(owner: str, *, keep_hud: bool = True):
+    return _direct_sessions.suspend(owner, keep_hud=keep_hud)
 
 
 def close_agent_desktop_tasks(agent):

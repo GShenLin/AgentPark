@@ -98,6 +98,7 @@ def _run_server(app, *, host: str, port: int, log_config: dict, open_workspace: 
         _schedule_force_exit(reason)
 
     def _request_workspace_exit(reason: str = "workspace session exit requested") -> None:
+        app.state.workspace_exit_requested = True
         if not exit_requested.is_set():
             exit_requested.set()
             print(f"[server] {reason}", file=sys.stderr)
@@ -111,6 +112,7 @@ def _run_server(app, *, host: str, port: int, log_config: dict, open_workspace: 
 
     app.state.request_server_exit = _request_exit
     app.state.request_workspace_exit = _request_workspace_exit
+    app.state.workspace_exit_requested = False
     start_frozen_parent_exit_monitor(exit_func=_request_exit)
     start_env_parent_exit_monitor(exit_func=_request_exit)
     try:
@@ -144,6 +146,10 @@ def main(argv=None):
         sys.path.append(get_workspace_root())
     apply_project_process_environment()
     argv = list(argv or [])
+    if argv and argv[0] == "process-broker":
+        from src.process_broker.daemon import main as broker_main
+
+        raise SystemExit(broker_main(argv[1:]))
     if argv and argv[0] in {"doctor", "capabilities", "config", "chat", "acp"}:
         from src.cli import main as cli_main
 

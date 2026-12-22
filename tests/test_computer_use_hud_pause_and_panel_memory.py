@@ -270,3 +270,135 @@ def test_direct_session_manager_keeps_hud_alive_and_enforces_pause_and_stop(tmp_
     finally:
         mgr.close('owner1', keep_hud=False)
         hud.close()
+
+
+def test_shared_hud_stale_owner_idle_expire_does_not_clobber_active_owner(tmp_path):
+    class FakeHost:
+        def __init__(self, mailbox):
+            self.mailbox = mailbox
+            self.commands = []
+
+        def command(self, payload):
+            self.commands.append(payload)
+            return {'ok': True, 'hud_visible': bool(payload.get('visible'))}
+
+        def close(self):
+            pass
+
+    host = FakeHost(tmp_path)
+    hud = DesktopOverlayHud(host_factory=lambda: host)
+    mgr = DirectDesktopSessionManager(
+        idle_timeout_sec=0.08,
+        hud_factory=lambda: hud,
+        enabled=lambda: True,
+    )
+    try:
+        with mgr.call_scope('owner1', 'get_window_state', None, enable_os_hooks=False):
+            pass
+
+        # Owner2 takes over the shared HUD while owner1's idle timer is pending.
+        with mgr.call_scope('owner2', 'get_window_state', None, enable_os_hooks=False) as (tok2, _, _):
+            time.sleep(0.14)  # Let owner1's idle timer expire while owner2 is in flight.
+            assert hud.is_active_for(tok2)
+            assert not any(cmd.get('visible') is False for cmd in host.commands)
+
+        # Owner2 finishing must still be able to update status because HUD was not clobbered.
+        deadline = time.monotonic() + 0.5
+        while not any('等待下一步' in str(cmd.get('text', '')) for cmd in host.commands) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert any('等待下一步' in str(cmd.get('text', '')) for cmd in host.commands)
+
+        # Once owner2's own idle timer expires, HUD hides cleanly.
+        deadline = time.monotonic() + 0.5
+        while not any(cmd.get('visible') is False for cmd in host.commands) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert host.commands[-1].get('visible') is False
+    finally:
+        mgr.close('owner1', keep_hud=False)
+        mgr.close('owner2', keep_hud=False)
+        hud.close()
+
+
+def test_suspend_handoff_release_hides_only_if_unclaimed(tmp_path):
+    class FakeHost:
+        def __init__(self, mailbox):
+            self.mailbox = mailbox
+            self.commands = []
+
+        def command(self, payload):
+            self.commands.append(payload)
+            return {'ok': True, 'hud_visible': bool(payload.get('visible'))}
+
+        def close(self):
+            pass
+
+    host = FakeHost(tmp_path)
+    hud = DesktopOverlayHud(host_factory=lambda: host)
+    mgr = DirectDesktopSessionManager(
+        idle_timeout_sec=5.0,
+        hud_factory=lambda: hud,
+        enabled=lambda: True,
+    )
+    try:
+        # Case 1: Suspended with keep_hud=True, actor fails before claiming HUD -> release hides it.
+        with mgr.call_scope('owner1', 'get_window_state', None, enable_os_hooks=False):
+            pass
+        _reason, _detail, release = mgr.suspend('owner1', keep_hud=True)
+        assert not any(cmd.get('visible') is False for cmd in host.commands)
+        release()
+        assert host.commands[-1].get('visible') is False
+
+        # Case 2: Suspended with keep_hud=True, actor claims HUD -> release is a safe no-op.
+        host.commands.clear()
+        with mgr.call_scope('owner2', 'get_window_state', None, enable_os_hooks=False):
+            pass
+        _reason, _detail, release2 = mgr.suspend('owner2', keep_hud=True)
+        actor_token = HumanInterruptToken()
+        assert hud.start(actor_token, label='执行中: test')
+        release2()
+        assert hud.is_active_for(actor_token)
+        assert not any(cmd.get('visible') is False for cmd in host.commands)
+        hud.hide(token=actor_token)
+        assert host.commands[-1].get('visible') is False
+    finally:
+        mgr.close('owner1', keep_hud=False)
+        mgr.close('owner2', keep_hud=False)
+        hud.close()
+
+
+def test_tool_task_scope_exit_closes_direct_desktop_session(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.computer_use import runtime
+    from src.tool.tool_tasks import tool_task_scope
+
+    class FakeHost:
+        def __init__(self, mailbox):
+            self.mailbox = mailbox
+            self.commands = []
+
+        def command(self, payload):
+            self.commands.append(payload)
+            return {'ok': True, 'hud_visible': bool(payload.get('visible'))}
+
+        def close(self):
+            pass
+
+    host = FakeHost(tmp_path)
+    hud = DesktopOverlayHud(host_factory=lambda: host)
+    mgr = DirectDesktopSessionManager(
+        idle_timeout_sec=25.0,
+        hud_factory=lambda: hud,
+        enabled=lambda: True,
+    )
+    monkeypatch.setattr(runtime, '_direct_sessions', mgr)
+    agent = SimpleNamespace()
+    try:
+        with tool_task_scope(agent):
+            owner = runtime.owner_for_agent(agent)
+            with mgr.call_scope(owner, 'get_window_state', None, enable_os_hooks=False):
+                pass
+            assert not any(cmd.get('visible') is False for cmd in host.commands)
+        # Exiting tool_task_scope immediately hides the HUD without waiting for the 25s idle timeout.
+        assert host.commands[-1].get('visible') is False
+    finally:
+        hud.close()

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from src.harness.installation import external_npm_installation
 from src.harness.install_manager import resolve_command, runtime_lease
+from src.harness.node_runtime import configure_node_environment
 from src.harness.process import run_process
 from src.harness.updates import parse_cli_version
 from src.workspace_settings import get_workspace_root
@@ -21,6 +22,7 @@ class CodexExecutable:
     package_root: str = ""
 
     def configure_environment(self, env: dict[str, str]) -> None:
+        configure_node_environment(env)
         if self.package_root:
             for name in ("NPM", "BUN", "PNPM", "VITE_PLUS"):
                 env.pop(f"CODEX_MANAGED_BY_{name}", None)

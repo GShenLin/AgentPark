@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 from ipaddress import ip_address
 import os
+import re
 import socket
 from urllib.parse import urlsplit
 
@@ -38,6 +39,29 @@ class PeerGrant(Contract):
     graph_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
+_DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _validate_coordinator_host(value: str) -> str:
+    value = value.strip()
+    if not value:
+        return value
+    if "%" in value:
+        raise ValueError("Scoped IP addresses are not supported.")
+    try:
+        return str(ip_address(value))
+    except ValueError:
+        pass
+    host = value.lower()
+    labels = host.split(".")
+    if (len(host) > 253 or len(labels) < 2
+            or not all(_DOMAIN_LABEL.fullmatch(label) for label in labels)
+            or len(labels[-1]) < 2
+            or not (labels[-1].isalpha() or labels[-1].startswith("xn--"))):
+        raise ValueError(f"{value!r} is not a valid IP address or domain name.")
+    return host
+
+
 class DeviceSetup(Contract):
     enabled: bool = False
     server_ip: str = ""
@@ -46,16 +70,11 @@ class DeviceSetup(Contract):
     @field_validator("server_ip")
     @classmethod
     def validate_ip(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            return value
-        if "%" in value:
-            raise ValueError("Scoped IP addresses are not supported.")
-        return str(ip_address(value))
+        return _validate_coordinator_host(value)
 
     def connection_settings(self) -> "NetworkSettings":
         if self.enabled and not self.server_ip:
-            raise ValueError("请填写授权服务器 IP。")
+            raise ValueError("请填写授权服务器地址。")
         host = f"[{self.server_ip}]" if ":" in self.server_ip else self.server_ip
         return NetworkSettings(enabled=self.enabled, server_ip=self.server_ip,
                                signaling_url=f"wss://{host}/connect" if host else "",

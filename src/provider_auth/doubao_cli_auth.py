@@ -14,6 +14,8 @@ from typing import Any
 
 from src.file_transaction import atomic_write_text
 from src.harness.install_manager import managed_argv
+from src.harness.node_runtime import NodeRuntime, find_node_runtime
+from src.runtime_cancellation import CancellationRequested
 from .store import StoredAccount, save_account
 
 _AUTH_CANDIDATE_FILES = (
@@ -44,13 +46,10 @@ def doubao_cli_runtime_binary() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def doubao_cli_command_argv() -> list[str] | None:
-    try:
-        managed = managed_argv("doubao_cli")
-        if managed:
-            return managed
-    except (OSError, ValueError, RuntimeError):
-        pass
+def doubao_cli_command_argv(*, runtime: NodeRuntime | None = None) -> list[str] | None:
+    managed = managed_argv("doubao_cli", runtime=runtime) if runtime is not None else managed_argv("doubao_cli")
+    if managed is not None:
+        return managed
     found = shutil.which("doubao")
     if found:
         return [found]
@@ -76,7 +75,16 @@ def _find_local_auth_file(home: Path) -> Path | None:
 
 
 def _run_doubao_cli(args: list[str], *, timeout: float = 12.0) -> subprocess.CompletedProcess[str]:
-    argv = doubao_cli_command_argv()
+    try:
+        active_rt = find_node_runtime()
+        argv = doubao_cli_command_argv(runtime=active_rt)
+        env = os.environ.copy()
+        if active_rt is not None:
+            active_rt.configure_env(env)
+    except CancellationRequested:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise DoubaoCliAuthError(str(exc)) from exc
     if not argv:
         raise DoubaoCliAuthError("未检测到本机豆包 CLI（doubao），请先运行 npm install -g @bytedance/doubao-cli 安装。")
     kwargs: dict[str, Any] = {
@@ -85,6 +93,7 @@ def _run_doubao_cli(args: list[str], *, timeout: float = 12.0) -> subprocess.Com
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
+        "env": env,
         "stdin": subprocess.DEVNULL,
     }
     if sys.platform == "win32":
@@ -157,7 +166,14 @@ def _parse_status_output(stdout: str, stderr: str, returncode: int) -> dict[str,
 
 def read_doubao_cli_local_account() -> dict[str, Any]:
     checked = int(time.time())
-    executable = doubao_cli_executable()
+    executable: str | None = None
+    error: str | None = None
+    try:
+        executable = doubao_cli_executable()
+    except CancellationRequested:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        error = str(exc)
     installed = executable is not None
     home = doubao_cli_home_dir()
     auth_file = _find_local_auth_file(home)
@@ -165,7 +181,6 @@ def read_doubao_cli_local_account() -> dict[str, Any]:
     logged_in = False
     account: str | None = None
     auth_mode: str | None = None
-    error: str | None = None
 
     if installed:
         try:
@@ -299,7 +314,16 @@ class DoubaoCliLoginManager:
             return self._last_error
 
     def start(self) -> dict[str, Any]:
-        argv = doubao_cli_command_argv()
+        try:
+            active_rt = find_node_runtime()
+            argv = doubao_cli_command_argv(runtime=active_rt)
+            env = os.environ.copy()
+            if active_rt is not None:
+                active_rt.configure_env(env)
+        except CancellationRequested:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise DoubaoCliAuthError(str(exc)) from exc
         if not argv:
             raise DoubaoCliAuthError(
                 "未检测到本机豆包 CLI（doubao）。请先在上方「CLI 安装与更新」中安装，或运行 npm install -g @bytedance/doubao-cli。"
@@ -307,7 +331,7 @@ class DoubaoCliLoginManager:
         with self._lock:
             if self._running:
                 return {"started": False, "running": True, "message": "本机豆包 CLI 登录窗口已在运行中，请完成扫码或授权。"}
-            kwargs: dict[str, Any] = {"cwd": str(Path.home())}
+            kwargs: dict[str, Any] = {"cwd": str(Path.home()), "env": env}
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
             try:

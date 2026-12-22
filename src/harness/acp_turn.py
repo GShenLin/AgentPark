@@ -5,6 +5,7 @@ from collections.abc import Callable
 import inspect
 from pathlib import Path
 
+from src.harness.contracts import HarnessDetachRequested, HarnessTurnError
 from src.message_protocol import envelope_text
 from src.runtime_cancellation import raise_if_cancel_requested
 from .acp_content import build_acp_prompt_blocks
@@ -63,6 +64,7 @@ def run_acp_turn(
     target_id: str | None = None,
     tool_calls: dict[str, dict] | None = None,
     resumed_tools: dict[str, dict] | None = None,
+    on_commit_broker_state: Callable[[], None] | None = None,
 ):
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
@@ -80,6 +82,14 @@ def run_acp_turn(
         active_pending_tools = dict(tools)
         if on_pending_tools_update is not None:
             on_pending_tools_update(dict(active_pending_tools))
+
+    def _commit_broker_progress() -> None:
+        if on_commit_broker_state is not None:
+            on_commit_broker_state()
+            return
+        commit = getattr(client, "commit_broker_progress", None)
+        if callable(commit):
+            commit()
 
     while True:
         parser = AcpEvents(
@@ -143,6 +153,9 @@ def run_acp_turn(
 
         def poll() -> bool:
             nonlocal cancelling
+            detach_source = getattr(client, "detach_source", None)
+            if detach_source is not None and detach_source.is_set():
+                raise HarnessDetachRequested("Control-plane detach requested during ACP turn.")
             incoming = _take_pending_inputs(request)
             if steering_supported:
                 if incoming:
@@ -183,6 +196,10 @@ def run_acp_turn(
             host.on_poll = poll
         try:
             result = client.request("session/prompt", params, **options)
+        except HarnessDetachRequested:
+            _publish_pending(parser.all_active_tools())
+            _commit_broker_progress()
+            raise
         finally:
             if host is not None:
                 host.on_poll = None
@@ -200,12 +217,20 @@ def run_acp_turn(
             if parser.has_unfinished_tools():
                 raise RuntimeError("Antigravity HTTP 404 occurred with unfinished tool calls. Review their state before continuing.")
             if pending:
+                _publish_pending(parser.settle_background_tools())
+                _commit_broker_progress()
                 prompt, current_envelope = _combine_pending(pending)
             elif continued_after_not_found:
-                raise RuntimeError("Antigravity HTTP 404 persisted after one continuation on the same session.")
+                _publish_pending(parser.settle_background_tools())
+                _commit_broker_progress()
+                raise HarnessTurnError("Antigravity HTTP 404 persisted after one continuation on the same session.")
             elif not parser.completed_tool_in_prompt:
-                raise RuntimeError(f"Antigravity provider error: {ANTIGRAVITY_NOT_FOUND_WARNING.removeprefix('⚠ ')}")
+                _publish_pending(parser.settle_background_tools())
+                _commit_broker_progress()
+                raise HarnessTurnError(f"Antigravity provider error: {ANTIGRAVITY_NOT_FOUND_WARNING.removeprefix('⚠ ')}")
             else:
+                _publish_pending(parser.settle_background_tools())
+                _commit_broker_progress()
                 continued_after_not_found = True
                 prompt, current_envelope = ANTIGRAVITY_CONTINUE_PROMPT, None
                 events.emit({
@@ -222,10 +247,14 @@ def run_acp_turn(
             ):
                 suspended = parser.settle_suspended_tools()
                 _publish_pending(suspended)
+                _commit_broker_progress()
                 parser.record_usage(result)
                 parser.commit_message()
 
                 def question_interrupted():
+                    detach_source = getattr(client, "detach_source", None)
+                    if detach_source is not None and detach_source.is_set():
+                        raise HarnessDetachRequested("Control-plane detach requested during user question.")
                     pending.extend(_take_pending_inputs(request))
                     return bool(pending)
 
@@ -240,6 +269,7 @@ def run_acp_turn(
                     continue
             finished = parser.finish(result)
             _publish_pending(parser.suspended_tools)
+            _commit_broker_progress()
             return finished
         if result.get("stopReason") not in {"cancelled", "end_turn"}:
             raise RuntimeError(f"ACP turn ended before live input: {result.get('stopReason')}")
@@ -248,6 +278,7 @@ def run_acp_turn(
             parser.record_usage(result)
             parser.commit_message()
             _publish_pending(suspended)
+            _commit_broker_progress()
         else:
             parser.record_usage(result)
             parser.commit_progress()
@@ -256,4 +287,5 @@ def run_acp_turn(
                 events.tool(call_id=call_id, name=events.tools[call_id]["name"], phase="completed",
                             value="Cancelled to apply additional user input.", error=True)
             _publish_pending(parser.preserved_background_tools())
+            _commit_broker_progress()
         prompt, current_envelope = _combine_pending(pending)

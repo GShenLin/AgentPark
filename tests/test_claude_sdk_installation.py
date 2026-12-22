@@ -134,9 +134,12 @@ def test_extract_rejects_path_traversal_and_symlinks(tmp_path):
 
 
 def test_install_manager_wires_claude_sdk_lifecycle(tmp_path, monkeypatch):
+    from src.harness.node_runtime import NodeRuntime
+    fake_rt = NodeRuntime(Path("/node"), ("node", "npm-cli.js"), Path("/"), "24.0.0", "system")
     monkeypatch.setattr(manager, "get_workspace_root", lambda: str(tmp_path))
-    monkeypatch.setattr(manager, "npm_argv", lambda: ["node", "npm-cli.js"])
-    monkeypatch.setattr(manager.shutil, "which", lambda name: "/node" if name == "node" else None)
+    monkeypatch.setattr(manager, "resolve_node_runtime", lambda **kwargs: (fake_rt, ""))
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: fake_rt)
+    monkeypatch.setattr(manager, "node_executable", lambda: "/node")
 
     root = manager.install_root("claude")
     spec = descriptor("claude")

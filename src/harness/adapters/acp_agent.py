@@ -1,10 +1,19 @@
 """Run a registered native ACP target; never route its calls through a provider."""
 from dataclasses import replace
 import json
+from pathlib import Path
 
 from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.mcp.harness_bridge import build_acp_mcp_servers
+from src.process_broker import (
+    BrokerConflictError,
+    BrokerStaleWriterError,
+    BrokerStreamDisconnectedError,
+    get_workspace_process_broker,
+)
 
+from ..acp_broker_attach import commit_versioned_broker_state, record_broker_acp_ready, try_attach_broker_acp_session
+from ..contracts import AcpStatePersistError
 from ..acp_client import AcpClient
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
 from ..acp_events import AcpEvents
@@ -16,8 +25,8 @@ from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pe
 from ..acp_sessions import BRANCH_SELECTIONS_FILENAME, load_acp_branch_selections
 from ..acp_targets import TARGETS
 from ..acp_turn import run_acp_turn
-from ..install_manager import command_argv
-from ..registry import AGENTPARK_ACP
+from ..install_manager import command_argv, install_root, runtime_installations
+from ..registry import AGENTPARK_ACP, descriptor
 from .cli_session import string_field, write_json
 from .resident import ResidentCliAdapter
 
@@ -73,11 +82,115 @@ class Adapter(ResidentCliAdapter):
         else:
             self.remote_directive = ''
             self.host = AcpHostCapabilities(request.cwd, cancel_source=request.cancel_source)
-        self.client = client = AcpClient(
-            argv, cwd=request.cwd, env=env,
-            cancel_source=request.cancel_source, on_update=parser.handle,
-            on_client_request=self.host.handle_request, on_close=self.host.close,
-        )
+
+        broker = get_workspace_process_broker()
+        process_key = f"acp_agent:{request.state_dir.resolve()}"
+        sig_hash = self.broker_signature_hash(self._pending_signature) if self._pending_signature is not None else ""
+        pending_ctx = self._pending_context
+        detach_source = pending_ctx.values.get("detach_event") if pending_ctx is not None else None
+        if broker is not None:
+            existing = broker.inspect(process_key=process_key)
+            if existing is not None and try_attach_broker_acp_session(
+                self, broker, existing, target_id=target_id, selections=selections,
+                sig_hash=sig_hash, request=request, events=events,
+                startup_updates=startup_updates, detach_source=detach_source,
+            ):
+                return
+            if existing is not None:
+                proc_id = str(existing["process_id"])
+                observed_gen = int(existing.get("writer_generation") or 1)
+                pending_claim = getattr(self, "pending_claim", None)
+                has_pending_claim = (
+                    isinstance(pending_claim, tuple)
+                    and len(pending_claim) == 3
+                    and str(pending_claim[0]) == proc_id
+                )
+                is_owned = self.owned_broker_process_id == proc_id and self.owned_broker_generation is not None
+                if is_owned or has_pending_claim:
+                    expected_own_gen = int(pending_claim[1]) if has_pending_claim else int(self.owned_broker_generation)
+                    if observed_gen != expected_own_gen:
+                        self.superseded_process_id = proc_id
+                        self.pending_claim = None
+                        raise BrokerStaleWriterError(
+                            f"Writer ownership of Broker process {proc_id} advanced from "
+                            f"{expected_own_gen} to {observed_gen}."
+                        )
+                    target_gen = expected_own_gen
+                    existing_meta = existing.get("metadata") or {}
+                    if existing_meta.get("acp_ready") is False:
+                        # Our own process failed before publishing acp_ready=True (e.g. transient initial disk error).
+                        closed = broker.close_process(
+                            process_id=proc_id,
+                            writer_generation=target_gen,
+                            force_admin=False,
+                        )
+                    else:
+                        closed = broker.close_process(
+                            process_id=proc_id,
+                            writer_generation=target_gen,
+                            force_admin=True,
+                            require_idle=True,
+                            require_unattached=True,
+                        )
+                else:
+                    closed = broker.close_process(
+                        process_id=proc_id,
+                        writer_generation=observed_gen,
+                        force_admin=True,
+                        require_idle=True,
+                        require_unattached=True,
+                    )
+                if not closed and existing.get("alive"):
+                    raise BrokerConflictError(
+                        f"Refusing to replace live Broker ACP process {proc_id} "
+                        "while it is busy or owned by another control plane."
+                    )
+                if closed and (is_owned or has_pending_claim):
+                    self.owned_broker_process_id = ""
+                    self.owned_broker_generation = None
+                    self.pending_claim = None
+            primary_install = TARGETS[target_id].installation
+            installations = list(runtime_installations(primary_install))
+            lock_paths = [
+                str(install_root(item).parent / f"{item}.lock")
+                for item in installations
+                if descriptor(item).installation != "builtin"
+            ]
+            node_directory = str(Path(pending_ctx.node_directory).resolve()) if pending_ctx is not None else ""
+            self.client = client = AcpClient.open_broker(
+                broker,
+                process_key=process_key,
+                argv=argv,
+                cwd=request.cwd,
+                env=env,
+                signature=sig_hash,
+                metadata={
+                    "harness_id": "acp_agent",
+                    "installation": primary_install,
+                    "acp_target_id": target_id,
+                    "installations": installations,
+                    "installation_lock_paths": lock_paths,
+                    "state_dir": str(request.state_dir.resolve()),
+                    "node_directory": node_directory,
+                    "graph_id": request.graph_id,
+                    "node_id": request.node_instance_id,
+                    "session_id": request.session_id,
+                    "acp_ready": False,
+                },
+                cancel_source=request.cancel_source,
+                detach_source=detach_source,
+                on_update=parser.handle,
+                on_client_request=self.host.handle_request,
+                on_close=self.host.close,
+            )
+            self.owned_broker_process_id = client.broker_process_id
+            self.owned_broker_generation = client.writer_generation
+        else:
+            self.client = client = AcpClient(
+                argv, cwd=request.cwd, env=env,
+                cancel_source=request.cancel_source, on_update=parser.handle,
+                on_client_request=self.host.handle_request, on_close=self.host.close,
+            )
         client_capabilities = self.host.capabilities()
         if target_id == AGENTPARK_ACP.id:
             if self.remote_directive:
@@ -179,9 +292,23 @@ class Adapter(ResidentCliAdapter):
         if target_id == AGENTPARK_ACP.id:
             parser.on_state_update = self._handle_state_update
             client.on_update = parser.handle
-        write_json(state, {'session_id': sid, 'cwd': request.cwd})
-        self.session_state.save(request.state_dir)
-        (request.state_dir / BRANCH_SELECTIONS_FILENAME).unlink(missing_ok=True)
+        if getattr(client, "is_broker_backed", False):
+            record_broker_acp_ready(
+                client,
+                session_id=sid,
+                target_id=target_id,
+                capabilities=capabilities,
+                steering_supported=self.steering_supported,
+                prompt_capabilities=self.prompt_capabilities,
+                session_state=self.session_state,
+                state_dir=request.state_dir,
+                on_after_commit=lambda: write_json(state, {'session_id': sid, 'cwd': request.cwd}),
+            )
+            (request.state_dir / BRANCH_SELECTIONS_FILENAME).unlink(missing_ok=True)
+        else:
+            write_json(state, {'session_id': sid, 'cwd': request.cwd})
+            self.session_state.save(request.state_dir)
+            (request.state_dir / BRANCH_SELECTIONS_FILENAME).unlink(missing_ok=True)
 
     @staticmethod
     def _replay_state_only(sid: str, params: dict, updates: list[tuple[str, dict]]) -> None:
@@ -196,13 +323,30 @@ class Adapter(ResidentCliAdapter):
 
     def _handle_state_update(self, kind: str, update: dict) -> None:
         if self.session_state is not None and self.session_state.apply_update(kind, update):
-            if self.state_dir is not None:
-                self.session_state.save(self.state_dir)
+            if self.state_dir is not None and not getattr(self.client, "is_broker_backed", False):
+                try:
+                    self.session_state.save(self.state_dir)
+                except OSError as exc:
+                    raise AcpStatePersistError(f"Failed saving ACP session metadata: {exc}") from exc
 
     def _handle_pending_tools_update(self, pending_tools: dict) -> None:
         if self.session_state is not None and self.session_state.set_pending_tools(pending_tools):
-            if self.state_dir is not None:
-                self.session_state.save(self.state_dir)
+            if self.state_dir is not None and not getattr(self.client, "is_broker_backed", False):
+                try:
+                    self.session_state.save(self.state_dir)
+                except OSError as exc:
+                    raise AcpStatePersistError(f"Failed saving ACP pending tools: {exc}") from exc
+
+    def _commit_broker_state(self) -> None:
+        commit_versioned_broker_state(self.client, self.session_state, self.state_dir)
+
+    def _check_broker_transport(self) -> None:
+        if self.client is None or not getattr(self.client, "is_broker_backed", False):
+            return
+        if getattr(self.client, "broker_superseded", False):
+            raise BrokerStaleWriterError("Broker writer ownership superseded during interaction wait.")
+        if getattr(self.client, "broker_stream_lost", False):
+            raise BrokerStreamDisconnectedError("Broker stdout subscription disconnected during interaction wait.")
 
     def set_control(self, config_id: str, value: object) -> dict:
         if self.client is None or not self.client.is_alive() or self.session_state is None:
@@ -210,8 +354,7 @@ class Adapter(ResidentCliAdapter):
         fields_by_id = {item['id']: dict(item) for item in self.session_state.controls}
         updated = apply_control_value(self.client, self.session_id, fields_by_id, config_id, value)
         self.session_state.apply_control_result(list(updated.values()), config_id, value)
-        if self.state_dir is not None:
-            self.session_state.save(self.state_dir)
+        self._commit_broker_state()
         return self.session_state.to_dict()
 
     def turn(self, text, request, events):
@@ -229,10 +372,23 @@ class Adapter(ResidentCliAdapter):
         combined = '\n\n'.join(filter(None, (self.remote_directive, group_directive, request.instruction)))
         if combined != request.instruction:
             effective_request = replace(request, instruction=combined)
-        permission = NodePermission(effective_request, events, self.client.is_alive)
+        detach_source = getattr(self.client, "detach_source", None)
+        permission = NodePermission(
+            effective_request,
+            events,
+            self.client.is_alive,
+            detach_source=detach_source,
+            check_transport=self._check_broker_transport,
+        )
         if effective_request.approval_mode == 'yolo':
             permission = lambda call, interrupted, _offered=None: None if interrupted() else 'allow_once'
-        question = NodeQuestion(effective_request, events, self.client.is_alive)
+        question = NodeQuestion(
+            effective_request,
+            events,
+            self.client.is_alive,
+            detach_source=detach_source,
+            check_transport=self._check_broker_transport,
+        )
         if self.session_state is not None and self.session_state.target_id == AGENTPARK_ACP.id:
             # The native agent already received these as session instructions.
             # Keep them out of user history and leave slash commands intact.
@@ -248,7 +404,7 @@ class Adapter(ResidentCliAdapter):
                 except ValueError as exc:
                     raise AcpClientRpcError(-32602, str(exc)) from exc
             self.client.on_client_request = handle_request
-        return run_acp_turn(
+        result = run_acp_turn(
             self.client,
             self.session_id,
             text,
@@ -266,4 +422,6 @@ class Adapter(ResidentCliAdapter):
             target_id=self.session_state.target_id if self.session_state is not None else None,
             tool_calls=self._known_tool_calls,
             resumed_tools=self._known_resumed_tools,
+            on_commit_broker_state=self._commit_broker_state,
         )
+        return result

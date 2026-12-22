@@ -59,7 +59,7 @@ def test_capability_flags_match_interactive_and_plugin_harnesses():
 
 
 def test_interactive_launch_spec_uses_cli_specific_arguments(monkeypatch):
-    monkeypatch.setattr("src.harness.terminal_launch.command_argv", lambda hid: [f"/bin/{hid}"])
+    monkeypatch.setattr("src.harness.terminal_launch.command_argv", lambda hid, **_: [f"/bin/{hid}"])
     monkeypatch.setattr("src.harness.hermes_pm.environment", lambda: {"HERMES_FLAG": "1"})
 
     dsh_argv, _ = interactive_launch_spec("deepseek_harness")
@@ -90,7 +90,7 @@ def test_launch_harness_terminal_spawns_new_console_on_windows(monkeypatch, tmp_
         return _FakeProc()
 
     monkeypatch.setattr("src.harness.terminal_launch.os.name", "nt")
-    monkeypatch.setattr("src.harness.terminal_launch.command_argv", lambda hid: ["node.exe", "dsh.js"])
+    monkeypatch.setattr("src.harness.terminal_launch.command_argv", lambda hid, **_: ["node.exe", "dsh.js"])
     monkeypatch.setattr("src.harness.terminal_launch.get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr("src.harness.terminal_launch.subprocess.Popen", _fake_popen)
     monkeypatch.setattr("src.harness.terminal_launch.subprocess.CREATE_NEW_CONSOLE", 16, raising=False)

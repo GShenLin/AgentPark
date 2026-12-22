@@ -24,8 +24,8 @@ class HarnessJobs:
 
     def start(self, harness_id: str, action: str) -> dict:
         require_installable(harness_id)
-        if action not in {"install", "upgrade", "uninstall"}:
-            raise ValueError("Harness action must be install, upgrade or uninstall.")
+        if action not in {"install", "upgrade", "uninstall", "prepare_runtime"}:
+            raise ValueError("Harness action must be install, upgrade, uninstall or prepare_runtime.")
         with self._lock:
             if any(job["harness_id"] == harness_id and job["status"] == "running" for job in self._jobs.values()):
                 raise RuntimeError("A Harness installation job is already running.")
@@ -44,5 +44,8 @@ class HarnessJobs:
             update = {"status": "completed", **result}
         except Exception as exc:
             update = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            restore_errors = getattr(exc, "restore_errors", None)
+            if isinstance(restore_errors, list) and restore_errors:
+                update["restore_errors"] = restore_errors
         with self._lock:
             job.update(update)

@@ -210,6 +210,11 @@ def tool_task_scope(agent):
     try:
         yield
     finally:
-        registry = getattr(agent, "_tool_task_registry", None)
-        if registry is not None:
-            registry.close()
+        try:
+            registry = getattr(agent, "_tool_task_registry", None)
+            if registry is not None:
+                registry.close()
+        finally:
+            if getattr(agent, "_computer_use_owner", None):
+                from src.computer_use.runtime import close_agent_desktop_tasks
+                close_agent_desktop_tasks(agent)

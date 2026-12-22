@@ -8,6 +8,7 @@ from typing import Any, TextIO
 
 from src.mcp.bridge_endpoint import resolve_local_mcp_endpoint
 from src.mcp.caller_context_headers import encode_caller_header_value
+from src.mcp.stdio_bridge_recovery import default_reconnect_timeout_sec, post_with_recovery
 from src.providers.curl_transport import CurlHttpError, CurlHttpTransport, CurlTransportError
 
 DEFAULT_BRIDGE_TIMEOUT_SEC = 180.0
@@ -91,12 +92,14 @@ class StdioMcpBridge:
         extra_headers: dict[str, str] | None = None,
         allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | list[str] | None = None,
         timeout_sec: float = DEFAULT_BRIDGE_TIMEOUT_SEC,
+        reconnect_timeout_sec: float | None = None,
         transport: CurlHttpTransport | None = None,
     ) -> None:
         raw_endpoint = str(endpoint or resolve_local_mcp_endpoint()).strip()
         if raw_endpoint.endswith("/mcp"):
             raw_endpoint += "/"
         self.endpoint = raw_endpoint
+        self._explicit_endpoint = endpoint is not None
         self.graph_id = str(graph_id or "").strip()
         self.node_id = str(node_id or "").strip()
         self.agent_session_id = str(agent_session_id or "").strip()
@@ -112,8 +115,15 @@ class StdioMcpBridge:
             else None
         )
         self.timeout_sec = float(timeout_sec)
+        self.reconnect_timeout_sec = (
+            max(0.0, float(reconnect_timeout_sec))
+            if reconnect_timeout_sec is not None
+            else default_reconnect_timeout_sec()
+        )
         self.transport = transport or CurlHttpTransport()
         self.session_id = ""
+        self._init_line = ""
+        self._initialized_notification_line = ""
 
     def _filter_reply_payload(self, method: str, payload: Any) -> Any:
         if self.allowed_tools is None or method != "tools/list" or not isinstance(payload, dict):
@@ -178,23 +188,20 @@ class StdioMcpBridge:
                         ensure_ascii=False,
                     )
                 ]
-        headers = build_bridge_headers(
-            graph_id=self.graph_id,
-            node_id=self.node_id,
-            agent_session_id=self.agent_session_id,
-            dispatch_id=self.dispatch_id,
-            session_id=self.session_id,
-            extra_headers=self.extra_headers,
-        )
+        if method == "initialize":
+            self._init_line = line
+        elif method == "notifications/initialized":
+            self._initialized_notification_line = line
+
         try:
-            response = self.transport.request(
-                url=self.endpoint,
-                method="POST",
-                headers=headers,
-                body=line.encode("utf-8"),
-                timeout_sec=self.timeout_sec,
+            response = post_with_recovery(
+                self,
+                line,
+                method=method,
+                request_id=request_id if has_id else None,
+                extract_sse=extract_sse_json_messages,
+                response_header=_response_header,
             )
-            response.raise_for_status()
         except (CurlHttpError, CurlTransportError, Exception) as exc:
             if not has_id:
                 return []
@@ -225,6 +232,34 @@ class StdioMcpBridge:
         parsed: Any = json.loads(text)
         return [json.dumps(self._filter_reply_payload(method, parsed), ensure_ascii=False)]
 
+    def _refresh_local_endpoint(self) -> None:
+        if self._explicit_endpoint:
+            return
+        refreshed = str(resolve_local_mcp_endpoint()).strip()
+        if refreshed.endswith("/mcp"):
+            refreshed += "/"
+        if refreshed:
+            self.endpoint = refreshed
+
+    def _send_once(self, line: str, *, session_id: str | None = None, timeout_sec: float | None = None):
+        headers = build_bridge_headers(
+            graph_id=self.graph_id,
+            node_id=self.node_id,
+            agent_session_id=self.agent_session_id,
+            dispatch_id=self.dispatch_id,
+            session_id=self.session_id if session_id is None else session_id,
+            extra_headers=self.extra_headers,
+        )
+        response = self.transport.request(
+            url=self.endpoint,
+            method="POST",
+            headers=headers,
+            body=line.encode("utf-8"),
+            timeout_sec=self.timeout_sec if timeout_sec is None else timeout_sec,
+        )
+        response.raise_for_status()
+        return response
+
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
         """Process JSON-RPC requests until EOF on stdin."""
         if stdin is None and hasattr(sys.stdin, "reconfigure"):
@@ -254,8 +289,9 @@ def main() -> int:
         if not isinstance(parsed_headers, dict):
             raise ValueError("AGENTPARK_MCP_HEADERS_JSON must be a JSON object.")
         extra_headers = {str(k): str(v) for k, v in parsed_headers.items()}
+    explicit_url = str(os.environ.get("AGENTPARK_MCP_URL") or "").strip() or None
     bridge = StdioMcpBridge(
-        endpoint=resolve_local_mcp_endpoint(),
+        endpoint=explicit_url,
         graph_id=str(os.environ.get("AGENTPARK_GRAPH_ID") or ""),
         node_id=str(os.environ.get("AGENTPARK_NODE_ID") or ""),
         agent_session_id=str(os.environ.get("AGENTPARK_SESSION_ID") or ""),

@@ -10,7 +10,8 @@ from src.workspace_settings import get_workspace_root
 from .acp_client import AcpClient
 from .acp_targets import TARGETS, parse_config
 from .install_manager import command_argv, runtime_lease
-from .registry import AGENTPARK_ACP
+from .node_runtime import configure_node_environment
+from .registry import AGENTPARK_ACP, descriptor
 
 
 def _string(obj, key):
@@ -264,6 +265,8 @@ def discover_session_state(config, change=None, *, command_settle_seconds: float
 
     with runtime_lease(target.installation):
         env = os.environ.copy()
+        if descriptor(target.installation).installation == "npm":
+            configure_node_environment(env)
         target.configure_env(env)
         args = target.launch_args("interactive", discovery=True)
         client = AcpClient([*command_argv(target.installation), *args], cwd=cwd, env=env,

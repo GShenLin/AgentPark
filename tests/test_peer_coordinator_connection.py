@@ -186,3 +186,36 @@ def test_real_failed_proxy_then_recovered_proxy(monkeypatch, caplog):
                 assert 'trying direct' not in caplog.text
 
     asyncio.run(scenario())
+
+
+def test_untrusted_tls_certificate_reports_clear_coordinator_error(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+    from src.peer_network import service as peer_service
+    from src.peer_network.contracts import DeviceSetup
+
+    @asynccontextmanager
+    async def failing_connection(*args, **kwargs):
+        raise ssl.SSLCertVerificationError('certificate verify failed')
+        yield
+
+    monkeypatch.setattr(peer_service, 'coordinator_connection', failing_connection)
+    svc = peer_service.PeerNetworkService(tmp_path, lambda grant, call: None)
+    svc.store.settings = DeviceSetup(enabled=True, server_ip='203.0.113.10').connection_settings()
+
+    async def scenario():
+        recorded = asyncio.Event()
+        real_sleep = asyncio.sleep
+
+        async def stop_after_first_retry(delay):
+            recorded.set()
+            await real_sleep(60)
+
+        monkeypatch.setattr(peer_service.asyncio, 'sleep', stop_after_first_retry)
+        task = asyncio.create_task(svc.run())
+        await asyncio.wait_for(recorded.wait(), 5)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert 'TLS 证书不受本机信任' in svc.coordinator_error
+    assert svc.enrollment_state == 'disconnected'

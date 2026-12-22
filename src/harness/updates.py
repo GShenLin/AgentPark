@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 from typing import Literal
 
-from .npm import npm_argv
+from src.runtime_cancellation import CancellationRequested
+from .node_runtime import NodeRuntime, resolve_node_runtime
 from .process import run_process
 from .registry import descriptor
 
@@ -70,23 +71,29 @@ def parse_cli_version(harness_id: str, cli_version: str) -> str:
     return match.group("version")
 
 
-def latest_version(package: str, cwd: str) -> str:
+def latest_version(package: str, cwd: str, *, runtime: NodeRuntime | None = None) -> str:
+    active = runtime if runtime is not None else resolve_node_runtime(auto_install=False)[0]
+    env = active.process_env()
+    kwargs = {"env": env} if env is not None else {}
     output = run_process(
-        [*npm_argv(), "view", package + "@latest", "version", "--json",
+        [*active.npm_argv, "view", package + "@latest", "version", "--json",
          "--prefer-online", "--fetch-retries=0", "--fetch-timeout=15000"],
-        cwd=cwd, timeout=20,
+        cwd=cwd, timeout=20, **kwargs,
     )
     version = json.loads(output)
     version_key(version)
     return version
 
 
-def check_updates(harness_id: str, root: Path, info: dict, *, cwd: str) -> dict:
+def check_updates(harness_id: str, root: Path, info: dict, *, cwd: str,
+                  runtime: NodeRuntime | None = None) -> dict:
     current = latest = ""
     try:
         current = installed_version(harness_id, root, info["version"], package=info["package"])
-        latest = latest_version(info["package"], str(root) if root.exists() else cwd)
+        latest = latest_version(info["package"], str(root) if root.exists() else cwd, runtime=runtime)
         state = "available" if version_key(latest) > version_key(current) else "current"
         return asdict(HarnessUpdate(current, latest, state))
+    except CancellationRequested:
+        raise
     except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
         return asdict(HarnessUpdate(current, latest, "error", str(exc)))

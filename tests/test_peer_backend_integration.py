@@ -50,6 +50,9 @@ def test_peer_operations_reach_real_backend_queue_with_remote_identity(monkeypat
     saved = client.put("/api/peers/settings", json={"enabled": False, "server_ip": "203.0.113.10", "display_name": "工作电脑"})
     assert saved.status_code == 200
     assert saved.json()["settings"] == {"enabled": False, "server_ip": "203.0.113.10", "display_name": "工作电脑"}
+    saved_domain = client.put("/api/peers/settings", json={"enabled": False, "server_ip": "Coord.Example.COM", "display_name": "工作电脑"})
+    assert saved_domain.status_code == 200
+    assert saved_domain.json()["settings"] == {"enabled": False, "server_ip": "coord.example.com", "display_name": "工作电脑"}
     assert client.put("/api/peers/settings", json={"enabled": True, "access_token": "old-key"}).status_code == 400
     assert client.put("/api/peers/settings", json={"enabled": True, "server_ip": "https://example.com"}).status_code == 400
     assert client.put("/api/peers/settings", json={"enabled": True, "server_ip": ""}).status_code == 400

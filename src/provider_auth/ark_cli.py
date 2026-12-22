@@ -11,19 +11,18 @@ from pathlib import Path
 from typing import Any
 
 from src.harness.install_manager import managed_argv
+from src.harness.node_runtime import NodeRuntime, find_node_runtime
+from src.runtime_cancellation import CancellationRequested
 from .store import StoredAccount
 
 class ArkOAuthError(RuntimeError):
     """Raised when Volcengine Ark SSO login or local CLI sync fails."""
 
 
-def arkcli_command_argv() -> list[str] | None:
-    try:
-        managed = managed_argv("ark_cli")
-        if managed:
-            return managed
-    except (OSError, ValueError, RuntimeError):
-        pass
+def arkcli_command_argv(*, runtime: NodeRuntime | None = None) -> list[str] | None:
+    managed = managed_argv("ark_cli", runtime=runtime) if runtime is not None else managed_argv("ark_cli")
+    if managed is not None:
+        return managed
     external = shutil.which("arkcli")
     return [external] if external else None
 
@@ -40,8 +39,11 @@ def arkcli_home_dir() -> Path:
     return (Path.home() / ".arkcli").resolve()
 
 
-def _arkcli_env() -> dict[str, str]:
+def _arkcli_env(*, runtime: NodeRuntime | None = None) -> dict[str, str]:
     env = os.environ.copy()
+    active = runtime if runtime is not None else find_node_runtime()
+    if active is not None:
+        active.configure_env(env)
     env["ARKCLI_NO_UPDATE_NOTIFIER"] = "1"
     env["ARKCLI_CALLER_TYPE"] = "ai_agent"
     env["ARKCLI_CALLER_NAME"] = "agentpark"
@@ -50,7 +52,14 @@ def _arkcli_env() -> dict[str, str]:
 
 
 def _run_arkcli(args: list[str], *, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
-    argv = arkcli_command_argv()
+    try:
+        active_rt = find_node_runtime()
+        argv = arkcli_command_argv(runtime=active_rt)
+        env = _arkcli_env(runtime=active_rt)
+    except CancellationRequested:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ArkOAuthError(str(exc)) from exc
     if not argv:
         raise ArkOAuthError("未检测到本机 arkcli，请先安装 @volcengine/ark-cli。")
     kwargs: dict[str, Any] = {
@@ -59,7 +68,7 @@ def _run_arkcli(args: list[str], *, timeout: float = 15.0) -> subprocess.Complet
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
-        "env": _arkcli_env(),
+        "env": env,
         "stdin": subprocess.DEVNULL,
     }
     if sys.platform == "win32":
@@ -198,7 +207,14 @@ def _resolve_local_ark_api_key(home: Path, active_profile_name: str = "") -> str
 
 def read_ark_local_account() -> dict[str, Any]:
     checked = int(time.time())
-    executable = arkcli_executable()
+    executable: str | None = None
+    error: str | None = None
+    try:
+        executable = arkcli_executable()
+    except CancellationRequested:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        error = str(exc)
     installed = executable is not None
     home = arkcli_home_dir()
     details: list[dict[str, str]] = []
@@ -206,7 +222,6 @@ def read_ark_local_account() -> dict[str, Any]:
     account: str | None = None
     plan: str | None = None
     auth_mode: str | None = None
-    error: str | None = None
     expired = False
 
     whoami: dict[str, Any] | None = None

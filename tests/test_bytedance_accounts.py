@@ -237,7 +237,7 @@ def test_doubao_cli_inspection_sync_apply_and_login_route(isolated_env, monkeypa
 
 
 def test_ark_login_requires_cli_without_creating_an_unlinked_account(isolated_env, monkeypatch):
-    monkeypatch.setattr(ark_cli, "arkcli_command_argv", lambda: None)
+    monkeypatch.setattr(ark_cli, "arkcli_command_argv", lambda **_: None)
     with pytest.raises(service.ProviderAuthorizationError, match="arkcli"):
         service.start_login("doubao")
     assert list_accounts("doubao") == []

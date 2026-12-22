@@ -25,7 +25,7 @@ from src.harness.process_manager import HarnessProcesses
 
 class HarnessOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["install", "upgrade", "uninstall"]
+    action: Literal["install", "upgrade", "uninstall", "prepare_runtime"]
 
 
 class AcpDiscovery(BaseModel):

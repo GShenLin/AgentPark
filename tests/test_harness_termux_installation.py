@@ -8,6 +8,7 @@ import pytest
 
 from src.harness import install_manager as manager, updates
 from src.harness.installation import external_npm_installation
+from src.harness.node_runtime import NodeRuntime
 
 TERMUX_PACKAGE = "@mmmbuto/codex-cli-termux"
 
@@ -58,8 +59,10 @@ def test_launcher_selects_termux_package_even_with_official_package_present(term
 @pytest.mark.parametrize("latest,state", [("0.153.3", "current"), ("0.153.4", "available")])
 def test_check_queries_installed_distribution(termux_installation, monkeypatch, latest, state):
     _, _, launcher, _ = termux_installation
+    fake_rt = NodeRuntime(Path("/node"), ("npm",), Path("/"), "24.0.0", "system")
     monkeypatch.setattr(manager, "run_process", lambda *args, **kwargs: "codex-cli 0.153.3")
-    monkeypatch.setattr(updates, "npm_argv", lambda: ["npm"])
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: fake_rt)
+    monkeypatch.setattr(updates, "resolve_node_runtime", lambda **kwargs: (fake_rt, ""))
     queries = []
 
     def registry(argv, **kwargs):
@@ -85,8 +88,10 @@ def test_upgrade_preserves_termux_package_prefix_scope_and_sessions(termux_insta
     prefix, base, _, global_install = termux_installation
     marker = prefix / "session.json"
     marker.write_text("preserve", encoding="utf-8")
-    monkeypatch.setattr(manager, "npm_argv", lambda: ["npm"])
-    monkeypatch.setattr(updates, "npm_argv", lambda: ["npm"])
+    fake_rt = NodeRuntime(Path("/node"), ("npm",), Path("/"), "24.0.0", "system")
+    monkeypatch.setattr(manager, "resolve_node_runtime", lambda **kwargs: (fake_rt, ""))
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: fake_rt)
+    monkeypatch.setattr(updates, "resolve_node_runtime", lambda **kwargs: (fake_rt, ""))
     queries = []
     installs = []
 

@@ -12,6 +12,7 @@ import uuid
 
 from .adapters.cli_session import write_json
 from .config import CliRunRequest
+from .node_runtime import configure_node_environment
 from .openclaw_gateway import OpenClawGateway
 from .reasoning_config import reasoning_options
 from .responses_gateway import HarnessResponsesGateway
@@ -112,6 +113,7 @@ class OpenClawSessions:
                "OPENCLAW_CONFIG_PATH": str(config_path), "AGENTPARK_HARNESS_TOKEN": lease.token,
                "AGENTPARK_OPENCLAW_TOKEN": token, "OPENCLAW_DISABLE_BONJOUR": "1",
                "OPENCLAW_SKIP_CHANNELS": "1", "OPENCLAW_NO_RESPAWN": "1"}
+        configure_node_environment(env)
         session.client = self.client_factory(argv, cwd=request.cwd, env=env, port=port, token=token)
 
     def _close(self, session: _Session) -> None:

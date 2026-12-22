@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from src.harness.contracts import HarnessDetachRequested
 from src.runtime_cancellation import raise_if_cancel_requested
 from src.user_interaction_schema import normalize_interaction_schema
 from src.user_interaction_notice import interaction_notice
@@ -63,10 +64,12 @@ def format_acp_question_answer(questions: list[dict[str, Any]], response: dict[s
 class NodeQuestion:
     timeout = 300
 
-    def __init__(self, request, events, alive):
+    def __init__(self, request, events, alive, detach_source=None, check_transport=None):
         self.request = request
         self.events = events
         self.alive = alive
+        self.detach_source = detach_source
+        self.check_transport = check_transport
 
     def __call__(self, suspended_tools: dict[str, dict[str, Any]], interrupted, assistant_text: str = "") -> str | None:
         questions = extract_acp_questions(suspended_tools)
@@ -106,7 +109,11 @@ class NodeQuestion:
         try:
             self.events.emit(interaction_notice(item, "user_interaction_created"))
             while True:
+                if self.detach_source is not None and self.detach_source.is_set():
+                    raise HarnessDetachRequested("Control-plane detach requested while waiting for user answer.")
                 raise_if_cancel_requested(req.cancel_source)
+                if self.check_transport is not None:
+                    self.check_transport()
                 if not self.alive():
                     raise RuntimeError("ACP runtime exited while waiting for user answer.")
                 if interrupted():

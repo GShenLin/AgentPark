@@ -2,8 +2,8 @@ use crate::bridges::hud_bridge_script;
 use crate::geometry::Rect;
 use crate::webview2_policy::attach_permission_policy;
 use crate::win32_native::{
-    configure_overlay_window, set_exclude_from_capture, set_physical_bounds_noactivate,
-    show_inactive_topmost, DisplayInfo,
+    configure_overlay_window, hide_window_native, is_window_visible_native,
+    set_exclude_from_capture, set_physical_bounds_noactivate, show_inactive_topmost, DisplayInfo,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -39,9 +39,18 @@ pub fn emit_mailbox_signal(mailbox: &Path, seq: &AtomicU64, filename: &str, reas
 }
 
 pub fn hide_hud(app: &AppHandle, hud_visible: &AtomicBool) {
-    hud_visible.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
+        if let Ok(hwnd) = win.hwnd() {
+            hide_window_native(hwnd);
+        }
         let _ = win.hide();
+        let still_visible = win
+            .hwnd()
+            .map(is_window_visible_native)
+            .unwrap_or(false);
+        hud_visible.store(still_visible, Ordering::SeqCst);
+    } else {
+        hud_visible.store(false, Ordering::SeqCst);
     }
 }
 
@@ -121,10 +130,13 @@ pub fn apply_hud_command(
         let _ = hud.eval(&format!(
             "window.__apHudUpdate && window.__apHudUpdate({payload})"
         ));
-        if let Ok(hwnd) = hud.hwnd() {
+        let shown = if let Ok(hwnd) = hud.hwnd() {
             show_inactive_topmost(hwnd);
-        }
-        hud_visible.store(true, Ordering::SeqCst);
+            is_window_visible_native(hwnd)
+        } else {
+            false
+        };
+        hud_visible.store(shown, Ordering::SeqCst);
     } else {
         hide_hud(app, hud_visible);
     }

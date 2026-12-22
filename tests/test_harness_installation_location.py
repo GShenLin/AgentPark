@@ -100,9 +100,12 @@ def test_external_permission_failure_does_not_create_workspace_copy(tmp_path, mo
     monkeypatch.setattr(manager, "get_workspace_root", lambda: str(tmp_path))
     monkeypatch.setattr(manager.shutil, "which", lambda name: str(launcher))
     monkeypatch.setattr(manager, "upgrade_installation", lambda key, root: external_npm_installation(key, str(launcher), windows=True))
-    monkeypatch.setattr(manager, "command_argv", lambda key: ["node", "pi.js"])
-    monkeypatch.setattr(manager, "npm_argv", lambda: ["npm"])
-    monkeypatch.setattr(manager, "latest_version", lambda *args: "1.1.0")
+    from src.harness.node_runtime import NodeRuntime
+    fake_rt = NodeRuntime(Path("/node"), ("npm",), Path("/"), "24.0.0", "system")
+    monkeypatch.setattr(manager, "command_argv", lambda key, **_: ["node", "pi.js"])
+    monkeypatch.setattr(manager, "resolve_node_runtime", lambda **kwargs: (fake_rt, ""))
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: fake_rt)
+    monkeypatch.setattr(manager, "latest_version", lambda *args, **kwargs: "1.1.0")
     def run(argv, **kwargs):
         if "--version" in argv:
             return "1.0.0"

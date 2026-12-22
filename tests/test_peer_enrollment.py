@@ -45,7 +45,7 @@ def test_device_chat_subprotocol_is_opt_in_for_new_devices():
                 assert ws.receive_json()["kind"] == "pairing_directory"
 
 
-def test_ip_only_setup_derives_secure_endpoints_and_rejects_injected_configuration():
+def test_host_setup_derives_secure_endpoints_and_rejects_injected_configuration():
     settings = DeviceSetup(enabled=True, server_ip=" 203.0.113.10 ").connection_settings()
     assert settings.signaling_url == "wss://203.0.113.10/connect"
     assert settings.stun_urls == ["stun:203.0.113.10:3478"]
@@ -53,7 +53,27 @@ def test_ip_only_setup_derives_secure_endpoints_and_rejects_injected_configurati
     ipv6 = DeviceSetup(enabled=True, server_ip="2001:db8::1").connection_settings()
     assert ipv6.signaling_url == "wss://[2001:db8::1]/connect"
     assert ipv6.stun_urls == ["stun:[2001:db8::1]:3478"]
-    for value in ["http://203.0.113.10", "example.com", "203.0.113.10:80", "1.2.3.4/connect", "fe80::1%eth0"]:
+    domain = DeviceSetup(enabled=True, server_ip=" Coord.Example.COM ").connection_settings()
+    assert domain.server_ip == "coord.example.com"
+    assert domain.signaling_url == "wss://coord.example.com/connect"
+    assert domain.stun_urls == ["stun:coord.example.com:3478"]
+    for value in [
+        "http://203.0.113.10",
+        "https://coord.example.com",
+        "coord.example.com:443",
+        "203.0.113.10:80",
+        "1.2.3.4/connect",
+        "coord.example.com/connect",
+        "fe80::1%eth0",
+        "localhost",
+        "999.999.999.999",
+        "1.2.3.4.5",
+        ".example.com",
+        "example.com.",
+        "-bad.example.com",
+        "bad-.example.com",
+        "user@example.com",
+    ]:
         with pytest.raises(ValidationError):
             DeviceSetup(enabled=True, server_ip=value)
     with pytest.raises(ValueError):

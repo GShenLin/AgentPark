@@ -3,6 +3,7 @@ import inspect
 import json
 import time
 
+from src.harness.contracts import HarnessDetachRequested
 from src.runtime_cancellation import raise_if_cancel_requested
 from src.user_interaction_notice import interaction_notice
 from src.user_interaction_store import close_pending_interaction, create_node_interaction, read_interaction_request
@@ -78,8 +79,9 @@ def permission_outcome(params, decide):
 class NodePermission:
     timeout = 300
 
-    def __init__(self, request, events, alive):
+    def __init__(self, request, events, alive, detach_source=None, check_transport=None):
         self.request, self.events, self.alive = request, events, alive
+        self.detach_source, self.check_transport = detach_source, check_transport
 
     def __call__(self, call, interrupted, options=None):
         req = self.request
@@ -115,7 +117,11 @@ class NodePermission:
         try:
             self.events.emit(interaction_notice(item, 'user_interaction_created'))
             while True:
+                if self.detach_source is not None and self.detach_source.is_set():
+                    raise HarnessDetachRequested('Control-plane detach requested while waiting for tool permission.')
                 raise_if_cancel_requested(req.cancel_source)
+                if self.check_transport is not None:
+                    self.check_transport()
                 if not self.alive():
                     raise RuntimeError('ACP runtime exited while waiting for tool permission.')
                 if interrupted():

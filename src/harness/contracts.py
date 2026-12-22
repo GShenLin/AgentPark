@@ -31,6 +31,18 @@ class HarnessResult:
     metadata: dict
 
 
+class HarnessTurnError(RuntimeError):
+    """Turn-level model/provider error where the resident CLI process remains healthy."""
+
+
+class HarnessDetachRequested(Exception):
+    """Control-plane detach requested (e.g. server restart); keep Broker child alive."""
+
+
+class AcpStatePersistError(RuntimeError):
+    """Raised when persisting ACP session state/journal fails while the Broker child remains healthy."""
+
+
 class HarnessAdapter(Protocol):
     def prepare(self, context: HarnessContext) -> object: ...
     def is_alive(self) -> bool: ...

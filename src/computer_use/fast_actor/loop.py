@@ -408,6 +408,9 @@ class FastDesktopActor:
                 close_vision()
             if hud_attached and hud is not None:
                 self.service.remove_listener(hud)
-                hud.hide()
+                if reused_shared_hud:
+                    hud.hide(token=active_token)
+                else:
+                    hud.hide()
             if self.hud is None and hud is not None and not reused_shared_hud:
                 hud.close()

@@ -18,11 +18,16 @@ pub fn decode_tray_icons() -> (Image<'static>, Image<'static>) {
         )
         .to_rgba8();
     let normal = Image::new_owned(img.into_raw(), TRAY_ICON_SIZE, TRAY_ICON_SIZE);
-    let hidden = Image::new_owned(
-        vec![0u8; (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize],
-        TRAY_ICON_SIZE,
-        TRAY_ICON_SIZE,
-    );
+    // Windows treats a 32-bpp HICON whose alpha bytes are all zero as a legacy
+    // non-alpha icon and falls back to the 1-bpp AND mask. `tray-icon`'s
+    // `RgbaIcon::into_windows_icon` builds a broken AND mask (`0u8.wrapping_sub(255) == 0x01`),
+    // causing an all-zero RGBA buffer to render as a solid black square.
+    // A single invisible (0, 0, 0, 1) corner pixel forces Windows/WIC to use the
+    // 32-bpp ARGB alpha channel so the tray slot stays transparent while keeping
+    // its position and click target during unread flashing.
+    let mut hidden_rgba = vec![0u8; (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize];
+    hidden_rgba[3] = 1;
+    let hidden = Image::new_owned(hidden_rgba, TRAY_ICON_SIZE, TRAY_ICON_SIZE);
     (normal, hidden)
 }
 
@@ -160,4 +165,26 @@ pub fn build_snapshot_menu(
 
     let menu = builder.build().map_err(|e| e.to_string())?;
     Ok((menu, node_map))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_tray_icon_retains_windows_alpha_channel_without_visible_pixels() {
+        let (normal, hidden) = decode_tray_icons();
+        assert_eq!((normal.width(), normal.height()), (TRAY_ICON_SIZE, TRAY_ICON_SIZE));
+        assert_eq!((hidden.width(), hidden.height()), (TRAY_ICON_SIZE, TRAY_ICON_SIZE));
+
+        let rgba = hidden.rgba();
+        assert_eq!(rgba.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+
+        let non_zero_pixels: Vec<(usize, &[u8])> = rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, px)| *px != [0, 0, 0, 0])
+            .collect();
+        assert_eq!(non_zero_pixels, vec![(0, &[0u8, 0, 0, 1][..])]);
+    }
 }

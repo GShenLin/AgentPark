@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from typing import Any
 
 from src.file_transaction import atomic_write_text
+from ..node_runtime import find_node_runtime
 from .contracts import parse_json_output, run_plugin_command
 
 DEFAULT_PROFILE = "acp"
@@ -88,10 +88,11 @@ def load_official_bundles_metadata(
     module_path = node_modules / "@deepseek-ai" / "dsh-official-bundles" / "lib" / "index.js"
     if not module_path.is_file():
         return {}, warnings
-    node = shutil.which("node")
-    if not node:
-        warnings.append("Node.js was not found on PATH; official DSH bundle catalog could not be loaded.")
+    active_node = find_node_runtime()
+    if active_node is None:
+        warnings.append("Node.js 22.12+ was not found; official DSH bundle catalog could not be loaded.")
         return {}, warnings
+    node = str(active_node.node)
     try:
         stdout, _ = run_plugin_command(
             [node, "--input-type=module", "-e", _NODE_CATALOG_SCRIPT, str(module_path)],

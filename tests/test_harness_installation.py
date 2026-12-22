@@ -9,6 +9,7 @@ import pytest
 from starlette.requests import Request
 
 from src.harness import install_manager as manager
+from src.harness.node_runtime import NodeRuntime
 from src.harness.registry import descriptor
 from src.web_backend.harness_api import HarnessApiDomain, HarnessOperation
 
@@ -24,7 +25,7 @@ def package(tmp_path, monkeypatch):
 
 def test_installation_uses_declared_bin_and_rejects_escape(tmp_path, monkeypatch):
     root = package(tmp_path, monkeypatch)
-    monkeypatch.setattr(manager.shutil, "which", lambda name: "/node" if name == "node" else None)
+    monkeypatch.setattr(manager, "node_executable", lambda: "/node")
     assert manager.managed_argv("pi") == ["/node", str((root / "cli.js").resolve())]
     (root / "package.json").write_text(json.dumps({"name": descriptor("pi").package, "bin": {"pi": "../../other.js"}}))
     with pytest.raises(ValueError, match="Invalid Harness executable"):
@@ -47,12 +48,17 @@ def test_active_node_blocks_uninstall_and_releases_after_failure():
     assert manager._ACTIVE["pi"] == 0
 
 
+def _fake_system_runtime() -> NodeRuntime:
+    return NodeRuntime(Path("/node"), ("node", "npm-cli.js"), Path("/"), "24.0.0", "system")
+
+
 def test_mutation_uses_fixed_package_and_workspace_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(manager, "get_workspace_root", lambda: str(tmp_path))
-    monkeypatch.setattr(manager, "npm_argv", lambda: ["node", "npm-cli.js"])
+    monkeypatch.setattr(manager, "resolve_node_runtime", lambda **kwargs: (_fake_system_runtime(), ""))
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: _fake_system_runtime())
     called = []
     monkeypatch.setattr(manager, "run_process", lambda argv, **kwargs: called.append(argv) or "installed")
-    monkeypatch.setattr(manager, "_inspect_installation", lambda key: {"status": "ready"})
+    monkeypatch.setattr(manager, "_inspect_installation", lambda key, **kwargs: {"status": "ready"})
     manager.mutate_installation("pi", "install")
     assert called[0][-1] == "@earendil-works/pi-coding-agent@latest"
     assert "--engine-strict" in called[0]
@@ -77,8 +83,9 @@ def _write_ark_package(prefix: Path, version: str) -> Path:
 @pytest.fixture
 def managed_ark(tmp_path, monkeypatch):
     monkeypatch.setattr(manager, "get_workspace_root", lambda: str(tmp_path))
-    monkeypatch.setattr(manager, "npm_argv", lambda: ["node", "npm-cli.js"])
-    monkeypatch.setattr(manager.shutil, "which", lambda name: "/node" if name == "node" else None)
+    monkeypatch.setattr(manager, "resolve_node_runtime", lambda **kwargs: (_fake_system_runtime(), ""))
+    monkeypatch.setattr(manager, "find_node_runtime", lambda: _fake_system_runtime())
+    monkeypatch.setattr(manager, "node_executable", lambda: "/node")
     return manager.install_root("ark_cli")
 
 
@@ -93,7 +100,7 @@ def test_managed_ark_installs_fresh_nested_optional_dependencies(managed_ark, mo
     if existing:
         _write_ark_package(root, "1.0.0")
         old_lock.touch()
-    monkeypatch.setattr(manager, "latest_version", lambda package, cwd: "1.1.0")
+    monkeypatch.setattr(manager, "latest_version", lambda package, cwd, **kwargs: "1.1.0")
     probes = []
     staged = None
 

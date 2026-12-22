@@ -318,6 +318,52 @@ class AcpEvents:
             if info.get("name") and self._is_daemon_tool(info, info.get("arguments"))
         }
 
+    def all_active_tools(self) -> dict[str, dict]:
+        """Snapshot all active/resumable tools so detach/reattach never drops in-flight tool state."""
+        active: dict[str, dict] = {}
+        for cid, info in self.resumable_tools.items():
+            if info.get("name"):
+                entry: dict = {"name": info["name"], "arguments": info.get("arguments")}
+                if info.get("background") is True or self._is_daemon_tool(info, info.get("arguments")):
+                    entry["background"] = True
+                active[cid] = entry
+        for cid in self.resumed_active:
+            info = self.resumed_tools.get(cid, {})
+            if info.get("name"):
+                entry = {"name": info["name"], "arguments": info.get("arguments")}
+                if info.get("background") is True or self._is_daemon_tool(info, info.get("arguments")):
+                    entry["background"] = True
+                active[cid] = entry
+        for cid in self.events.started:
+            tool = self.tools.get(cid, {})
+            name = tool.get("name")
+            if name:
+                arguments = self.events.tools.get(cid, {}).get("arguments")
+                entry = {"name": name, "arguments": arguments}
+                if self._is_daemon_tool(tool, arguments):
+                    entry["background"] = True
+                active[cid] = entry
+        return active
+
+    def settle_background_tools(self) -> dict[str, dict]:
+        """Settle and return daemon/background tools so preserved turns carry them across replies."""
+        suspended = self.preserved_background_tools()
+        for call_id in list(self.events.started):
+            tool = self.tools.get(call_id, {})
+            name = tool.get("name")
+            arguments = self.events.tools.get(call_id, {}).get("arguments")
+            if not name or not self._is_daemon_tool(tool, arguments):
+                continue
+            suspended[call_id] = {"name": name, "arguments": arguments, "background": True}
+            self.events.tool(
+                call_id=call_id,
+                name=name,
+                phase="completed",
+                value=self.BACKGROUND_RUNNING_MESSAGE,
+                status="running",
+            )
+        return suspended
+
     def settle_suspended_tools(self) -> dict[str, dict]:
         if not self.events.started and not self.resumed_active:
             if not self._settled:

@@ -47,7 +47,9 @@ class DesktopOverlayHud:
     def start(self, token: HumanInterruptToken, *, label: str = 'AgentPark 正在控制桌面', required=False) -> bool:
         if os.name != 'nt' and self._host_factory is None:
             return False
-        with self._lock:
+        with self._updates:
+            self._pending = None
+            self._updates.wait_for(lambda: not self._writing)
             old_unsub, self._unsub_pause = self._unsub_pause, None
             if callable(old_unsub):
                 old_unsub()
@@ -77,9 +79,10 @@ class DesktopOverlayHud:
                     target=self._watch_stop_file, name='computer-use-hud-stop', daemon=True,
                 )
                 self._watcher.start()
+            host = self._host
         # Confirm the stop control synchronously before any input. Subsequent
         # cosmetic updates must never put Electron's mailbox RTT between two edges.
-        self._send_status(self._host, self._status(label, '', paused=bool(token.is_paused)), required)
+        self._send_status(host, self._status(label, '', paused=bool(token.is_paused)), required)
         with self._updates:
             self._visible = True
             self._required = required
@@ -111,8 +114,20 @@ class DesktopOverlayHud:
                 raise
             LOGGER.debug('Desktop HUD update skipped: %s', exc)
 
-    def update_status(self, text: str, *, step: str = '') -> None:
+    def is_active_for(self, token: HumanInterruptToken) -> bool:
         with self._updates:
+            return bool(self._visible and self._token is token)
+
+    def update_status(
+        self,
+        text: str,
+        *,
+        step: str = '',
+        token: HumanInterruptToken | None = None,
+    ) -> None:
+        with self._updates:
+            if token is not None and self._token is not token:
+                return
             self._last_text = text
             self._last_step = step
             if self._visible:
@@ -158,12 +173,16 @@ class DesktopOverlayHud:
         if drawing.action == 'replace' and not result.get('visible'):
             raise RuntimeError('Annotation host did not confirm visibility.')
 
-    def hide(self) -> None:
+    def hide(self, *, token: HumanInterruptToken | None = None) -> None:
         with self._updates:
+            if token is not None and self._token is not token:
+                return
             self._visible = False
             self._pending = None
             self._paused = False
             self._updates.wait_for(lambda: not self._writing)
+            if token is not None and self._token is not token:
+                return
             old_unsub, self._unsub_pause = self._unsub_pause, None
             self._token = None
             host = self._host

@@ -10,8 +10,26 @@ import time
 
 MAX_RESIDENT_SESSION_PROCESSES_PER_NODE = 6
 
+from src.process_broker import (
+    BrokerCommitUncertainError,
+    BrokerConflictError,
+    BrokerStaleWriterError,
+    BrokerStreamDisconnectedError,
+    BrokerUnavailableError,
+)
 from src.runtime_cancellation import CancellationSignal, CombinedCancellationSource, raise_if_cancel_requested
-from .contracts import HarnessAdapter, HarnessContext
+from .broker_coordinator import (
+    broker_list_rows,
+    broker_status_entries,
+    close_broker_process_exact,
+    close_broker_process_if_idle,
+    close_broker_processes_for_installation,
+    close_broker_processes_under,
+    inspect_broker_process_liveness,
+    list_alive_broker_processes,
+    select_sibling_eviction_victim,
+)
+from .contracts import AcpStatePersistError, HarnessAdapter, HarnessContext, HarnessDetachRequested, HarnessTurnError
 from .install_manager import runtime_installations, runtime_lease
 from .registry import create_adapter
 
@@ -24,6 +42,7 @@ class _Process:
     stop_operation: threading.Lock = field(default_factory=threading.Lock)
     guard: threading.RLock = field(default_factory=threading.RLock)
     cancel: CancellationSignal = field(default_factory=CancellationSignal)
+    detach_signal: CancellationSignal = field(default_factory=CancellationSignal)
     stopping: bool = False
     state: str = "stopped"
     error: str = ""
@@ -32,6 +51,7 @@ class _Process:
     installation_lease: ExitStack | None = None
     installations: tuple[str, ...] = ()
     last_used_at: float = 0.0
+    superseded_process_id: str = ""
 
     @property
     def installation(self) -> str:
@@ -51,7 +71,7 @@ class HarnessProcesses:
         with cls._lock:
             if cls._instance is None:
                 cls._instance = cls()
-                atexit.register(cls._instance.close_all)
+                atexit.register(cls._instance.detach_all)
             return cls._instance
 
     def _entry(self, harness_id, directory):
@@ -65,42 +85,77 @@ class HarnessProcesses:
             return entry
 
     def status(self, directory):
+        target = Path(directory).resolve()
         with self.lock:
-            entry = self.processes.get(Path(directory).resolve())
+            entry = self.processes.get(target)
         if entry is None:
+            for path, broker_status in broker_status_entries():
+                if path == target:
+                    return broker_status
             return {"state": "stopped", "error": ""}
         with entry.guard:
             if entry.state == "ready" and not entry.adapter.is_alive():
                 entry.state, entry.error = "error", "Harness process exited unexpectedly."
+            if entry.state == "stopped":
+                for path, broker_status in broker_status_entries():
+                    if path == target:
+                        return broker_status
             return {"state": entry.state, "error": entry.error}
+
+    def _check_not_superseded(self, entry: _Process) -> None:
+        with entry.guard:
+            superseded_id = entry.superseded_process_id
+        if not superseded_id:
+            return
+        liveness = inspect_broker_process_liveness(superseded_id)
+        if liveness == "alive":
+            raise BrokerStaleWriterError(
+                f"Control plane lost writer ownership of live Broker process {superseded_id}."
+            )
+        if liveness == "unknown":
+            raise BrokerUnavailableError(
+                f"Cannot verify liveness of superseded Broker process {superseded_id}; retaining stale-writer fence."
+            )
+        with entry.guard:
+            if entry.superseded_process_id == superseded_id:
+                entry.superseded_process_id = ""
+        if getattr(entry.adapter, "superseded_process_id", "") == superseded_id:
+            entry.adapter.superseded_process_id = ""
 
     def _evict_idle_sibling_sessions(self, directory: Path) -> None:
         if directory.parent.name != "sessions":
             return
         sessions_root = directory.parent
+        skipped_broker_ids: set[str] = set()
         while True:
-            victim: Path | None = None
             with self.lock:
-                siblings = [
+                local_siblings = [
                     (path, entry)
                     for path, entry in self.processes.items()
                     if path.parent == sessions_root and path != directory
                 ]
-                projected_total = len(siblings) + 1
-                if projected_total <= MAX_RESIDENT_SESSION_PROCESSES_PER_NODE:
-                    return
-                oldest_time: float | None = None
-                for path, entry in siblings:
-                    with entry.guard:
-                        if entry.stopping or entry.state in {"running", "starting", "stopping"}:
-                            continue
-                        used_at = entry.last_used_at
-                    if oldest_time is None or used_at < oldest_time:
-                        oldest_time = used_at
-                        victim = path
-            if victim is None:
+            victim_local, victim_broker = select_sibling_eviction_victim(
+                directory,
+                local_siblings=local_siblings,
+                skipped_broker_ids=skipped_broker_ids,
+                max_sessions=MAX_RESIDENT_SESSION_PROCESSES_PER_NODE,
+            )
+            if victim_local is not None:
+                self.forget(victim_local)
+            elif victim_broker is not None:
+                bpath, proc_id, gen, require_unattached = victim_broker
+                if close_broker_process_if_idle(proc_id, gen, require_unattached=require_unattached):
+                    with self.lock:
+                        tracked = self.processes.get(bpath)
+                    if tracked is not None and not require_unattached:
+                        self.detach(bpath)
+                        with self.lock:
+                            if self.processes.get(bpath) is tracked and tracked.state == "stopped":
+                                self.processes.pop(bpath, None)
+                else:
+                    skipped_broker_ids.add(proc_id)
+            else:
                 return
-            self.forget(victim)
 
     def _paths_under(self, directory) -> list[Path]:
         root = Path(directory).resolve()
@@ -112,14 +167,7 @@ class HarnessProcesses:
             ]
 
     def status_tree(self, directory) -> dict:
-        priority = {"stopped": 0, "error": 1, "stopping": 2, "ready": 3, "starting": 4, "running": 5}
-        best = {"state": "stopped", "error": ""}
-        for path in self._paths_under(directory):
-            current = self.status(path)
-            if priority.get(current["state"], -1) >= priority.get(best["state"], -1):
-                if current["state"] != best["state"] or current["error"]:
-                    best = current
-        return best
+        return self.status_trees([str(directory)])[str(directory)]
 
     def status_trees(self, directories: list[str]) -> dict[str, dict]:
         """Compute status_tree for many node directories with a single process-table snapshot."""
@@ -127,11 +175,18 @@ class HarnessProcesses:
         with self.lock:
             snapshot = list(self.processes.items())
         resolved_status: list[tuple[Path, dict]] = []
+        active_local: set[Path] = set()
         for path, entry in snapshot:
             with entry.guard:
                 if entry.state == "ready" and not entry.adapter.is_alive():
                     entry.state, entry.error = "error", "Harness process exited unexpectedly."
-                resolved_status.append((path, {"state": entry.state, "error": entry.error}))
+                current_status = {"state": entry.state, "error": entry.error}
+                if entry.state != "stopped":
+                    active_local.add(path)
+                resolved_status.append((path, current_status))
+        for path, broker_status in broker_status_entries():
+            if path not in active_local:
+                resolved_status.append((path, broker_status))
         results: dict[str, dict] = {}
         for directory in directories:
             root = Path(directory).resolve()
@@ -160,7 +215,6 @@ class HarnessProcesses:
             with entry.guard:
                 entry.state, entry.error = "starting", ""
             if entry.installation_lease is None:
-                # Retain these locks between turns until the child is closed.
                 entry.installation_lease = leases.pop_all()
             entry.adapter.prepare(context)
             yield context
@@ -174,8 +228,9 @@ class HarnessProcesses:
                 return None
             if entry.stopping:
                 raise RuntimeError("Harness process is stopping.")
-            entry.last_used_at = time.monotonic()
+            entry.last_used_at = time.time()
             generation = entry.cancel
+            detach_gen = entry.detach_signal
             entry.wanted = True
             entry.context = replace(context, values={key: value for key, value in context.values.items()
                 if key in {"graph_id", "node_instance_id", "node_id", "access_role", "provider_id", "model",
@@ -186,12 +241,19 @@ class HarnessProcesses:
                            "session_id", "active_group_dispatch_id", "group_chat_id"}})
         source = CombinedCancellationSource((generation,
             context.values.get("cancel_event") or context.values.get("cancel_check")))
-        context = replace(context, values={**context.values, "cancel_event": source})
+        context = replace(context, values={**context.values, "cancel_event": source, "detach_event": detach_gen})
         while not entry.operation.acquire(timeout=0.1):
+            if detach_gen.is_set():
+                raise HarnessDetachRequested("Control-plane detach requested while awaiting session lock.")
             raise_if_cancel_requested(source)
         try:
+            self._check_not_superseded(entry)
+            if detach_gen.is_set():
+                raise HarnessDetachRequested("Control-plane detach requested.")
             raise_if_cancel_requested(source)
             with self._prepared(entry, context) as prepared_context:
+                if detach_gen.is_set():
+                    raise HarnessDetachRequested("Control-plane detach requested.")
                 raise_if_cancel_requested(source)
                 if text is None:
                     return None
@@ -200,6 +262,41 @@ class HarnessProcesses:
                 with entry.guard:
                     entry.state = "running"
                 return entry.adapter.run(text, prepared_context)
+        except BrokerStaleWriterError:
+            superseded_id = str(getattr(entry.adapter, "superseded_process_id", "") or "")
+            if superseded_id:
+                with entry.guard:
+                    entry.superseded_process_id = superseded_id
+            self._detach(entry, ack_cursor=False, clear_ownership=True)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
+        except (
+            BrokerCommitUncertainError,
+            BrokerConflictError,
+            BrokerStreamDisconnectedError,
+            BrokerUnavailableError,
+            AcpStatePersistError,
+        ):
+            self._detach(entry, ack_cursor=False, clear_ownership=False)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
+        except HarnessDetachRequested:
+            self._detach(entry, ack_cursor=True, clear_ownership=True)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
+        except HarnessTurnError as exc:
+            client = getattr(entry.adapter, "client", None)
+            if entry.adapter.is_alive() and getattr(client, "protocol_clean", True):
+                with entry.guard:
+                    entry.error = str(exc)
+                raise
+            with entry.guard:
+                entry.state, entry.error = "error", str(exc)
+            self._close(entry)
+            raise
         except BaseException as exc:
             with entry.guard:
                 entry.state, entry.error = "error", str(exc)
@@ -207,7 +304,7 @@ class HarnessProcesses:
             raise
         finally:
             with entry.guard:
-                entry.last_used_at = time.monotonic()
+                entry.last_used_at = time.time()
                 if entry.stopping:
                     entry.state = "stopping"
                 elif entry.state != "error":
@@ -228,14 +325,41 @@ class HarnessProcesses:
         if not entry.operation.acquire(blocking=False):
             raise RuntimeError("Session is currently busy.")
         try:
+            self._check_not_superseded(entry)
             with entry.guard:
                 if entry.stopping:
                     raise RuntimeError("Harness process is stopping.")
-                entry.last_used_at = time.monotonic()
+                entry.last_used_at = time.time()
                 entry.wanted = True
                 entry.context = context
+                context = replace(context, values={**context.values, "detach_event": entry.detach_signal})
             with self._prepared(entry, context):
                 return action(entry.adapter)
+        except BrokerStaleWriterError:
+            superseded_id = str(getattr(entry.adapter, "superseded_process_id", "") or "")
+            if superseded_id:
+                with entry.guard:
+                    entry.superseded_process_id = superseded_id
+            self._detach(entry, ack_cursor=False, clear_ownership=True)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
+        except (
+            BrokerCommitUncertainError,
+            BrokerConflictError,
+            BrokerStreamDisconnectedError,
+            BrokerUnavailableError,
+            AcpStatePersistError,
+        ):
+            self._detach(entry, ack_cursor=False, clear_ownership=False)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
+        except HarnessDetachRequested:
+            self._detach(entry, ack_cursor=True, clear_ownership=True)
+            with entry.guard:
+                entry.state, entry.error = "stopped", ""
+            raise
         except BaseException as exc:
             with entry.guard:
                 entry.state, entry.error = "error", str(exc)
@@ -243,7 +367,7 @@ class HarnessProcesses:
             raise
         finally:
             with entry.guard:
-                entry.last_used_at = time.monotonic()
+                entry.last_used_at = time.time()
                 if entry.stopping:
                     entry.state = "stopping"
                 elif entry.state != "error":
@@ -251,9 +375,11 @@ class HarnessProcesses:
             entry.operation.release()
 
     def stop(self, directory, *, for_update=False):
+        target = Path(directory).resolve()
         with self.lock:
-            entry = self.processes.get(Path(directory).resolve())
+            entry = self.processes.get(target)
         if entry is None:
+            close_broker_process_exact(target)
             return
         with entry.stop_operation:
             with entry.guard:
@@ -263,7 +389,8 @@ class HarnessProcesses:
                 entry.cancel.set()
             with entry.operation:
                 try:
-                    self._close(entry)
+                    self._close(entry, clear_ownership=True)
+                    close_broker_process_exact(target)
                 except BaseException as exc:
                     with entry.guard:
                         entry.state, entry.error = "error", str(exc)
@@ -271,20 +398,69 @@ class HarnessProcesses:
                 else:
                     with entry.guard:
                         entry.state, entry.error = "stopped", ""
+                        entry.superseded_process_id = ""
+                    if hasattr(entry.adapter, "superseded_process_id"):
+                        entry.adapter.superseded_process_id = ""
                 finally:
                     with entry.guard:
                         entry.cancel = CancellationSignal()
                         entry.stopping = False
 
+    def detach(self, directory):
+        with self.lock:
+            entry = self.processes.get(Path(directory).resolve())
+        if entry is None:
+            return
+        with entry.stop_operation:
+            with entry.guard:
+                entry.wanted = False
+                entry.stopping, entry.state = True, "stopping"
+                entry.detach_signal.set()
+            with entry.operation:
+                try:
+                    self._detach(entry)
+                finally:
+                    with entry.guard:
+                        entry.state, entry.error = "stopped", ""
+                        entry.detach_signal = CancellationSignal()
+                        entry.stopping = False
+
     @staticmethod
-    def _close(entry):
+    def _detach(entry, *, ack_cursor: bool = True, clear_ownership: bool = True):
         try:
-            entry.adapter.close()
+            detach_fn = getattr(entry.adapter, "detach", None)
+            if callable(detach_fn):
+                try:
+                    detach_fn(ack_cursor=ack_cursor, clear_ownership=clear_ownership)
+                except TypeError:
+                    detach_fn()
+            else:
+                entry.adapter.close()
         finally:
             if entry.installation_lease is not None:
                 lease = entry.installation_lease
                 entry.installation_lease = None
                 lease.close()
+
+    @staticmethod
+    def _close(entry, *, clear_ownership: bool = False):
+        try:
+            try:
+                entry.adapter.close(clear_ownership=clear_ownership)
+            except TypeError:
+                entry.adapter.close()
+        finally:
+            if entry.installation_lease is not None:
+                lease = entry.installation_lease
+                entry.installation_lease = None
+                lease.close()
+
+    def detach_all(self, harness_id=None):
+        with self.lock:
+            paths = [path for path, entry in self.processes.items()
+                     if harness_id is None or entry.installation == harness_id]
+        for path in paths:
+            self.detach(path)
 
     def close_all(self, harness_id=None):
         with self.lock:
@@ -297,12 +473,14 @@ class HarnessProcesses:
         with self.lock:
             entries = list(self.processes.items())
         rows = []
+        tracked_active: set[Path] = set()
         for path, entry in entries:
             if harness_id is not None and entry.installation != harness_id:
                 continue
             status = self.status(path)
             if status["state"] == "stopped" or entry.context is None:
                 continue
+            tracked_active.add(path)
             values = entry.context.values
             row = {"harness_id": entry.installation, "graph_id": values.get("graph_id", "default"),
                    "node_id": values.get("node_instance_id") or values.get("node_id") or path.name,
@@ -310,6 +488,7 @@ class HarnessProcesses:
             if path.parent.name == "sessions":
                 row["session_id"] = path.name
             rows.append(row)
+        rows.extend(broker_list_rows(tracked_paths=tracked_active, harness_id=harness_id, snapshot=list_alive_broker_processes()))
         return rows
 
     def suspend_type(self, harness_id):
@@ -318,6 +497,7 @@ class HarnessProcesses:
                      and entry.context is not None and entry.wanted]
         for path in paths:
             self.stop(path, for_update=True)
+        close_broker_processes_for_installation(harness_id)
         return paths
 
     def restore(self, paths):
@@ -336,6 +516,7 @@ class HarnessProcesses:
     def stop_under(self, directory, *, for_update=False):
         for path in self._paths_under(directory):
             self.stop(path, for_update=for_update)
+        close_broker_processes_under(Path(directory).resolve())
 
     def forget(self, directory):
         self.stop(directory)
@@ -345,3 +526,4 @@ class HarnessProcesses:
     def forget_under(self, directory):
         for path in self._paths_under(directory):
             self.forget(path)
+        close_broker_processes_under(Path(directory).resolve())
