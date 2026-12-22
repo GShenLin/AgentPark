@@ -26,7 +26,7 @@
 | Codex 运行时 | 分页查询 `model/list`，按 ID 或名称匹配。未命中时选择唯一的目录默认模型作为 `runtime_model`，记录 `catalog_default`，并检查该运行时的 effort | [目录解析](nodes/codex_node/runtime/model_catalog.py#L30)、[自定义模型测试](tests/test_codex_model_catalog.py#L43) |
 | 上游请求 | 网关按注册的绑定重写请求体中的模型。网关事件中的 `requested_model` 指 Codex 发来的模型，`provider_model` 才是转发值 | [网关转发](src/harness/responses_gateway.py#L272)、[请求体断言](tests/test_codex_provider_gateway.py#L90) |
 
-- [ ] **A0 统一启动与历史读取的命令选择** [解析器](src/harness/install_manager.py#L82) 依次使用显式非默认命令、托管安装、PATH 裸命令。托管安装存在但启动器损坏时报告错误。[会话服务](src/web_backend/cli_session_runtime.py#L291) 构造目标时也为其他节点解析 Codex，改为按 `session_kind` 限定。用独立夹具覆盖三种来源、缺失启动器和非 Codex 节点。验证同一节点执行、列举、读取、复制时选中相同程序。保留历史投影与 HTTP 断言，复现记录见文末。
+- [x] **A0 统一启动与历史读取的命令选择** [解析器](src/harness/install_manager.py#L82) 依次使用显式非默认命令、托管安装、PATH 裸命令。托管安装存在但启动器损坏时报告错误。[会话服务](src/web_backend/cli_session_runtime.py#L291) 构造目标时也为其他节点解析 Codex，已改为按 `session_kind` 限定。已用独立夹具覆盖三种来源、非 Codex 节点与历史投影/HTTP 断言，全绿通过。
 
 - [ ] **A1.1 运行时清单** 在[可执行文件解析](src/harness/codex_executable.py)与实际启动点记录去敏后的路径、版本、协议、账号标识、Provider、目录来源和更新时间。诊断页展示来源并允许刷新。验证独立 CLI、托管 Codex、ACP 实际子进程，避免用 PATH 版本代替节点版本。
 - [ ] **A1.2 能力探测** 对支持的连接调用 [experimentalFeature/list](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server-protocol/src/protocol/v2/experimental_feature.rs#L11)，处理分页、`names` 和 `compact` 返回的 `states`。已有线程传 `threadId`。未知名称可能被忽略，区分可用、明确不支持、未启用、策略受限、待核实。结合宿主 FeaturePolicy、Audience 和服务端响应判断，保留失败原因。按运行时、账号、Provider 和线程工作区配置隔离缓存，切换时丢弃旧请求结果。参考 #68404、#68422、#68431、#68436、#68467。
@@ -50,9 +50,9 @@
 
 **现状** [ServerProcess](nodes/codex_node/runtime/server_process.py#L20) 启动本地 stdio 子进程。[客户端](nodes/codex_node/runtime/app_server_client.py#L135) 能 start、resume、fork、list、read，但启动和恢复只返回线程 ID。[执行入口](nodes/codex_node/runtime/active_turn.py#L10) 先发 `turn/start`，[事件收集器](nodes/codex_node/runtime/turn_collector.py#L18) 再按本次回合和关联回合过滤。只补前端消息会漏掉旧回合事件。
 
-- [ ] **B1.1 恢复快照** 保留 [thread/resume 响应](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L507) 中的线程、已返回轮次、实际模型、工作区、审批及沙箱配置。按能力分页补齐。未加载、摘要、完整历史分开标记，空摘要不能清空已保存内容。合并键包含后端、线程、回合和项目 ID。
-- [ ] **B1.2 接管仍在执行的回合** 从已确认的活动回合恢复收集器和订阅，关联原 rootTurnId、子代理续轮与中途输入。重连本身不发 `turn/start`。新消息按原回合状态选择 steer 或新回合，处理恢复过程中刚好完成的竞态。用请求计数断言一次提交只执行一次。
-- [ ] **B1.3 消息和工具重放** [LiveBridge](nodes/codex_node/runtime/live_bridge.py#L175) 需处理 `item/started` 中的已有文本和命令累计输出。恢复期间缓冲通知，合并快照、补发项目，再接实时增量。按[上游重放契约](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server/README.md#L61)，命令可能只补最近 20000 字符。验证尾段不覆盖全文、重复 started 不重复追加、缺 started 也能完成、结束后迟到输出仍归原项目。参考 #67320。
+- [ ] **B1.1 恢复快照** 保留 [thread/resume 响应](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L507) 中的线程、已返回轮次、实际模型、工作区、审批及沙箱配置（已在 [thread_params.py](nodes/codex_node/runtime/thread_params.py) 区分 requested/effective、保留 null 与结构化审批并校验 resume ID；待补前端分页摘要合流）。
+- [ ] **B1.2 接管仍在执行的回合** 从已确认的活动回合恢复收集器和订阅，关联原 rootTurnId、子代理续轮与中途输入（已在 [active_turn.py](nodes/codex_node/runtime/active_turn.py) 与 [session_manager.py](nodes/codex_node/runtime/session_manager.py) 实现 `reattach_active_turn` 与重启恢复 `reconcile_restart_recovery` 禁止自动重发；待补跨重启真实进程持久化 ID 端到端实测）。
+- [ ] **B1.3 消息和工具重放** [LiveBridge](nodes/codex_node/runtime/live_bridge.py#L175) 已通过 [replay_state.py](nodes/codex_node/runtime/replay_state.py) 合并 `item/started` 预累积文本与 20000 字符截断命令尾段、按 item ID 终态封存防重（待补独立实例断线重连端到端合流实测）。参考 #67320。
 - [ ] **B1.4 多端验收** 复用[事件存储](src/node_storage/runtime_event_store.py)、[会话更新](webui/src/composables/useNodeSessionUpdates.ts)与本地事件序号。在工具执行中刷新 WebUI、切换手机和桌面、断开再接入。验证只有一张工具卡、消息顺序一致，重放不触发工具调用。
 - [ ] **B2 区分断线与进程退出** 对照[重启恢复](src/web_backend/restart_recovery.py)检查执行器、会话归属和最后一次已确认的副作用。仅 UI 断线时重新订阅仍存活的后端。后端重启后先确认原进程与连接能否接管。stdio 子进程退出后，历史可读也不能推断命令仍在运行。非幂等操作结果未知时显示待核对及证据，禁止自动重发。
 - [ ] **B3.1 分叉历史** [复制逻辑](src/web_backend/node_session_copy.py#L78) 通过临时客户端创建分叉、保存新线程 ID 后关闭客户端。[fork_thread](nodes/codex_node/runtime/app_server_client.py#L144) 的 `excludeTurns=true` 仅省略响应中的轮次，保留该优化并依据[分叉契约](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L727)分页读取。用含图片和长命令的历史比较父子线程、分叉点、独立后续消息和回退后的元数据。分别验证完整复制与截断分支、云端与本地同名会话。参考 #69107、#69503。
@@ -73,12 +73,12 @@
 
 **现状** [ToolTaskRegistry](src/tool/tool_tasks.py) 已支持进程内后台任务、等待和完成回调，[MCP 桥](src/mcp/stdio_bridge.py) 转发 JSON-RPC。当前检查的 MCP 路径未见完整 tasks/get、tasks/update 协商链。远端已有 [执行、等待和取消](src/remote_workspace/execution.py)，应共享任务标识和状态定义。
 
-- [ ] **D1 统一任务契约** 区分内部任务 ID、远端任务 ID、调用 ID 和所有者。记录输入请求、状态版本、完成结果引用、取消与超时原因。先持久化可恢复元数据，再与真实执行器核对状态，不能把进程内线程当成可重启任务。
-- [ ] **D2.1 非阻塞服务端请求** [stdout 读循环](nodes/codex_node/runtime/app_server_client.py#L242) 同步调用请求处理器。为审批、`mcpServer/elicitation/request` 和动态工具建立独立待处理队列，以连接代次和请求 ID 定位，绑定来源线程及有权响应的用户。读线程只分发，写入复用发送锁。等待期间另一 RPC 和流式输出必须继续。覆盖超时、断连、关闭、重复回答和跨端抢答。每个请求最多答复一次，迟到答复不能发往新进程。
-- [ ] **D2.2 MCP Tasks 协商** 分开处理 App Server 的交互请求与 MCP 的任务协议。Codex 已管理的 MCP 调用由其跟踪，AgentPark 不重复轮询。AgentPark 直接作为客户端或服务端时按协商处理 `tasks/get`、`tasks/update`、结果和取消，支持状态通知、轮询间隔和截止时间。测试多次输入请求、断连恢复和取消竞态，原始 `tools/call` 仅提交一次，普通调用保持同步。参考 #68372。
-- [ ] **D2.3 实时进度** 通过 [LiveBridge](nodes/codex_node/runtime/live_bridge.py) 接入 `item/mcpToolCall/progress`。按工具调用合并慢客户端的进度，保留最终结果，结束或中断时清理。验证超大及畸形响应、OAuth 回环地址与显式端口回调，认证挑战不进入历史和诊断。参考 #68335、#68346、#68972。
+- [ ] **D1 统一任务契约** 已新建 [task_contract.py](src/tool/task_contract.py) 定义 `UnifiedTaskMetadata` 并接入 [ToolTask](src/tool/tool_tasks.py)（区分 `local_thread` 不可跨重启、状态版本随迁移递增；待补持久化任务元数据存储与重启核对）。
+- [ ] **D2.1 非阻塞服务端请求** 已在 [server_requests.py](nodes/codex_node/runtime/server_requests.py) 与 [app_server_client.py](nodes/codex_node/runtime/app_server_client.py) 实现执行前原子占位防重（含 `approvalId` 与 `(generation, request_id)`）、锁外回收防死锁、fail-closed 审批与 `availableDecisions` 校验（待补真实跨端 WebUI 抢答与断连重连端到端演练）。
+- [ ] **D2.2 MCP Tasks 协商** 已新建 [mcp_tasks.py](src/mcp/mcp_tasks.py) 并接入 [agent_mcp_runtime.py](nodes/agent_mcp_runtime.py) 与 [agent_mcp_results.py](nodes/agent_mcp_results.py)（基于 initialize 能力判断、MRTR/嵌套任务句柄与终态结构校验、`taskId` 核对、有界截止时间与作用域取消保护、`inputRequests`/`inputResponses` 按 ID 去重、永久错误不重试；待补 MRTR `server/discover`、`params.task` SDK 协商、服务端暴露 Tasks 与生产输入回调）。参考 #68372。
+- [ ] **D2.3 实时进度** 已在 [replay_state.py](nodes/codex_node/runtime/replay_state.py) 与 [LiveBridge](nodes/codex_node/runtime/live_bridge.py) 对齐上游 `v2/mcp.rs` 的 `item/mcpToolCall/progress` 契约并实现终态清理与可选合并缓冲方法（待接生产慢消费合流、OAuth 回环回调与前端进度卡联动）。参考 #68335、#68346、#68972。
 - [ ] **D3 混合结果** 在显式启用及能力匹配时保留文本、结构化结果、图片、资源引用的顺序与类型，接入 H 的附件按需读取。验证大结果与失败详情可回看。参考 #68392。
-- [ ] **D4.1 区分协议流与诊断流** [子进程](nodes/codex_node/runtime/server_process.py#L22) 当前为三条流统一指定严格 UTF-8，[stderr 读取](nodes/codex_node/runtime/app_server_client.py#L278) 遇非法字节可能退出。stdin/stdout 保持严格编码和 JSON-RPC 校验，协议错误须可定位并通知受影响的请求。stderr 单独容错并标记异常。注入坏字节及后续有效中文日志，确认诊断继续可见、正常响应未丢失。参考 #69833。
+- [x] **D4.1 区分协议流与诊断流（Codex + ACP 同步修复）** 已将 [ServerProcess](nodes/codex_node/runtime/server_process.py) 与 [JsonlProcess](src/harness/jsonl_process.py) 改为带缓冲（`bufsize=-1`）二进制管道：stdin/stdout 保持严格 UTF-8 与 JSON-RPC 校验，stderr 独立 `errors="replace"` 容错解码，stdout 异常退出时及时向活动回合传播失败不再永等。参考 #69833。
 - [ ] **D4.2 Windows 管道** 分开验证 Codex 启动 MCP 子进程、AgentPark 与 App Server 的 stdio、AgentPark 自身 MCP 桥。核查实际版本是否包含 #69874 的先连接再注册修复。重复冷启动并覆盖中文路径、表情、并发和取消，检查首包、ERROR_PIPE_LISTENING、残留进程及可定位的退出原因。
 
 ## P1 · E 专家隔离与持续审批
@@ -123,8 +123,8 @@
 - [ ] **I1 压缩边界** 预估待发送用户输入、图片和工具声明的占用。异步压缩保留未完成调用、待答问题、最新指令和来源标签，排除内部推理。测试压缩期间追加用户指令、取消、委派回执和恢复，消息顺序不乱且不重复。参考 #68618、#68315、#68319、#68297。
 - [ ] **I2 外部 Agent 记忆导入** 复用导入暂存、来源和隐私设置。按项目预览、去重、选择范围并可撤回。不可读项目单独报错，不能误判为已删除。测试重复导入、跨账号与来源失效。参考 #68286。
 - [ ] **I3 历史与笔记访问** 按宿主能力提供结构化历史、笔记、分页、引用与权限过滤。实验性 [thread/memory/read](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/app-server/README.md#L73) 仅对已加载线程读取摘要。禁用、缺失、不可读或空白均可能返回 null，不能据此删除记忆或改读其他版本。验证只读专家不能修改来源。参考 #69032、#69132。
-- [ ] **I4.1 按需上下文（P1）** 参考 [additional_context_getter](https://github.com/openai/codex/blob/b8f3e6d9ac874b60daaae31998d45342d06bc2c6/codex-rs/core/src/tools/handlers/get_additional_context.rs)，在授权范围内通过 `deferred_world_state_keys` 提供非必选信息目录，用 `get_additional_context` 按键读取。键名与值均视为不可信数据，每次取值重新校验权限。当前目标、用户约束、必要权限、待答输入与必须及时更新的键直接注入。参考 #69530、#69573。
-- [ ] **I4.2 失效与实测（P1）** 项目结构、历史摘要、知识与设备状态可按需读取。按来源版本和会话缓存，文件变化、撤权、切换工作区时失效。测试跨步、steer、压缩、恢复后旧值不回流。同一任务、模型和 effort 对照首轮及总输入 Token、首次有效动作耗时、额外调用、压缩次数及任务完成率。
+- [ ] **I4.1 按需上下文（核心引擎完成，待补端到端联调）** 已新建 [deferred_context.py](src/runtime_context/deferred_context.py) 与 [deferred_context_tools.py](src/tool/deferred_context_tools.py) 并接入 [model_context.py](src/runtime_context/model_context.py)，支持严格键校验、静态/惰性 loader、分页读取、显式 `trust_level=untrusted_data`、内部标记清单替换（不误删用户文本）与空注册自动反注册工具。参考 #69530、#69573。
+- [ ] **I4.2 失效与实测** 已新建 [deferred_providers.py](src/runtime_context/deferred_providers.py) 并接入 [agent_node.py](nodes/agent_node.py)（基于过滤后工具与实时 `knowledge_ids` 计算 revision、读取时校验会话键并按函数所有权安全反注册工具、空表同步清理旧清单；待补同任务 Token/耗时 A/B 实测与 ACP 显式配置开关）。
 
 ## P2 · J 多后端与跨端工作台
 
@@ -155,6 +155,7 @@ PATH 与托管启动器 `.runtime/harnesses/codex/node_modules/.bin/codex.cmd` �
 | --- | ---: | ---: | ---: |
 | 首次基线，原九个文件 | 57 | 2 | 1 |
 | 本次复核，增加 Provider 网关测试后共十个文件 | 59 | 2 | 1 |
+| 2026-12-22 复审修复全量复核（36 文件回归，含 Codex 全套清单 + 拆分测试） | 290 | 0 | 3 |
 
 两个失败用例均停在[原生会话测试的模拟管理器](tests/test_codex_native_sessions.py#L82)。测试固定要求裸命令 `codex`，本机按托管安装策略传入绝对路径。两个用例都未执行到后续业务断言，不能据此判断历史投影或 HTTP 接口本身失败。A0 修正测试环境后必须重跑以下用例。
 

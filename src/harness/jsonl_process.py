@@ -25,7 +25,7 @@ class JsonlProcess:
             self.job = WindowsJob()
         try:
             self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=-1,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 start_new_session=os.name != "nt")
             if self.job:
@@ -58,9 +58,10 @@ class JsonlProcess:
 
     def _read(self):
         try:
-            while line := self.process.stdout.readline(16 * 1024 * 1024 + 1):
-                if len(line) > 16 * 1024 * 1024:
+            while raw_line := self.process.stdout.readline(16 * 1024 * 1024 + 1):
+                if len(raw_line) > 16 * 1024 * 1024:
                     raise ValueError("Harness JSONL frame exceeds 16 MiB.")
+                line = raw_line.decode("utf-8", errors="strict") if isinstance(raw_line, (bytes, bytearray)) else raw_line
                 value = json.loads(line)
                 if not isinstance(value, dict):
                     raise ValueError("Harness JSONL frame must be an object.")
@@ -72,14 +73,20 @@ class JsonlProcess:
 
     def _read_errors(self):
         try:
-            while line := self.process.stderr.readline(8192):
+            while raw_line := self.process.stderr.readline(8192):
+                line = (
+                    raw_line.decode("utf-8", errors="replace")
+                    if isinstance(raw_line, (bytes, bytearray))
+                    else str(raw_line)
+                )
                 self.errors.append(line)
         except Exception as exc:
-            self._put(exc)
+            if not self.closed.is_set():
+                self._put(exc)
 
     def send(self, value):
         raise_if_cancel_requested(self.cancel_source)
-        self.process.stdin.write(json.dumps(value, ensure_ascii=False) + "\n")
+        self.process.stdin.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
         self.process.stdin.flush()
 
     def receive(self, *, on_poll=None):

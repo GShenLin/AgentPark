@@ -288,7 +288,11 @@ class CliSessionRuntime(HostBoundService):
             ),
             "memory_path": memory_path,
             "messages_path": messages_path,
-            "command": resolve_command("codex", str(config.get("codex_command") or "codex").strip()),
+            "command": (
+                resolve_command("codex", str(config.get("codex_command") or "codex").strip())
+                if session_kind == "codex"
+                else ""
+            ),
             "cwd": cwd,
         }
 

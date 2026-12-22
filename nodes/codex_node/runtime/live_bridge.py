@@ -12,12 +12,10 @@ from src.node_stream_protocol import build_node_message_done
 from src.node_stream_protocol import build_node_thinking_delta
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
-from .live_bridge_tools import TOOL_ITEM_TYPES
-from .live_bridge_tools import tool_arguments
-from .live_bridge_tools import tool_error
-from .live_bridge_tools import tool_name
-from .live_bridge_tools import tool_result_preview
-from .live_bridge_tools import tool_status
+from .live_bridge_tools import (
+    TOOL_ITEM_TYPES, tool_arguments, tool_error, tool_name, tool_result_preview, tool_status,
+)
+from .replay_state import ReplayAndProgressState, normalize_provider_usage
 
 
 StreamCallback = Callable[[dict], None]
@@ -49,6 +47,7 @@ class CodexLiveBridge:
         self.provider_requests: list[dict[str, Any]] = []
         self.provider_gateway_requests: list[dict[str, Any]] = []
         self.runtime_tool_calls: dict[str, dict[str, Any]] = {}
+        self._replay_state = ReplayAndProgressState()
 
     def handle(self, event: dict[str, Any]) -> None:
         if not isinstance(event, dict):
@@ -58,6 +57,9 @@ class CodexLiveBridge:
         params = params if isinstance(params, dict) else {}
 
         if method == "item/agentMessage/delta":
+            item_id = str(params.get("itemId") or "").strip()
+            if item_id and self._replay_state.is_completed(item_id):
+                return
             self._message_delta(str(params.get("delta") or ""))
             return
         if method in {"item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}:
@@ -70,6 +72,11 @@ class CodexLiveBridge:
             item_id = str(params.get("itemId") or "").strip()
             if item_id:
                 self._tool_outputs[item_id] = self._tool_outputs.get(item_id, "") + str(params.get("delta") or "")
+            return
+        if method == "item/mcpToolCall/progress":
+            progress = self._replay_state.record_mcp_progress(params)
+            if progress is not None:
+                self._emit_tool({"type": "tool_call_progress", "provider": "codex", **progress})
             return
         if method in {"item/started", "item/completed"}:
             item = params.get("item")
@@ -174,7 +181,21 @@ class CodexLiveBridge:
 
     def _item_event(self, item: dict[str, Any], *, completed: bool) -> None:
         item_type = str(item.get("type") or "").strip()
-        if item_type == "agentMessage" and completed:
+        if item_type == "agentMessage":
+            item_id = str(item.get("id") or "").strip()
+            if not completed:
+                delta, reset = self._replay_state.hydrate_agent_message_start(
+                    item_id, str(item.get("text") or ""), self._message_text
+                )
+                if reset:
+                    self._message_text = ""
+                if delta:
+                    self._message_delta(delta)
+                return
+            if item_id and self._replay_state.is_completed(item_id):
+                return
+            if item_id:
+                self._replay_state.mark_completed(item_id)
             authoritative = str(item.get("text") or "")
             if authoritative and authoritative != self.text:
                 starts_with_stream = authoritative.startswith(self.text)
@@ -225,10 +246,20 @@ class CodexLiveBridge:
 
     def _tool_start(self, item: dict[str, Any]) -> None:
         call_id = self._required_item_id(item)
+        if self._replay_state.is_completed(call_id):
+            return
+        replayed_output = item.get("aggregatedOutput")
+        if isinstance(replayed_output, str) and replayed_output:
+            merged, _truncated = self._replay_state.hydrate_command_output_start(
+                call_id,
+                replayed_output,
+                self._tool_outputs.get(call_id, ""),
+            )
+            self._tool_outputs[call_id] = merged
         if call_id in self._tool_started_at:
             return
         self._tool_started_at[call_id] = time.monotonic()
-        event = {
+        event: dict[str, Any] = {
             "type": "tool_call_start",
             "name": tool_name(item),
             "call_id": call_id,
@@ -236,13 +267,18 @@ class CodexLiveBridge:
             "arguments": tool_arguments(item),
             "status": "running",
         }
+        if call_id in self._replay_state.replayed_truncated_calls:
+            event["output_truncated_on_replay"] = True
         self._remember_tool_event(event)
         self._emit_tool(event)
 
     def _tool_end(self, item: dict[str, Any]) -> None:
         call_id = self._required_item_id(item)
+        if self._replay_state.is_completed(call_id):
+            return
         if call_id not in self._tool_started_at:
             self._tool_start(item)
+        self._replay_state.mark_completed(call_id)
         started_at = self._tool_started_at.pop(call_id)
         duration = item.get("durationMs")
         duration_ms = int(round(
@@ -265,6 +301,8 @@ class CodexLiveBridge:
             "result_chars": len(preview),
             "result_preview_truncated": len(preview) > 4000,
         }
+        if call_id in self._replay_state.replayed_truncated_calls:
+            event["output_truncated_on_replay"] = True
         if error:
             event["error"] = error
         self._remember_tool_event(event)
@@ -302,7 +340,7 @@ class CodexLiveBridge:
             "request_index": request_index,
             "request_api": "responses",
         }
-        normalized_usage = _provider_usage(usage)
+        normalized_usage = normalize_provider_usage(usage)
         if normalized_usage:
             completion["usage"] = normalized_usage
         if normalized_response_id:
@@ -355,31 +393,6 @@ class CodexLiveBridge:
         if not item_id:
             raise ValueError(f"Codex tool item {item.get('type')!r} has no id.")
         return item_id
-
-
-def _provider_usage(raw: Any) -> dict[str, int]:
-    if not isinstance(raw, dict):
-        return {}
-    fields = {
-        "input_tokens": ("inputTokens", "input_tokens"),
-        "output_tokens": ("outputTokens", "output_tokens"),
-        "total_tokens": ("totalTokens", "total_tokens"),
-        "cached_input_tokens": ("cachedInputTokens", "cached_input_tokens"),
-        "cache_write_input_tokens": ("cacheWriteInputTokens", "cache_write_input_tokens"),
-        "reasoning_output_tokens": ("reasoningOutputTokens", "reasoning_output_tokens"),
-    }
-    usage: dict[str, int] = {}
-    for normalized_name, source_names in fields.items():
-        for source_name in source_names:
-            value = raw.get(source_name)
-            if isinstance(value, bool) or value is None:
-                continue
-            try:
-                usage[normalized_name] = max(0, int(value))
-            except (TypeError, ValueError):
-                continue
-            break
-    return usage
 
 
 __all__ = ["CodexLiveBridge"]

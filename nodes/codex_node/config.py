@@ -10,6 +10,14 @@ from src.node_storage.node_config_service import read_node_config_optional
 from src.workspace_settings import get_workspace_root
 
 
+CODEX_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+CODEX_WEB_SEARCH_MODES = ("disabled", "cached", "indexed", "live")
+CODEX_APPROVAL_POLICIES = ("never", "on-request", "untrusted")
+CODEX_APPROVALS_REVIEWERS = ("", "user", "auto_review", "guardian_subagent")
+CODEX_SERVICE_TIERS = ("", "fast", "flex", "priority")
+CODEX_REASONING_SUMMARIES = ("", "auto", "concise", "detailed", "none")
+
+
 @dataclass(frozen=True)
 class CodexNodeRunRequest:
     graph_id: str
@@ -22,6 +30,10 @@ class CodexNodeRunRequest:
     sandbox: str
     reasoning_effort: str
     web_search: str
+    approval_policy: str = "never"
+    approvals_reviewer: str = ""
+    service_tier: str = ""
+    reasoning_summary: str = ""
 
 
 def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: str) -> CodexNodeRunRequest:
@@ -41,11 +53,41 @@ def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: 
     if sandbox not in {"read-only", "workspace-write", "danger-full-access"}:
         raise ValueError(f"Unsupported Codex sandbox: {sandbox or '<empty>'}")
     reasoning_effort = str(setting("reasoning_effort", "high") or "").strip()
-    if reasoning_effort not in {"minimal", "low", "medium", "high", "xhigh", "ultra"}:
-        raise ValueError(f"Unsupported Codex reasoning_effort: {reasoning_effort or '<empty>'}")
+    if reasoning_effort not in CODEX_REASONING_EFFORTS:
+        raise ValueError(
+            f"Unsupported Codex reasoning_effort: {reasoning_effort or '<empty>'} "
+            f"(supported: {', '.join(CODEX_REASONING_EFFORTS)})"
+        )
     web_search = str(setting("web_search", "disabled") or "").strip()
-    if web_search not in {"disabled", "cached", "live"}:
-        raise ValueError(f"Unsupported Codex web_search mode: {web_search or '<empty>'}")
+    if web_search not in CODEX_WEB_SEARCH_MODES:
+        raise ValueError(
+            f"Unsupported Codex web_search mode: {web_search or '<empty>'} "
+            f"(supported: {', '.join(CODEX_WEB_SEARCH_MODES)})"
+        )
+    approval_policy = str(setting("approval_policy", "never") or "never").strip()
+    if approval_policy not in CODEX_APPROVAL_POLICIES:
+        raise ValueError(
+            f"Unsupported Codex approval_policy: {approval_policy or '<empty>'} "
+            f"(supported: {', '.join(CODEX_APPROVAL_POLICIES)})"
+        )
+    approvals_reviewer = str(setting("approvals_reviewer", "") or "").strip()
+    if approvals_reviewer not in CODEX_APPROVALS_REVIEWERS:
+        raise ValueError(
+            f"Unsupported Codex approvals_reviewer: {approvals_reviewer!r} "
+            f"(supported: user, auto_review, guardian_subagent)"
+        )
+    service_tier = str(setting("service_tier", "") or "").strip()
+    if service_tier not in CODEX_SERVICE_TIERS:
+        raise ValueError(
+            f"Unsupported Codex service_tier: {service_tier!r} "
+            f"(supported: fast, flex, priority)"
+        )
+    reasoning_summary = str(setting("reasoning_summary", "") or "").strip()
+    if reasoning_summary not in CODEX_REASONING_SUMMARIES:
+        raise ValueError(
+            f"Unsupported Codex reasoning_summary: {reasoning_summary!r} "
+            f"(supported: auto, concise, detailed, none)"
+        )
 
     workspace_root = os.path.abspath(get_workspace_root())
     raw_cwd = str(setting("working_path") or "").strip()
@@ -64,6 +106,10 @@ def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: 
         sandbox=sandbox,
         reasoning_effort=reasoning_effort,
         web_search=web_search,
+        approval_policy=approval_policy,
+        approvals_reviewer=approvals_reviewer,
+        service_tier=service_tier,
+        reasoning_summary=reasoning_summary,
     )
 
 
@@ -76,4 +122,13 @@ def _read_config(path: str) -> dict[str, Any] | None:
     return value
 
 
-__all__ = ["CodexNodeRunRequest", "load_codex_node_run_request"]
+__all__ = [
+    "CODEX_APPROVAL_POLICIES",
+    "CODEX_APPROVALS_REVIEWERS",
+    "CODEX_REASONING_EFFORTS",
+    "CODEX_REASONING_SUMMARIES",
+    "CODEX_SERVICE_TIERS",
+    "CODEX_WEB_SEARCH_MODES",
+    "CodexNodeRunRequest",
+    "load_codex_node_run_request",
+]

@@ -19,7 +19,7 @@ class ServerProcess:
             self.process = subprocess.Popen(
                 [executable.path, "app-server", "--listen", "stdio://"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="strict", bufsize=1,
+                bufsize=-1,
                 env=executable.environment(),
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 start_new_session=os.name != "nt",

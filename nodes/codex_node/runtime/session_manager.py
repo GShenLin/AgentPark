@@ -9,8 +9,10 @@ import threading
 from dataclasses import dataclass
 from typing import Callable
 
-from .app_server_client import CodexAppServerClient
+from .active_turn import find_in_progress_turn, reconcile_restart_recovery
+from .app_server_client import CodexAppServerClient, CodexAppServerError
 from .model_catalog import resolve_codex_runtime_model
+from .server_requests import CodexServerRequestHandlers
 from src.harness.responses_gateway import HarnessResponsesGateway
 from src.harness.responses_gateway import GatewayLease
 from .thread_state import read_selected_thread_id
@@ -33,7 +35,11 @@ class CodexSessionSpec:
     developer_instructions: str = ""
     base_instructions: str = ""
     reasoning_effort: str = ""
+    reasoning_summary: str = ""
     web_search: str = "disabled"
+    approval_policy: str = "never"
+    approvals_reviewer: str = ""
+    service_tier: str = ""
     mcp_servers: tuple[tuple[str, str], ...] = ()
 
     def signature(self) -> str:
@@ -49,7 +55,11 @@ class CodexSessionSpec:
             "developer_instructions": self.developer_instructions,
             "base_instructions": self.base_instructions,
             "reasoning_effort": self.reasoning_effort,
+            "reasoning_summary": self.reasoning_summary,
             "web_search": self.web_search,
+            "approval_policy": self.approval_policy,
+            "approvals_reviewer": self.approvals_reviewer,
+            "service_tier": self.service_tier,
             "mcp_servers": list(self.mcp_servers),
         }
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -63,6 +73,7 @@ class _ManagedSession:
     lease: GatewayLease
     thread_id: str
     turn_lock: threading.Lock
+    pending_resume_thread: dict | None = None
 
 
 class CodexSessionManager:
@@ -105,12 +116,43 @@ class CodexSessionManager:
         event_handler=None,
         cancel_source: object = None,
         consume_user_inputs=None,
+        server_request_handlers: CodexServerRequestHandlers | None = None,
+        restart_recovery: object = None,
     ) -> str:
         with self._lock:
-            session = self._session_for(spec)
+            session = self._session_for(spec, server_request_handlers=server_request_handlers)
             session.turn_lock.acquire()
+        set_handlers = getattr(session.client, "set_server_request_handlers", None)
+        if callable(set_handlers):
+            set_handlers(server_request_handlers)
         try:
             with self._gateway.observe_requests(session.lease.token, event_handler):
+                resume_snapshot = session.pending_resume_thread
+                session.pending_resume_thread = None
+                if restart_recovery is not None:
+                    snapshot = resume_snapshot
+                    if snapshot is None and callable(getattr(session.client, "read_thread", None)):
+                        snapshot = session.client.read_thread(session.thread_id)
+                    target_turn_id = (
+                        str(restart_recovery.get("turn_id") or "").strip()
+                        if isinstance(restart_recovery, dict)
+                        else ""
+                    )
+                    return reconcile_restart_recovery(
+                        snapshot,
+                        target_turn_id=target_turn_id,
+                        error_type=CodexAppServerError,
+                    )
+                reattach_fn = getattr(session.client, "reattach_turn", None)
+                if resume_snapshot is not None and callable(reattach_fn):
+                    return reattach_fn(
+                        session.thread_id,
+                        resume_snapshot,
+                        text,
+                        event_handler=event_handler,
+                        cancel_source=cancel_source,
+                        consume_user_inputs=consume_user_inputs,
+                    )
                 return session.client.run_turn(
                     session.thread_id,
                     text,
@@ -119,6 +161,8 @@ class CodexSessionManager:
                     consume_user_inputs=consume_user_inputs,
                 )
         finally:
+            if callable(set_handlers):
+                set_handlers(None)
             session.turn_lock.release()
 
     def close_session(self, session_key: str) -> None:
@@ -144,7 +188,12 @@ class CodexSessionManager:
                 client.close()
                 self._catalog_clients.pop(key)
 
-    def _session_for(self, spec: CodexSessionSpec) -> _ManagedSession:
+    def _session_for(
+        self,
+        spec: CodexSessionSpec,
+        *,
+        server_request_handlers: CodexServerRequestHandlers | None = None,
+    ) -> _ManagedSession:
         self._validate_spec(spec)
         signature = spec.signature()
         with self._lock:
@@ -155,25 +204,37 @@ class CodexSessionManager:
                 with current.turn_lock:
                     self._close_session_resources(current)
                 self._sessions.pop(spec.session_key, None)
-            session = self._create_session(spec, signature)
+            if server_request_handlers is not None:
+                session = self._create_session(spec, signature, server_request_handlers=server_request_handlers)
+            else:
+                session = self._create_session(spec, signature)
             self._sessions[spec.session_key] = session
             return session
 
-    def _create_session(self, spec: CodexSessionSpec, signature: str) -> _ManagedSession:
+    def _create_session(
+        self,
+        spec: CodexSessionSpec,
+        signature: str,
+        *,
+        server_request_handlers: CodexServerRequestHandlers | None = None,
+    ) -> _ManagedSession:
         lease = self._gateway.register(spec.provider_id, model=spec.model)
         client: CodexAppServerClient | None = None
         try:
             client = self._client_factory(spec.command)
+            set_handlers = getattr(client, "set_server_request_handlers", None)
+            if callable(set_handlers) and server_request_handlers is not None:
+                set_handlers(server_request_handlers)
             model_selection = resolve_codex_runtime_model(
                 client.request,
                 spec.model,
                 reasoning_effort=spec.reasoning_effort,
             )
             resume_thread_id = read_selected_thread_id(spec.state_path)
-            thread_id = client.start_thread(
-                model=model_selection.runtime_model,
-                model_provider=MODEL_PROVIDER_ID,
-                provider_config={
+            start_kwargs: dict[str, object] = {
+                "model": model_selection.runtime_model,
+                "model_provider": MODEL_PROVIDER_ID,
+                "provider_config": {
                     "name": f"AgentPark Provider {spec.provider_id}",
                     "base_url": lease.base_url,
                     "experimental_bearer_token": lease.token,
@@ -181,15 +242,32 @@ class CodexSessionManager:
                     "requires_openai_auth": False,
                     "supports_websockets": False,
                 },
-                cwd=spec.cwd,
-                sandbox=spec.sandbox,
-                base_instructions=spec.base_instructions,
-                developer_instructions=spec.developer_instructions,
-                reasoning_effort=spec.reasoning_effort,
-                web_search=spec.web_search,
-                resume_thread_id=resume_thread_id,
-                mcp_servers={name: json.loads(raw) for name, raw in spec.mcp_servers} if spec.mcp_servers else None,
-            )
+                "cwd": spec.cwd,
+                "sandbox": spec.sandbox,
+                "base_instructions": spec.base_instructions,
+                "developer_instructions": spec.developer_instructions,
+                "reasoning_effort": spec.reasoning_effort,
+                "web_search": spec.web_search,
+                "resume_thread_id": resume_thread_id,
+                "mcp_servers": {name: json.loads(raw) for name, raw in spec.mcp_servers} if spec.mcp_servers else None,
+            }
+            if spec.reasoning_summary:
+                start_kwargs["reasoning_summary"] = spec.reasoning_summary
+            if spec.approval_policy and spec.approval_policy != "never":
+                start_kwargs["approval_policy"] = spec.approval_policy
+            if spec.approvals_reviewer:
+                start_kwargs["approvals_reviewer"] = spec.approvals_reviewer
+            if spec.service_tier:
+                start_kwargs["service_tier"] = spec.service_tier
+            start_with_result = getattr(client, "start_thread_with_result", None)
+            pending_resume_thread: dict | None = None
+            if callable(start_with_result):
+                started = start_with_result(**start_kwargs)
+                thread_id = started.thread_id
+                if resume_thread_id and find_in_progress_turn(started.thread) is not None:
+                    pending_resume_thread = started.thread
+            else:
+                thread_id = client.start_thread(**start_kwargs)
             write_selected_thread_id(spec.state_path, thread_id)
             return _ManagedSession(
                 signature=signature,
@@ -197,6 +275,7 @@ class CodexSessionManager:
                 lease=lease,
                 thread_id=thread_id,
                 turn_lock=threading.Lock(),
+                pending_resume_thread=pending_resume_thread,
             )
         except Exception:
             if client is not None:

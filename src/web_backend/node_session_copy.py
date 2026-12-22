@@ -88,7 +88,8 @@ def _fork_codex_history(config: dict, source: Path, destination: Path) -> None:
     with runtime_lease("codex"):
         client = CodexAppServerClient(resolve_command("codex", config.get("codex_command", "codex")))
         try:
-            fork = client.fork_thread(thread)
+            # History copy stays strictly read-only/never; target permissions are re-verified on resume.
+            fork = client.fork_thread(thread, sandbox="read-only", approval_policy="never")
         finally:
             client.close()
     write_selected_thread_id(str(destination / THREAD_STATE_FILENAME), fork)

@@ -62,6 +62,7 @@ from src.providers import create_agent
 from src.providers.agent_config import AgentSendContext
 from src.provider_models import resolve_provider_model
 from src.runtime_context.agent_runtime_context import AgentRuntimeContext, bind_agent_runtime_context
+from src.runtime_context.deferred_providers import bind_agent_deferred_context
 from src.tool.agent_host import AgentHost
 from src.providers.provider_request_usage import ProviderRequestTracker
 from src.runtime_events.context_injection import runtime_event_context_from_context
@@ -342,6 +343,12 @@ class Node(BaseNode):
         runtime_event_context = runtime_event_context_from_context(ctx)
         for fragment in runtime_event_context:
             agent.Message(fragment["role"], fragment["content"], persist=False)
+        bind_agent_deferred_context(
+            agent,
+            ctx=ctx,
+            capability_plan=capability_plan,
+            enabled_by_config=bool(run_request.setting("deferred_context_enabled", False)),
+        )
 
         restart_recovery_context = render_restart_recovery_context(ctx.get("restart_recovery"))
         user_content = build_agent_user_content(run_request.provider_id, run_mode, input_message, resolved_public_base_url)

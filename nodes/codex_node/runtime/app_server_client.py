@@ -10,7 +10,15 @@ from typing import Any
 
 from src.harness.codex_executable import resolve_executable
 from .server_process import ServerProcess
-from .active_turn import run_active_turn
+from .server_requests import CodexServerRequestHandlers, ServerRequestRouter
+from .thread_params import (
+    CodexThreadStartResult,
+    build_thread_start_params,
+    list_threads_paginated,
+    parse_thread_start_result,
+    read_thread_snapshot,
+)
+from .active_turn import reattach_active_turn, run_active_turn
 
 class CodexAppServerError(RuntimeError):
     def __init__(self, message: str, *, rpc_error: dict | None = None):
@@ -19,7 +27,12 @@ class CodexAppServerError(RuntimeError):
 
 
 class CodexAppServerClient:
-    def __init__(self, command: str = "codex") -> None:
+    def __init__(
+        self,
+        command: str = "codex",
+        *,
+        server_request_handlers: CodexServerRequestHandlers | None = None,
+    ) -> None:
         executable = resolve_executable(command)
         self.command = executable.path
         self._write_lock = threading.Lock()
@@ -29,7 +42,13 @@ class CodexAppServerClient:
         self._notifications: queue.Queue = queue.Queue()
         self._stderr_lines: list[str] = []
         self._closed = False
+        self._stdout_closed = False
+        self._stdout_error = ""
         self._close_lock = threading.Lock()
+        self._generation = 1
+        self._replied_requests: set[tuple[int, int]] = set()
+        self._request_router = ServerRequestRouter(server_request_handlers)
+        self.last_thread_start: CodexThreadStartResult | None = None
         try:
             self._server_process = ServerProcess(executable)
             self._proc = self._server_process.process
@@ -94,7 +113,10 @@ class CodexAppServerClient:
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self._send({"method": method, "params": params})
 
-    def start_thread(
+    def set_server_request_handlers(self, handlers: CodexServerRequestHandlers | None) -> None:
+        self._request_router.set_handlers(handlers)
+
+    def start_thread_with_result(
         self,
         *,
         model: str,
@@ -105,48 +127,73 @@ class CodexAppServerClient:
         base_instructions: str = "",
         developer_instructions: str = "",
         reasoning_effort: str = "",
+        reasoning_summary: str = "",
         web_search: str = "disabled",
+        approval_policy: str = "never",
+        approvals_reviewer: str = "",
+        service_tier: str = "",
         resume_thread_id: str = "",
         mcp_servers: dict[str, Any] | None = None,
-    ) -> str:
-        config_overrides: dict[str, Any] = {f"model_providers.{model_provider}": provider_config}
-        if reasoning_effort:
-            config_overrides["model_reasoning_effort"] = reasoning_effort
-        config_overrides["web_search"] = web_search
-        if mcp_servers:
-            for server_name, server_cfg in mcp_servers.items():
-                config_overrides[f"mcp_servers.{server_name}"] = server_cfg
-        params: dict[str, Any] = {
-            "model": model,
-            "modelProvider": model_provider,
-            "cwd": cwd,
-            "approvalPolicy": "never",
-            "sandbox": sandbox,
-            "config": config_overrides,
-        }
-        if not resume_thread_id:
-            params["experimentalRawEvents"] = True
-        if base_instructions:
-            params["baseInstructions"] = base_instructions
-        if developer_instructions:
-            params["developerInstructions"] = developer_instructions
-        if resume_thread_id:
-            params["threadId"] = resume_thread_id
-            result = self.request("thread/resume", params, timeout=30.0)
-        else:
-            result = self.request("thread/start", params, timeout=30.0)
-        thread = result.get("thread")
-        thread_id = str(thread.get("id") or "").strip() if isinstance(thread, dict) else ""
-        if not thread_id:
-            raise CodexAppServerError("Codex app-server did not return a thread id.")
-        return thread_id
+        disable_implicit_project_trust: bool = False,
+        isolated_dynamic_tools: bool = False,
+        dynamic_tools: list[dict[str, Any]] | None = None,
+        ephemeral: bool | None = None,
+    ) -> CodexThreadStartResult:
+        method, params = build_thread_start_params(
+            model=model,
+            model_provider=model_provider,
+            provider_config=provider_config,
+            cwd=cwd,
+            sandbox=sandbox,
+            base_instructions=base_instructions,
+            developer_instructions=developer_instructions,
+            reasoning_effort=reasoning_effort,
+            reasoning_summary=reasoning_summary,
+            web_search=web_search,
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            service_tier=service_tier,
+            resume_thread_id=resume_thread_id,
+            mcp_servers=mcp_servers,
+            disable_implicit_project_trust=disable_implicit_project_trust,
+            isolated_dynamic_tools=isolated_dynamic_tools,
+            dynamic_tools=dynamic_tools,
+            ephemeral=ephemeral,
+        )
+        result = self.request(method, params, timeout=30.0)
+        started = parse_thread_start_result(
+            result,
+            model=model,
+            model_provider=model_provider,
+            reasoning_effort=reasoning_effort,
+            service_tier=service_tier,
+            resume_thread_id=resume_thread_id,
+            isolated_dynamic_tools=isolated_dynamic_tools,
+            error_type=CodexAppServerError,
+        )
+        self.last_thread_start = started
+        return started
 
-    def fork_thread(self, source_id: str) -> str:
+    def start_thread(self, **kwargs: Any) -> str:
+        return self.start_thread_with_result(**kwargs).thread_id
+
+    def fork_thread(
+        self,
+        source_id: str,
+        *,
+        sandbox: str = "read-only",
+        approval_policy: str = "never",
+        exclude_turns: bool = True,
+        ephemeral: bool = False,
+    ) -> str:
         if not source_id:
             raise ValueError("Codex source thread id is required.")
         result = self.request("thread/fork", {
-            "threadId": source_id, "ephemeral": False, "excludeTurns": True,
-            "sandbox": "read-only", "approvalPolicy": "never",
+            "threadId": source_id,
+            "ephemeral": bool(ephemeral),
+            "excludeTurns": bool(exclude_turns),
+            "sandbox": sandbox or "read-only",
+            "approvalPolicy": approval_policy or "never",
         })
         thread = result.get("thread")
         thread_id = thread.get("id") if isinstance(thread, dict) else None
@@ -155,49 +202,10 @@ class CodexAppServerClient:
         return thread_id
 
     def list_threads(self) -> list[dict[str, Any]]:
-        threads: list[dict[str, Any]] = []
-        cursor: str | None = None
-        seen_cursors: set[str] = set()
-        while True:
-            params: dict[str, Any] = {
-                "limit": 100,
-                "sortKey": "updated_at",
-                "sortDirection": "desc",
-                "modelProviders": [],
-            }
-            if cursor:
-                params["cursor"] = cursor
-            result = self.request("thread/list", params, timeout=30.0)
-            data = result.get("data")
-            if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
-                raise CodexAppServerError("Codex app-server thread/list returned invalid thread data.")
-            threads.extend(dict(item) for item in data)
-            next_cursor = str(result.get("nextCursor") or "").strip()
-            if not next_cursor:
-                return threads
-            if next_cursor in seen_cursors:
-                raise CodexAppServerError("Codex app-server thread/list returned a repeated pagination cursor.")
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
+        return list_threads_paginated(self.request, error_type=CodexAppServerError)
 
     def read_thread(self, thread_id: str) -> dict[str, Any]:
-        selected_thread_id = str(thread_id or "").strip()
-        if not selected_thread_id:
-            raise ValueError("Codex thread id is required.")
-        result = self.request(
-            "thread/read",
-            {"threadId": selected_thread_id, "includeTurns": True},
-            timeout=30.0,
-        )
-        thread = result.get("thread")
-        if not isinstance(thread, dict):
-            raise CodexAppServerError("Codex app-server thread/read returned no thread.")
-        returned_thread_id = str(thread.get("id") or "").strip()
-        if returned_thread_id != selected_thread_id:
-            raise CodexAppServerError(
-                f"Codex app-server thread/read returned thread {returned_thread_id!r}, expected {selected_thread_id!r}."
-            )
-        return dict(thread)
+        return read_thread_snapshot(self.request, thread_id, error_type=CodexAppServerError)
 
     def run_turn(
         self,
@@ -211,25 +219,47 @@ class CodexAppServerClient:
         return run_active_turn(self, thread_id, text, error_type=CodexAppServerError,
             event_handler=event_handler, cancel_source=cancel_source, consume_user_inputs=consume_user_inputs)
 
+    def reattach_turn(
+        self,
+        thread_id: str,
+        thread_snapshot: dict[str, Any],
+        text: str = "",
+        *,
+        event_handler: Callable[[dict[str, Any]], None] | None = None,
+        cancel_source: object = None,
+        consume_user_inputs=None,
+    ) -> str:
+        return reattach_active_turn(
+            self,
+            thread_id,
+            thread_snapshot,
+            text=text,
+            error_type=CodexAppServerError,
+            event_handler=event_handler,
+            cancel_source=cancel_source,
+            consume_user_inputs=consume_user_inputs,
+        )
+
     def is_alive(self) -> bool:
-        return not self._closed and self._proc.poll() is None
+        return not self._closed and not self._stdout_closed and self._proc.poll() is None
 
     def close(self) -> None:
         with self._close_lock:
             if self._closed:
                 return
-            self._server_process.close()
-            self._fail_pending("Codex app-server closed.")
-            for worker in (self._stdout_thread, self._stderr_thread):
-                if worker.ident is None:
-                    continue
-                worker.join(timeout=5)
-                if worker.is_alive():
-                    raise CodexAppServerError("Codex reader did not exit after its process tree stopped.")
-            for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-                if pipe is not None:
-                    pipe.close()
             self._closed = True
+            self._generation += 1
+        self._server_process.close()
+        self._fail_pending("Codex app-server closed.")
+        for worker in (self._stdout_thread, self._stderr_thread):
+            if worker.ident is None:
+                continue
+            worker.join(timeout=5)
+            if worker.is_alive():
+                raise CodexAppServerError("Codex reader did not exit after its process tree stopped.")
+        for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+            if pipe is not None:
+                pipe.close()
 
     def _fail_pending(self, message: str) -> None:
         with self._request_lock:
@@ -244,7 +274,8 @@ class CodexAppServerClient:
         if stdout is None:
             return
         try:
-            for line in stdout:
+            for raw_line in stdout:
+                line = raw_line.decode("utf-8", errors="strict") if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
                 text = line.strip()
                 if not text:
                     continue
@@ -271,58 +302,87 @@ class CodexAppServerClient:
                 if isinstance(message.get("method"), str):
                     self._notifications.put(message)
         except (OSError, UnicodeError) as exc:
-            self._append_stderr(f"app-server stdout failed: {exc}")
+            self._stdout_error = f"app-server stdout failed: {exc}"
+            self._append_stderr(self._stdout_error)
         finally:
+            self._stdout_closed = True
             self._fail_pending(f"Codex app-server output closed. {self._stderr_summary()}")
 
     def _read_stderr(self) -> None:
         stderr = self._proc.stderr
         if stderr is None:
             return
-        for line in stderr:
-            self._append_stderr(line.rstrip())
+        try:
+            for raw_line in stderr:
+                line = (
+                    raw_line.decode("utf-8", errors="replace")
+                    if isinstance(raw_line, (bytes, bytearray))
+                    else str(raw_line)
+                )
+                self._append_stderr(line.rstrip())
+        except OSError:
+            pass
 
     def _handle_server_request(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")
         method = str(message.get("method") or "")
-        self._notifications.put(
-            {
-                "method": "agentpark/serverRequestDeclined",
-                "params": {"requestMethod": method, "request": message.get("params")},
-            }
-        )
-        if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
-            self._send({"id": request_id, "result": {"decision": "decline"}})
-            return
-        if method == "item/permissions/requestApproval":
-            self._send({"id": request_id, "result": {"permissions": {}, "scope": "turn"}})
-            return
-        if method == "mcpServer/elicitation/request":
-            self._send({"id": request_id, "result": {"action": "decline", "content": None, "_meta": None}})
-            return
-        self._send(
-            {
-                "id": request_id,
-                "error": {
-                    "code": -32601,
-                    "message": f"AgentPark Codex Node does not implement server request {method!r}.",
-                },
-            }
+        params = message.get("params")
+        params = params if isinstance(params, dict) else {}
+        generation = self._generation
+
+        def on_declined(req_method: str, req_params: dict[str, Any]) -> None:
+            self._notifications.put(
+                {
+                    "method": "agentpark/serverRequestDeclined",
+                    "params": {"requestMethod": req_method, "request": req_params},
+                }
+            )
+
+        def on_reply(payload: dict[str, Any]) -> None:
+            with self._close_lock:
+                if self._closed or generation != self._generation:
+                    return
+                key = (generation, int(request_id))
+                if key in self._replied_requests:
+                    return
+                self._replied_requests.add(key)
+            try:
+                self._send(payload)
+            except (CodexAppServerError, OSError) as exc:
+                self._append_stderr(f"failed to reply to server request {method!r}: {exc}")
+                self._notifications.put(
+                    {
+                        "method": "agentpark/serverRequestSendFailed",
+                        "params": {"requestMethod": method, "requestId": request_id, "error": str(exc)},
+                    }
+                )
+
+        self._request_router.dispatch(
+            generation=generation,
+            request_id=request_id,
+            method=method,
+            params=params,
+            on_declined=on_declined,
+            on_reply=on_reply,
         )
 
     def _send(self, payload: dict[str, Any]) -> None:
         stdin = self._proc.stdin
         if stdin is None or self._proc.poll() is not None:
             raise CodexAppServerError(f"Codex app-server is not running. {self._stderr_summary()}")
-        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+        encoded = line.encode("utf-8")
         with self._write_lock:
-            stdin.write(line + "\n")
+            stdin.write(encoded)
             stdin.flush()
 
     def _raise_if_exited(self) -> None:
         code = self._proc.poll()
         if code is not None:
             raise CodexAppServerError(f"Codex app-server exited with code {code}. {self._stderr_summary()}")
+        if self._stdout_closed:
+            detail = self._stdout_error or "stdout stream closed unexpectedly"
+            raise CodexAppServerError(f"Codex app-server protocol stream failed ({detail}). {self._stderr_summary()}")
 
     def _append_stderr(self, line: str) -> None:
         if not line:
@@ -336,4 +396,4 @@ class CodexAppServerClient:
         return f"stderr: {text}" if text else "stderr is empty."
 
 
-__all__ = ["CodexAppServerClient", "CodexAppServerError"]
+__all__ = ["CodexAppServerClient", "CodexAppServerError", "CodexThreadStartResult"]

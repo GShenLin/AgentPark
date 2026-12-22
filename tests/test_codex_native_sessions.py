@@ -129,6 +129,10 @@ def _runtime(node_dir: Path, manager: _FakeManager, monkeypatch) -> CliSessionRu
         "src.web_backend.cli_session_runtime.CodexSessionManager.instance",
         lambda: manager,
     )
+    monkeypatch.setattr(
+        "src.web_backend.cli_session_runtime.resolve_command",
+        lambda _harness_id, cmd="": cmd or "codex",
+    )
     return CliSessionRuntime(host)
 
 
@@ -326,6 +330,10 @@ def test_codex_native_session_http_api(monkeypatch, tmp_path):
         "src.web_backend.cli_session_runtime.CodexSessionManager.instance",
         lambda: manager,
     )
+    monkeypatch.setattr(
+        "src.web_backend.cli_session_runtime.resolve_command",
+        lambda _harness_id, cmd="": cmd or "codex",
+    )
     runtime_root = str(tmp_path)
     original_get_runtime_root = backend._get_runtime_root
     original_get_resource_root = backend._get_resource_root
@@ -356,3 +364,45 @@ def test_codex_native_session_http_api(monkeypatch, tmp_path):
     finally:
         backend._get_runtime_root = original_get_runtime_root
         backend._get_resource_root = original_get_resource_root
+
+
+def test_codex_command_resolution_precedence_matches_execution_and_history(monkeypatch, tmp_path):
+    from src.harness import install_manager
+
+    managed_root = tmp_path / ".runtime" / "harnesses" / "codex"
+    launcher = managed_root / "node_modules" / ".bin" / ("codex.cmd" if install_manager.os.name == "nt" else "codex")
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("@echo off\n", encoding="utf-8")
+
+    monkeypatch.setattr(install_manager, "install_root", lambda _hid: managed_root)
+
+    # 1. Explicit custom path always wins over managed install and PATH.
+    explicit = str(tmp_path / "custom-codex.exe")
+    monkeypatch.setattr(install_manager, "managed_argv", lambda _hid: ["node", "codex.js"])
+    assert install_manager.resolve_command("codex", explicit) == explicit
+
+    # 2. Bare "codex" resolves to managed launcher when installed.
+    assert install_manager.resolve_command("codex", "codex") == str(launcher)
+
+    # 3. Bare "codex" falls back to PATH ("codex") when no managed install exists.
+    monkeypatch.setattr(install_manager, "managed_argv", lambda _hid: None)
+    assert install_manager.resolve_command("codex", "codex") == "codex"
+
+    # 4. CliSessionRuntime uses the same resolved command for codex nodes, not for non-codex nodes.
+    seen_commands: list[str] = []
+
+    class _CaptureManager:
+        def list_threads(self, command: str) -> list[dict]:
+            seen_commands.append(command)
+            return [_thread(include_turns=False)]
+
+    node_dir = tmp_path / "Codex"
+    _write_config(node_dir)
+    monkeypatch.setattr(install_manager, "managed_argv", lambda _hid: ["node", "codex.js"])
+    runtime = _runtime(node_dir, _CaptureManager(), monkeypatch)
+    monkeypatch.setattr(
+        "src.web_backend.cli_session_runtime.resolve_command",
+        install_manager.resolve_command,
+    )
+    runtime.list_cli_sessions("Codex", "default")
+    assert seen_commands == [str(launcher)]

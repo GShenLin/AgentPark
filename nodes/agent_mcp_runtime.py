@@ -10,6 +10,7 @@ import anyio
 from nodes.agent_mcp_loader import McpServerDefinition, McpServerLoadError
 from nodes.agent_mcp_results import compact_mcp_tool_result, exception_summary, normalize_mcp_call_result
 from src.mcp.lifecycle import mark_mcp_failed, mark_mcp_ready, mark_mcp_starting
+from src.mcp.mcp_tasks import extract_mcp_task_handle, follow_mcp_task_async, send_mcp_task_rpc, server_supports_mcp_tasks, validate_mcp_tool_result
 from src.mcp.tool_list_cache import DEFAULT_MCP_TOOL_LIST_TTL_SECONDS, cached_mcp_tool_list
 from src.runtime_cancellation import CancellationRequested, current_tool_call_cancel_source, is_cancel_requested
 from src.tool.tool_execution_result import build_error_result
@@ -158,7 +159,22 @@ class McpServerClient:
             report_tool_progress({"server": self.server.name, "remote_tool": tool_name,
                                   "progress": value, "total": total, "message": message})
 
-        async def op(session):
+        async def op(session, init_result=None):
+            if server_supports_mcp_tasks(init_result) and callable(getattr(session, "send_request", None)):
+                raw_result = await send_mcp_task_rpc(
+                    session, "tools/call", {"name": tool_name, "arguments": arguments or {}}
+                )
+                task_handle = extract_mcp_task_handle(raw_result)
+                if task_handle is not None:
+                    return await follow_mcp_task_async(
+                        lambda method, params: send_mcp_task_rpc(session, method, params),
+                        task_handle,
+                        server_name=self.server.name,
+                        tool_name=tool_name,
+                        on_progress=report_tool_progress,
+                        cancel_source=current_tool_call_cancel_source(),
+                    )
+                return validate_mcp_tool_result(raw_result)
             return await session.call_tool(tool_name, arguments or {}, progress_callback=progress)
 
         result = await self._with_session(op, tool_execution=True)
@@ -186,8 +202,8 @@ class McpServerClient:
             )
             async with stdio_client(params) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    await session.initialize()
-                    return await op(session)
+                    init_result = await session.initialize()
+                    return await _invoke_session_op(op, session, init_result)
 
         if transport == "sse":
             from mcp.client.sse import sse_client
@@ -199,8 +215,8 @@ class McpServerClient:
                 sse_read_timeout=stream_read_timeout,
             ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    await session.initialize()
-                    return await op(session)
+                    init_result = await session.initialize()
+                    return await _invoke_session_op(op, session, init_result)
 
         if transport == "streamable-http":
             from mcp.client.streamable_http import streamablehttp_client
@@ -212,8 +228,8 @@ class McpServerClient:
                 sse_read_timeout=stream_read_timeout,
             ) as (read_stream, write_stream, _get_session_id):
                 async with ClientSession(read_stream, write_stream, read_timeout_seconds=read_timeout) as session:
-                    await session.initialize()
-                    return await op(session)
+                    init_result = await session.initialize()
+                    return await _invoke_session_op(op, session, init_result)
 
         raise McpServerLoadError(f"MCP server {self.server.name}: unsupported transport {transport!r}")
 
@@ -373,3 +389,10 @@ def _string_map_optional(value: Any, field: str, server_name: str) -> dict[str, 
             raise McpServerLoadError(f"MCP server {server_name}: field {field} must contain string values")
         result[key] = item
     return result
+
+
+async def _invoke_session_op(op: Callable[..., Any], session: Any, init_result: Any) -> Any:
+    import inspect
+    if len(inspect.signature(op).parameters) >= 2:
+        return await op(session, init_result)
+    return await op(session)

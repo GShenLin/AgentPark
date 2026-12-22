@@ -38,16 +38,24 @@ def report_mcp_load_failure(
 
 
 def normalize_mcp_call_result(result: Any) -> Any:
+    if isinstance(result, dict):
+        raw_content = result.get("content") or []
+        structured = result.get("structuredContent")
+        meta = result.get("_meta") if result.get("_meta") is not None else result.get("meta")
+        is_error = bool(result.get("isError", False))
+    else:
+        raw_content = getattr(result, "content", []) or []
+        structured = getattr(result, "structuredContent", None)
+        meta = getattr(result, "meta", None)
+        is_error = bool(getattr(result, "isError", False))
     payload = {
-        "content": [_content_to_json(item) for item in getattr(result, "content", []) or []],
+        "content": [_content_to_json(item) for item in raw_content],
     }
-    structured = getattr(result, "structuredContent", None)
     if structured is not None:
         payload["structuredContent"] = structured
-    meta = getattr(result, "meta", None)
     if meta:
         payload["_meta"] = meta
-    if bool(getattr(result, "isError", False)):
+    if is_error:
         return build_error_result("error", error=_first_content_text(payload) or "MCP tool returned isError=true", result=payload)
     return build_success_result(json.dumps(payload, ensure_ascii=False))
 

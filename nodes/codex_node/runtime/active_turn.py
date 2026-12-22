@@ -1,11 +1,136 @@
-"""Own root-turn streaming, native steering and background continuations."""
+"""Own root-turn streaming, native steering, active-turn takeover, and background continuations."""
+from __future__ import annotations
+
 import queue
+from typing import Any
 
 from src.harness.user_inputs import take_user_inputs
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 from .turn_collector import CodexTurnCollector
 
 
+def find_in_progress_turn(thread: object) -> dict[str, Any] | None:
+    """Return the latest in-progress turn from a Codex thread snapshot, if any."""
+    if not isinstance(thread, dict):
+        return None
+    turns = thread.get("turns")
+    if not isinstance(turns, list):
+        return None
+    for turn in reversed(turns):
+        if isinstance(turn, dict) and turn.get("status") == "inProgress":
+            turn_id = turn.get("id")
+            if isinstance(turn_id, str) and turn_id.strip():
+                return turn
+    return None
+
+
+def _completed_turn_text(turn: dict[str, Any]) -> str:
+    items = turn.get("items")
+    if not isinstance(items, list):
+        return ""
+    for item in reversed(items):
+        if isinstance(item, dict) and item.get("type") == "agentMessage":
+            text = str(item.get("text") or "")
+            if text:
+                return text
+    return ""
+
+
+def _last_completed_turn_text(thread: object) -> str:
+    if not isinstance(thread, dict):
+        return ""
+    turns = thread.get("turns")
+    if not isinstance(turns, list):
+        return ""
+    for turn in reversed(turns):
+        if isinstance(turn, dict) and turn.get("status") == "completed":
+            text = _completed_turn_text(turn)
+            if text:
+                return text
+    return ""
+
+
+def verify_disconnected_turn(thread: object, turn_id: str) -> dict[str, Any]:
+    """Classify a turn's persisted state after disconnect or process exit without re-executing it."""
+    target_id = str(turn_id or "").strip()
+    if not isinstance(thread, dict) or not target_id:
+        return {
+            "turn_id": target_id,
+            "status": "unknown_unverified",
+            "safe_to_retry": False,
+            "reason": "Thread snapshot unavailable after disconnect; manual verification required.",
+        }
+    turns = thread.get("turns")
+    if not isinstance(turns, list):
+        return {
+            "turn_id": target_id,
+            "status": "unknown_unverified",
+            "safe_to_retry": False,
+            "reason": "Thread snapshot omitted turn history; manual verification required.",
+        }
+    for turn in reversed(turns):
+        if not isinstance(turn, dict) or str(turn.get("id") or "").strip() != target_id:
+            continue
+        status = str(turn.get("status") or "").strip()
+        if status in {"completed", "failed", "interrupted"}:
+            return {
+                "turn_id": target_id,
+                "status": status,
+                "safe_to_retry": False,
+                "error": turn.get("error"),
+            }
+        if status == "inProgress":
+            return {
+                "turn_id": target_id,
+                "status": "in_progress",
+                "safe_to_retry": False,
+                "reason": "Turn is still marked inProgress; check whether the executor process exited.",
+            }
+    return {
+        "turn_id": target_id,
+        "status": "unknown_unverified",
+        "safe_to_retry": False,
+        "reason": "Target turn was not confirmed in persisted history; do not replay non-idempotent work automatically.",
+    }
+
+
+_TERMINAL_ITEM_STATUSES = frozenset({"completed", "failed", "interrupted", "declined", "cancelled"})
+
+
+def _is_item_finished(item: dict[str, Any]) -> bool:
+    if item.get("completedAtMs") is not None:
+        return True
+    status = str(item.get("status") or "").strip()
+    return status in _TERMINAL_ITEM_STATUSES
+
+
+def reconcile_restart_recovery(thread: object, *, target_turn_id: str = "", error_type: type[Exception]) -> str:
+    """Verify an exact Codex turn after restart; never settle using another turn's answer."""
+    resolved_turn_id = str(target_turn_id or "").strip()
+    if not resolved_turn_id:
+        raise error_type(
+            "Codex restart recovery has no persisted native turn_id to verify; refusing automatic settlement or replay."
+        )
+    report = verify_disconnected_turn(thread, resolved_turn_id)
+    if report["status"] != "completed":
+        raise error_type(
+            f"Codex restart recovery requires verification and refused automatic replay "
+            f"(turn_id={resolved_turn_id}, status={report['status']})."
+        )
+    turns = thread.get("turns") if isinstance(thread, dict) else None
+    matched = next(
+        (t for t in (turns or []) if isinstance(t, dict) and str(t.get("id") or "").strip() == resolved_turn_id),
+        None,
+    )
+    if matched is None:
+        raise error_type(f"Codex restart recovery could not locate exact turn {resolved_turn_id!r}.")
+    text = _completed_turn_text(matched)
+    if not text:
+        raise error_type(
+            f"Codex restart recovery found completed turn {resolved_turn_id!r} with no assistant text; "
+            "refusing to substitute another turn's response."
+        )
+    return text
 def run_active_turn(client, thread_id, text, *, error_type, event_handler, cancel_source, consume_user_inputs):
     result = client.request("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout=30.0)
     turn = result.get("turn")
@@ -13,8 +138,87 @@ def run_active_turn(client, thread_id, text, *, error_type, event_handler, cance
     if not isinstance(turn_id, str) or not turn_id:
         raise error_type("Codex app-server did not return a turn id.")
     collector = CodexTurnCollector(thread_id, turn_id, error_type)
+    return _drive_turn_loop(
+        client,
+        thread_id,
+        collector,
+        initial_pending=[],
+        event_handler=event_handler,
+        cancel_source=cancel_source,
+        consume_user_inputs=consume_user_inputs,
+        error_type=error_type,
+    )
+
+
+def reattach_active_turn(
+    client,
+    thread_id,
+    thread_snapshot,
+    *,
+    text="",
+    error_type,
+    event_handler,
+    cancel_source,
+    consume_user_inputs,
+):
+    """Reattach to an already-running turn from a resume snapshot without issuing a duplicate turn/start."""
+    in_progress = find_in_progress_turn(thread_snapshot)
+    if in_progress is None:
+        if str(text or "").strip():
+            return run_active_turn(
+                client,
+                thread_id,
+                text,
+                error_type=error_type,
+                event_handler=event_handler,
+                cancel_source=cancel_source,
+                consume_user_inputs=consume_user_inputs,
+            )
+        return _last_completed_turn_text(thread_snapshot)
+
+    turn_id = str(in_progress["id"]).strip()
+    root_turn_id = str(in_progress.get("rootTurnId") or turn_id).strip() or turn_id
+    collector = CodexTurnCollector(thread_id, root_turn_id, error_type)
+    collector.turns.add(turn_id)
+    collector.active_turn = turn_id
+
+    for item in in_progress.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        if _is_item_finished(item):
+            continue
+        item_type = str(item.get("type") or "").strip()
+        if item_type == "agentMessage" and isinstance(item.get("text"), str):
+            collector.text = item["text"]
+        if callable(event_handler):
+            event_handler({"method": "item/started", "params": {"threadId": thread_id, "turnId": turn_id, "item": item}})
+
+    initial_pending = [str(text)] if str(text or "").strip() else []
+    return _drive_turn_loop(
+        client,
+        thread_id,
+        collector,
+        initial_pending=initial_pending,
+        event_handler=event_handler,
+        cancel_source=cancel_source,
+        consume_user_inputs=consume_user_inputs,
+        error_type=error_type,
+    )
+
+
+def _drive_turn_loop(
+    client,
+    thread_id,
+    collector: CodexTurnCollector,
+    *,
+    initial_pending: list[str],
+    event_handler,
+    cancel_source,
+    consume_user_inputs,
+    error_type,
+):
     interrupted = False
-    pending = []
+    pending = list(initial_pending)
     refused_turn = None
 
     def poll():
@@ -30,8 +234,11 @@ def run_active_turn(client, thread_id, text, *, error_type, event_handler, cance
         if expected == refused_turn:
             return
         try:
-            response = client.request("turn/steer", {"threadId": thread_id, "expectedTurnId": expected,
-                "input": [{"type": "text", "text": "\n\n".join(pending)}]}, timeout=30.0)
+            response = client.request(
+                "turn/steer",
+                {"threadId": thread_id, "expectedTurnId": expected, "input": [{"type": "text", "text": "\n\n".join(pending)}]},
+                timeout=30.0,
+            )
         except error_type as exc:
             # Only a typed invalid-request refusal can be a settlement race.
             # Verify the native thread before retaining input for its next turn.
@@ -40,7 +247,8 @@ def run_active_turn(client, thread_id, text, *, error_type, event_handler, cance
             thread = client.read_thread(thread_id)
             turns = thread.get("turns")
             if not isinstance(turns, list) or not any(
-                    item.get("id") == expected and item.get("status") == "completed" for item in turns):
+                item.get("id") == expected and item.get("status") == "completed" for item in turns
+            ):
                 raise
             refused_turn = expected
         else:
@@ -76,3 +284,12 @@ def run_active_turn(client, thread_id, text, *, error_type, event_handler, cance
             collector.start_user_turn(client, "\n\n".join(pending))
             pending.clear()
         collector.resume_ready(client)
+
+
+__all__ = [
+    "find_in_progress_turn",
+    "reattach_active_turn",
+    "reconcile_restart_recovery",
+    "run_active_turn",
+    "verify_disconnected_turn",
+]

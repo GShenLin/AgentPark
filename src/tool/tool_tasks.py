@@ -12,6 +12,7 @@ from src.runtime_cancellation import (
     is_cancel_requested, tool_call_cancellation_scope,
 )
 from src.tool_contracts import _CURRENT_TASK, current_tool_task, report_tool_progress
+from .task_contract import build_local_task_metadata
 from .tool_invocation import ToolInvocationContractError
 from .tool_execution_result import ToolExecutionResult, build_error_result, normalize_tool_execution_result
 
@@ -35,6 +36,7 @@ class ToolTask:
         self.cancel_source = combine_cancel_sources(cancel_source, self.cancel)
         self.result = None
         self.progress = {}
+        self.state_version = 1
         self.report_requested = False
         self.pending_notice: str | None = None
         self.next_report_at = None
@@ -58,6 +60,7 @@ class ToolTask:
                 _CURRENT_TASK.reset(token)
             with self.condition:
                 self.result = result
+                self.state_version += 1
                 self.done.set()
                 callbacks = list(self.completion_callbacks)
                 self.completion_callbacks.clear()
@@ -80,18 +83,26 @@ class ToolTask:
         with self.condition:
             if not self.done.is_set():
                 self.pending_notice = reason
+                self.state_version += 1
                 self.condition.notify_all()
 
     def snapshot(self, *, notice=None):
         with self.condition:
             if self.done.is_set():
                 return self.result
+            contract = build_local_task_metadata(
+                task_id=self.task_id,
+                tool_name=self.tool_name,
+                status="running",
+                state_version=self.state_version,
+            )
             payload = {
                 "status": "running", "task_id": self.task_id, "tool": self.tool_name,
                 "finished": False, "elapsed_seconds": round(time.monotonic() - self.started, 3),
                 "cancel_requested": is_cancel_requested(self.cancel_source),
                 "progress": dict(self.progress), "next_report_at": self.next_report_at,
                 "wait_seconds": self.wait_seconds,
+                "task_contract": contract.to_dict(),
                 "continuation": {
                     "tool": "wait_tool_task", "arguments": {"task_id": self.task_id, "wait_seconds": 30},
                     "instruction": "Still running. Do not rerun the original tool. Choose wait_seconds for the next report, or explicitly stop_tool_task. Wait until completion before using its result.",

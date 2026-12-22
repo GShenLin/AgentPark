@@ -12,6 +12,7 @@ from src.tool.tool_stats_store import ToolCallStatsRecorder
 
 from nodes.codex_node.config import load_codex_node_run_request
 from nodes.codex_node.runtime.live_bridge import CodexLiveBridge
+from nodes.codex_node.runtime.server_requests import CodexServerRequestHandlers, build_interactive_approval_handler
 from nodes.codex_node.runtime.session_manager import CodexSessionManager
 from nodes.codex_node.runtime.session_manager import CodexSessionSpec
 from nodes.codex_node.runtime.thread_state import THREAD_STATE_FILENAME
@@ -86,7 +87,11 @@ class Adapter:
             state_path=state_path,
             developer_instructions=developer_instructions,
             reasoning_effort=request.reasoning_effort,
+            reasoning_summary=request.reasoning_summary,
             web_search=request.web_search,
+            approval_policy=request.approval_policy,
+            approvals_reviewer=request.approvals_reviewer,
+            service_tier=request.service_tier,
             mcp_servers=mcp_servers,
         )
 
@@ -107,13 +112,25 @@ class Adapter:
             provider_id=request.provider_id,
         )
         self.manager = CodexSessionManager.instance()
-        final_text = self.manager.run_turn(
-            spec,
-            text,
-            event_handler=bridge.handle,
-            cancel_source=cancel_source,
-            consume_user_inputs=ctx.get("consume_user_inputs"),
-        )
+        run_kwargs: dict[str, object] = {
+            "event_handler": bridge.handle,
+            "cancel_source": cancel_source,
+            "consume_user_inputs": ctx.get("consume_user_inputs"),
+        }
+        if ctx.get("restart_recovery") is not None:
+            run_kwargs["restart_recovery"] = ctx.get("restart_recovery")
+        if spec.approval_policy != "never":
+            run_kwargs["server_request_handlers"] = CodexServerRequestHandlers(
+                on_approval=build_interactive_approval_handler(
+                    graph_id=request.graph_id,
+                    node_id=request.node_id,
+                    cwd=request.cwd,
+                    emit_notice=bridge._emit,
+                    is_alive=self.is_alive,
+                    cancel_source=cancel_source,
+                )
+            )
+        final_text = self.manager.run_turn(spec, text, **run_kwargs)
         raise_if_cancel_requested(cancel_source)
         structured_result = bridge.emit_done(final_text)
 

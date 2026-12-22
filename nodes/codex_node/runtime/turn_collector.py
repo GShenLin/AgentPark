@@ -13,6 +13,7 @@ class CodexTurnCollector:
         self.children: set[str] = set()
         self.pending_report = False
         self.text = ""
+        self._completed_message_ids: set[str] = set()
         self.error_type = error_type
 
     def accepts(self, event: dict) -> bool:
@@ -31,12 +32,18 @@ class CodexTurnCollector:
     def handle(self, event: dict, *, interrupted: bool) -> str | None:
         method, params = event.get("method"), event.get("params", {})
         if method == "item/agentMessage/delta":
+            item_id = str(params.get("itemId") or "").strip()
+            if item_id and item_id in self._completed_message_ids:
+                return None
             self.text += str(params.get("delta") or "")
         elif method == "rawResponseItem/completed" and params.get("item", {}).get("type") == "agent_message":
             self.pending_report = False  # The native conversation has consumed its mailbox entry.
         elif method == "item/completed":
             item = params.get("item", {})
             if item.get("type") == "agentMessage":
+                item_id = str(item.get("id") or "").strip()
+                if item_id:
+                    self._completed_message_ids.add(item_id)
                 self.text = str(item.get("text") or self.text)
             elif item.get("type") == "subAgentActivity":
                 child = item.get("agentThreadId")
