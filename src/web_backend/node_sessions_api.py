@@ -246,7 +246,7 @@ class NodeSessionsApi(HostBoundService):
                 if unread_completion(row):
                     cleared_unread = True
                 directory = session_directory(path, key)
-                clear_harness_memory(str(directory), config)
+                clear_harness_memory(str(directory), config, include_subsessions=False)
                 clear_conversation_history(**resolve_node_storage_paths(path, key))
                 SessionDraftStore(path, key).path.unlink(missing_ok=True)
                 store, live_key = live_target(self.core, node, key)

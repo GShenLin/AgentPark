@@ -53,11 +53,19 @@ def _clear_acp_agent_memory(node: Path) -> list[str]:
     return cleared
 
 
-def clear_harness_memory(node_directory: str, config: dict) -> tuple[str, ...]:
+def clear_harness_memory(
+    node_directory: str,
+    config: dict,
+    *,
+    include_subsessions: bool = True,
+) -> tuple[str, ...]:
     node = Path(node_directory).resolve()
     from .process_manager import HarnessProcesses
     if HarnessProcesses._instance is not None:
-        HarnessProcesses._instance.forget_under(node)
+        if include_subsessions:
+            HarnessProcesses._instance.forget_under(node)
+        else:
+            HarnessProcesses._instance.forget(node)
     cleared: list[str] = []
     for harness_id in CLI_HARNESSES:
         root = node / ".harness" / harness_id

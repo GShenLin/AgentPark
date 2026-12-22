@@ -299,3 +299,37 @@ def test_acp_sessions_isolate_state_share_workspace_and_evict_lru(tmp_path, monk
     assert not req_s1.state_dir.exists()
     assert (Path(req_default.cwd) / "keep.txt").read_text(encoding="utf-8") == "user-file"
     assert manager.status_tree(node_dir)["state"] == "stopped"
+
+
+def test_clearing_archived_default_session_does_not_stop_active_named_session(tmp_path, monkeypatch):
+    """Clearing the archived default session must only forget the root process, never sibling sessions."""
+    node_dir = tmp_path / "memories" / "default" / "Codex"
+    s1_dir = node_dir / "sessions" / ("1" * 32)
+    s1_dir.mkdir(parents=True)
+
+    stopped: list[str] = []
+
+    class _FakeAdapter:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def is_alive(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            stopped.append(self.label)
+
+    manager = HarnessProcesses()
+    from src.harness.process_manager import _Process
+    default_key = node_dir.resolve()
+    s1_key = s1_dir.resolve()
+    manager.processes[default_key] = _Process("acp_agent", _FakeAdapter("default"), state="ready")
+    manager.processes[s1_key] = _Process("acp_agent", _FakeAdapter("s1"), state="running")
+    monkeypatch.setattr(HarnessProcesses, "_instance", manager)
+
+    clear_harness_memory(str(node_dir), {"type_id": "acp_agent_node"}, include_subsessions=False)
+
+    assert stopped == ["default"]
+    assert default_key not in manager.processes
+    assert s1_key in manager.processes
+    assert manager.processes[s1_key].state == "running"
