@@ -77,6 +77,9 @@ def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypat
     assert install_manager.check_installation('kit')['status'] == 'missing'
     with pytest.raises(install_manager.HarnessExecutableNotFound):
         install_manager.resolve_command('kit')
+    for override in ('kit.cmd', 'KIT', r'.\kit.cmd'):
+        with pytest.raises(ValueError, match='override'):
+            install_manager.resolve_command('kit', override)
     with pytest.raises(install_manager.HarnessExecutableNotFound):
         install_manager.command_argv('kit')
 
@@ -94,9 +97,10 @@ def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypat
         real_binary.chmod(0o755)
     monkeypatch.setenv('PATH', os.pathsep.join(['', '.', 'relbin', str(script_bin), str(real_bin)]))
 
-    expected_path = os.path.abspath(real_binary)
+    expected_path = os.fspath(real_binary)
     assert find_external_executable('kit') == expected_path
     assert install_manager.resolve_command('kit') == expected_path
+    assert install_manager.resolve_command('kit', 'kit') == expected_path
     assert install_manager.command_argv('kit') == [expected_path]
 
     probed = []
@@ -145,25 +149,84 @@ def test_find_external_executable_validates_names_and_posix_rules(tmp_path, monk
     posix_bin.mkdir()
     tool = posix_bin / 'kit'
     tool.write_text('#!/bin/sh\n', encoding='utf-8')
-    # Reject relative PATH entries and non-executable files in POSIX mode.
+
+    # Reject relative PATH entries, including leading-space relative entries like " /bin".
     assert find_external_executable('kit', path_env='.:relbin:', windows=False) is None
     if os.name != 'nt':
+        # Leading space makes a PATH entry relative on POSIX and must not be stripped.
+        assert find_external_executable('kit', path_env=f' {posix_bin}', windows=False) is None
+        # Legitimate trailing-space directory names must be preserved verbatim.
+        spaced_dir = tmp_path / 'dir '
+        spaced_dir.mkdir()
+        spaced_tool = spaced_dir / 'kit'
+        spaced_tool.write_text('#!/bin/sh\n', encoding='utf-8')
+        spaced_tool.chmod(0o755)
+        assert find_external_executable('kit', path_env=str(spaced_dir), windows=False) == os.fspath(spaced_tool)
+
+        # Symlink + ".." must not be lexically collapsed via abspath/normpath.
+        real_root = tmp_path / 'opt' / 'real'
+        real_bin = real_root / 'bin'
+        real_bin.mkdir(parents=True)
+        real_kit = real_root / 'kit'
+        real_kit.write_text('#!/bin/sh\n', encoding='utf-8')
+        real_kit.chmod(0o755)
+        tools_dir = tmp_path / 'tools'
+        tools_dir.mkdir()
+        (tools_dir / 'current').symlink_to(real_bin)
+        sym_parent = f'{tools_dir}/current/..'
+        assert find_external_executable('kit', path_env=sym_parent, windows=False) == f'{sym_parent}/kit'
+
         tool.chmod(0o644)
         assert find_external_executable('kit', path_env=str(posix_bin), windows=False) is None
         tool.chmod(0o755)
-        assert find_external_executable('kit', path_env=str(posix_bin), windows=False) == os.path.abspath(tool)
+        assert find_external_executable('kit', path_env=str(posix_bin), windows=False) == os.fspath(tool)
     else:
         monkeypatch.chdir(tmp_path)
         posix_entry = '/' + posix_bin.relative_to(posix_bin.anchor).as_posix()
+        # Leading space turns a POSIX entry into a relative path and must be rejected.
+        monkeypatch.setattr('src.harness.external_executable.os.access', lambda *_: True)
+        assert find_external_executable('kit', path_env=f' {posix_entry}', windows=False) is None
         monkeypatch.setattr('src.harness.external_executable.os.access', lambda *_: False)
         assert find_external_executable('kit', path_env=f'.:{posix_entry}', windows=False) is None
         monkeypatch.setattr('src.harness.external_executable.os.access', lambda *_: True)
-        assert find_external_executable('kit', path_env=f'.:{posix_entry}', windows=False) == os.path.abspath(tool)
+        assert find_external_executable('kit', path_env=f'.:{posix_entry}', windows=False) == os.fspath(Path(posix_entry) / 'kit')
+
+        # Simulate POSIX trailing-space directory and symlink + ".." without lexical normpath collapse.
+        class _FakePosixPath:
+            def __init__(self, raw):
+                self._raw = str(raw)
+
+            def __truediv__(self, other):
+                return _FakePosixPath(f'{self._raw}/{other}')
+
+            def is_dir(self):
+                return self._raw in {'/spaced ', '/tools/current/..'}
+
+            def is_file(self):
+                return self._raw in {'/spaced /kit', '/tools/current/../kit'}
+
+            def __fspath__(self):
+                return self._raw
+
+        monkeypatch.setattr('src.harness.external_executable.Path', _FakePosixPath)
+        assert find_external_executable('kit', path_env='/spaced ', windows=False) == '/spaced /kit'
+        assert find_external_executable('kit', path_env=' /spaced ', windows=False) is None
+        assert find_external_executable('kit', path_env='/tools/current/..', windows=False) == '/tools/current/../kit'
 
 
 def test_kit_web_api_contract_and_broker_unmanaged_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(tmp_path))
     monkeypatch.setattr(install_manager, 'find_external_executable', lambda name: sys.executable if name == 'kit' else None)
+    real_check = install_manager.check_installation
+    monkeypatch.setattr(
+        harness_api,
+        'check_installation',
+        lambda hid, include_updates=False: (
+            real_check(hid, include_updates=include_updates)
+            if hid == 'kit'
+            else {'id': hid, 'status': 'missing'}
+        ),
+    )
     core = SimpleNamespace(access_api=SimpleNamespace(require_developer=lambda _: None))
     domain = harness_api.HarnessApiDomain(core)
     app = FastAPI()

@@ -105,10 +105,12 @@ def _require_external_executable(spec) -> str:
 def resolve_command(harness_id: str, command: str = "") -> str:
     """Existing SDK/app-server consumers accept an executable, not argv."""
     spec = descriptor(harness_id)
+    if spec.installation == "external":
+        if command and command != spec.executable:
+            raise ValueError(f"{spec.name} does not accept an arbitrary command override: {command!r}")
+        return _require_external_executable(spec)
     if command and command != spec.executable:
         return command
-    if spec.installation == "external":
-        return _require_external_executable(spec)
     if managed_argv(harness_id):
         root = install_root(harness_id) / "node_modules" / ".bin"
         path = root / (spec.executable + (".cmd" if os.name == "nt" else ""))

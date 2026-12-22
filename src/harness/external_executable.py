@@ -39,7 +39,7 @@ def find_external_executable(
         filename = command
 
     for raw_entry in raw_path.split(sep):
-        entry = raw_entry.strip().strip('"') if is_windows else raw_entry.strip()
+        entry = raw_entry.strip().strip('"') if is_windows else raw_entry
         if not entry or not abs_path_cls(entry).is_absolute():
             continue
         directory = Path(entry)
@@ -53,5 +53,5 @@ def find_external_executable(
                 continue
         except OSError:
             continue
-        return os.path.abspath(candidate)
+        return os.fspath(candidate)
     return None
