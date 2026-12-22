@@ -13,9 +13,9 @@ from src.workspace_settings import get_workspace_root
 from .antigravity_environment import configure_native_environment
 from .install_manager import command_argv, runtime_lease
 from .node_runtime import NodeRuntime, find_node_runtime, format_posix_shell_command
-from .registry import AGENTPARK_ACP, descriptor
+from .registry import AGENTPARK_ACP, KIT_ACP, descriptor
 
-_NON_INTERACTIVE_HARNESSES = frozenset({AGENTPARK_ACP.id, "codex_acp", "claude_acp"})
+_NON_INTERACTIVE_HARNESSES = frozenset({AGENTPARK_ACP.id, KIT_ACP.id, "codex_acp", "claude_acp"})
 
 _LINUX_TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("x-terminal-emulator", ("-e",)),

@@ -14,6 +14,7 @@ from dataclasses import asdict
 from src.runtime_cancellation import CancellationRequested
 from src.workspace_settings import get_workspace_root
 from .process import run_process
+from .external_executable import find_external_executable
 from .file_lock import HarnessBusyError, file_lease
 from .registry import AGENTPARK_ACP, UNMANAGED_INSTALLATIONS, descriptor, require_installable
 from .node_runtime import (NodeRuntime, NodeRuntimeSecurityError, can_auto_install_node,
@@ -94,11 +95,20 @@ def _probe_version(
     return version
 
 
+def _require_external_executable(spec) -> str:
+    executable = find_external_executable(spec.executable)
+    if not executable:
+        raise HarnessExecutableNotFound(f"{spec.name} is not installed.")
+    return executable
+
+
 def resolve_command(harness_id: str, command: str = "") -> str:
     """Existing SDK/app-server consumers accept an executable, not argv."""
     spec = descriptor(harness_id)
     if command and command != spec.executable:
         return command
+    if spec.installation == "external":
+        return _require_external_executable(spec)
     if managed_argv(harness_id):
         root = install_root(harness_id) / "node_modules" / ".bin"
         path = root / (spec.executable + (".cmd" if os.name == "nt" else ""))
@@ -124,10 +134,7 @@ def command_argv(harness_id: str, *, runtime: NodeRuntime | None = None) -> list
         from .hermes_installation import command
         return command(install_root(harness_id))
     if spec.installation == "external":
-        executable = shutil.which(spec.executable)
-        if not executable:
-            raise HarnessExecutableNotFound(f"{spec.name} is not installed.")
-        return [executable]
+        return [_require_external_executable(spec)]
     managed = managed_argv(harness_id, runtime=runtime)
     if managed:
         return managed
@@ -167,7 +174,7 @@ def _inspect_installation(harness_id: str, *, include_updates: bool = False) -> 
             return {**asdict(spec), **flags, "needs_node_runtime": False,
                     **check(install_root(harness_id), include_updates=include_updates)}
         if spec.installation == "external":
-            executable = shutil.which(spec.executable)
+            executable = find_external_executable(spec.executable)
             if not executable:
                 return result
             return {**result, "status": "ready", "source": "external", "executable_path": executable,

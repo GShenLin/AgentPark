@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -10,6 +12,7 @@ from nodes.acp_agent_node import Node
 from src.harness import install_manager
 from src.harness.acp_targets import TARGETS, parse_config
 from src.harness.adapters import acp_agent
+from src.harness.external_executable import find_external_executable
 from src.harness.jobs import HarnessJobs
 from src.harness.registry import INSTALLATIONS, UNMANAGED_INSTALLATIONS, descriptor
 from src.web_backend import harness_api
@@ -42,8 +45,26 @@ def test_canvas_target_resolves_managed_stdio_launch(key, command, args):
 
 
 def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypatch):
-    monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(tmp_path))
-    monkeypatch.setenv('PATH', '')
+    workspace = tmp_path / 'workspace'
+    decoy_cwd = tmp_path / 'decoy_cwd'
+    rel_bin = decoy_cwd / 'relbin'
+    script_bin = tmp_path / 'script_bin'
+    real_bin = tmp_path / 'real_bin'
+    for directory in (workspace, decoy_cwd, rel_bin, script_bin, real_bin):
+        directory.mkdir(parents=True)
+
+    # Plant decoys in CWD, workspace, relative PATH entry, and Windows shell wrappers.
+    for decoy_dir in (decoy_cwd, workspace, rel_bin):
+        (decoy_dir / 'kit.exe').write_bytes(b'decoy')
+        (decoy_dir / 'kit.cmd').write_text('@echo decoy\r\n', encoding='utf-8')
+        (decoy_dir / 'kit').write_text('#!/bin/sh\necho decoy\n', encoding='utf-8')
+    (script_bin / 'kit.cmd').write_text('@echo cmd-wrapper\r\n', encoding='utf-8')
+    (script_bin / 'kit.bat').write_text('@echo bat-wrapper\r\n', encoding='utf-8')
+    (script_bin / 'kit.ps1').write_text('Write-Output ps1-wrapper\n', encoding='utf-8')
+
+    monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(workspace))
+    monkeypatch.chdir(decoy_cwd)
+    monkeypatch.setenv('PATH', os.pathsep.join(['', '.', 'relbin', str(script_bin)]))
     monkeypatch.setattr(install_manager, 'find_node_runtime', lambda: pytest.fail('external cli should not probe node'))
     monkeypatch.setattr(install_manager, 'file_lease', lambda *_, **__: pytest.fail('external cli should not lock'))
     monkeypatch.setattr(install_manager, 'check_updates', lambda *_, **__: pytest.fail('external cli should not check npm updates'))
@@ -51,8 +72,11 @@ def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypat
     assert descriptor('kit') not in INSTALLATIONS
     assert descriptor('kit').installation in UNMANAGED_INSTALLATIONS
     assert install_manager.managed_argv('kit') is None
-    assert install_manager.resolve_command('kit') == 'kit'
+    # Decoys in CWD, relative PATH, and .cmd/.bat/.ps1 must never be discovered.
+    assert find_external_executable('kit') is None
     assert install_manager.check_installation('kit')['status'] == 'missing'
+    with pytest.raises(install_manager.HarnessExecutableNotFound):
+        install_manager.resolve_command('kit')
     with pytest.raises(install_manager.HarnessExecutableNotFound):
         install_manager.command_argv('kit')
 
@@ -63,21 +87,140 @@ def test_kit_uses_an_external_cli_without_package_management(tmp_path, monkeypat
                 method('kit', action)
     assert not jobs.list()
 
-    # Use an existing executable that supports --version on every platform.
-    monkeypatch.setattr(install_manager.shutil, 'which', lambda name: sys.executable if name == 'kit' else None)
+    # Place a real binary in an explicit absolute PATH directory after the decoys.
+    real_binary = real_bin / ('kit.exe' if os.name == 'nt' else 'kit')
+    real_binary.write_bytes(b'binary')
+    if os.name != 'nt':
+        real_binary.chmod(0o755)
+    monkeypatch.setenv('PATH', os.pathsep.join(['', '.', 'relbin', str(script_bin), str(real_bin)]))
+
+    expected_path = os.path.abspath(real_binary)
+    assert find_external_executable('kit') == expected_path
+    assert install_manager.resolve_command('kit') == expected_path
+    assert install_manager.command_argv('kit') == [expected_path]
+
+    probed = []
+    monkeypatch.setattr(install_manager, 'run_process', lambda argv, **kwargs: probed.append((argv, kwargs)) or 'kit 0.9.0\n')
     status = install_manager.check_installation('kit', include_updates=True)
+    assert probed == [([expected_path, '--version'], {'cwd': str(workspace), 'timeout': 20})]
     assert status['status'] == 'ready' and status['source'] == 'external'
-    assert status['executable_path'] == sys.executable and status['version']
-    assert not status['can_upgrade'] and not status['can_uninstall'] and not status['needs_node_runtime']
+    assert status['installation'] == 'external' and status['executable_path'] == expected_path
+    assert status['version'] == 'kit 0.9.0'
+    assert not status['can_upgrade'] and not status['can_uninstall']
+    assert not status['needs_node_runtime'] and not status['can_launch_terminal'] and not status['supports_plugins']
+
     request = SimpleNamespace(acp_config=('kit', {}), approval_mode='interactive', graph_id='default')
     context = SimpleNamespace(values={'_leased_installation': 'kit'})
     argv, _ = acp_agent.Adapter().launch_config(request, context)
-    assert argv == [sys.executable, 'acp']
+    assert argv == [expected_path, 'acp']
 
-    # Failing --version must surface as an explicit error instead of silent fallback.
+    # Empty output and non-zero exit must surface as explicit errors.
     monkeypatch.setattr(install_manager, 'run_process', lambda *_, **__: '')
-    failed = install_manager.check_installation('kit')
-    assert failed['status'] == 'error' and 'no version' in failed['error']
+    empty_status = install_manager.check_installation('kit')
+    assert empty_status['status'] == 'error' and 'no version' in empty_status['error']
+
+    def _fail_version(*_, **__):
+        raise RuntimeError('exit code 1')
+
+    monkeypatch.setattr(install_manager, 'run_process', _fail_version)
+    failed_status = install_manager.check_installation('kit')
+    assert failed_status['status'] == 'error' and 'exit code 1' in failed_status['error']
+
+    # Real subprocess probe (unmocked run_process) with sys.executable.
+    monkeypatch.undo()
+    monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(workspace))
+    monkeypatch.setattr(install_manager, 'find_node_runtime', lambda: pytest.fail('external cli should not probe node'))
+    monkeypatch.setattr(install_manager, 'file_lease', lambda *_, **__: pytest.fail('external cli should not lock'))
+    monkeypatch.setattr(install_manager, 'find_external_executable', lambda name: sys.executable if name == 'kit' else None)
+    real_status = install_manager.check_installation('kit')
+    assert real_status['status'] == 'ready' and 'Python' in real_status['version']
+
+
+def test_find_external_executable_validates_names_and_posix_rules(tmp_path, monkeypatch):
+    for bad in ('', ' kit', 'dir/kit', r'dir\kit', '..', 'C:kit'):
+        with pytest.raises(ValueError):
+            find_external_executable(bad, path_env='', windows=True)
+
+    posix_bin = tmp_path / 'bin'
+    posix_bin.mkdir()
+    tool = posix_bin / 'kit'
+    tool.write_text('#!/bin/sh\n', encoding='utf-8')
+    # Reject relative PATH entries and non-executable files in POSIX mode.
+    assert find_external_executable('kit', path_env='.:relbin:', windows=False) is None
+    if os.name != 'nt':
+        tool.chmod(0o644)
+        assert find_external_executable('kit', path_env=str(posix_bin), windows=False) is None
+        tool.chmod(0o755)
+        assert find_external_executable('kit', path_env=str(posix_bin), windows=False) == os.path.abspath(tool)
+    else:
+        monkeypatch.chdir(tmp_path)
+        posix_entry = '/' + posix_bin.relative_to(posix_bin.anchor).as_posix()
+        monkeypatch.setattr('src.harness.external_executable.os.access', lambda *_: False)
+        assert find_external_executable('kit', path_env=f'.:{posix_entry}', windows=False) is None
+        monkeypatch.setattr('src.harness.external_executable.os.access', lambda *_: True)
+        assert find_external_executable('kit', path_env=f'.:{posix_entry}', windows=False) == os.path.abspath(tool)
+
+
+def test_kit_web_api_contract_and_broker_unmanaged_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(install_manager, 'get_workspace_root', lambda: str(tmp_path))
+    monkeypatch.setattr(install_manager, 'find_external_executable', lambda name: sys.executable if name == 'kit' else None)
+    core = SimpleNamespace(access_api=SimpleNamespace(require_developer=lambda _: None))
+    domain = harness_api.HarnessApiDomain(core)
+    app = FastAPI()
+    app.get('/harnesses')(domain.list_harnesses)
+    app.get('/harnesses/{harness_id}')(domain.check_harness)
+    app.post('/harnesses/{harness_id}/operations')(domain.operate_harness)
+
+    with TestClient(app, client=('127.0.0.1', 8000)) as owner:
+        listing = owner.get('/harnesses')
+        assert listing.status_code == 200
+        assert all(item['id'] != 'kit' for item in listing.json()['harnesses'])
+        detail = owner.get('/harnesses/kit')
+        assert detail.status_code == 200
+        body = detail.json()
+        assert body['installation'] == 'external' and body['source'] == 'external'
+        assert body['can_launch_terminal'] is False and body['supports_plugins'] is False
+        op = owner.post('/harnesses/kit/operations', json={'action': 'install'})
+        assert op.status_code == 400 and 'managed outside AgentPark' in op.text
+
+    # Broker metadata must omit installation lock paths for external runtimes.
+    captured = {}
+
+    class _FakeBroker:
+        def inspect(self, **kwargs):
+            return None
+
+    class _FakeClient:
+        broker_process_id = 'proc-1'
+        writer_generation = 1
+
+        def request(self, method, params=None):
+            if method == 'initialize':
+                return {'protocolVersion': 1, 'agentCapabilities': {}}
+            return {'sessionId': 's-1', 'configOptions': []}
+
+    def _fake_open_broker(broker, **kwargs):
+        captured.update(kwargs)
+        return _FakeClient()
+
+    monkeypatch.setattr(acp_agent, 'get_workspace_process_broker', lambda: _FakeBroker())
+    monkeypatch.setattr(acp_agent.AcpClient, 'open_broker', staticmethod(_fake_open_broker))
+    adapter = acp_agent.Adapter()
+    adapter._pending_context = SimpleNamespace(node_directory=str(tmp_path), values={})
+    adapter._pending_signature = None
+    req = SimpleNamespace(
+        cwd=str(tmp_path),
+        state_dir=tmp_path / 'state',
+        graph_id='default',
+        node_instance_id='kit-node',
+        session_id='default',
+        cancel_source=None,
+        remote_enabled=False,
+    )
+    req.state_dir.mkdir()
+    adapter.open(req, [sys.executable, 'acp'], {}, ('kit', {}), SimpleNamespace(emit=lambda *a, **k: None))
+    assert captured['metadata']['installations'] == ['kit']
+    assert captured['metadata']['installation_lock_paths'] == []
 
 
 def test_canvas_requires_explicit_target_instead_of_publishing_static_options():
