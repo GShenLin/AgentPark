@@ -330,7 +330,7 @@ const zhCN: LocaleDefinition = {
     ...memoryUiZh,
     ...toolsetsZh,
     ...graphBrowserZh,
-    "settings.harness": "Agent管理",
+    "settings.harness": "Harness与工具包管理",
     "harness.description": "管理各类 Agent 运行框架的安装和智能体进程。各运行框架使用智能体选定的模型提供商和模型。",
     "harness.accountManagedNotice": "支持官方账号登录的 CLI（Antigravity、Codex、Claude Code、Gemini CLI、Qwen Code、Kimi、DeepSeek、火山方舟 Ark、豆包 CLI、WorkBuddy Code CLI）已统一迁移至「模型供应商 → 账号管理」管理安装、升级与卸载。",
     "harness.openAccountManagement": "前往模型供应商 → 账号管理",

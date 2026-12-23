@@ -330,7 +330,7 @@ const enUS: LocaleDefinition = {
     ...memoryUiEn,
     ...toolsetsEn,
     ...graphBrowserEn,
-    "settings.harness": "Agent management",
+    "settings.harness": "Harness & toolkit management",
     "harness.description": "Manage installations and agent processes by Harness. All Harnesses use the Provider and Model selected on the agent.",
     "harness.accountManagedNotice": "CLIs with official account sign-in (Antigravity, Codex, Claude Code, Gemini CLI, Qwen Code, Kimi, DeepSeek, Volcengine Ark, Doubao CLI, WorkBuddy Code CLI) are now managed under Model Providers → Accounts.",
     "harness.openAccountManagement": "Open Model Providers → Accounts",

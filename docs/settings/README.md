@@ -37,7 +37,7 @@ Settings 是配置 AgentPark 模型连接、运行时、能力、协作策略、
 | **模型与 Agent** | 智能体长期记忆 | `long-term-memory` | [单任务提取、多来源合成、预算与周期策略](defaults.md#智能体长期记忆) |
 | **模型与 Agent** | 默认设置（含「伴侣」标签页） | `defaults` / `companion` | [存储、粘贴预设、任务完成提醒、新建/子智能体默认模型、布局与网络](defaults.md) · [Companion 设置](presets-companion.md#companion) |
 | **工具与知识** | 分组 / Group | `group` | [协作组任务推进自动通知与协作提示词](groups.md) |
-| **工具与知识** | Agent 管理 / Harness | `harness` | [10 个 Provider Harness 与 10 个 ACP 目标的检查、安装与升级](models.md#harness) |
+| **工具与知识** | Harness与工具包管理 / Harness | `harness` | [10 个 Provider Harness 与 10 个 ACP 目标的检查、安装与升级](models.md#harness) |
 | **工具与知识** | 工具 / Toolset | `toolsets` | [工具集合、成员管理与工具提示词覆盖](toolsets.md) |
 | **工具与知识** | MCP 服务器 | `mcp-servers` | [本地子进程与远程 MCP 服务器登记与管理](defaults.md#mcp-服务器) |
 | **工具与知识** | 知识库 / Knowledge | `knowledge` | [文件夹知识库、自动专属库、Embedding、扫描、合并与 MCP 开放](knowledge.md) |
@@ -63,7 +63,7 @@ Settings 是配置 AgentPark 模型连接、运行时、能力、协作策略、
 | 专家预设 | **Save Profile** | 影响后续基于该预设新建的智能体与按 ID 引用的后台推理 |
 | 网关设置 | 保存选项（Endpoint Key 添加/删除即时提交） | 网关选项与公开模型需保存后生效 |
 | 本地服务、知识库、技能、设备互联、权限 | 各面板独立操作按钮 | 以作业完成状态与接口返回为准 |
-| 提供商测试、Agent 管理（Harness） | 测试 / 安装 / 升级按钮 | 发起后台作业，等待完成并核对日志输出 |
+| 提供商测试、Harness与工具包管理 | 测试 / 安装 / 升级按钮 | 发起后台作业，等待完成并核对日志输出 |
 
 > 「高级 JSON」编辑的是当前草稿，「格式化」仅整理文本，最终仍需点击 **保存** 或 **应用**；「重新加载」会从磁盘重读并丢弃未保存修改。
 
