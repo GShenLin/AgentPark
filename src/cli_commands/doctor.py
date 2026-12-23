@@ -18,6 +18,7 @@ from nodes.agent_mcp_loader import MCP_SERVERS_CONFIG_KEYS
 from nodes.agent_plugin_loader import default_plugin_root, load_node_plugins
 from nodes.agent_plugin_manifest import first_manifest_filename, read_plugin_manifest
 from nodes.agent_skill_loader import default_skill_root, list_available_skill_options, load_node_skills
+from src.skills.lint import lint_skill_root
 
 
 def run_doctor(_args) -> dict[str, Any]:
@@ -116,13 +117,32 @@ def _check_skill_manifests() -> list[dict[str, Any]]:
         return [{"name": "skills", "status": "ok", "detail": "no skills found", "path": root}]
 
     checks: list[dict[str, Any]] = []
+    lint_by_skill = {report.skill: report for report in lint_skill_root(root)}
+    seen_skills: set[str] = set()
     for option in options:
         value = str(option.get("value") or "").strip()
         if not value:
             continue
+        seen_skills.add(value)
         try:
             load_node_skills([value], skill_root=root)
-            checks.append({"name": f"skill:{value}", "status": "ok", "detail": "loaded"})
+            report = lint_by_skill.get(value)
+            lint_errors = [i.to_dict() for i in (report.errors if report else ())]
+            lint_warnings = [i.to_dict() for i in (report.warnings if report else ())]
+            entry: dict[str, Any] = {
+                "name": f"skill:{value}",
+                "status": "error" if lint_errors else "ok",
+                "detail": (
+                    f"lint errors: {'; '.join(e['code'] for e in lint_errors)}"
+                    if lint_errors
+                    else (f"loaded ({len(lint_warnings)} lint warning(s))" if lint_warnings else "loaded")
+                ),
+            }
+            if lint_errors:
+                entry["lint_errors"] = lint_errors
+            if lint_warnings:
+                entry["lint_warnings"] = lint_warnings
+            checks.append(entry)
         except Exception as exc:
             checks.append(
                 {
@@ -132,6 +152,16 @@ def _check_skill_manifests() -> list[dict[str, Any]]:
                     "path": os.path.join(root, *re.split(r"[\\/]+", value), "SKILL.md"),
                 }
             )
+    for skill_name, report in sorted(lint_by_skill.items()):
+        if skill_name in seen_skills or not report.issues:
+            continue
+        checks.append({
+            "name": f"skill:{skill_name}",
+            "status": "error" if report.errors else "ok",
+            "detail": "; ".join(f"{i.code}: {i.message}" for i in report.issues),
+            "path": report.path,
+            "lint_warnings": [i.to_dict() for i in report.warnings],
+        })
     return checks
 
 

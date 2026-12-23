@@ -77,8 +77,8 @@ def test_real_script_uses_bound_workspace_and_selection(monkeypatch, libraries, 
     for messages in [agent.messages, refresh_skill_messages(agent, agent.messages)]:
         context = messages[0]["content"]
         assert first in context and second in context and "课件" in context
-        assert "<state>active</state>" in context
         assert context.count("<node_knowledge>") == 1
+        assert "<state>active</state>" in messages[-1]["content"]
     # MCP visibility does not revoke a node's explicit selection.
     config = catalog.get(first)
     catalog.update(first, LibraryUpdate(**{**config.model_dump(), "allow_mcp": False}))

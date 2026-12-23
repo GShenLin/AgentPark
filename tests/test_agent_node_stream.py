@@ -1344,11 +1344,12 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
     )
     assert skill_system["role"] == "system"
     assert "use it proactively without waiting for the user to name it" in provider_requests[0][0]["content"]
-    assert "<state>inactive</state>" in skill_system["content"]
-    assert "Use the test skill." not in skill_system["content"]
-    created_agents[0]._agentpark_skill_runtime.change("ue5-cpp-gameplay", active=True)
-    assert "Use the test skill." in created_agents[0].messages[0]["content"]
     assert "<name>ue5-cpp-gameplay</name>" in skill_system["content"]
+    assert "Use the test skill." not in skill_system["content"]
+    catalog_before = created_agents[0].messages[0]["content"]
+    created_agents[0]._agentpark_skill_runtime.change("ue5-cpp-gameplay", active=True)
+    assert created_agents[0].messages[0]["content"] == catalog_before
+    assert "Use the test skill." in created_agents[0].messages[-1]["content"]
     default_catalog = provider_requests[1][0]["content"]
     assert "use it proactively without waiting for the user to name it" in default_catalog
     assert "<name>user-interaction</name>" in default_catalog
@@ -1363,7 +1364,12 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
                           {"type": "meta", "meta": {"requested_skills": [skill]}}]}
 
     node.on_input(message("ue5-cpp-gameplay"), context)
-    assert "Use the test skill." in provider_requests[-1][0]["content"]
+    assert "Use the test skill." not in provider_requests[-1][0]["content"]
+    assert any(
+        str(m.get("content") or "").startswith("<active_skill_instructions>")
+        and "Use the test skill." in str(m.get("content") or "")
+        for m in provider_requests[-1]
+    )
     assert provider_requests[-1][-1]["content"] == "hello"
     with pytest.raises(ValueError, match="not available"):
         node.on_input(message("unconfigured"), context)
@@ -1386,7 +1392,12 @@ def test_agent_node_defers_configured_skill_without_affecting_unconfigured_nodes
                        "attach_requested_skills": lambda references: attach_node_skills(str(config_path), references)}
     for _ in range(2):
         node.on_input(message("category/new-skill"), managed_context)
-        assert "Use the new skill." in provider_requests[-1][0]["content"]
+        assert "Use the new skill." not in provider_requests[-1][0]["content"]
+        assert any(
+            str(m.get("content") or "").startswith("<active_skill_instructions>")
+            and "Use the new skill." in str(m.get("content") or "")
+            for m in provider_requests[-1]
+        )
         assert json.loads(config_path.read_text(encoding="utf-8"))["skills"] == [
             "ue5-cpp-gameplay", "category/new-skill",
         ]
@@ -1442,7 +1453,7 @@ def test_agent_node_preserves_system_prompt_with_skill_catalog(monkeypatch, tmp_
     system_messages = [msg for msg in created_agents[0].messages if msg.get("role") == "system"]
     assert any("You are the node system prompt." in msg["content"] for msg in system_messages)
     assert "<available_skill_activations>" in system_messages[0]["content"]
-    assert "<state>inactive</state>" in system_messages[0]["content"]
+    assert "ue5-cpp-gameplay" in system_messages[0]["content"]
     assert "Use the test skill." not in system_messages[0]["content"]
 
 
@@ -1876,7 +1887,10 @@ def test_agent_node_loads_skills_from_persisted_node_config(monkeypatch, tmp_pat
     assert any("<available_skill_activations>" in str(item.get("content") or "") for item in created_agents[0].messages)
 
     assert "<name>ue5-cpp-gameplay</name>" in created_agents[0].messages[0]["content"]
-    assert "<state>inactive</state>" in created_agents[0].messages[0]["content"]
+    assert not any(
+        str(m.get("content") or "").startswith("<active_skill_instructions>")
+        for m in created_agents[0].messages
+    )
     assert "Use the test skill." not in created_agents[0].messages[0]["content"]
 
 

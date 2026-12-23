@@ -48,6 +48,7 @@ class BaseTool:
         self.prompt_overrides = dict(load_toolset_config()["tool_prompts"] if prompt_overrides is None else prompt_overrides)
         self.tool_declarations = []
         self.function_map = {}
+        self.deferred_declarations = {}
         self.preflight_enabled = True
         for declaration in control_declarations():
             name = declaration["function"]["name"]
@@ -94,6 +95,30 @@ class BaseTool:
         if existing_func is None:
             self.tool_declarations.append(apply_tool_prompt(declaration, self.prompt_overrides))
         self.function_map[func_name] = func
+
+    def register_deferred_tool(self, declaration, func):
+        if not isinstance(declaration, dict) or not callable(func):
+            raise ToolLoadError("Deferred tool requires declaration object and callable.")
+        func_name = self._extract_tool_function_name(declaration)
+        self._validate_tool_function_name(func_name, "deferred", "declaration")
+        existing_func = self.function_map.get(func_name)
+        if existing_func is not None and existing_func is not func:
+            raise ValueError(f"Tool function name {func_name!r} is declared by multiple callables.")
+        applied = apply_tool_prompt(declaration, self.prompt_overrides)
+        self.deferred_declarations[func_name] = applied
+        self.function_map[func_name] = func
+        return applied
+
+    def promote_deferred_tools(self, names) -> list[str]:
+        existing = {self._extract_tool_function_name(d) for d in self.tool_declarations}
+        promoted = []
+        for name in names:
+            decl = self.deferred_declarations.get(name)
+            if decl is not None and name not in existing:
+                self.tool_declarations.append(decl)
+                existing.add(name)
+                promoted.append(name)
+        return promoted
 
     @staticmethod
     def _extract_tool_function_name(declaration):

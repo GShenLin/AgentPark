@@ -8,7 +8,7 @@ from nodes.base_node import BaseNode
 from nodes.agent_provider_runtime import stream_callback
 from src.config_loader import ConfigLoader
 from src.harness.branch_context import build_branch_context_prompt, clear_branch_context_seed
-from src.harness.contracts import HarnessContext
+from src.harness.contracts import HarnessContext, HarnessDetachRequested
 from src.harness.process_manager import HarnessProcesses
 from src.harness.reasoning_config import reasoning_options
 from src.message_protocol import build_text_envelope, envelope_text, normalize_envelope
@@ -123,14 +123,26 @@ class HarnessNode(BaseNode):
             exclude_message_id=str(input_message.get("id") or ""),
         )
         effective_text = f"{branch_prefix}\n\n{text}" if branch_prefix else text
+        detached = False
         try:
             response = manager.execute(
                 self.harness_id,
                 HarnessContext(config_path, directory, {**ctx, "input_envelope": input_message}),
                 effective_text,
             )
+        except HarnessDetachRequested:
+            detached = True
+            raise
         finally:
-            if directory != node_directory and (self.harness_id != "acp_agent" or ctx.get("group_chat_id")):
+            if (
+                not detached
+                and directory != node_directory
+                and (
+                    self.harness_id != "acp_agent"
+                    or bool(ctx.get("group_chat_id"))
+                    or ctx.get("source") in GROUP_TASK_SOURCES
+                )
+            ):
                 manager.forget(directory)
         if branch_prefix:
             clear_branch_context_seed(directory)

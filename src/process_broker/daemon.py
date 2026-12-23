@@ -24,13 +24,35 @@ from .protocol import (
 )
 
 EXITED_RETENTION_SECONDS = 300.0
+DEFAULT_IDLE_ATTACHED_TTL_SECONDS = 900.0
+DEFAULT_IDLE_UNATTACHED_TTL_SECONDS = 180.0
+DEFAULT_IDLE_REAPER_INTERVAL_SECONDS = 30.0
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
 
 
 class ProcessBrokerServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, workspace_root: str, *, host: str = "127.0.0.1", port: int = 0) -> None:
+    def __init__(
+        self,
+        workspace_root: str,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        idle_attached_ttl: float | None = None,
+        idle_unattached_ttl: float | None = None,
+        reaper_interval: float | None = None,
+    ) -> None:
         self.workspace_root = os.path.abspath(workspace_root)
         self.token = secrets.token_hex(32)
         self.started_at = time.time()
@@ -43,7 +65,27 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
         self.active_closes = 0
         self.draining = False
         self.shutdown_event = threading.Event()
+        self.idle_attached_ttl = (
+            _env_float("AGENTPARK_BROKER_IDLE_TTL_SECONDS", DEFAULT_IDLE_ATTACHED_TTL_SECONDS)
+            if idle_attached_ttl is None else float(idle_attached_ttl)
+        )
+        self.idle_unattached_ttl = (
+            _env_float("AGENTPARK_BROKER_UNATTACHED_IDLE_TTL_SECONDS", DEFAULT_IDLE_UNATTACHED_IDLE_TTL_SECONDS)
+            if idle_unattached_ttl is None else float(idle_unattached_ttl)
+        )
+        self.reaper_interval = (
+            _env_float("AGENTPARK_BROKER_REAPER_INTERVAL_SECONDS", DEFAULT_IDLE_REAPER_INTERVAL_SECONDS)
+            if reaper_interval is None else float(reaper_interval)
+        )
         super().__init__((host, port), BrokerRequestHandler)
+        self._reaper_thread: threading.Thread | None = None
+        if self.reaper_interval > 0:
+            self._reaper_thread = threading.Thread(
+                target=self._idle_reaper_loop,
+                name="process-broker-reaper",
+                daemon=True,
+            )
+            self._reaper_thread.start()
 
     @property
     def endpoint(self) -> BrokerEndpoint:
@@ -74,6 +116,94 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
                 child.close(graceful_timeout=0.1)
             except Exception as exc:
                 print(f"[process-broker] failed reaping exited process {child.process_id}: {exc}", file=sys.stderr, flush=True)
+
+    def _idle_reaper_loop(self) -> None:
+        while not self.shutdown_event.wait(timeout=max(0.05, self.reaper_interval)):
+            if self.draining:
+                return
+            try:
+                self._reap_expired_exited()
+                self.reap_idle_children()
+            except Exception as exc:
+                print(f"[process-broker] idle reaper error: {exc}", file=sys.stderr, flush=True)
+
+    def reap_idle_children(
+        self,
+        *,
+        now: float | None = None,
+        attached_ttl: float | None = None,
+        unattached_ttl: float | None = None,
+        installation: str = "",
+        graceful_timeout: float = 3.0,
+    ) -> list[str]:
+        """Close alive children that have exceeded their attached or unattached idle TTL."""
+        ts = time.time() if now is None else float(now)
+        eff_attached = self.idle_attached_ttl if attached_ttl is None else float(attached_ttl)
+        eff_unattached = self.idle_unattached_ttl if unattached_ttl is None else float(unattached_ttl)
+        target_install = str(installation or "").strip()
+        victims: list[tuple[ManagedChild, str]] = []
+        with self.registry_lock:
+            if self.draining:
+                return []
+            for pid, child in list(self.children.items()):
+                if target_install:
+                    installs = child.metadata.get("installations")
+                    direct = str(child.metadata.get("installation") or child.metadata.get("harness_id") or "").strip()
+                    matches = (isinstance(installs, list) and target_install in installs) or direct == target_install
+                    if not matches:
+                        continue
+                with child.lock:
+                    if child.closing or child.disposed or child.exited or child.close_failed:
+                        continue
+                    if child.metadata.get("disable_idle_reap") is True:
+                        continue
+                    if child.rpc_inflight:
+                        continue
+                    live_subs = child._prune_dead_subscribers_locked()
+                    idle_seconds = ts - float(child.last_used_at or child.created_at)
+                threshold = eff_unattached if live_subs == 0 else eff_attached
+                if threshold < 0 or idle_seconds < threshold:
+                    continue
+                if not child.try_begin_close(
+                    force_admin=True,
+                    require_idle=True,
+                    require_unattached=(live_subs == 0),
+                ):
+                    continue
+                self.children.pop(pid, None)
+                reserved_key = ""
+                if child.process_key:
+                    if self.by_key.get(child.process_key) == pid:
+                        self.by_key.pop(child.process_key, None)
+                    reserved_key = child.process_key
+                    self.reserving_keys.add(reserved_key)
+                self.active_closes += 1
+                victims.append((child, reserved_key))
+
+        closed_ids: list[str] = []
+        for child, reserved_key in victims:
+            close_err: str | None = None
+            try:
+                child.finish_close(graceful_timeout=graceful_timeout)
+                closed_ids.append(child.process_id)
+            except Exception as exc:
+                close_err = f"{type(exc).__name__}: {exc}"
+                print(f"[process-broker] failed reaping idle process {child.process_id}: {exc}", file=sys.stderr, flush=True)
+            finally:
+                with self.registry_lock:
+                    if close_err is not None and not child.disposed:
+                        with child.lock:
+                            child.closing = False
+                            child.close_failed = True
+                            child.close_error = close_err
+                        self.children[child.process_id] = child
+                        if child.process_key:
+                            self.by_key[child.process_key] = child.process_id
+                    if reserved_key:
+                        self.reserving_keys.discard(reserved_key)
+                    self.active_closes -= 1
+                    self.lifecycle_cond.notify_all()
+        return closed_ids
 
     def process_count(self) -> int:
         with self.registry_lock:
@@ -259,6 +389,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
         return closed_ids
 
     def drain_and_close_all_children(self) -> list[str]:
+        self.shutdown_event.set()
         errors: list[str] = []
         with self.registry_lock:
             self.draining = True

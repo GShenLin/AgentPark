@@ -108,7 +108,19 @@ def write_file(
         atomic = bool(atomic)
         skip_if_unchanged = bool(skip_if_unchanged)
 
+        from functions.file_read_guard import record_file_written, verify_read_before_write
         with lock_file_paths((target,)):
+            rbw_ok, rbw_error = verify_read_before_write(agent, target)
+            if not rbw_ok:
+                return json.dumps(
+                    {
+                        "status": "blocked",
+                        "policy": "read_before_write_guard",
+                        "file_path": target,
+                        "error": rbw_error,
+                    },
+                    ensure_ascii=False,
+                )
             _ensure_parent_dir(target, ensure_dir=bool(ensure_dir))
 
             if skip_if_unchanged and _is_noop_write(target, content, encoding, append):
@@ -145,6 +157,7 @@ def write_file(
                 else:
                     with open(target, "w", encoding=encoding, errors="replace") as f:
                         chars_written = f.write(content)
+            record_file_written(agent, target)
 
         try:
             bytes_written = len(content.encode(encoding, errors="replace"))

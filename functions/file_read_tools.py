@@ -203,6 +203,8 @@ def read_file(file_path, start_line=1, end_line=None, agent=None):
                 cancel_source=cancel_source,
             )
 
+        from functions.file_read_guard import record_file_read
+        record_file_read(agent, target)
         content = "".join(selected_lines)
         if output_truncated:
             content += "\n...(truncated)...\n"

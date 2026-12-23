@@ -21,6 +21,8 @@ from ..acp_broker_attach import (
 )
 from ..contracts import AcpStatePersistError
 from ..acp_client import AcpClient
+from ..acp_mux import AcpMuxSessionClient
+from ..acp_mux_pool import AcpSharedProcessPool
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
 from ..acp_events import AcpEvents
 from ..acp_host import AcpClientRpcError, AcpHostCapabilities
@@ -35,6 +37,8 @@ from ..install_manager import command_argv, install_root, runtime_installations
 from ..registry import AGENTPARK_ACP, UNMANAGED_INSTALLATIONS, descriptor
 from .cli_session import string_field, write_json
 from .resident import ResidentCliAdapter
+
+_DEFAULT_ACP_CLIENT = AcpClient
 
 
 class Adapter(ResidentCliAdapter):
@@ -91,127 +95,6 @@ class Adapter(ResidentCliAdapter):
             self.remote_directive = ''
             self.host = AcpHostCapabilities(request.cwd, cancel_source=request.cancel_source)
 
-        broker = get_workspace_process_broker()
-        process_key = f"acp_agent:{request.state_dir.resolve()}"
-        sig_hash = self.broker_signature_hash(self._pending_signature) if self._pending_signature is not None else ""
-        pending_ctx = self._pending_context
-        detach_source = pending_ctx.values.get("detach_event") if pending_ctx is not None else None
-        if broker is not None:
-            existing = broker.inspect(process_key=process_key)
-            recovered_from_gap = False
-            if existing is not None:
-                try:
-                    if try_attach_broker_acp_session(
-                        self, broker, existing, target_id=target_id, selections=selections,
-                        sig_hash=sig_hash, request=request, events=events,
-                        startup_updates=startup_updates, detach_source=detach_source,
-                    ):
-                        self._state_dirty = False
-                        return
-                except BrokerBufferGapError as exc:
-                    retire_desynchronized_broker_process(
-                        self,
-                        broker,
-                        process_id=str(existing["process_id"]),
-                        reason=exc,
-                    )
-                    startup_updates.clear()
-                    recovered_from_gap = True
-            if existing is not None and not recovered_from_gap:
-                proc_id = str(existing["process_id"])
-                observed_gen = int(existing.get("writer_generation") or 1)
-                pending_claim = getattr(self, "pending_claim", None)
-                has_pending_claim = (
-                    isinstance(pending_claim, tuple)
-                    and len(pending_claim) == 3
-                    and str(pending_claim[0]) == proc_id
-                )
-                is_owned = self.owned_broker_process_id == proc_id and self.owned_broker_generation is not None
-                if is_owned or has_pending_claim:
-                    expected_own_gen = int(pending_claim[1]) if has_pending_claim else int(self.owned_broker_generation)
-                    if observed_gen != expected_own_gen:
-                        self.superseded_process_id = proc_id
-                        self.pending_claim = None
-                        raise BrokerStaleWriterError(
-                            f"Writer ownership of Broker process {proc_id} advanced from "
-                            f"{expected_own_gen} to {observed_gen}."
-                        )
-                    target_gen = expected_own_gen
-                    existing_meta = existing.get("metadata") or {}
-                    if existing_meta.get("acp_ready") is False:
-                        # Our own process failed before publishing acp_ready=True (e.g. transient initial disk error).
-                        closed = broker.close_process(
-                            process_id=proc_id,
-                            writer_generation=target_gen,
-                            force_admin=False,
-                        )
-                    else:
-                        closed = broker.close_process(
-                            process_id=proc_id,
-                            writer_generation=target_gen,
-                            force_admin=True,
-                            require_idle=True,
-                            require_unattached=True,
-                        )
-                else:
-                    closed = broker.close_process(
-                        process_id=proc_id,
-                        writer_generation=observed_gen,
-                        force_admin=True,
-                        require_idle=True,
-                        require_unattached=True,
-                    )
-                if not closed and existing.get("alive"):
-                    raise BrokerConflictError(
-                        f"Refusing to replace live Broker ACP process {proc_id} "
-                        "while it is busy or owned by another control plane."
-                    )
-                if closed and (is_owned or has_pending_claim):
-                    self.owned_broker_process_id = ""
-                    self.owned_broker_generation = None
-                    self.pending_claim = None
-            primary_install = TARGETS[target_id].installation
-            installations = list(runtime_installations(primary_install))
-            lock_paths = [
-                str(install_root(item).parent / f"{item}.lock")
-                for item in installations
-                if descriptor(item).installation not in UNMANAGED_INSTALLATIONS
-            ]
-            node_directory = str(Path(pending_ctx.node_directory).resolve()) if pending_ctx is not None else ""
-            self.client = client = AcpClient.open_broker(
-                broker,
-                process_key=process_key,
-                argv=argv,
-                cwd=request.cwd,
-                env=env,
-                signature=sig_hash,
-                metadata={
-                    "harness_id": "acp_agent",
-                    "installation": primary_install,
-                    "acp_target_id": target_id,
-                    "installations": installations,
-                    "installation_lock_paths": lock_paths,
-                    "state_dir": str(request.state_dir.resolve()),
-                    "node_directory": node_directory,
-                    "graph_id": request.graph_id,
-                    "node_id": request.node_instance_id,
-                    "session_id": request.session_id,
-                    "acp_ready": False,
-                },
-                cancel_source=request.cancel_source,
-                detach_source=detach_source,
-                on_update=parser.handle,
-                on_client_request=self.host.handle_request,
-                on_close=self.host.close,
-            )
-            self.owned_broker_process_id = client.broker_process_id
-            self.owned_broker_generation = client.writer_generation
-        else:
-            self.client = client = AcpClient(
-                argv, cwd=request.cwd, env=env,
-                cancel_source=request.cancel_source, on_update=parser.handle,
-                on_client_request=self.host.handle_request, on_close=self.host.close,
-            )
         client_capabilities = self.host.capabilities()
         if target_id == AGENTPARK_ACP.id:
             if self.remote_directive:
@@ -219,10 +102,163 @@ class Adapter(ResidentCliAdapter):
                 # placeholder. The remote_workspace MCP server owns remote I/O.
                 client_capabilities = {}
             client_capabilities['elicitation'] = {'form': {}}
-        init_info = initialize(client, client_capabilities=client_capabilities)
-        capabilities = init_info['agentCapabilities']
-        self.steering_supported = supports_steering(init_info)
-        self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
+
+        pending_ctx = self._pending_context
+        detach_source = pending_ctx.values.get("detach_event") if pending_ctx is not None else None
+        node_directory = str(Path(pending_ctx.node_directory).resolve()) if pending_ctx is not None else str(request.state_dir.resolve())
+        use_mux = (
+            TARGETS[target_id].multiplex_sessions
+            and AcpClient is _DEFAULT_ACP_CLIENT
+            and bool(argv)
+        )
+        if use_mux:
+            shared = AcpSharedProcessPool.instance().acquire(
+                target_id=target_id,
+                argv=argv,
+                cwd=request.cwd,
+                env=env,
+                client_capabilities=client_capabilities,
+                cancel_source=request.cancel_source,
+            )
+            self.client = client = AcpMuxSessionClient(
+                shared,
+                node_directory=node_directory,
+                graph_id=getattr(request, 'graph_id', 'default'),
+                node_id=getattr(request, 'node_instance_id', ''),
+                session_id=getattr(request, 'session_id', 'default'),
+                on_update=parser.handle,
+                on_client_request=self.host.handle_request,
+                on_close=self.host.close,
+                cancel_source=request.cancel_source,
+                detach_source=detach_source,
+            )
+            capabilities = dict(shared.capabilities)
+            self.steering_supported = shared.steering_supported
+            self.prompt_capabilities = dict(shared.prompt_capabilities)
+        else:
+            broker = get_workspace_process_broker()
+            process_key = f"acp_agent:{request.state_dir.resolve()}"
+            sig_hash = self.broker_signature_hash(self._pending_signature) if self._pending_signature is not None else ""
+            if broker is not None:
+                existing = broker.inspect(process_key=process_key)
+                recovered_from_gap = False
+                if existing is not None:
+                    try:
+                        if try_attach_broker_acp_session(
+                            self, broker, existing, target_id=target_id, selections=selections,
+                            sig_hash=sig_hash, request=request, events=events,
+                            startup_updates=startup_updates, detach_source=detach_source,
+                        ):
+                            self._state_dirty = False
+                            return
+                    except BrokerBufferGapError as exc:
+                        retire_desynchronized_broker_process(
+                            self,
+                            broker,
+                            process_id=str(existing["process_id"]),
+                            reason=exc,
+                        )
+                        startup_updates.clear()
+                        recovered_from_gap = True
+                if existing is not None and not recovered_from_gap:
+                    proc_id = str(existing["process_id"])
+                    observed_gen = int(existing.get("writer_generation") or 1)
+                    pending_claim = getattr(self, "pending_claim", None)
+                    has_pending_claim = (
+                        isinstance(pending_claim, tuple)
+                        and len(pending_claim) == 3
+                        and str(pending_claim[0]) == proc_id
+                    )
+                    is_owned = self.owned_broker_process_id == proc_id and self.owned_broker_generation is not None
+                    if is_owned or has_pending_claim:
+                        expected_own_gen = int(pending_claim[1]) if has_pending_claim else int(self.owned_broker_generation)
+                        if observed_gen != expected_own_gen:
+                            self.superseded_process_id = proc_id
+                            self.pending_claim = None
+                            raise BrokerStaleWriterError(
+                                f"Writer ownership of Broker process {proc_id} advanced from "
+                                f"{expected_own_gen} to {observed_gen}."
+                            )
+                        target_gen = expected_own_gen
+                        existing_meta = existing.get("metadata") or {}
+                        if existing_meta.get("acp_ready") is False:
+                            # Our own process failed before publishing acp_ready=True (e.g. transient initial disk error).
+                            closed = broker.close_process(
+                                process_id=proc_id,
+                                writer_generation=target_gen,
+                                force_admin=False,
+                            )
+                        else:
+                            closed = broker.close_process(
+                                process_id=proc_id,
+                                writer_generation=target_gen,
+                                force_admin=True,
+                                require_idle=True,
+                                require_unattached=True,
+                            )
+                    else:
+                        closed = broker.close_process(
+                            process_id=proc_id,
+                            writer_generation=observed_gen,
+                            force_admin=True,
+                            require_idle=True,
+                            require_unattached=True,
+                        )
+                    if not closed and existing.get("alive"):
+                        raise BrokerConflictError(
+                            f"Refusing to replace live Broker ACP process {proc_id} "
+                            "while it is busy or owned by another control plane."
+                        )
+                    if closed and (is_owned or has_pending_claim):
+                        self.owned_broker_process_id = ""
+                        self.owned_broker_generation = None
+                        self.pending_claim = None
+                primary_install = TARGETS[target_id].installation
+                installations = list(runtime_installations(primary_install))
+                lock_paths = [
+                    str(install_root(item).parent / f"{item}.lock")
+                    for item in installations
+                    if descriptor(item).installation not in UNMANAGED_INSTALLATIONS
+                ]
+                broker_node_dir = str(Path(pending_ctx.node_directory).resolve()) if pending_ctx is not None else ""
+                self.client = client = AcpClient.open_broker(
+                    broker,
+                    process_key=process_key,
+                    argv=argv,
+                    cwd=request.cwd,
+                    env=env,
+                    signature=sig_hash,
+                    metadata={
+                        "harness_id": "acp_agent",
+                        "installation": primary_install,
+                        "acp_target_id": target_id,
+                        "installations": installations,
+                        "installation_lock_paths": lock_paths,
+                        "state_dir": str(request.state_dir.resolve()),
+                        "node_directory": broker_node_dir,
+                        "graph_id": request.graph_id,
+                        "node_id": request.node_instance_id,
+                        "session_id": request.session_id,
+                        "acp_ready": False,
+                    },
+                    cancel_source=request.cancel_source,
+                    detach_source=detach_source,
+                    on_update=parser.handle,
+                    on_client_request=self.host.handle_request,
+                    on_close=self.host.close,
+                )
+                self.owned_broker_process_id = client.broker_process_id
+                self.owned_broker_generation = client.writer_generation
+            else:
+                self.client = client = AcpClient(
+                    argv, cwd=request.cwd, env=env,
+                    cancel_source=request.cancel_source, on_update=parser.handle,
+                    on_client_request=self.host.handle_request, on_close=self.host.close,
+                )
+            init_info = initialize(client, client_capabilities=client_capabilities)
+            capabilities = init_info['agentCapabilities']
+            self.steering_supported = supports_steering(init_info)
+            self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
         state = request.state_dir / 'session.json'
         mcp_caps = capabilities.get('mcpCapabilities') if isinstance(capabilities, dict) else None
         mcp_servers = build_acp_mcp_servers(request, mcp_capabilities=mcp_caps)
@@ -287,12 +323,21 @@ class Adapter(ResidentCliAdapter):
                     'ACP target cannot restore this closed session (no session/resume or session/load); '
                     'create a new session to continue.'
                 )
+            parser.bind(sid)
+            if use_mux:
+                client.bind_session(sid)
             response = client.request(method, {**params, 'sessionId': sid})
         else:
             response = client.request('session/new', params)
             sid = string_field(response, 'sessionId')
-        parser.bind(sid)
+            parser.bind(sid)
+            if use_mux:
+                client.bind_session(sid)
+        if use_mux:
+            client.drain_updates(timeout=0.0)
         fields = configure(client, sid, response, effective_selections)
+        if use_mux:
+            client.drain_updates(timeout=0.0)
         self.session_id = sid
         self.session_state = AcpSessionState(
             target_id=target_id,

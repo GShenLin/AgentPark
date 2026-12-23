@@ -152,15 +152,17 @@ def test_current_context_replaces_stale_provider_copy_after_closing(tmp_path):
     agent = make_agent(tmp_path, [skill("a", tools=("computer_use_tools",))])
     change(agent, "a")
     stale = refresh_skill_messages(agent, [], responses=True)
-    assert "Private instructions for a" in stale[0]["content"][0]["text"]
+    assert len(stale) == 2
+    assert "Private instructions for a" not in stale[0]["content"][0]["text"]
+    assert "Private instructions for a" in stale[-1]["content"][0]["text"]
     change(agent, "a", False)
     fresh = refresh_skill_messages(agent, stale, responses=True)
     assert len(fresh) == 1
+    assert fresh[0] == stale[0], "Static catalog prefix at index 0 must remain byte-for-byte immutable for KV cache"
     catalog = fresh[0]["content"][0]["text"]
     assert fresh[0]["role"] == "developer"
     assert catalog.count("use it proactively without waiting for the user to name it") == 1
-    assert "<state>inactive</state>" in catalog
-    assert "Private instructions for a" not in catalog
+    assert "Private instructions for a" not in json.dumps(fresh)
 
 
 def test_clearing_conversation_resets_activation(tmp_path):

@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import json
 from typing import Any
+
+INTERRUPTED_TOOL_RESULT_CONTENT = json.dumps(
+    {"status": "interrupted", "error": "Tool call was interrupted before producing a result."},
+    ensure_ascii=False,
+)
+MAX_SYNTHETIC_TOOL_ERROR_CHARS = 500
 
 
 def openai_tool_call_ids(message: dict[str, Any]) -> list[str]:
@@ -91,6 +98,109 @@ def prepare_chat_completions_messages(messages: list[dict[str, Any]]) -> list[di
         )
 
     return prepared
+
+
+def _repair_assistant_tool_calls(tool_calls: list[Any], msg_index: int) -> tuple[list[dict[str, Any]], list[str]]:
+    repaired_calls: list[dict[str, Any]] = []
+    call_ids: list[str] = []
+    seen: set[str] = set()
+    for tc_idx, raw_call in enumerate(tool_calls):
+        if not isinstance(raw_call, dict):
+            continue
+        call = dict(raw_call)
+        cid = str(call.get("id") or "").strip()
+        if not cid or cid in seen:
+            cid = f"call_repair_{msg_index}_{tc_idx}"
+        seen.add(cid)
+        call["id"] = cid
+        fn = call.get("function")
+        if isinstance(fn, dict):
+            fn_copy = dict(fn)
+            args = fn_copy.get("arguments")
+            if isinstance(args, str):
+                try:
+                    parsed = json.loads(args)
+                    if not isinstance(parsed, dict):
+                        fn_copy["arguments"] = "{}"
+                except Exception:
+                    fn_copy["arguments"] = "{}"
+            elif isinstance(args, dict):
+                fn_copy["arguments"] = json.dumps(args, ensure_ascii=False)
+            else:
+                fn_copy["arguments"] = "{}"
+            call["function"] = fn_copy
+        repaired_calls.append(call)
+        call_ids.append(cid)
+    return repaired_calls, call_ids
+
+
+def repair_tool_turn_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Request-time self-healing repair for dangling tool_calls and orphan tool_results.
+
+    Never mutates input message dicts or persisted JSONL history. Guarantees that the
+    returned list satisfies strict adjacency & ID pairing required by OpenAI/Claude/Moonshot.
+    """
+    if not isinstance(messages, list):
+        return []
+
+    repaired: list[dict[str, Any]] = []
+    index = 0
+    total = len(messages)
+    while index < total:
+        raw_msg = messages[index]
+        if not isinstance(raw_msg, dict):
+            index += 1
+            continue
+        role = str(raw_msg.get("role") or "").strip().lower()
+        if role == "tool":
+            # Orphan tool message with no preceding assistant tool_call turn -> drop cleanly.
+            index += 1
+            continue
+
+        msg = dict(raw_msg)
+        raw_calls = msg.get("tool_calls") if role == "assistant" else None
+        if not isinstance(raw_calls, list) or not raw_calls:
+            repaired.append(msg)
+            index += 1
+            continue
+
+        fixed_calls, expected_ids = _repair_assistant_tool_calls(raw_calls, index)
+        if not expected_ids:
+            msg.pop("tool_calls", None)
+            repaired.append(msg)
+            index += 1
+            continue
+
+        msg["tool_calls"] = fixed_calls
+        repaired.append(msg)
+        index += 1
+
+        expected_set = set(expected_ids)
+        matched_by_id: dict[str, dict[str, Any]] = {}
+        while index < total:
+            cand = messages[index]
+            if not isinstance(cand, dict):
+                index += 1
+                continue
+            if str(cand.get("role") or "").strip().lower() != "tool":
+                break
+            cid = str(cand.get("tool_call_id") or "").strip()
+            if cid in expected_set and cid not in matched_by_id:
+                matched_by_id[cid] = dict(cand)
+            # Duplicate or unexpected orphan tool messages are dropped here.
+            index += 1
+
+        for cid in expected_ids:
+            if cid in matched_by_id:
+                repaired.append(matched_by_id[cid])
+            else:
+                repaired.append({
+                    "role": "tool",
+                    "tool_call_id": cid,
+                    "content": INTERRUPTED_TOOL_RESULT_CONTENT[:MAX_SYNTHETIC_TOOL_ERROR_CHARS],
+                })
+
+    return repaired
 
 
 def _require_unique_ids(call_ids: list[str], *, label: str) -> None:

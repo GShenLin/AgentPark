@@ -52,6 +52,8 @@ class ToolCallExecutionMixin:
                 results[index] = build_tool_loop_blocked_execution(call, decision)
                 self._emit_tool_loop_blocked_notice(call, decision)
                 continue
+            if decision.action == "warn":
+                self._emit_tool_loop_blocked_notice(call, decision)
             executable_calls.append(call)
             executable_positions.append(index)
 
@@ -60,6 +62,7 @@ class ToolCallExecutionMixin:
             execute_tool_call=self.tools.execute_tool_call,
             execute_tasks_parallel_ordered=self._execute_tasks_parallel_ordered,
         )
+        guard.record_results(executed)
         for position, execution in zip(executable_positions, executed):
             results[position] = execution
         return [item for item in results if item is not None]

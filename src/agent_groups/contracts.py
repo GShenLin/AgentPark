@@ -4,6 +4,13 @@ from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from src.knowledge_contracts import KnowledgeIds
+from .review_contracts import (
+    DEFAULT_MAX_REWORK_ROUNDS,
+    DiffRange,
+    HARD_MAX_REWORK_ROUNDS,
+    ReviewFinding,
+    ReviewVerdict,
+)
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160, pattern=r"^[^/\\\x00-\x1f]+$")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
@@ -172,6 +179,11 @@ class GroupTaskDispatch(Contract):
     report_history: list[GroupTaskReportRecord] = Field(default_factory=list, max_length=50)
     result_summary: str = Field(default="", max_length=32000)
     artifacts: list[str] = Field(default_factory=list, max_length=100)
+    rework_round: int = Field(default=0, ge=0, le=HARD_MAX_REWORK_ROUNDS)
+    max_rework_rounds: int = Field(default=DEFAULT_MAX_REWORK_ROUNDS, ge=0, le=HARD_MAX_REWORK_ROUNDS)
+    rework_exhausted: bool = False
+    diff_range: DiffRange | None = None
+    review_verdict: ReviewVerdict | None = None
     error: str = Field(default="", max_length=8000)
     reported_by_tool: bool = False
     feedback_delivered: bool = False

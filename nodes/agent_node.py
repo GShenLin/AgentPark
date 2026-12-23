@@ -161,9 +161,10 @@ class Node(BaseNode):
                 node_directory=Path(run_request.config_path).parent,
                 host_servers=host.mcp_servers if host is not None else None,
                 requested_references=selected_skills if callable(attach_skills) else (),
-                include_default_interaction=filter_configured_tool_modules(
-                    interaction_tools, filtered_tool_names,
-                ) == interaction_tools,
+                include_default_interaction=(
+                    not str(ctx.get("active_group_dispatch_id") or "").strip()
+                    and filter_configured_tool_modules(interaction_tools, filtered_tool_names) == interaction_tools
+                ),
                 load_skills=load_skills,
                 resolve_plugins=resolve_plugin_capabilities,
             )

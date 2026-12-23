@@ -7,12 +7,14 @@ from pydantic import Field
 
 from .contracts import (
     Contract,
+    DiffRange,
     GroupConflict,
     GroupNotFound,
     GroupPermissionError,
     GroupTaskDispatch,
     GroupTaskReportRecord,
     Identifier,
+    ReviewVerdict,
     Text,
 )
 from .repository import GroupRepository, timestamp
@@ -23,6 +25,8 @@ class ReportGroupTaskResult(Contract):
     status: Literal["completed", "failed"] = "completed"
     summary: Text
     artifacts: list[str] = Field(default_factory=list, max_length=50)
+    diff_range: DiffRange | None = None
+    review_verdict: ReviewVerdict | None = None
 
 
 def _record_result_in_tx(
@@ -92,6 +96,10 @@ def _record_result_in_tx(
     dispatch.waiting_for_leader = False
     dispatch.result_summary = command.summary
     dispatch.artifacts = [item.strip() for item in command.artifacts if isinstance(item, str) and item.strip()]
+    if command.diff_range is not None:
+        dispatch.diff_range = command.diff_range
+    if command.review_verdict is not None:
+        dispatch.review_verdict = command.review_verdict
     dispatch.report_history = [
         *dispatch.report_history[-49:],
         GroupTaskReportRecord(

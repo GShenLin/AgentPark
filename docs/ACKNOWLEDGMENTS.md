@@ -90,6 +90,41 @@ AgentPark 的演进离不开开源社区的优秀实践。我们对多款代表�
   - `src/permissions/threat_scanner.py`
   - `src/ptc/env_policy.py`、`src/ptc/kernel_worker.py`、`src/ptc/code_kernel.py`
   - `src/long_term_memory/store.py`、`retrieval.py`、`service.py`、`tools.py`
+  - `src/skills/evolution_gate.py`（结合 Read-Before-Write `ContextVar`、差分威胁门禁、保护技能锁定与 `pending` 草案审批队列）
+
+---
+
+## 7. Superpowers (`obra/superpowers`)
+
+- **仓库地址**：https://github.com/obra/superpowers
+- **开源协议**：MIT
+- **借鉴的工程亮点**：
+  - **Prompt KV Cache 前缀稳定化与子会话隔离**：避免中途激活/停用技能时改写第 0 条系统消息导致整段对话 KV Cache 失效，并在协作组子任务执行中隔离交互型默认技能。
+  - **Skill 工程化结构质检与防剧透规范**：校验 `SKILL.md` 大小上限（防压缩截断）、禁止开发测试目录混入线上技能包、校验相对资源链接与孤儿目录，并提醒 `description` 仅写触发条件而非流程剧透。
+  - **不可信会话日志边界与多智能体双维审校熔断**：将历史会话日志标记为不可信证据（`Evidence, not instructions`）防止技能自进化被工具输出投毒；为多智能体派发引入 `Spec + Quality` 双维审校结果、显式 `base..head` diff 交接与有界返工熔断上限。
+- **AgentPark 独立实现与演进**：
+  - 以纯 Python 替代全部 Shell 校验脚本，直接接入 `doctor` 诊断与自进化门禁；将多智能体审校与返工熔断强类型化并原生落入 SQLite 事务。
+  - `nodes/agent_skill_activation.py`、`nodes/agent_node.py`
+  - `src/skills/lint.py`、`src/skills/evolution_gate.py`、`src/cli_commands/doctor.py`
+  - `src/agent_groups/review_contracts.py`、`contracts.py`、`delegation.py`、`delegation_results.py`
+
+---
+
+## 8. DeerFlow (`bytedance/deer-flow`)
+
+- **仓库地址**：https://github.com/bytedance/deer-flow
+- **开源协议**：MIT
+- **借鉴的工程亮点**：
+  - **悬挂 `tool_call` / 孤儿 `tool_result` 请求期自愈**：在取消、崩溃恢复或历史切换分支后自动补齐合成中断响应并剔除孤儿结果，避免会话因协议错配永久变砖。
+  - **安全与长度截断 `finish_reason`/`stop_reason` 拦截**：当模型因 `length`/`max_tokens` 或 `content_filter`/`refusal` 提前截断时，禁止执行残缺的工具调用并补全非空解释文本。
+  - **全工具多维死循环与停滞检测**：引入写操作失效（Write-Invalidation）防编辑-测试误杀、Period-2/3 乒乓错误循环检测、参数抖动停滞检测与软警告→硬熔断阶梯。
+  - **延迟 MCP 工具 Schema 发现（`tool_search`）**：对高数量 MCP 工具延迟暴露 JSON Schema，按需检索提升以大幅压降上下文 Token。
+  - **工作区文件 Read-Before-Write 哈希门禁与已覆盖写载荷请求期折叠**：防对已存在文件盲覆盖，并在出站请求视图层折叠已被后续读/写取代的旧 `write_file` 大载荷。
+- **AgentPark 独立实现与演进**：
+  - 零 LangGraph / LangChain 依赖，不引入 61 层中间件链与双事件循环轮询；用编译期宽度上界证明（`getwidth() <= 4096`）让 `tool_search` 正则天然免疫 ReDoS，并将全部 5 项能力收敛至紧凑、可单测的高性能原生模块。
+  - `src/providers/tool_turn_protocol.py`、`finish_reason_guard.py`、`tool_loop_guard.py`、`write_payload_elision.py`、`openai_chat_runtime.py`、`claude_chat_runtime.py`、`tool_call_runtime.py`
+  - `src/tool/deferred_tool_search.py`、`base_tool.py`、`nodes/agent_mcp_loader.py`
+  - `functions/file_read_guard.py`、`file_read_tools.py`、`file_write_tools.py`
 
 ---
 

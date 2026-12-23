@@ -35,6 +35,7 @@ class Target:
     args: tuple[str, ...]
     configure_env: Callable[[dict], None] = lambda env: None
     yolo_args: tuple[str, ...] = ()
+    multiplex_sessions: bool = False
 
     def launch_args(self, approval_mode: str, *, graph_id: str = "default", discovery: bool = False) -> tuple[str, ...]:
         args = self.args
@@ -51,7 +52,9 @@ TARGETS = {spec.id: Target(spec.id, spec.name, spec.acp_args)
            for spec in RUNTIMES if spec.acp_args is not None}
 TARGETS['codex_acp'] = replace(TARGETS['codex_acp'], configure_env=_codex_env)
 TARGETS['antigravity'] = replace(TARGETS['antigravity'], configure_env=_antigravity_env,
-                                  yolo_args=('--dangerously-skip-permissions',))
+                                  yolo_args=('--dangerously-skip-permissions',),
+                                  multiplex_sessions=True)
+TARGETS[AGENTPARK_ACP.id] = replace(TARGETS[AGENTPARK_ACP.id], multiplex_sessions=True)
 DEFAULT_CONFIG = {'target': '', 'selections': {}}
 
 

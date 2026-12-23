@@ -114,18 +114,37 @@ def register_mcp_server_tools(
     values: object,
     *,
     settings: dict | None = None,
+    defer_threshold: int | None = None,
 ) -> list[McpServerDefinition]:
     servers = load_mcp_server_definitions(values, settings=settings)
     if not servers:
         return []
-    register = getattr(getattr(agent, "tools", None), "register_external_tool", None)
+    tools = getattr(agent, "tools", None)
+    register = getattr(tools, "register_external_tool", None)
     if not callable(register):
         raise McpServerLoadError("agent does not support external MCP tool registration")
     tool_filter = build_mcp_tool_filter(selected_servers=[server.name for server in servers])
     from nodes.agent_mcp_runtime import materialize_mcp_server_tools
+    from src.tool.deferred_tool_search import (
+        DEFERRED_MCP_TOOL_THRESHOLD,
+        DeferredToolRegistry,
+        bind_deferred_tool_search,
+    )
 
-    for materialized_tool in materialize_mcp_server_tools(servers, tool_filter=tool_filter):
-        register(materialized_tool.declaration, materialized_tool.callable)
+    materialized = list(materialize_mcp_server_tools(servers, tool_filter=tool_filter))
+    threshold = DEFERRED_MCP_TOOL_THRESHOLD if defer_threshold is None else int(defer_threshold)
+    register_deferred = getattr(tools, "register_deferred_tool", None)
+    if threshold > 0 and len(materialized) > threshold and callable(register_deferred):
+        registry = getattr(agent, "_agentpark_deferred_tools", None)
+        if not isinstance(registry, DeferredToolRegistry):
+            registry = DeferredToolRegistry()
+        for materialized_tool in materialized:
+            applied = register_deferred(materialized_tool.declaration, materialized_tool.callable)
+            registry.add(applied)
+        bind_deferred_tool_search(agent, registry)
+    else:
+        for materialized_tool in materialized:
+            register(materialized_tool.declaration, materialized_tool.callable)
     return servers
 
 

@@ -9,12 +9,16 @@ from pydantic import Field
 
 from .contracts import (
     Contract,
+    DEFAULT_MAX_REWORK_ROUNDS,
+    DiffRange,
     DispatchStatus,
     GroupConflict,
     GroupNotFound,
     GroupPermissionError,
     GroupTaskDispatch,
+    HARD_MAX_REWORK_ROUNDS,
     Identifier,
+    ReviewVerdict,
     Text,
     Title,
 )
@@ -43,6 +47,9 @@ class DispatchGroupTask(Contract):
         default=None,
         description="Optional existing session_id on the member node to continue/follow up in; omit to start a fresh task session.",
     )
+    rework_of_task_id: Identifier | None = None
+    max_rework_rounds: int = Field(default=DEFAULT_MAX_REWORK_ROUNDS, ge=0, le=HARD_MAX_REWORK_ROUNDS)
+    diff_range: DiffRange | None = None
 
 
 class ListGroupTasks(Contract):
@@ -100,6 +107,13 @@ class GroupDelegation:
                 raise GroupConflict("cannot dispatch a group task to yourself")
             if command.member_id not in {member.node_id for member in group.members}:
                 raise GroupPermissionError("target member is not in your group")
+            from .review_contracts import resolve_rework_bounds
+            rework_round, max_rework_rounds, resolved_parent = resolve_rework_bounds(
+                self.repo, db, group_id=group.id,
+                rework_of_task_id=command.rework_of_task_id,
+                requested_max_rework_rounds=command.max_rework_rounds,
+            )
+            effective_parent = resolved_parent or str(parent_dispatch_id or "").strip()[:160]
             dispatch = GroupTaskDispatch(
                 id=uuid.uuid4().hex,
                 group_id=group.id,
@@ -107,11 +121,14 @@ class GroupDelegation:
                 leader_session_id=str(leader_session_id or "default").strip() or "default",
                 origin_leader_message_id=str(origin_leader_message_id or "").strip()[:160],
                 origin_context_excerpt=str(origin_context_excerpt or "").strip()[:16000],
-                parent_dispatch_id=str(parent_dispatch_id or "").strip()[:160],
+                parent_dispatch_id=effective_parent,
                 member_node_id=command.member_id,
                 title=command.title,
                 prompt=command.prompt,
                 status="queued",
+                rework_round=rework_round,
+                max_rework_rounds=max_rework_rounds,
+                diff_range=command.diff_range,
                 access_role=access_role,
                 created_at=now,
                 updated_at=now,
@@ -372,3 +389,8 @@ class GroupDelegation:
         return resume_waiting_dispatch(
             self.repo, group_id, leader_id, leader_session_id, member_id, member_session_id, reply_prompt,
         )
+
+    def record_review_verdict(self, group_id: str, leader_id: str, dispatch_id: str,
+                              verdict: ReviewVerdict) -> GroupTaskDispatch:
+        from .review_contracts import record_dispatch_review_verdict
+        return record_dispatch_review_verdict(self.repo, group_id, leader_id, dispatch_id, verdict)

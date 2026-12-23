@@ -73,7 +73,11 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
         thinking_mode: str | None,
         reasoning_effort: object,
     ) -> dict[str, Any]:
-        system, claude_messages = map_messages_to_claude(messages)
+        from src.providers.tool_turn_protocol import repair_tool_turn_history
+        from src.providers.write_payload_elision import elide_superseded_write_payloads
+        system, claude_messages = map_messages_to_claude(
+            elide_superseded_write_payloads(repair_tool_turn_history(messages))
+        )
         max_tokens = self._claude_max_tokens()
         payload: dict[str, Any] = {
             "model": self.config["model"],
@@ -292,7 +296,11 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
             message["_claude_content_blocks"] = native_blocks
         if tool_calls:
             message["tool_calls"] = tool_calls
-        normalized: dict[str, Any] = {"choices": [{"message": message}]}
+        choice: dict[str, Any] = {"message": message}
+        stop_reason = str(result.get("stop_reason") or "").strip()
+        if stop_reason:
+            choice["finish_reason"] = stop_reason
+        normalized: dict[str, Any] = {"choices": [choice]}
         usage = result.get("usage")
         if isinstance(usage, dict) and usage:
             normalized["usage"] = dict(usage)

@@ -49,12 +49,15 @@ class OpenAIChatRuntime(OpenAIChatTransport, HostBoundService):
         thinking_mode: object,
         stream: bool,
     ) -> dict[str, Any]:
+        from src.providers.tool_turn_protocol import repair_tool_turn_history
+        from src.providers.write_payload_elision import elide_superseded_write_payloads
         from src.runtime_context.tool_task_context import refresh_tool_task_messages
         refreshed_messages = refresh_tool_task_messages(self, messages, responses=False)
         normalized_messages = ProviderMessagePolicy(instruction_role="system").normalize_messages(refreshed_messages)
+        repaired_messages = elide_superseded_write_payloads(repair_tool_turn_history(normalized_messages))
         payload: dict[str, Any] = {
             "model": self.config["model"],
-            "messages": prepare_chat_completions_messages(normalized_messages),
+            "messages": prepare_chat_completions_messages(repaired_messages),
         }
         if active_tools:
             payload["tools"] = active_tools
@@ -172,6 +175,20 @@ class OpenAIChatRuntime(OpenAIChatTransport, HostBoundService):
             self._close_current_agent_step(reason="invalid_provider_message")
             return f"Error: Invalid message format in choice[{selected_idx}]"
         tool_calls = self._extract_openai_chat_tool_calls(message)
+        from src.providers.finish_reason_guard import evaluate_finish_reason, extract_choice_finish_reason
+        finish_decision = evaluate_finish_reason(
+            extract_choice_finish_reason(result, selected_idx),
+            has_tool_calls=bool(tool_calls),
+            content_text="" if message.get("content") is None else str(message.get("content")),
+        )
+        if finish_decision.suppress_tools:
+            tool_calls = []
+            self._last_stop_reason = finish_decision.stop_reason
+            raw_content = "" if message.get("content") is None else str(message.get("content"))
+            text = raw_content.strip() or finish_decision.fallback_text
+            self.Message("assistant", text, **self._assistant_final_message_fields(message))
+            self._close_current_agent_step(reason=finish_decision.stop_reason)
+            return text
         if tool_calls:
             self.AssistantProgress(message.get("content") or "", tool_calls=tool_calls)
             self.Message(
