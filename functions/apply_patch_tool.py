@@ -4,13 +4,11 @@ import tempfile
 
 from functions.file_change_details import build_file_change_hunks
 from functions.file_mutation_lock import lock_file_paths
-from functions.patch_diff_artifacts import maybe_use_full_model_file_changes
-from functions.patch_diff_artifacts import summarize_file_changes
-from functions.patch_diff_artifacts import write_patch_diff_artifact
+from functions.patch_diff_artifacts import (
+    maybe_use_full_model_file_changes, summarize_file_changes, write_patch_diff_artifact,
+)
 from functions.patch_matching import (
-    find_block_with_fuzzy_fallback,
-    join_lines_preserving_format,
-    split_text_preserving_format,
+    build_miss_hint, find_block_with_fuzzy_fallback, join_lines_preserving_format, split_text_preserving_format,
 )
 from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 from src.tool.tool_json_response import tool_json_error
@@ -181,8 +179,9 @@ def _apply_hunks(file_path, original_text, hunks):
                     f"Ambiguous fuzzy match for update hunk in {file_path!r}{_format_hunk_header(hunk)}; "
                     "provide more surrounding context lines."
                 )
+            hint = build_miss_hint(lines, old_block, new_block)
             raise PatchApplyError(
-                f"Could not locate update hunk in {file_path!r}{_format_hunk_header(hunk)}."
+                f"Could not locate update hunk in {file_path!r}{_format_hunk_header(hunk)}.{hint}"
             )
         lines[position:position + len(old_block)] = new_block
         cursor = position + len(new_block)

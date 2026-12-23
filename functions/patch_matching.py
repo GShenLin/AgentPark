@@ -91,7 +91,47 @@ def find_block_with_fuzzy_fallback(
     return None, False, False
 
 
+def _compact_key(line: str) -> str:
+    return "".join(normalize_fuzzy_line(line).split())
+
+
+def build_miss_hint(
+    lines: list[str],
+    old_block: list[str],
+    new_block: list[str],
+    *,
+    max_lines: int = 12,
+) -> str:
+    """Return an actionable already-applied or closest-numbered-lines hint on hunk mismatch."""
+    if new_block and new_block != old_block:
+        pos, _, _ = find_block_with_fuzzy_fallback(lines, new_block, 0)
+        if pos is not None:
+            return f" Hint: target replacement appears already applied near line {pos + 1}."
+
+    non_empty = [_compact_key(ln) for ln in old_block if _compact_key(ln)]
+    if not non_empty or not lines:
+        return ""
+    needle_set = set(non_empty)
+    line_keys = [_compact_key(ln) for ln in lines]
+    win = max(1, min(len(old_block), max_lines))
+    best_score = 0
+    best_start = -1
+    for i in range(len(lines)):
+        end = min(len(lines), i + win)
+        score = sum(1 for k in line_keys[i:end] if k and k in needle_set)
+        if score > best_score:
+            best_score = score
+            best_start = i
+    if best_score == 0 or best_start < 0:
+        return ""
+    pad_start = max(0, best_start - 2)
+    pad_end = min(len(lines), pad_start + max_lines)
+    snippet = "\n".join(f"  L{idx + 1}: {lines[idx][:160]}" for idx in range(pad_start, pad_end))
+    return f"\nClosest lines in file (lines {pad_start + 1}-{pad_end}):\n{snippet}"
+
+
 __all__ = [
+    "build_miss_hint",
     "find_block_with_fuzzy_fallback",
     "join_lines_preserving_format",
     "normalize_fuzzy_line",
