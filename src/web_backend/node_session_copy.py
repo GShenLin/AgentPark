@@ -67,7 +67,7 @@ def copy_session(
                     fork_acp_session(config_path, config, source_dir, destination)
             # The directory becomes a discoverable session only after all history is ready.
             return create_session(config_path, title[:120 - len(suffix)] + suffix,
-                                  session_id=new_id)
+                                  session_id=new_id, category="default")
         except BaseException:
             rmtree(destination)
             raise

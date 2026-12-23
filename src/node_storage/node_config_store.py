@@ -11,7 +11,7 @@ from .node_diagnostics_projection import node_diagnostics_projection_store
 from .node_run_terminal import NODE_RUN_SUMMARY_STAGE
 from .runtime_state_memory_store import runtime_state_memory_store
 from .node_event_sequence import bump_node_event_seq
-from .node_session_store import DEFAULT_SESSION_ID, SESSION_NODE_TYPES, admit_task_session, name_session_from_input, read_session, resolve_implicit_session, session_id_for_item
+from .node_session_store import DEFAULT_SESSION_ID, SESSION_NODE_TYPES, admit_task_session, name_session_from_input, read_session, resolve_implicit_session, session_category_for_source, session_id_for_item
 from .node_session_turns import inflight_sessions, set_inflight_sessions
 from .node_state_machine import (
     apply_recovery_plan,
@@ -181,8 +181,12 @@ class NodeConfigStore:
                 ):
                     return
             if new_session_title is not None and supports_sessions:
-                session = admit_task_session(config_path, new_session_title, idempotency_key,
-                                             group_chat_id=item.get("group_chat_id"))
+                category = session_category_for_source(item.get("source"))
+                session = admit_task_session(
+                    config_path, new_session_title, idempotency_key,
+                    group_chat_id=item.get("group_chat_id"),
+                    category=category if category != "default" else None,
+                )
                 item["session_id"] = session["id"]
             elif explicit_id:
                 session = read_session(config_path, explicit_id, active=True)

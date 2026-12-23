@@ -4,7 +4,7 @@ import { sharedConfig } from './vite.config'
 const voiceUi = 'src/voice/workspaceVoice.test.ts'
 const composerDom = ['tests/mentionTextInput.test.ts', 'tests/composerMentions.test.ts', 'tests/groupMentions.test.ts', 'tests/selectionSend.test.ts']
 const workspaceUi = [
-  'tests/nodeWindowConversation.test.ts', 'tests/nodeSessionStatus.test.ts', 'tests/canvasNodeCreateMenu.test.ts',
+  'tests/nodeWindowConversation.test.ts', 'tests/nodeSessionStatus.test.ts', 'tests/nodeSessionGrouping.test.ts', 'tests/canvasNodeCreateMenu.test.ts',
   'tests/nodeContextMenu.test.ts', 'tests/interactionWindow.test.ts', 'tests/knowledgeSettingsPanel.test.ts', 'tests/deviceChatInbox.test.ts',
   'tests/workspacePersonalAvatar.test.ts',
   'tests/mentionPicker.test.ts',

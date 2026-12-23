@@ -153,9 +153,11 @@ def launch_broker_daemon_process(workspace_root: str) -> None:
         "close_fds": True,
     }
     if os.name == "nt":
+        # Do not combine DETACHED_PROCESS with CREATE_NO_WINDOW: the flags are
+        # mutually exclusive on Windows, and detaching a .venv launcher stub
+        # causes its child python.exe to allocate a visible blank console window.
         popen_kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
     else:

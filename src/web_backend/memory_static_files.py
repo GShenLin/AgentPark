@@ -30,20 +30,21 @@ class VisibilityAwareMemoriesStaticFiles(StaticFiles):
             return PlainTextResponse("Not Found", status_code=404)
         if parts:
             request = Request(scope)
-            if len(parts) >= 3 and parts[2].lower() == "sessions" and not has_owner_access(request):
-                return PlainTextResponse("Not Found", status_code=404)
             graph_id = str(parts[0]).strip()
-            try:
-                self._core.graph_api.require_graph_visible(graph_id, request)
-                if len(parts) >= 2:
-                    node_id = str(parts[1]).strip()
-                    node_config_path = os.path.join(self._directory, graph_id, node_id, "config.json")
-                    if os.path.isfile(node_config_path):
-                        self._core.node_ops.require_node_visible(node_id, graph_id, request)
-            except Exception as exc:
-                if int(getattr(exc, "status_code", 500) or 500) == 404:
+            if graph_id.lower() != "uploads":
+                if len(parts) >= 3 and parts[2].lower() == "sessions" and not has_owner_access(request):
                     return PlainTextResponse("Not Found", status_code=404)
-                raise
+                try:
+                    self._core.graph_api.require_graph_visible(graph_id, request)
+                    if len(parts) >= 2:
+                        node_id = str(parts[1]).strip()
+                        node_config_path = os.path.join(self._directory, graph_id, node_id, "config.json")
+                        if os.path.isfile(node_config_path):
+                            self._core.node_ops.require_node_visible(node_id, graph_id, request)
+                except Exception as exc:
+                    if int(getattr(exc, "status_code", 500) or 500) == 404:
+                        return PlainTextResponse("Not Found", status_code=404)
+                    raise
         return await super().get_response(path, scope)
 
 

@@ -97,9 +97,12 @@ def test_unlocked_tasks_share_an_owner_but_run_in_fresh_parallel_sessions(task_b
         f"Reply: {task.title}": [task.id] for task in downstream}
     assert not repo.pending_deliveries()
     for task in downstream:
-        session_id = queued[f"组任务：{task.title}"]["id"]
+        row = queued[f"组任务：{task.title}"]
+        assert row["category"] == "group"
+        session_id = row["id"]
         history = (Path(path).parent / "sessions" / session_id / "messages.jsonl").read_text(encoding="utf-8")
         assert f"Reply: {task.title}" in history and "Default chat" not in history
+    assert queued["Default chat"]["category"] == "default"
 
 
 def test_edit_before_start_supersedes_previous_delivery(task_board):

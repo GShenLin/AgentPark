@@ -7,10 +7,12 @@ import { clearArchivedSessions, copyNodeSession, createNodeSession, listNodeSess
 import { useNodeSessionUpdates } from '../composables/useNodeSessionUpdates'
 import { useSessionSidebarWidth } from '../composables/useSessionSidebarWidth'
 import { getNodeSessionScrollPosition, forgetNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
+import { isGroupSession, partitionNodeSessions, pickFallbackSession, pickInitialSession, pickNextSessionAfterArchive } from '../composables/nodeSessionPartitions'
 import ActionButton from './ActionButton.vue'
 import NodeSessionChat from './NodeSessionChat.vue'
 import NodeSessionDepositDialog from './NodeSessionDepositDialog.vue'
 import NodeSessionList from './NodeSessionList.vue'
+import ProcessingSpinner from './ProcessingSpinner.vue'
 
 const props = withDefaults(defineProps<{
   graphId: string; nodeId: string; active?: boolean; voiceEnabled?: boolean; windowPaste?: boolean
@@ -29,8 +31,11 @@ const requestedReadCompletionId = ref<string | null>(null)
 const session = computed(() => sessions.value.find(item => item.id === selectedId.value))
 const canCopySession = computed(() => true)
 const selectedSessionTitle = computed(() => session.value?.title || '')
-const available = computed(() => sessions.value.filter(item => !item.archived))
-const archived = computed(() => sessions.value.filter(item => item.archived))
+const partitions = computed(() => partitionNodeSessions(sessions.value))
+const selectedIsGroup = computed(() => Boolean(session.value && !session.value.archived && isGroupSession(session.value)))
+const groupSummaryTitle = computed(() => partitions.value.groupProcessing
+  ? '组消息中有正在处理的会话'
+  : partitions.value.groupUnreadCount ? `组消息中有 ${partitions.value.groupUnreadCount} 条未读` : undefined)
 const error = ref('')
 const notice = ref('')
 const loading = ref(true)
@@ -71,7 +76,7 @@ function applySessions(rows: NodeSession[]) {
       selectedId.value = ''
       return
     }
-    const next = available.value[0] ?? archived.value[0]
+    const next = pickFallbackSession(sessions.value)
     if (next) select(next.id)
     else selectedId.value = ''
   }
@@ -130,7 +135,7 @@ watch([target, retry, () => props.sessionRequest], async ([nodeTarget, , request
     if (props.mobile) { selectedId.value = ''; return }
     let last = ''
     try { last = localStorage.getItem(storageKey.value) || '' } catch { /* Storage is optional. */ }
-    const initial = sessions.value.find(item => item.id === last) ?? available.value[0]
+    const initial = pickInitialSession(sessions.value, last)
     if (initial) select(initial.id)
     else selectedId.value = ''
   } catch (cause) {
@@ -256,7 +261,7 @@ function update(changes: Partial<Pick<NodeSession, 'title' | 'archived'>>) {
     renaming.value = false
     if (changes.archived !== true || !result.archived) return
 
-    const next = sessions.value.slice(index + 1).find(row => !row.archived) ?? available.value[available.value.length - 1]
+    const next = pickNextSessionAfterArchive(sessions.value, index, result)
     if (next) {
       select(next.id)
       return
@@ -305,15 +310,28 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
           <p v-else-if="error" class="session-error" role="alert">{{ error }} <button type="button" @click="retry++">重试</button></p>
           <p v-else-if="!sessions.length" class="session-status">{{ readOnly ? '暂无会话。' : '暂无会话，点击“新建会话”开始。' }}</p>
         </template>
-        <NodeSessionList :rows="available" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
+        <NodeSessionList :rows="partitions.regular" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
           :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
           @save-title="saveTitle" @cancel-rename="cancelRename" />
-        <details v-if="archived.length" :open="session?.archived || undefined">
-          <summary>已归档 <span>{{ archived.length }}</span></summary>
-          <NodeSessionList :rows="archived" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
+        <details v-if="partitions.group.length" class="session-group-section" :open="selectedIsGroup || undefined">
+          <summary :title="groupSummaryTitle">
+            组消息
+            <span class="session-section-meta">
+              <ProcessingSpinner v-if="partitions.groupProcessing" aria-hidden="true" />
+              <span v-else-if="partitions.groupUnreadCount" class="session-summary-unread-dot" aria-hidden="true" />
+              <span>{{ partitions.group.length }}</span>
+            </span>
+          </summary>
+          <NodeSessionList :rows="partitions.group" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
             :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
             @save-title="saveTitle" @cancel-rename="cancelRename" />
-          <ActionButton v-if="!readOnly" compact :disabled="!active || busy || loading" @click="clearArchived(archived)">清除全部归档</ActionButton>
+        </details>
+        <details v-if="partitions.archived.length" :open="session?.archived || undefined">
+          <summary>已归档 <span class="session-section-meta"><span>{{ partitions.archived.length }}</span></span></summary>
+          <NodeSessionList :rows="partitions.archived" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
+            :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
+            @save-title="saveTitle" @cancel-rename="cancelRename" />
+          <ActionButton v-if="!readOnly" compact :disabled="!active || busy || loading" @click="clearArchived(partitions.archived)">清除全部归档</ActionButton>
         </details>
         <p v-if="statusProblem" class="session-error" role="alert">会话状态更新失败：{{ statusProblem }} <button type="button" @click="refresh()">重试</button></p>
       </div>
@@ -383,7 +401,8 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
 .session-list { overflow-y: auto; padding: 0 6px 10px; }
 .session-list summary:focus-visible { outline: 2px solid var(--text-accent, #4269c7); outline-offset: -2px; }
 .session-list summary { cursor: pointer; padding: 10px 7px 5px; color: var(--text-secondary); font-size: 12px; }
-.session-list summary span { float: right; }
+.session-section-meta { float: right; display: inline-flex; align-items: center; gap: 6px; }
+.session-summary-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: #3b82f6; }
 .session-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .sessions-toolbar, .session-rename { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
 .session-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; }

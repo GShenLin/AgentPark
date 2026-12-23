@@ -12,7 +12,7 @@ _SESSION = re.compile(
     r"(?:/(?:copy|move|history|history/delete|messages|draft|live|read|stop|acp-state|acp-controls))?)?"
 )
 _NODE = re.compile(
-    r"/api/nodes/instances/[^/]+/(?:config|state|cli-sessions(?:/select)?|skill-choices|"
+    r"/api/nodes/instances/[^/]+/(?:config|state|cli-sessions(?:/select)?|skill-choices|file-choices|files|"
     r"message-queue/[^/]+)"
 )
 _PROJECT = re.compile(

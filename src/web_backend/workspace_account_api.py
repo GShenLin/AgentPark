@@ -31,6 +31,7 @@ DEVICE_ACCOUNT_PATH = "/api/access/device-account"
 LOGIN_PATHS = {SESSION_PATH, "/api/access/status"}
 PUBLIC_STANDARD_GET = re.compile(
     r"/api/(?:workspace/bootstrap|access/status|app/events/stream|device-chat/profile|tools|providers|nodes|"
+    r"files/(?:preview|raw|read)|"
     r"graphs(?:/startup/config|/[^/]+(?:/groups|/runner/status)?)?|user-interactions(?:/[^/]+)?|"
     r"mobile/(?:device-directory|pcs(?:/[^/]+/graphs(?:/[^/]+/(?:entry|nodes(?:/[^/]+/conversation)?))?)?)|"
     r"nodes/instances/(?:configs|[^/]+/(?:live|memory|config|message-queue|sessions(?:/(?:default|[0-9a-f]{32})/history)?)))"
@@ -70,7 +71,7 @@ class DevicePassword(BaseModel):
 
 
 def is_standard_workspace_request(method: str, path: str) -> bool:
-    return bool(method == "GET" and PUBLIC_STANDARD_GET.fullmatch(path)
+    return bool(method == "GET" and (PUBLIC_STANDARD_GET.fullmatch(path) or path.startswith("/memories/"))
                 or method == "POST" and STANDARD_POST.fullmatch(path))
 
 

@@ -66,7 +66,8 @@ class PeerBoardHttp:
                               {"content-type": "application/json"})
             principal_type = PeerPrincipal if peer_grant.read_only else BoundDeviceOwner
             state = {"peer_principal": principal_type(browser_id, peer_grant.name),
-                     "device_read_only": peer_grant.read_only, "shared_graph_ids": frozenset(peer_grant.graph_ids)}
+                     "device_read_only": peer_grant.read_only, "shared_graph_ids": frozenset(peer_grant.graph_ids),
+                     "paired_peer": True}
         elif account is not None:
             state = {"peer_principal": WorkspaceBoardPrincipal(browser_id, account.username),
                      "workspace_account_selected": True, "workspace_account": account}
