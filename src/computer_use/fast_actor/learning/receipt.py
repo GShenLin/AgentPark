@@ -1,7 +1,20 @@
 """Separate the model-facing handoff from the local diagnostic timeline."""
 import json
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+
+from pydantic import ValidationError
+
+from .decision_timing import build_subsequent_timing, index_selections
+from .goal_contracts import (
+    GoalVerificationRecord,
+    format_verification_error,
+    make_unverified_record,
+    outcome_summary,
+    row_status_for_verification,
+)
+from .handoff_summary import summarize_learning
 
 
 def select(obj, keys):
@@ -10,10 +23,10 @@ def select(obj, keys):
 
 def local_timing(reflex: dict) -> dict:
     """Keep each attempt's sensor and dispatch evidence when the outer run advances."""
-    result = select(reflex, 'evaluated_fps expired_plans policy_ready_ms capture_intervals_ms review_ms stillness_stops stillness_events stuck_events max_idle_ms movement_handoffs reflex_triggers cue_events cue_diagnostics visual_events withheld_states')
+    result = select(reflex, 'evaluated_fps expired_plans policy_ready_ms capture_intervals_ms review_ms stillness_stops stillness_events stuck_events max_idle_ms movement_handoffs reflex_triggers cue_events cue_diagnostics visual_events withheld_states chunk_waits policy_timings')
     perception = reflex.get('perception')
     if perception:
-        result.update(select(perception, 'sampled retrieval damage_replay interception appearance indexed_moves impact_plans indexed_prefixes indexed_tracks forecasts trials capture_to_ready_ms_p50_p95 key_prompts timing_choices guard_opportunities'))
+        result.update(select(perception, 'sampled retrieval damage_replay interception appearance indexed_moves impact_plans indexed_prefixes indexed_tracks forecasts trials capture_to_ready_ms_p50_p95 key_prompts timing_choices guard_opportunities frame_trace terminal_matches terminal_watch'))
     return result
 
 
@@ -43,17 +56,119 @@ def short_advice(timing):
 
 def decisions_with_evidence(selections):
     """Surface consequential historical uses separately from new advisor suggestions."""
+    by_decision, duplicates = index_selections(selections)
     evidence = {}
     for key, label in [('lesson', 'prior_reviews'), ('adopted', 'live_advice')]:
-        events = [v for v in selections if v.get(key)]
+        events = [v for v in selections if isinstance(v, dict) and v.get(key)]
         ranked = sorted(events, key=lambda v: (bool(v.get('subsequent_credited')), v['decision']), reverse=True)
-        evidence[label] = [select(v, 'decision summary lesson adopted advice_source subsequent_effect '
-                                     'subsequent_evidence subsequent_credited player_assisted_after')
-                           for v in ranked[:2]]
+        items = []
+        for v in ranked[:2]:
+            entry = select(v, 'decision summary lesson adopted advice_source subsequent_effect '
+                              'subsequent_evidence subsequent_credited player_assisted_after')
+            timing = build_subsequent_timing(v, by_decision, duplicates)
+            if timing is not None:
+                entry['subsequent_timing'] = timing
+            items.append(entry)
+        evidence[label] = items
     return evidence
 
 
+def apply_learning_outcome(payload: dict[str, Any]) -> dict[str, Any]:
+    """Enforce live-learning receipt truth: never report status='success' without verified acceptance."""
+    learning = payload.get('learning')
+    if not isinstance(learning, dict):
+        return payload
+    actor_reported_done = (
+        payload.get('actor_status') == 'completed'
+        or payload.get('status') == 'success'
+    )
+    if not actor_reported_done:
+        return payload
+
+    out = dict(payload)
+    raw_claim = str(out.get('actor_summary') or out.get('summary') or '').strip()
+    if raw_claim:
+        out['actor_summary'] = raw_claim[:240]
+
+    rounds = learning.get('rounds')
+    has_last_round = isinstance(rounds, list) and bool(rounds) and isinstance(rounds[-1], dict)
+    top_gv = out.get('goal_verification')
+    round_gv = rounds[-1].get('goal_verification') if has_last_round else None
+
+    raw_stop = learning.get('stop')
+    stop = raw_stop.strip() if isinstance(raw_stop, str) and raw_stop.strip() else None
+    record: GoalVerificationRecord | None = None
+    if top_gv is not None and round_gv is not None and top_gv != round_gv:
+        err = 'Contradictory top-level and last-round goal_verification records.'
+        record = make_unverified_record(
+            status='verification_failed',
+            actor_claim=raw_claim,
+            missing_or_contradicting=err,
+            error=err,
+        )
+    else:
+        raw_gv = top_gv if top_gv is not None else round_gv
+        if raw_gv is not None:
+            if not isinstance(raw_gv, dict):
+                err = f'Stored goal verification must be a dict, got {type(raw_gv).__name__}.'
+                record = make_unverified_record(
+                    status='verification_failed',
+                    actor_claim=raw_claim,
+                    missing_or_contradicting=err,
+                    error=err,
+                )
+            else:
+                try:
+                    record = GoalVerificationRecord.model_validate(raw_gv)
+                except (ValidationError, ValueError, TypeError) as exc:
+                    err = format_verification_error(exc)
+                    record = make_unverified_record(
+                        status='verification_failed',
+                        actor_claim=raw_claim,
+                        missing_or_contradicting=f'Stored goal verification failed contract validation: {err}',
+                        error=err,
+                    )
+    if record is None:
+        reason = stop or 'missing_verification'
+        record = make_unverified_record(
+            status='skipped',
+            actor_claim=raw_claim,
+            missing_or_contradicting=f'Independent goal verification did not complete ({reason}).',
+            error=reason,
+        )
+
+    record_dict = record.model_dump()
+    out['goal_verification'] = record_dict
+    row_status = row_status_for_verification(record, stop)
+    if record.verified:
+        out['status'] = 'success'
+    else:
+        out['status'] = row_status if row_status in ('interrupted_by_user', 'stopped') else 'unverified'
+    out['summary'] = outcome_summary(record, stop)
+
+    # Reconcile the terminal round without mutating the caller's input payload so top-level and
+    # last-round goal_verification never contradict each other and invalid drafts cannot leak.
+    if has_last_round:
+        out_learning = dict(learning)
+        out_rounds = list(rounds)
+        last_row = dict(out_rounds[-1])
+        last_row['goal_verification'] = record_dict
+        last_row['status'] = row_status
+        last_row['summary'] = out['summary']
+        if out.get('actor_status') is not None:
+            last_row.setdefault('actor_status', out['actor_status'])
+        if out.get('actor_summary'):
+            last_row.setdefault('actor_summary', out['actor_summary'])
+        if record.error and not last_row.get('error'):
+            last_row['error'] = record.error
+        out_rounds[-1] = last_row
+        out_learning['rounds'] = out_rounds
+        out['learning'] = out_learning
+    return out
+
+
 def handoff(payload: dict, root: Path) -> dict:
+    payload = apply_learning_outcome(payload)
     learning = payload['learning']
     folder = root/'runs'/learning['loaded']['application']
     folder.mkdir(parents=True, exist_ok=True)
@@ -62,67 +177,12 @@ def handoff(payload: dict, root: Path) -> dict:
     temp = path.with_suffix('.tmp')
     temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
     temp.replace(path)
-    out = select(payload, 'status actor_status summary steps_executed llm_turns elapsed_ms live interrupt_reason '
+    out = select(payload, 'status actor_status summary actor_summary goal_verification steps_executed llm_turns elapsed_ms live interrupt_reason '
                           'confirmation_reason kind screenshots window observation_id computer_use')
     out['detail_file'] = str(path)
     out['trace'] = payload['trace'][-6:]
     out['assistance'] = select(payload['assistance'], 'requests completed delivered discarded error')
-    summary = select(learning, 'loaded stop elapsed_ms steps decisions')
-    summary['round_count'] = len(learning['rounds'])
-    summary['rounds'] = []
-    for row in learning['rounds'][-3:]:
-        item = select(row, 'round status summary transition error review_state input_deadline_reached steps decisions elapsed_ms advisory navigation')
-        if 'review' in row:
-            review = row['review']
-            item['review'] = select(review, 'status id error motor')
-            gaps = [loss for loss in review.get('loss_timing', []) if loss.get('actor_gap')]
-            if gaps:
-                item['review']['losses_without_input'] = gaps[-3:]
-            if review.get('resource_transitions'):
-                item['review']['resource_transitions'] = review['resource_transitions'][-6:]
-            if review.get('move_catalog'):
-                moves = review['move_catalog']
-                item['review']['move_learning'] = dict(known=len(moves),
-                    validated=sum(m['validated'] for m in moves),
-                    recent_trials=[t for m in moves for t in m['recent_trials']][-3:])
-            item['review']['debrief'] = select(review.get('debrief', {}), 'outcome evidence uncertainty change')
-        if 'teaching' in row:
-            teaching = row['teaching']
-            item['teaching'] = dict(events=teaching['events'][-3:], unread=teaching['unread'],
-                                    pending_teachings=teaching['pending_teachings'],
-                                    learned=teaching['rules'][-3:])
-        selections = row.get('selections', [])
-        timing = row.get('local_timing', {})
-        if timing:
-            revs = timing.get('review_ms') or []
-            p50 = sorted(revs)[len(revs) // 2] if revs else None
-            nav = dict(item.get('navigation') or {})
-            nav.update(
-                stillness_stops=timing.get('stillness_stops', 0),
-                stuck_events=timing.get('stuck_events', 0),
-                max_idle_ms=timing.get('max_idle_ms', 0),
-                review_ms_p50=p50,
-                handoffs=len(timing.get('movement_handoffs') or ()),
-            )
-            item['navigation'] = nav
-        if timing.get('timing_choices'):
-            item['short_actor'] = dict(choices=timing['timing_choices'][-3:],
-                                       opportunities=timing['guard_opportunities'][-6:])
-        events = timing.get('trials', [])
-        if events:
-            item['local_responses'] = dict(
-                retained=len(events), with_presses=sum(bool(e['presses']) for e in events),
-                busy=sum(e['state'] == 'busy' for e in events),
-                last=select(events[-1], 'reason state presses first_press_delay_ms blocked_by'))
-        item['decision_evidence'] = decisions_with_evidence(selections)
-        item['actor'] = dict(lesson_uses=sum(v.get('lesson') is not None for v in selections),
-                             adopted=sum(v.get('adopted') is True for v in selections),
-                             armed_loss=sum(bool(v.get('armed_loss')) for v in selections),
-                             player_assisted=sum(bool(v.get('player_assisted_before')) for v in selections))
-        item['incidents'] = [e['lesson'] for e in row.get('incidents', [])
-                             if e['status'] == 'adopted' and 'lesson' in e][-2:]
-        item['learned_controls'] = sorted({e['control'] for e in row['bindings']['updates'] if e['accepted']})
-        summary['rounds'].append(item)
+    summary = summarize_learning(learning, decision_evidence_fn=decisions_with_evidence)
     if summary['rounds'] and summary['rounds'][-1].get('input_deadline_reached') and out.get('status') == 'stopped':
         out['summary'] = 'Round input limit reached. Controls released. Check learning for the separate review result.'
     out['learning'] = summary

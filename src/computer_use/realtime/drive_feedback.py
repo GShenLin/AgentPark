@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from statistics import median
 from time import perf_counter
 
 from .action_space import LIVE_MOVEMENT_KEYS
 from .color_cues import HoldCondition
 from .motion_evidence import MovementSample
+
+SETTLED_WINDOW_SEC = 1.5
+SETTLED_MIN_DELTA = 0.02
+SETTLED_BAND = 0.02
+MAX_OBSERVATION_GAP_SEC = 0.5
+MAX_ACTION_ORDER = 32
+MAX_INTERVENING_INPUTS = 8
 
 
 class HoldHistory:
@@ -42,33 +49,141 @@ class HoldHistory:
         return None
 
 
+@dataclass
+class _FollowupBar:
+    bar: object
+    before: float
+    initial_after: float
+    initial_at_ms: int
+    initial_frame: int | None
+    anchor: float | None = None
+    onset_at_ms: int | None = None
+    onset_frame: int | None = None
+    run: list[float] = field(default_factory=list)
+
+    def reset_run(self) -> None:
+        self.anchor = None
+        self.onset_at_ms = None
+        self.onset_frame = None
+        self.run.clear()
+
+
+def _bar_source(index: int, bar) -> dict:
+    region = bar.region
+    return dict(
+        cue_index=index,
+        region=(region.x, region.y, region.width, region.height),
+        hue=bar.hue,
+        pattern=bar.pattern,
+    )
+
+
 class ReactionEvidence:
     """Pair visible bar readings around one completed response. No progress credit."""
 
-    def __init__(self):
+    def __init__(self, *, settled_window_sec: float = SETTLED_WINDOW_SEC,
+                 max_gap_sec: float = MAX_OBSERVATION_GAP_SEC):
+        self.settled_window_sec = settled_window_sec
+        self.max_gap_sec = max_gap_sec
         self.event = None
-        self.bars = {}
+        self.started = 0.0
+        self.revision = None
+        self.reflex_triggers: int | None = None
+        self.last_captured: float | None = None
+        self.finished_at: float | None = None
+        self.bars: dict[int, tuple] = {}
+        self.followup: dict[int, _FollowupBar] = {}
+        self.action_order: list[dict] = []
+        self.intervening: list[dict] = []
 
     def clear(self):
         self.event = None
+        self.started = 0.0
+        self.revision = None
+        self.reflex_triggers = None
+        self.last_captured = None
+        self.finished_at = None
         self.bars.clear()
+        self.followup.clear()
+        self.action_order.clear()
+        self.intervening.clear()
 
-    def begin(self, event, cues, signal):
+    def begin(self, event, cues, signal, *, reflex_triggers: int | None = None):
         self.clear()
         self.event = event
         self.started = signal.captured
+        self.revision = getattr(signal, 'revision', None)
+        self.reflex_triggers = reflex_triggers
+        self.last_captured = signal.captured
         self.bars = {i: (cues[i], level, []) for i, level in signal.match.cue_levels if level > 0 or cues[i].anchored}
 
-    def observe(self, cues, signal):
+    def record_edge(self, key: str, down: bool, now: float, *,
+                    active_event: dict | None = None,
+                    source: str | None = None,
+                    reflex_triggers: int | None = None) -> None:
         event = self.event
-        if not event or event['state'] in ('active', 'suspended'):
+        if not event:
+            return
+        if (self.reflex_triggers is not None and reflex_triggers is not None
+                and reflex_triggers != self.reflex_triggers):
+            self.clear()
+            return
+        state = event.get('state')
+        if state in ('active', 'suspended'):
+            if down:
+                at_ms = max(0, round((now - self.started) * 1000))
+                if active_event is event:
+                    if len(self.action_order) < MAX_ACTION_ORDER:
+                        self.action_order.append(dict(control=key, at_ms=at_ms))
+                        event['action_order'] = [dict(item) for item in self.action_order]
+                elif len(self.intervening) < MAX_INTERVENING_INPUTS:
+                    self.intervening.append(dict(control=key, at_ms=at_ms, source=source or 'input'))
+            return
+        if state != 'finished' or not event.get('presses'):
+            self.clear()
+            return
+        if self.finished_at is None:
+            self.finished_at = now
+            event['finished_at_ms'] = max(0, round((now - self.started) * 1000))
+        if down and len(self.intervening) < MAX_INTERVENING_INPUTS:
+            at_ms = max(0, round((now - self.started) * 1000))
+            self.intervening.append(dict(control=key, at_ms=at_ms, source=source or 'input'))
+
+    def observe(self, cues, signal, *, reflex_triggers: int | None = None):
+        event = self.event
+        if not event:
+            return
+        if (self.reflex_triggers is not None and reflex_triggers is not None
+                and reflex_triggers != self.reflex_triggers):
+            self.clear()
+            return
+        revision = getattr(signal, 'revision', None)
+        if self.revision is not None and revision is not None and revision != self.revision:
+            self.clear()
+            return
+        captured = signal.captured
+        if self.last_captured is not None:
+            gap = captured - self.last_captured
+            if gap < 0 or (self.finished_at is not None and gap > self.max_gap_sec):
+                self.clear()
+                return
+        self.last_captured = captured
+        if event['state'] in ('active', 'suspended'):
             return
         if event['state'] != 'finished' or not event['presses']:
             self.clear()
             return
+        if self.finished_at is None:
+            self.finished_at = captured
+            event.setdefault('finished_at_ms', max(0, round((captured - self.started) * 1000)))
+        if captured - self.finished_at > self.settled_window_sec:
+            self.clear()
+            return
         # A removed or hidden sensor is inconclusive. Never pair observations
-        # across a different bar, interruption, or subsequent reflex.
+        # across a different bar, occlusion, focus loss, interruption, or subsequent reflex.
         levels = dict(signal.match.cue_levels)
+        frame_seq = getattr(signal, 'seq', None)
+        at_ms = max(0, round((captured - self.started) * 1000))
         for index, (bar, before, samples) in tuple(self.bars.items()):
             level = levels.get(index)
             if level is None or (level == 0 and not bar.anchored) or index >= len(cues) or cues[index] != bar:
@@ -76,10 +191,66 @@ class ReactionEvidence:
                 continue
             samples.append(level)
             if len(samples) >= bar.confirmations:
-                event.setdefault('observed_bars', {})[index] = dict(
-                    before=before, after=median(samples), at_ms=round((signal.captured-self.started)*1000))
+                initial_after = median(samples)
+                event['observed_bars'] = {
+                    **event.get('observed_bars', {}),
+                    index: dict(before=before, after=initial_after, at_ms=at_ms),
+                }
                 del self.bars[index]
-        if not self.bars:
+                self.followup[index] = _FollowupBar(
+                    bar=bar, before=before, initial_after=initial_after,
+                    initial_at_ms=at_ms, initial_frame=frame_seq,
+                )
+        for index, track in tuple(self.followup.items()):
+            if track.initial_at_ms == at_ms and (frame_seq is None or track.initial_frame == frame_seq):
+                continue
+            level = levels.get(index)
+            bar = track.bar
+            if level is None or (level == 0 and not bar.anchored) or index >= len(cues) or cues[index] != bar:
+                del self.followup[index]
+                continue
+            delta = level - track.initial_after
+            if abs(delta) < SETTLED_MIN_DELTA:
+                track.reset_run()
+                continue
+            if (track.anchor is None
+                    or abs(level - track.anchor) > SETTLED_BAND
+                    or delta * (track.anchor - track.initial_after) <= 0):
+                track.anchor = level
+                track.onset_at_ms = at_ms
+                track.onset_frame = frame_seq
+                track.run = [level]
+            else:
+                track.run.append(level)
+            if len(track.run) >= max(2, bar.confirmations):
+                settled_after = round(median(track.run), 4)
+                entry = dict(
+                    before=track.before,
+                    initial_after=track.initial_after,
+                    initial_at_ms=track.initial_at_ms,
+                    after=settled_after,
+                    delta=round(settled_after - track.initial_after, 4),
+                    onset_at_ms=track.onset_at_ms,
+                    at_ms=at_ms,
+                    after_finish_ms=max(0, round((captured - self.finished_at) * 1000)),
+                    confirmations=len(track.run),
+                    window_ms=round(self.settled_window_sec * 1000),
+                    source=_bar_source(index, bar),
+                    intervening_presses=[dict(p) for p in self.intervening if p['at_ms'] <= at_ms],
+                    relation='post_action_observation',
+                )
+                if track.initial_frame is not None:
+                    entry['initial_frame'] = track.initial_frame
+                if track.onset_frame is not None:
+                    entry['onset_frame'] = track.onset_frame
+                if frame_seq is not None:
+                    entry['frame'] = frame_seq
+                event['settled_bars'] = {
+                    **event.get('settled_bars', {}),
+                    index: entry,
+                }
+                del self.followup[index]
+        if not self.bars and not self.followup:
             self.clear()
 
 

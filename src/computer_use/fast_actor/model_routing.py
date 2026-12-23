@@ -77,6 +77,17 @@ def auxiliary(role, agent, actor, *, learning=False):
     return replace(selected, effort=role.reasoning_effort or selected.effort)
 
 
+def goal_verifier_role(roles: dict[str, Endpoint]) -> tuple[str, Endpoint]:
+    """Resolve the post-release goal verifier from the explicitly configured verifier role (or review if absent)."""
+    verifier = roles.get('verifier')
+    if verifier is not None:
+        return 'verifier', verifier
+    review = roles.get('review')
+    if review is not None:
+        return 'review', review
+    raise ComputerUseError('Goal verification requires a configured verifier or review role.')
+
+
 def learning_options(settings: ComputerUseSettings, requested, *, live):
     if requested is None:
         if not live or not settings.auto_learn:

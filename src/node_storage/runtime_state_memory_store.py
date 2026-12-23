@@ -170,6 +170,95 @@ class RuntimeStateMemoryStore:
                 self._commit(key, next_state)
             return copy.deepcopy(normalized)
 
+    def consume_active_session_pending(
+        self,
+        config_path: str,
+        *,
+        session_id: str,
+        default_session_id: str,
+        limit: int,
+        match_metadata: Callable[[dict[str, Any]], bool],
+        on_consume: Callable[[dict[str, Any]], None],
+        on_commit: Callable[[dict[str, Any]], None],
+    ) -> list[dict[str, Any]]:
+        """Atomically consume matching pending items for an active working session without copying unrelated fields."""
+        max_items = max(1, int(limit or 16))
+        key = self._key(config_path)
+        lock = self._lock_for(key)
+        with lock:
+            source = self._state(key)
+            check = {field: source[field] for field in ("state", "pending", "pending_count") if field in source}
+            self._normalize_state(check)
+            self._normalize_pending(check)
+            self._validate_optional_dict(source, "inflight")
+            self._validate_optional_dict(source, "inflight_sessions")
+            if "inflight_sessions" in source and any(
+                not isinstance(item, dict) for item in source["inflight_sessions"].values()
+            ):
+                raise RuntimeStateContractError("runtime state field inflight_sessions must map session IDs to objects")
+            if bool(source.get("_delete_requested")) or bool(source.get("_stop_requested")):
+                return []
+            if check.get("state", "idle") not in ("working", "running"):
+                return []
+            turns = source.get("inflight_sessions")
+            if turns:
+                session_active = session_id in turns
+            else:
+                inflight = source.get("inflight")
+                active_sid = (inflight.get("session_id") or default_session_id) if isinstance(inflight, dict) else None
+                session_active = active_sid == session_id
+            if not session_active:
+                return []
+            pending = source.get("pending")
+            if not pending:
+                return []
+            selected_indices: list[int] = []
+            for index, item in enumerate(pending):
+                if len(selected_indices) >= max_items:
+                    break
+                if match_metadata(self._pending_item_metadata(item)):
+                    selected_indices.append(index)
+            if not selected_indices:
+                return []
+            selected_set = set(selected_indices)
+            consumed = [copy.deepcopy(pending[index]) for index in selected_indices]
+            remaining = [copy.deepcopy(item) for index, item in enumerate(pending) if index not in selected_set]
+            for item in consumed:
+                on_consume(item)
+            queue_patch: dict[str, Any] = {"pending": remaining, "pending_count": len(remaining)}
+            if "node_event_seq" in source:
+                queue_patch["node_event_seq"] = copy.deepcopy(source["node_event_seq"])
+            on_commit(queue_patch)
+            normalized = self._normalize(queue_patch)
+            unexpected = set(normalized) - {"pending", "pending_count", "node_event_seq"}
+            if unexpected:
+                raise RuntimeStateContractError(
+                    "pending consumption produced undeclared fields: " + ", ".join(sorted(unexpected))
+                )
+            next_state = dict(source)
+            next_state.update(normalized)
+            self._commit(key, next_state)
+            return consumed
+
+    @staticmethod
+    def _scalar_or_copy(value: Any) -> Any:
+        return value if value is None or isinstance(value, (str, int, float, bool)) else copy.deepcopy(value)
+
+    @classmethod
+    def _pending_item_metadata(cls, item: dict[str, Any]) -> dict[str, Any]:
+        payload = item.get("payload")
+        payload_meta = {"role": cls._scalar_or_copy(payload.get("role"))} if isinstance(payload, dict) else None
+        return {
+            "source": cls._scalar_or_copy(item.get("source")),
+            "delivery": cls._scalar_or_copy(item.get("delivery")),
+            "session_id": cls._scalar_or_copy(item.get("session_id")),
+            "_access_role": cls._scalar_or_copy(item.get("_access_role")),
+            "depth": cls._scalar_or_copy(item.get("depth")),
+            "link_id": cls._scalar_or_copy(item.get("link_id")),
+            "from": cls._scalar_or_copy(item.get("from")),
+            "payload": payload_meta,
+        }
+
     def clear(self, config_path: str) -> None:
         key = self._key(config_path)
         lock = self._lock_for(key)

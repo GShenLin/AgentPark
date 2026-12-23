@@ -159,7 +159,7 @@ def test_interrupt_preempts_already_pressed_earlier_timed_guard_for_combo_hit():
     short.offer_contact(f, move, 1, 2.0, epoch)
     due1 = short.appointment.due
     short.select(NS(seq=20, captured=due1, match=NS(generation=1)), epoch, chunks, due1, 0.1)
-    chunks.record_press('mouse_right')
+    chunks.record_press('mouse_right', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     assert short.history[-1]['presses'] == {'mouse_right': 1}
     # Second combo hit arrives 80ms later while hit #1's guard hold is still active.
     f2 = replace(f, frame=22, ms=680, contact_ms=920)
@@ -304,7 +304,7 @@ def test_merge_and_prune_dead_moves_and_review_covers_non_damage_guards():
     # Non-damage clip with 4 distinct-move pressed guards gets all 4 in review_candidates & dense frames.
     base_clip = footage()
     forecasts = tuple(Forecast(m, fr, fr * 100, fr * 100 + 140, 0.5, 1.0, False) for m, fr in [(1, 1), (2, 2), (3, 3), (4, 4)])
-    trials = tuple(dict(reason='timed_guard', frame=fr, move=m, predicted_ms=fr * 100 + 140, presses={'f': 1})
+    trials = tuple(dict(reason='timed_guard', frame=fr, move=m, predicted_ms=fr * 100 + 140, control='f', presses={'f': 1})
                    for m, fr in [(1, 1), (2, 2), (3, 3), (4, 4)])
     clip = replace(base_clip, forecasts=forecasts, trials=trials)
     assert len(review_candidates(clip)) == 4
@@ -350,7 +350,7 @@ def test_imminent_guard_pauses_base_actions_without_stripping_idle_defense_and_r
     bar_before = (BarReading(0, (0, 0, 10, 5), 1.0, 'above'), BarReading(1, (0, 10, 10, 5), 0.85, 'above'))
     short.select(NS(seq=6, captured=due, match=NS(generation=1, resources=bar_before)),
                  writer.control_epoch, writer.chunks, due, 0.1)
-    writer.chunks.record_press('mouse_right')
+    writer.chunks.record_press('mouse_right', origin=f'reflex:{writer.chunks.reflex.reason}', reflex=writer.chunks.reflex)
     bar_after = (BarReading(0, (0, 0, 10, 5), 1.0, 'above'), BarReading(1, (0, 10, 10, 5), 0.85, 'above'))
     short.observe_trial_bars(1500, bar_after)
     ev = short.history[-1]
@@ -490,10 +490,21 @@ def test_combat_drive_auto_carries_guard_while_travel_stays_dormant():
     from src.computer_use.realtime.action_space import ActionChunk
     from src.computer_use.realtime.directions import STANDARD
     from src.computer_use.realtime.drive import Drive
+    from src.computer_use.realtime.gauge import GaugeTrigger
+    from src.computer_use.realtime.interception import Intercept
+    from src.computer_use.realtime.move_playbook import CounterBeat, CounterProposal
+    from src.computer_use.realtime.policy import Box
 
     standby = GuardPlan(control='mouse_right', hold_ms=360, earliest_ms=280, latest_ms=60, interrupt=True)
-    short = ShortHorizon(frozenset(), {'w', 'mouse_left', 'mouse_right'}, None)
+    short = ShortHorizon(frozenset(), {'w', 'a', 's', 'space', 'mouse_left', 'mouse_right'}, None)
     short.standby_guard = standby
+
+    _, epoch, _, forecast, move = setup_guard()
+    move.counter = CounterProposal(
+        move_id=move.number,
+        beats=[CounterBeat(control='mouse_right', at_ms=0, hold_ms=140)],
+        earliest_ms=220, latest_ms=60, interrupt=True, reason='counter',
+    ).to_move_counter(short.controls, authorized=True)
 
     attempt = Attempt.__new__(Attempt)
     attempt.published_cues = {}
@@ -501,7 +512,7 @@ def test_combat_drive_auto_carries_guard_while_travel_stays_dormant():
     attempt.last_view_ms = 0
     attempt.selections = []
     attempt.pending_counters = {}
-    attempt.controls = ('w', 'mouse_left', 'mouse_right')
+    attempt.controls = ('w', 'a', 's', 'space', 'mouse_left', 'mouse_right')
     attempt.strategy = SimpleNamespace(default_guard=None, detectors=SimpleNamespace(motor=SimpleNamespace(install_counter=lambda *a: None)))
     attempt.current = SimpleNamespace(
         frame=1, captured=0.0, receipt=SimpleNamespace(decision=1, source=None),
@@ -510,23 +521,51 @@ def test_combat_drive_auto_carries_guard_while_travel_stays_dormant():
     attempt.effects = []
     attempt.course = None
     attempt.navigator = None
-    attempt.episode = SimpleNamespace(short=short, clock=SimpleNamespace(moves={}))
+    attempt.episode = SimpleNamespace(short=short, clock=SimpleNamespace(moves={move.number: move}))
 
     # 1) Pure travel with guard omitted stays dormant AND disables MoveCounter experiments.
     travel = Decision(kind='drive', summary='run to boss', drive=Drive(view='pan', keys=['w'], travel=True))
     attempt.commit(travel, 1, None, measuring=False)
-    assert short.guard is None and short.allow_experiment is False
+    assert short.guard is None and short.allow_experiment is False and short.combat_active is False
 
-    # 1b) Non-combat wall-backup (travel=False, finite backward keys_ms, movement-only chunk) must NOT falsely arm standby_guard!
+    # 1b) Non-combat wall-backup, pure camera pan, timed move+turn, bare forward move, and one-shot
+    # observe_motion jump probe MUST NOT arm standby_guard or fire authorized MoveCounter!
     back_chunk = ActionChunk(preempt_movement=True, repeat=False, steps=[{'control': 's', 'at_ms': 0, 'duration_ms': 350}])
-    wall_backup = Decision(kind='drive', summary='back off wall', drive=Drive(view='pan', keys=['s'], keys_ms=700, travel=False, chunk=back_chunk))
-    attempt.commit(wall_backup, 11, None, measuring=False)
-    assert short.guard is None and short.allow_experiment is False
+    jump_probe = ActionChunk(preempt_movement=False, repeat=False, steps=[{'control': 'space', 'at_ms': 0, 'duration_ms': 80}])
+    non_combat_cases = [
+        (11, Decision(kind='drive', summary='back off wall', drive=Drive(view='pan', keys=['s'], keys_ms=700, travel=False, chunk=back_chunk))),
+        (12, Decision(kind='drive', summary='pan left at gate', drive=Drive(view='pan', keys=[], yaw=-420, pan_ms=600, travel=False))),
+        (13, Decision(kind='drive', summary='detour around fence', drive=Drive(view='pan', keys=['w', 'a'], keys_ms=650, turn_deg=-45, travel=False))),
+        (14, Decision(kind='drive', summary='close distance to boss', drive=Drive(view='pan', keys=['w'], travel=False))),
+        (15, Decision(kind='drive', summary='test ledge vault', drive=Drive(view='pan', keys=['w'], keys_ms=500, observe_motion=True, travel=False, chunk=jump_probe))),
+    ]
+    for gen, dec in non_combat_cases:
+        attempt.commit(dec, gen, None, measuring=False)
+        assert short.guard is None and short.allow_experiment is False and short.combat_active is False
+        short.offer_contact(forecast, move, gen, 2.0, epoch)
+        assert short.opportunities[-1]['status'] == 'declined'
+        assert short.appointment is None
 
-    # 1c) Combat approach on stage entry (travel=False, keys=['w'], no chunk yet) MUST auto-arm standby_guard immediately!
-    approach = Decision(kind='drive', summary='close distance to boss', drive=Drive(view='pan', keys=['w'], travel=False))
-    attempt.commit(approach, 12, None, measuring=False)
-    assert short.guard == standby and short.allow_refine is True
+    # 1c) Combat approach on stage entry with verifiable combat intent (no attack chunk yet, measuring=False)
+    # MUST auto-arm standby_guard immediately! Test on_gauge, intercept, and on_loss approach intents.
+    gauge = GaugeTrigger(
+        region=Box(x=100, y=20, width=200, height=14),
+        action=ActionChunk(preempt_movement=False, repeat=True, steps=[{'control': 'mouse_left', 'at_ms': 0, 'duration_ms': 90}]),
+    )
+    intercept = Intercept(
+        x=0.5, y=0.6, radius=0.2,
+        response=ActionChunk(preempt_movement=True, repeat=False, steps=[{'control': 'mouse_right', 'at_ms': 0, 'duration_ms': 140}]),
+    )
+    loss_resp = ActionChunk(preempt_movement=True, repeat=False, steps=[{'control': 'mouse_right', 'at_ms': 0, 'duration_ms': 160}])
+    for gen, dec in (
+        (16, Decision(kind='drive', summary='approach boss', drive=Drive(view='pan', keys=['w'], travel=False, on_gauge=gauge))),
+        (17, Decision(kind='drive', summary='approach enemy', intercept=intercept, drive=Drive(view='pan', keys=['w'], travel=False))),
+        (18, Decision(kind='drive', summary='cautious approach', on_loss=loss_resp, drive=Drive(view='pan', keys=['w'], travel=False))),
+    ):
+        attempt.commit(Decision(kind='drive', summary='reset travel', drive=Drive(view='pan', keys=['w'], travel=True)), gen * 10, None, measuring=False)
+        assert short.guard is None and short.combat_active is False
+        attempt.commit(dec, gen, None, measuring=False)
+        assert short.guard == standby and short.allow_refine is True and short.combat_active is True
 
     # 2) Combat drive (travel=False + action chunk) with guard omitted keeps standby_guard + refinement!
     atk = ActionChunk(preempt_movement=False, repeat=True, steps=[{'control': 'mouse_left', 'at_ms': 0, 'duration_ms': 90}])
@@ -537,12 +576,152 @@ def test_combat_drive_auto_carries_guard_while_travel_stays_dormant():
     # 3) Follow-up heal/reposition combat drive (travel=False, no chunk, no guard) keeps active guard!
     reposition = Decision(kind='drive', summary='step back', drive=Drive(view='pan', keys=['w'], travel=False))
     attempt.commit(reposition, 3, None, measuring=False)
-    assert short.guard == standby
+    assert short.guard == standby and short.combat_active is True
 
-    # 4) Explicit defer_guard=True disarms guard cleanly.
+    # 4) Explicit defer_guard=True disarms guard and MoveCounter cleanly.
     disarm = Decision(kind='drive', summary='defer', defer_guard=True, drive=Drive(view='pan', keys=['w'], travel=False))
     attempt.commit(disarm, 4, None, measuring=False)
-    assert short.guard is None and short.allow_experiment is False
+    assert short.guard is None and short.allow_experiment is False and short.combat_active is False
+    short.offer_contact(forecast, move, 4, 2.0, epoch)
+    assert short.opportunities[-1]['status'] == 'declined'
+
+    # 5) Confirmed damage wakes standby_guard and carries through legitimate combat continuation,
+    # then switching back to pure traversal disarms cleanly.
+    short.wake_on_damage(4)
+    assert short.guard == standby and short.combat_active is True
+    attempt.commit(reposition, 5, None, measuring=False)
+    assert short.guard == standby and short.combat_active is True
+    attempt.commit(travel, 6, None, measuring=False)
+    assert short.guard is None and short.allow_experiment is False and short.combat_active is False
+
+
+def test_tactical_defer_disarms_carried_standby_and_reports_retained_explicit_guard():
+    from src.computer_use.realtime.move_playbook import CounterBeat, CounterProposal
+
+    class DeferModel:
+        def structured_review(self, name, model, instructions, description, *, images, prompt_text, cancel, constrain):
+            return Choice(interaction=None, experiment=None, used_note=False, reason='No visible enemy or combat threat.')
+
+        def close(self):
+            pass
+
+    actor, episode, sample, epoch = session(DeferModel(), NS(fast_note=None))
+    short = episode.short
+    standby = GuardPlan(control='f', earliest_ms=220, latest_ms=60, hold_ms=180, interrupt=True)
+    short.standby_guard = standby
+    move = setup_guard()[4]
+    episode.clock.moves[move.number] = move
+    move.counter = CounterProposal(
+        move_id=move.number,
+        beats=[CounterBeat(control='f', at_ms=0, hold_ms=140)],
+        earliest_ms=220, latest_ms=60, interrupt=True, reason='per-move counter',
+    ).to_move_counter(short.controls, authorized=True)
+    forecast = Forecast(move.number, 20, 600, 900, 0.8, 1.0, False)
+
+    # Policy 6 carries standby guard (guard_explicit=False); TacticalActor sees no enemy on policy 6.
+    short.publish(6, None, guard=standby, allow_experiment=True, carried_standby=True, combat_active=True)
+    actor.tick(episode, replace(sample, policy=6, frame=904), epoch, Event())
+    actor.workers[-1].join(2)
+    actor.tick(episode, replace(sample, policy=6, frame=905), epoch, Event())
+
+    # Policy 7 also carries standby guard (no explicit Main Actor decision.guard on policy 7).
+    short.publish(7, None, guard=standby, allow_experiment=True, allow_prompt=True, carried_standby=True, combat_active=True)
+    actor.apply(short, epoch, 7, 978)
+    assert short.guard is None and short.combat_active is False
+    ev = actor.events[-1]
+    assert ev['status'] == 'deferred' and ev['guard_applied'] is True and ev['guard_active'] is False
+    assert ev['applied_policy'] == 7 and ev['applied_frame'] == 978
+    # Neither standby_guard nor authorized per-move MoveCounter may fire after deferred verdict!
+    short.offer_contact(forecast, move, 7, 2.0, epoch)
+    assert short.opportunities[-1]['status'] == 'declined' and short.appointment is None
+
+    # Now contrast: Policy 8 explicitly authors a new Main Actor guard -> stale proposal from Policy 7
+    # MUST NOT disarm it, and MUST report status='guard_retained' (never falsely claiming 'deferred')!
+    explicit_plan = GuardPlan(control='w', earliest_ms=240, latest_ms=60, hold_ms=160, interrupt=True)
+    now = monotonic()
+    actor.advisor = NS(fast_note=NS(source=9, text='recheck', ready=now, started=now, cancel=Event()))
+    actor.tick(episode, replace(sample, policy=7, frame=1002), epoch, Event())
+    actor.workers[-1].join(2)
+    actor.tick(episode, replace(sample, policy=7, frame=1003), epoch, Event())
+    short.publish(8, None, guard=explicit_plan, allow_experiment=True, allow_prompt=True, carried_standby=False, combat_active=True)
+    actor.apply(short, epoch, 8, 1020)
+    assert short.guard is explicit_plan and short.combat_active is True
+    ev2 = actor.events[-1]
+    assert ev2['status'] == 'guard_retained' and ev2['guard_applied'] is False and ev2['guard_active'] is True
+    assert ev2['applied_policy'] == 8 and ev2['applied_frame'] == 1020
+
+    # Unarmed combat_active=True (allow_experiment=True) followed by TacticalActor plan=None also blocks MoveCounter!
+    short.publish(9, None, guard=None, allow_experiment=True, combat_active=True)
+    now2 = monotonic()
+    actor.advisor = NS(fast_note=NS(source=10, text='clear', ready=now2, started=now2, cancel=Event()))
+    actor.tick(episode, replace(sample, policy=9, frame=1100), epoch, Event())
+    actor.workers[-1].join(2)
+    actor.tick(episode, replace(sample, policy=9, frame=1101), epoch, Event())
+    actor.apply(short, epoch, 9, 1105)
+    assert short.guard is None and short.combat_active is False
+    short.offer_contact(forecast, move, 9, 2.0, epoch)
+    assert short.opportunities[-1]['status'] == 'declined' and short.appointment is None
+    actor.close()
+
+
+def test_measuring_retire_and_defer_preserve_combat_boundaries_without_counter_misfire():
+    from types import SimpleNamespace
+    from src.computer_use.fast_actor.learning.attempt import Attempt
+    from src.computer_use.fast_actor.live import Decision
+    from src.computer_use.realtime.directions import STANDARD
+    from src.computer_use.realtime.drive import Drive
+    from src.computer_use.realtime.move_playbook import CounterBeat, CounterProposal
+
+    standby = GuardPlan(control='mouse_right', hold_ms=340, earliest_ms=260, latest_ms=40, interrupt=True)
+    short = ShortHorizon(frozenset(), {'w', 'mouse_right'}, None)
+    short.standby_guard = standby
+    _, epoch, _, forecast, move = setup_guard()
+    move.counter = CounterProposal(
+        move_id=move.number,
+        beats=[CounterBeat(control='mouse_right', at_ms=0, hold_ms=140)],
+        earliest_ms=220, latest_ms=60, interrupt=True, reason='counter',
+    ).to_move_counter(short.controls, authorized=True)
+
+    attempt = Attempt.__new__(Attempt)
+    attempt.published_cues = {}
+    attempt.directions = STANDARD
+    attempt.last_view_ms = 0
+    attempt.selections = []
+    attempt.pending_counters = {}
+    attempt.controls = ('w', 'mouse_right')
+    attempt.strategy = SimpleNamespace(default_guard=None, detectors=SimpleNamespace(motor=SimpleNamespace(install_counter=lambda *a: None)))
+    attempt.current = SimpleNamespace(
+        frame=1, captured=0.0, receipt=SimpleNamespace(decision=1, source=None),
+        player_assisted=False, player_actions=None, actor_actions=None, withheld=None,
+    )
+    attempt.effects = []
+    attempt.course = None
+    attempt.navigator = None
+    attempt.episode = SimpleNamespace(short=short, clock=SimpleNamespace(moves={move.number: move}))
+
+    # 1) Measuring=True on travel arms standby_guard immediately.
+    travel = Decision(kind='drive', summary='advance under boss bar', drive=Drive(view='pan', keys=['w'], travel=True))
+    attempt.commit(travel, 1, None, measuring=True)
+    assert short.guard == standby and short.measured_guard is True and short.combat_active is True
+
+    # 2) Explicit defer_guard=True disarms even during measuring=True.
+    defer_in_fight = Decision(kind='drive', summary='defer now', defer_guard=True, drive=Drive(view='pan', keys=['w'], travel=False))
+    attempt.commit(defer_in_fight, 2, None, measuring=True)
+    assert short.guard is None and short.allow_experiment is False and short.combat_active is False
+    short.offer_contact(forecast, move, 2, 2.0, epoch)
+    assert short.opportunities[-1]['status'] == 'declined'
+
+    # 3) Re-arm via measuring=True, then retire_measured_choices (encounter bar vanished):
+    #    MoveCounter must NOT misfire and next non-combat camera pan must NOT resurrect standby_guard!
+    attempt.commit(travel, 3, None, measuring=True)
+    assert short.guard == standby and short.combat_active is True
+    short.retire_measured_choices(3)
+    assert short.guard is None and short.allow_experiment is True and short.combat_active is False
+    short.offer_contact(forecast, move, 3, 2.0, epoch)
+    assert short.opportunities[-1]['status'] == 'declined' and short.appointment is None
+    pan = Decision(kind='drive', summary='look around after fight', drive=Drive(view='pan', keys=[], yaw=-300, pan_ms=500, travel=False))
+    attempt.commit(pan, 4, None, measuring=False)
+    assert short.guard is None and short.allow_experiment is False and short.combat_active is False
 
 
 def test_plan_accepts_full_length_debrief_evidence():
@@ -609,7 +788,10 @@ def test_structured_review_grounding_retry_preserves_displayed_frames_and_adds_e
     assert out.evidence_frame == 8518
     assert len(prompts) == 3
     assert '8580' in prompts[1]  # NOT truncated at 420 chars!
-    assert 'set "encounters": []' in prompts[2]
+    assert '8580' in prompts[2]
+    # Dummy has no encounters/designs/strikes; retry must NOT inject non-existent keys or tell the model to wipe lists.
+    assert 'set "encounters": []' not in prompts[2]
+    assert 'keeping all other valid fields' in prompts[2]
 
 
 def test_attempt_bind_caps_active_prior_impacts_to_prevent_perception_lag():
@@ -652,10 +834,11 @@ def test_attempt_bind_caps_active_prior_impacts_to_prevent_perception_lag():
     assert keys[-1] == 'k117' and keys[0] == 'k070'
 
 
-def test_episode_caps_unvalidated_shadow_predictors_while_preserving_eligible():
-    from src.computer_use.fast_actor.learning.recording import MAX_SHADOW_PREDICTORS, _active_rules
+def test_episode_keeps_eligible_rules_live_and_covers_all_unvalidated_shadow_rules():
+    from src.computer_use.fast_actor.learning.recording import Episode
     from src.computer_use.realtime.anticipation import Rule
     from src.computer_use.realtime.visual_pattern import Design, Pattern
+    from tests.test_computer_use_temporal_objects import BAR, SIZE, scene
 
     def _rule(num: int) -> Rule:
         design = Design(
@@ -666,12 +849,18 @@ def test_episode_caps_unvalidated_shadow_predictors_while_preserving_eligible():
 
     rules = tuple(_rule(i) for i in range(1, 25))
     eligible = frozenset({2, 5})
-    active = _active_rules(rules, eligible)
-    nums = [r.number for r in active]
-    assert 2 in nums and 5 in nums
-    assert len(nums) == 2 + MAX_SHADOW_PREDICTORS
-    # Newest unvalidated shadow rules are kept
-    assert sorted(n for n in nums if n not in eligible) == list(range(25 - MAX_SHADOW_PREDICTORS, 25))
+    ep = Episode(SIZE, BAR, rules, eligible, ['w'])
+    try:
+        assert set(ep.predictors) == {2, 5}
+        assert ep.short.eligible == eligible
+        assert set(ep.shadow.rule_ids) == set(range(1, 25)) - {2, 5}
+        for i in range(4):
+            st = ep.sample(i, i * 65, scene(i), 1)
+            assert set(st.objects) == {2, 5}
+        clip = ep.clip()
+        assert all(set(s.detectors) == set(range(1, 25)) for s in clip.samples)
+    finally:
+        ep.shadow.close(wait=True)
 
 
 def test_candidate_retires_stale_unvalidated_rule_after_negative_clips():

@@ -4,10 +4,52 @@
 from dataclasses import asdict
 
 from .cue_diagnostics import merge_dispatch_skips
+from .travel import copy_stillness_event
+
+
+def _copy_settled_bars(settled: dict) -> dict:
+    copied = {}
+    for index, item in settled.items():
+        row = dict(item)
+        if 'source' in item:
+            row['source'] = dict(item['source'])
+        if 'intervening_presses' in item:
+            row['intervening_presses'] = [dict(entry) for entry in item['intervening_presses']]
+        copied[index] = row
+    return copied
+
+
+def _copy_cue_event(event: dict) -> dict:
+    copied = dict(event)
+    if 'presses' in event:
+        copied['presses'] = dict(event['presses'])
+    if 'observed_bars' in event:
+        copied['observed_bars'] = {k: dict(v) for k, v in event['observed_bars'].items()}
+    if 'settled_bars' in event:
+        copied['settled_bars'] = _copy_settled_bars(event['settled_bars'])
+    if 'action_order' in event:
+        copied['action_order'] = [dict(item) for item in event['action_order']]
+    return copied
+
+
+def _pending_reaction_controls(reflex, now: float) -> list[dict]:
+    if reflex is None or reflex.cleared_at is not None or reflex.past_first_press_deadline(now):
+        return []
+    skip_beat0 = reflex.beat0_expired(now)
+    elapsed_ms = (now - reflex.started_at) * 1000.0
+    pending = sorted(
+        (round(start - elapsed_ms), step.control)
+        for idx, step in enumerate(reflex.chunk.steps)
+        if not (skip_beat0 and idx < len(reflex.step_roles) and reflex.step_roles[idx][0] == 0)
+        for start, _ in step.windows()
+        if now < reflex.started_at + start / 1000
+    )
+    return [dict(control=control, in_ms=in_ms) for in_ms, control in pending]
 
 
 def build_drive_snapshot(scheduler) -> dict:
     m = scheduler.last_match
+    now = scheduler.clock()
     snap = dict(
         view=scheduler.drive.view if scheduler.drive else None,
         stillness_detection=scheduler.tracker_cfg.stuck_detection,
@@ -15,7 +57,7 @@ def build_drive_snapshot(scheduler) -> dict:
         coasting=scheduler.coasting, turn_direction=scheduler.camera.direction, interrupts=scheduler.interrupts,
         last_interrupt=scheduler.last_interrupt,
         review_requested=scheduler.visual.urgent, visual_events=scheduler.visual.pending(),
-        pulses=scheduler.pulses, turns=scheduler.turns, active_chunk=scheduler.chunks.active_label,
+        pulses=scheduler.pulses, turns=scheduler.turns, active_chunk=scheduler.chunks.active_label_at(now),
         hit_events=scheduler.reactions.hit_events, threat_events=scheduler.reactions.threat_events,
         reflex_triggers=scheduler.chunks.reflex_triggers,
         last_reflex=scheduler.chunks.last_reflex_reason,
@@ -23,15 +65,21 @@ def build_drive_snapshot(scheduler) -> dict:
         watch_triggered=scheduler.reactions.watch_fired,
         consecutive_searches=getattr(scheduler, '_consecutive_searches', 0),
         arrived=getattr(scheduler, '_arrived', False),
-        policy_elapsed_s=round(max(0.0, scheduler.clock() - scheduler._policy_started_at), 1)
+        policy_elapsed_s=round(max(0.0, now - scheduler._policy_started_at), 1)
         if getattr(scheduler, '_policy_started_at', 0.0) else 0.0,
     )
-    response = scheduler.chunks.reaction_snapshot(scheduler.clock())
+    reflex = scheduler.chunks.live_reflex(now)
+    response = scheduler.chunks.reaction_snapshot(now)
     if response is not None:
+        pending = _pending_reaction_controls(reflex, now)
+        if pending:
+            response['pending_controls'] = pending
         snap['active_reaction'] = response
     if scheduler.chunks.admissions:
         recent = list(scheduler.chunks.admissions)[-2:]
         snap['chunk_waits'] = [dict(e, presses=dict(e['presses'])) for e in recent]
+    if getattr(scheduler, '_policy_timing', None) is not None:
+        snap['policy_timing'] = scheduler._policy_timing.snapshot()
     if scheduler.chunks.gauge_losses:
         snap['previous_gauge_loss'] = scheduler.chunks.gauge_losses[-1]
     if scheduler.reactions.icon_events:
@@ -41,7 +89,11 @@ def build_drive_snapshot(scheduler) -> dict:
         snap['recent_reactions'] = [
             dict(frame=e['frame'], control=e['control'], state=e['state'], presses=dict(e['presses']),
                  trigger=(e['pattern'], e['edge'], e['hue']), region=e['region'], threshold=e['threshold'],
-                 cue_index=e['cue_index'], at_trigger=dict(e['levels']), observed_bars=dict(e.get('observed_bars', {})),
+                 cue_index=e['cue_index'], at_trigger=dict(e['levels']),
+                 observed_bars={k: dict(v) for k, v in e.get('observed_bars', {}).items()},
+                 **({'action_order': [dict(item) for item in e['action_order']]} if e.get('action_order') else {}),
+                 **({'finished_at_ms': e['finished_at_ms']} if 'finished_at_ms' in e else {}),
+                 **({'settled_bars': _copy_settled_bars(e['settled_bars'])} if e.get('settled_bars') else {}),
                  **({'centroid_xy': e['centroid_xy'], 'alternate': e['alternate']} if 'centroid_xy' in e else {}),
                  **({'attempt': e['attempt']} if 'attempt' in e else {}),
                  **({'cleared_ms': e['cleared_ms']} if 'cleared_ms' in e else {}),
@@ -63,8 +115,9 @@ def build_drive_snapshot(scheduler) -> dict:
         snap['last_movement_handoff'] = scheduler.travel.history[-1]
     if scheduler.travel.interruptions:
         event = scheduler.travel.interruptions[-1]
-        snap['last_stillness'] = dict(event, presses=dict(event['presses']))
-    if scheduler.drive and scheduler.drive.travel:
+        if event['policy'] == scheduler.generation:
+            snap['last_stillness'] = copy_stillness_event(event)
+    if scheduler.drive and (scheduler.drive.travel or scheduler.travel.stopped):
         snap['travel'] = 'stopped_on_stillness' if scheduler.travel.stopped else 'requested'
     if scheduler.drive and scheduler.drive.keys_ms is not None:
         elapsed = round((scheduler.clock() - scheduler._policy_started_at) * 1000)
@@ -141,13 +194,18 @@ def build_drive_stats(scheduler) -> dict:
         interrupted_policies=list(scheduler.feedback.interruptions),
         movement_evidence=list(scheduler.feedback.motion_history),
         movement_handoffs=list(scheduler.travel.history), stillness_stops=scheduler.travel.stops,
-        stillness_events=list(scheduler.travel.interruptions),
+        stillness_events=[copy_stillness_event(e) for e in scheduler.travel.interruptions],
         discarded_reviews=scheduler.reviews_discarded, max_pause_ms=round(scheduler.max_pause * 1000),
         turns=scheduler.turns, turns_with_other_input=scheduler.overlap, pulses=scheduler.pulses,
         chunks_completed=scheduler.chunks.chunks_completed, reflex_triggers=scheduler.chunks.reflex_triggers,
-        cue_events=list(scheduler.chunks.cue_events), chunk_waits=list(scheduler.chunks.admissions),
-        cue_diagnostics=(merge_dispatch_skips(m.cue_diagnostics, scheduler.chunks.cue_events, scheduler.generation)
-                         if m and m.cue_diagnostics else list(getattr(scheduler, 'last_cue_diagnostics', []))),
+        cue_events=[_copy_cue_event(e) for e in scheduler.chunks.cue_events], chunk_waits=list(scheduler.chunks.admissions),
+        policy_timings=[t.snapshot() for t in getattr(scheduler, '_policy_timings', ())],
+        cue_diagnostics=(
+            merge_dispatch_skips(m.cue_diagnostics, scheduler.chunks.cue_events, scheduler.generation)
+            if (m is not None and m.generation == scheduler.generation and m.cue_diagnostics)
+            else ([] if (m is not None and m.generation == scheduler.generation)
+                  else list(getattr(scheduler, 'last_cue_diagnostics', [])))
+        ),
         gauge_events=list(scheduler.chunks.gauge_events),
         gauge_losses=list(scheduler.chunks.gauge_losses),
         gauge_relocations=list(scheduler.reactions.relocations),

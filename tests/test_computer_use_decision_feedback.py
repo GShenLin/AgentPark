@@ -47,7 +47,7 @@ def test_timed_chord_and_attribution(blocked):
         return
     assert chunks.active_controls(due)[0] == {'x', 'v'}
     for key in ('x', 'v'):
-        chunks.record_press(key)
+        chunks.record_press(key, origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     chunks.active_controls(due+.2)
     edges = tuple(Edge(t, 1, key, True, 0, 0, f.frame) for t, key in [(720, 'v'), (721, 'x')])
     clip = replace(footage(), trials=(event,), inputs=edges)

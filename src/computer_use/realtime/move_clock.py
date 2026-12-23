@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from dataclasses import dataclass, replace
+from math import isfinite
 from statistics import median
 from typing import Literal
 
@@ -14,9 +15,9 @@ from .guard_timing import choose_guard_lead
 from .impact import TimingExperiment
 from .move_playbook import MoveCounter
 from .policy import Contract
-from .phase_match import NamedView, Phases
+from .phase_match import NamedView, Phases, superseded_parent_keys
 from .prefix_bank import PrefixBank
-from .prefix_match import GRID, TEMPOS, feature, sequence
+from .prefix_match import GRID, TEMPOS, feature, local_motion_evidence, local_motion_residual, sequence, sequence_samples
 from .visual_pattern import Rectangle
 
 
@@ -145,6 +146,19 @@ class Forecast:
         return self.move if self.move is not None else self.impact_key
 
 
+def has_local_prefix_support(
+    support: float, threshold: float, aligned: int | None, local_residual: float | None = None,
+    validated: bool = True, local_support: float | None = None,
+) -> bool:
+    """Require phase-ordered submotion plus independent or non-global local motion."""
+    if not (isfinite(support) and isfinite(threshold)) or support < .08:
+        return False
+    if support >= max(.15, threshold):
+        if validated or (local_support is not None and isfinite(local_support) and local_support >= .15):
+            return True
+    return aligned is not None and local_residual is not None and isfinite(local_residual) and local_residual >= .65
+
+
 class MoveClock:
     """Matched prefixes use only samples at or before the decision timestamp."""
 
@@ -164,24 +178,43 @@ class MoveClock:
         self.named = [(m, v) for m in moves for v in m.views]
         self.named_poses = {v.poses for _, v in self.named}
         self.study_count = -1
+        self._installed_studies = None
         self.proposals = {}
         self.refuted_impacts = frozenset()
+        self._installed_refuted = None
         self.weak_until = 0
 
-    def _subject_scores(self, frame, ms, segment, subjects, studies):
-        if self.study_count != len(studies):
-            self.study_count = len(studies)
-            superseded = {s.timing.evidence.parent_key for s in studies if s.timing
-                          and s.timing.anchor_frame is not None and not s.timing.evidence.overlap}
-            self.proposals = {s.timing.evidence.key: s.timing for s in studies
-                              if s.timing and s.timing.anchor_frame is not None
-                              and s.timing.evidence.key not in self.refuted_impacts
-                              and s.timing.evidence.key not in superseded}
-            self.weak = [(v, s.timing) for s in studies for v in s.candidates
-                         if s.timing is None or (s.timing.evidence.key in self.proposals
-                                                and v.anchor == s.timing.anchor_frame and v.poses not in self.named_poses)]
-            self.phases.install([v for _, v in self.named]+[v for v, _ in self.weak])
-        matches = self.phases.observe(ms, segment, subjects)
+    def reset_pending(self) -> None:
+        """Discard ephemeral in-flight match state without erasing learned moves or proposals."""
+        self.peaks.clear()
+        self.phases.stage.clear()
+        self.phases.proposals.clear()
+        self.weak_until = 0
+
+    def _sync_studies(self, studies) -> None:
+        refuted = self.refuted_impacts if isinstance(self.refuted_impacts, frozenset) else frozenset(self.refuted_impacts)
+        snapshot = studies if isinstance(studies, tuple) else tuple(studies)
+        if self._installed_studies == snapshot and self._installed_refuted == refuted:
+            return
+        self.study_count = len(snapshot)
+        self._installed_studies = snapshot
+        self._installed_refuted = refuted
+        superseded = superseded_parent_keys(snapshot, refuted=refuted)
+        self.proposals = {s.timing.evidence.key: s.timing for s in snapshot
+                          if s.timing and s.timing.anchor_frame is not None
+                          and s.timing.evidence.key not in refuted
+                          and s.timing.evidence.key not in superseded}
+        self.peaks = {k: v for k, v in self.peaks.items()
+                      if v.impact_key is None or v.impact_key in self.proposals}
+        self.phases.prune_proposals(self.proposals)
+        self.weak = [(v, s.timing) for s in snapshot for v in s.candidates
+                     if s.timing is None or (s.timing.evidence.key in self.proposals
+                                            and v.anchor == s.timing.anchor_frame and v.poses not in self.named_poses)]
+        self.phases.install([v for _, v in self.named]+[v for v, _ in self.weak])
+
+    def _subject_scores(self, frame, ms, segment, subjects, studies, image_shape=None):
+        self._sync_studies(studies)
+        matches = self.phases.observe(ms, segment, subjects, frame_shape=image_shape)
         scores = {}
         for match in matches:
             if match.item >= len(self.named):
@@ -204,7 +237,7 @@ class MoveClock:
                 continue
             item = Forecast(move.number, frame, ms, match.contact+move.correction_ms,
                             match.score, match.tempo, valid, v.source, move.correction_ms,
-                            match.subject, match.mirror, match.scale_pair)
+                            match.subject, match.mirror, match.scale_pair, peak_frame=frame)
             old = scores.get(move.number)
             if not old or (valid, item.score) > (old.validated, old.score):
                 scores[move.number] = item
@@ -212,6 +245,8 @@ class MoveClock:
 
     def observe(self, frame, ms, segment, bgr, subjects=(), studies=()):
         if not self.templates and not studies and not self.named:
+            if self._installed_studies or self.peaks or self.phases.proposals:
+                self._sync_studies(studies)
             return None
         if segment != self.segment or (self.history and not 0 < ms-self.history[-1][0] <= 100):
             self.history.clear()
@@ -220,22 +255,43 @@ class MoveClock:
             self.next_probe = self.weak_until = 0
             self.segment = segment
         self.history.append((ms, feature(bgr)))
-        scores = self._subject_scores(frame, ms, segment, subjects, studies)
-        if self.templates and (ms >= self.next_probe or any(v for _, v, _, _ in self.templates)):
-            probes = [(tempo, view) for tempo in TEMPOS
-                      if (view := sequence(self.history, tempo)) is not None]
-            for i, j, score, region, support in self.bank.proposals([v for _, v in probes], self.appearance):
+        scores = self._subject_scores(frame, ms, segment, subjects, studies, getattr(bgr, 'shape', None))
+        if self.templates:
+            eligible, skipped_cooldown, skipped_probe = [], 0, 0
+            for index, (number, valid, _, _) in enumerate(self.templates):
+                if self.cooldown.get(number, -1) >= ms:
+                    skipped_cooldown += 1
+                elif not valid and ms < self.next_probe:
+                    skipped_probe += 1
+                else:
+                    eligible.append(index)
+            probes = [(t, v) for t in TEMPOS if (v := sequence(self.history, t)) is not None] if eligible else []
+            has_probe = bool(probes) if eligible else any(sequence_samples(self.history, t) is not None for t in TEMPOS)
+            if has_probe:
+                if skipped_cooldown:
+                    self.appearance['skipped_cooldown'] += skipped_cooldown
+                if skipped_probe:
+                    self.appearance['skipped_probe_window'] += skipped_probe
+                if not eligible:
+                    self.appearance['not_evaluated'] += skipped_cooldown + skipped_probe
+                    self.appearance['skipped_searches'] += 1
+            candidates = None if len(eligible) == len(self.templates) else eligible
+            items = self.bank.proposals([v for _, v in probes], self.appearance, candidates=candidates) if probes else ()
+            for i, j, score, region, support in items:
                 number, valid, prefix, correction = self.templates[j]
-                if self.cooldown.get(number, -1) >= ms or (not valid and ms < self.next_probe):
-                    continue
                 tempo = probes[i][0]
                 left, top, right, bottom = region
                 aligned = next((t.number for t in subjects if t.age_ms >= 120*tempo
                                 and left <= 1000*t.x <= right and top <= 1000*t.y <= bottom), None)
-                # An unconfirmed global correlation can be explained by the
-                # camera or avatar. Require minimum phase-ordered submotion
-                # support, plus local tracking or threshold-level support.
-                if not valid and (support < .08 or (aligned is None and support < max(.15, prefix.threshold))):
+                local_residual = local_support = None
+                if .08 <= support < max(.15, prefix.threshold) and aligned is not None:
+                    local_residual = local_motion_residual(
+                        probes[i][1], round(left * GRID[0] / 1000), round(top * GRID[1] / 1000), prefix.width, prefix.height)
+                elif not valid and support >= max(.15, prefix.threshold):
+                    local_residual, local_support = local_motion_evidence(
+                        probes[i][1], round(left * GRID[0] / 1000), round(top * GRID[1] / 1000),
+                        prefix.width, prefix.height, prefix.array())
+                if not has_local_prefix_support(support, prefix.threshold, aligned, local_residual, valid, local_support):
                     self.appearance['without_local_support'] += 1
                     continue
                 lead = round(prefix.lead_ms*tempo + correction)

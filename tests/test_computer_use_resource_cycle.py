@@ -104,7 +104,7 @@ def test_intermission_teaching_is_a_hypothesis_only(explicit):
     options = LearningOptions(teachings=[note] if explicit else [])
     clip = footage()
     episode = NS(frames=list(clip.samples), short=NS(controls={'f'}), edges=[], monitor=StateMonitor(),
-                 player_trace=None, clip=lambda: clip)
+                 player_trace=None, clip=lambda *, through_frame=None, wait_shadow=True: clip)
     class Reviewer:
         def structured_review(self, name, contract, *args, prompt_text, **kwargs):
             entry, = json.loads(prompt_text)['teachings']

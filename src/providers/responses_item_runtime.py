@@ -12,8 +12,24 @@ from src.runtime_cancellation import raise_if_cancel_requested
 from src.providers.tool_call_execution import execute_tool_call_items_parallel
 from src.providers.tool_call_execution import ToolCallItem
 from src.tool.tool_call_protocol import build_tool_call_parse_error_execution
+from src.tool.tool_call_protocol import ToolCallEnvelope
 from src.tool.tool_call_protocol import ToolCallExecution
 from src.tool.tool_call_protocol import ToolCallParseFailure
+from src.tool.tool_call_protocol import to_openai_tool_call
+
+
+def _same_tool_call_item(existing: ToolCallItem, incoming: ToolCallItem) -> bool:
+    if type(existing) is not type(incoming):
+        return False
+    if str(getattr(existing, "call_id", "") or "").strip() != str(getattr(incoming, "call_id", "") or "").strip():
+        return False
+    if str(getattr(existing, "name", "") or "").strip() != str(getattr(incoming, "name", "") or "").strip():
+        return False
+    if isinstance(existing, ToolCallEnvelope) and isinstance(incoming, ToolCallEnvelope):
+        return existing.arguments == incoming.arguments
+    if isinstance(existing, ToolCallParseFailure) and isinstance(incoming, ToolCallParseFailure):
+        return existing.raw_arguments == incoming.raw_arguments
+    return False
 
 
 class ResponsesItemLevelToolRunner:
@@ -30,15 +46,17 @@ class ResponsesItemLevelToolRunner:
         self._futures_by_call_id: dict[str, Future[ToolCallExecution]] = {}
         self._executions_by_call_id: dict[str, ToolCallExecution] = {}
         self._aborted = False
+        self._call_conflicts: list[dict[str, str]] = []
         self.completed_output: list[dict[str, Any]] = []
         self.response_id = ""
 
     def __call__(self, event: ResponsesStreamEvent) -> None:
         if isinstance(event, ResponsesResponseCreated):
             self.response_id = event.response_id
-        if isinstance(event, ResponsesOutputItemDone):
+        if not isinstance(event, ResponsesOutputItemDone):
+            return
+        if event.function_call is None:
             self.completed_output.append(dict(event.item))
-        if not isinstance(event, ResponsesOutputItemDone) or event.function_call is None:
             return
         tool_items = self._parse_output_item(event.item)
         if not tool_items:
@@ -47,12 +65,21 @@ class ResponsesItemLevelToolRunner:
             call_id = str(getattr(item, "call_id", "") or "").strip()
             if not call_id:
                 raise RuntimeError("item-level Responses stream produced a function_call without call_id")
+            existing = self._items_by_call_id.get(call_id)
+            if existing is not None:
+                if not _same_tool_call_item(existing, item):
+                    self._record_call_conflict(existing, item)
+                continue
             self._items_by_call_id[call_id] = item
+            self.completed_output.append(dict(event.item))
             if self._run_tools and not self._defer_tool_execution:
                 self._start_tool_item(item)
 
     def has_started_tools(self) -> bool:
         return bool(self._futures_by_call_id or self._executions_by_call_id)
+
+    def call_conflicts(self) -> list[dict[str, str]]:
+        return [dict(entry) for entry in self._call_conflicts]
 
     def begin_attempt(self) -> None:
         if self.has_started_tools():
@@ -60,6 +87,54 @@ class ResponsesItemLevelToolRunner:
         self.response_id = ""
         self.completed_output.clear()
         self._items_by_call_id.clear()
+        self._call_conflicts.clear()
+
+    def reconcile_completed_calls(self, function_calls: list[ToolCallItem]) -> list[ToolCallItem]:
+        deduped: list[ToolCallItem] = []
+        seen_in_completed: dict[str, ToolCallItem] = {}
+        for call in function_calls if isinstance(function_calls, list) else []:
+            call_id = str(getattr(call, "call_id", "") or "").strip()
+            if not call_id:
+                deduped.append(call)
+                continue
+            dispatched = self._items_by_call_id.get(call_id)
+            if dispatched is not None and not _same_tool_call_item(dispatched, call):
+                self._record_call_conflict(dispatched, call)
+                continue
+            prior = seen_in_completed.get(call_id)
+            if prior is not None:
+                if not _same_tool_call_item(prior, call):
+                    self._record_call_conflict(prior, call)
+                continue
+            seen_in_completed[call_id] = dispatched or call
+            deduped.append(dispatched or call)
+
+        if self._call_conflicts:
+            conflict_ids = [entry["call_id"] for entry in self._call_conflicts]
+            if self.has_started_tools():
+                calls, executions = self.collect_started_tools()
+                self._runtime.Message("assistant", None, persist=False, tool_calls=[to_openai_tool_call(c) for c in calls])
+                self._runtime._build_responses_followup_items(executions)
+            self.close()
+            exc = RuntimeError(
+                f"Conflicting duplicate function_call events in Responses stream: {conflict_ids}; "
+                "completed tool results preserved."
+            )
+            self._runtime._record_provider_failure(exc)
+            raise exc
+        return deduped
+
+    def _record_call_conflict(self, existing: ToolCallItem, incoming: ToolCallItem) -> None:
+        conflict = {
+            "call_id": str(getattr(existing, "call_id", "") or "").strip(),
+            "existing_name": str(getattr(existing, "name", "") or "").strip(),
+            "incoming_name": str(getattr(incoming, "name", "") or "").strip(),
+            "response_id": self.response_id,
+        }
+        self._call_conflicts.append(conflict)
+        emitter = getattr(self._runtime, "_emit_responses_notice", None)
+        if callable(emitter):
+            emitter(stage="openai_responses_stream_call_conflict", payload=conflict)
 
     def collect_started_tools(self) -> tuple[list[ToolCallItem], list[ToolCallExecution]]:
         """Wait for dispatched calls only; never start unexecuted/deferred calls."""

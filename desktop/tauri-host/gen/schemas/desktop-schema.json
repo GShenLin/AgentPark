@@ -123,6 +123,18 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Allow the local embedded desktop control HUD window to invoke pause and stop commands.",
+          "type": "string",
+          "const": "allow-annotation-hud",
+          "markdownDescription": "Allow the local embedded desktop control HUD window to invoke pause and stop commands."
+        },
+        {
+          "description": "Allow the local embedded desktop annotation overlay window to acknowledge painted frames.",
+          "type": "string",
+          "const": "allow-annotation-overlay",
+          "markdownDescription": "Allow the local embedded desktop annotation overlay window to acknowledge painted frames."
+        },
+        {
           "description": "Allow loopback AgentPark WebUI to invoke workspace and node window commands.",
           "type": "string",
           "const": "allow-desktop-host",

@@ -17,7 +17,7 @@ def fire(runner, rule, now):
                              match=SimpleNamespace(generation=1, cue_levels=()))
     runner.respond_to_cue(rule, CueEdge(0), signal, now)
     for key in runner.active_controls(now)[0]:
-        runner.record_press(key)
+        runner.record_press(key, origin=f'reflex:{runner.reflex.reason}', reflex=runner.reflex)
 
 
 def interrupted(budget):
@@ -27,7 +27,7 @@ def interrupted(budget):
     second = cue('a', hold_ms=120)
     fire(r, first, 0.)
     assert r.active_controls(.06)[0] == {'s', 'r'}
-    r.record_press('r')
+    r.record_press('r', origin=f'reflex:{r.reflex.reason}', reflex=r.reflex)
     fire(r, second, .1)
     assert r.active_controls(.2)[0] == {'a'}
     return r, first, second

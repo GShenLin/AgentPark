@@ -223,7 +223,7 @@ def test_leader_dispatch_progress_and_member_feedback_to_originating_session(tmp
     assert listed["tasks"][0]["status"] == "running"
     assert "Running pytest" in listed["tasks"][0]["live"]["live_output_preview"]
 
-    # Member calls reportGroupTaskResult -> routes feedback back to leader-sess-abc.
+    # Member calls reportGroupTaskResult -> routes feedback into a brand-new leader session with full task context.
     reported = core.group_tasks.report_result(
         "proj", "coder",
         ReportGroupTaskResult(
@@ -236,16 +236,23 @@ def test_leader_dispatch_progress_and_member_feedback_to_originating_session(tmp
     )
     assert reported["ok"] is True
     assert reported["feedback_delivered"] is True
-    assert len(enqueued_feedback) == 1
-    feedback = enqueued_feedback[0]
+    assert reported["origin_leader_session_id"] == "leader-sess-abc"
+    assert reported["leader_session_id"] != "leader-sess-abc"
+    assert enqueued_feedback == []
+    feedback_tasks = [item for item in enqueued_tasks if item["payload"]["source"] == "group_task_feedback"]
+    assert len(feedback_tasks) == 1
+    feedback = feedback_tasks[0]
     assert feedback["node_id"] == "leader"
-    assert feedback["payload"]["session_id"] == "leader-sess-abc"
-    assert feedback["payload"]["source"] == "group_task_feedback"
+    assert feedback["session_id"] == reported["leader_session_id"]
+    assert feedback["title"] == "组汇报：优化工具参数校验"
     text_part = feedback["payload"]["payload"]["parts"][0]["text"]
+    assert "原派发任务要求:\n请补充参数边界检查并跑单测" in text_part
+    assert "派发源会话: leader-sess-abc" in text_part
     assert "已完成参数校验并全部通过单测" in text_part
     assert "src/tool/validator.py" in text_part
 
-    # Follow-up explicit report in the same session (e.g. newly discovered failure) also reaches the leader.
+    # Follow-up explicit report in the same session spawns another brand-new leader session
+    # and carries the prior report in `此前汇报记录`.
     followup = core.group_tasks.report_result(
         "proj", "coder",
         ReportGroupTaskResult(
@@ -256,14 +263,20 @@ def test_leader_dispatch_progress_and_member_feedback_to_originating_session(tmp
     )
     assert followup["ok"] is True
     assert followup["feedback_delivered"] is True
-    assert len(enqueued_feedback) == 2
-    assert enqueued_feedback[1]["payload"]["session_id"] == "leader-sess-abc"
-    assert enqueued_feedback[1]["payload"]["idempotency_key"] != enqueued_feedback[0]["payload"]["idempotency_key"]
-    assert "翻滚按键无响应" in enqueued_feedback[1]["payload"]["payload"]["parts"][0]["text"]
+    assert followup["leader_session_id"] != reported["leader_session_id"]
+    feedback_tasks = [item for item in enqueued_tasks if item["payload"]["source"] == "group_task_feedback"]
+    assert len(feedback_tasks) == 2
+    assert feedback_tasks[1]["session_id"] == followup["leader_session_id"]
+    assert feedback_tasks[1]["title"] == "组异常：优化工具参数校验"
+    assert feedback_tasks[1]["payload"]["idempotency_key"] != feedback_tasks[0]["payload"]["idempotency_key"]
+    followup_text = feedback_tasks[1]["payload"]["payload"]["parts"][0]["text"]
+    assert "翻滚按键无响应" in followup_text
+    assert "此前汇报记录:" in followup_text
+    assert "已完成参数校验并全部通过单测" in followup_text
 
 
 def test_cancellation_stays_quiet_and_only_runtime_crash_auto_reports_to_leader(tmp_path):
-    graph_dir, core, _, enqueued_feedback, _, _ = _build_env(tmp_path)
+    graph_dir, core, enqueued_tasks, enqueued_feedback, _, _ = _build_env(tmp_path)
     repo = GroupRepository(graph_dir)
     GroupMembership(repo).assign_under("coder", "leader", group_name="MF_Antigravity")
 
@@ -277,9 +290,10 @@ def test_cancellation_stays_quiet_and_only_runtime_crash_auto_reports_to_leader(
     core.group_tasks.handle_turn_cancelled("proj", "coder", t1["group_id"], t1["id"], reason="Node run cancelled.")
     listed1 = core.group_tasks.list_tasks("proj", "leader", ListGroupTasks(task_id=t1["id"]))
     assert listed1["tasks"][0]["status"] == "cancelled"
+    assert [item for item in enqueued_tasks if item["payload"]["source"] == "group_task_feedback"] == []
     assert enqueued_feedback == []
 
-    # 2. Genuine unhandled runtime exception marks task failed and reports the crash to leader.
+    # 2. Genuine unhandled runtime exception marks task failed and reports the crash to a fresh leader session.
     crash_res = core.group_tasks.dispatch_task(
         "proj", "leader", "leader-sess-crash",
         DispatchGroupTask(member_id="coder", title="检查日志", prompt="帮我看下最新报错"),
@@ -290,14 +304,16 @@ def test_cancellation_stays_quiet_and_only_runtime_crash_auto_reports_to_leader(
         "proj", "coder", t2["group_id"], t2["id"],
         error="RuntimeError: upstream provider 502", member_session_id=t2["member_session_id"],
     )
-    assert len(enqueued_feedback) == 1
-    assert enqueued_feedback[0]["node_id"] == "leader"
-    assert enqueued_feedback[0]["payload"]["session_id"] == "leader-sess-crash"
-    assert "upstream provider 502" in enqueued_feedback[0]["payload"]["payload"]["parts"][0]["text"]
+    crash_reports = [item for item in enqueued_tasks if item["payload"]["source"] == "group_task_feedback"]
+    assert len(crash_reports) == 1
+    assert crash_reports[0]["node_id"] == "leader"
+    assert crash_reports[0]["session_id"] != "leader-sess-crash"
+    assert "upstream provider 502" in crash_reports[0]["payload"]["payload"]["parts"][0]["text"]
+    assert "原派发任务要求:\n帮我看下最新报错" in crash_reports[0]["payload"]["payload"]["parts"][0]["text"]
 
 
 def test_companion_mcp_group_tools_bind_caller_session(tmp_path):
-    graph_dir, core, _, enqueued_feedback, _, _ = _build_env(tmp_path)
+    graph_dir, core, enqueued_tasks, enqueued_feedback, _, _ = _build_env(tmp_path)
     repo = GroupRepository(graph_dir)
     GroupMembership(repo).assign_under("coder", "leader", group_name="MF_Antigravity")
     mcp_tools = CompanionMcpGroupTools(core)
@@ -316,7 +332,13 @@ def test_companion_mcp_group_tools_bind_caller_session(tmp_path):
     member_caller = {"graph_id": "proj", "node_id": "coder", "session_id": sent["task"]["member_session_id"]}
     done = mcp_tools.report_group_task_result(summary="MCP 汇报成功", caller=member_caller)
     assert done["ok"] is True
-    assert enqueued_feedback[0]["payload"]["session_id"] == "mcp-sess-7"
+    assert done["origin_leader_session_id"] == "mcp-sess-7"
+    assert done["leader_session_id"] != "mcp-sess-7"
+    assert enqueued_feedback == []
+    feedback_tasks = [item for item in enqueued_tasks if item["payload"]["source"] == "group_task_feedback"]
+    assert len(feedback_tasks) == 1
+    assert feedback_tasks[0]["node_id"] == "leader"
+    assert feedback_tasks[0]["session_id"] == done["leader_session_id"]
 
 
 def test_list_group_exposes_recent_sessions_and_dispatch_can_reuse_existing_session(tmp_path):

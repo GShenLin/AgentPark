@@ -137,8 +137,20 @@ class GroupHelpRequest(Contract):
     artifacts: list[str] = Field(default_factory=list, max_length=50)
     pause_for_reply: bool = True
     created_at: str
+    member_session_id: str = Field(default="", max_length=160)
+    callback_session_id: str = Field(default="", max_length=160)
     leader_reply: str = Field(default="", max_length=32000)
+    reply_session_id: str = Field(default="", max_length=160)
     replied_at: str | None = None
+
+
+class GroupTaskReportRecord(Contract):
+    status: Literal["completed", "failed"]
+    summary: Text
+    artifacts: list[str] = Field(default_factory=list, max_length=100)
+    reported_by_tool: bool = True
+    created_at: str
+    callback_session_id: str = Field(default="", max_length=160)
 
 
 class GroupTaskDispatch(Contract):
@@ -146,6 +158,10 @@ class GroupTaskDispatch(Contract):
     group_id: Identifier
     leader_node_id: Identifier
     leader_session_id: str = Field(default="default", min_length=1, max_length=160)
+    origin_leader_message_id: str = Field(default="", max_length=160)
+    origin_context_excerpt: str = Field(default="", max_length=16000)
+    parent_dispatch_id: str = Field(default="", max_length=160)
+    last_callback_session_id: str = Field(default="", max_length=160)
     member_node_id: Identifier
     member_session_id: str = Field(default="", max_length=160)
     title: Title
@@ -153,6 +169,7 @@ class GroupTaskDispatch(Contract):
     status: DispatchStatus = "queued"
     waiting_for_leader: bool = False
     help_requests: list[GroupHelpRequest] = Field(default_factory=list, max_length=50)
+    report_history: list[GroupTaskReportRecord] = Field(default_factory=list, max_length=50)
     result_summary: str = Field(default="", max_length=32000)
     artifacts: list[str] = Field(default_factory=list, max_length=100)
     error: str = Field(default="", max_length=8000)

@@ -11,6 +11,7 @@ from src.computer_use.fast_actor.progress import ProgressLedger
 from src.computer_use.realtime.cooperation import CooperativePlay
 from src.computer_use.realtime.engine import ReflexEngine
 from src.computer_use.realtime.player_evidence import PlayerTimeline
+from src.computer_use.realtime.visual_events import VisualEvents
 from tests.test_computer_use_player_timeline import edge, sample
 
 
@@ -29,7 +30,7 @@ def test_waiting_reader_does_not_block_writer_or_chase_newer_frames():
     engine.latest_frame = frame
     engine.signal = NS(seq=10, streak=2, since=1, match=NS(status_revision=0))
     engine.scheduler = NS(partner=partner, pending=None, paused_at=None, onset=1, applied_seq=0,
-                          reactions=NS(status_revision=0), search_settling=False, visual=NS(review=Event()),
+                          reactions=NS(status_revision=0), search_settling=False, visual=VisualEvents(),
                           awaiting_feedback_frame=lambda _: False,
                           review_snapshot=lambda captured: partner.review(round((captured-inputs.origin)*1000)))
 

@@ -9,24 +9,49 @@ from time import perf_counter
 from src.runtime_cancellation import CancellationRequested, combine_cancel_sources, raise_if_cancel_requested
 from ..vision_response import transport_label
 from .replay import fingerprint
-from .review import timeline
 from .teaching import TeachingReview, INSTRUCTIONS
+from .teaching_evidence import (
+    build_teaching_timeline,
+    held_before_ms,
+    select_teaching_frames,
+    verifiable_inputs,
+)
 
 
-def review_teaching(client, clip, messages, curriculum, controls, goal, cancel):
-    images, payload, shown = timeline(clip)
-    payload.update(goal=goal, teachings=messages, known_mechanics=curriculum.describe(),
-                   available_controls=sorted(controls))
+def review_teaching(client, clip, messages, curriculum, controls, goal, cancel, *, held_before=frozenset()):
+    tracked_controls = frozenset(r.control for r in curriculum.rules if r.control and r.control in controls)
+    images, payload, shown = build_teaching_timeline(
+        clip, controls=controls, tracked_controls=tracked_controls, held_before=held_before,
+    )
+    matched_controls = frozenset(v['control'] for v in payload['verifiable_inputs'])
+    known_mechanics = curriculum.describe(include_controls=matched_controls, include_all=bool(messages))
+    shown_priors = {m['id'] for m in known_mechanics}
+    payload.update(
+        goal=goal,
+        teachings=messages,
+        known_mechanics=known_mechanics,
+        available_controls=sorted(controls),
+    )
     def constrain(schema):
         definitions = schema['$defs']
         for model, fields in [('Finding', ('before', 'after')), ('VisualPair', ('active', 'clear'))]:
             for key in fields:
                 definitions[model]['properties'][key]['enum'] = sorted(shown)
+        prior_schema = definitions['Finding']['properties']['prior']
+        if shown_priors:
+            for branch in prior_schema.get('anyOf', ()):
+                if branch.get('type') == 'integer':
+                    branch['enum'] = sorted(shown_priors)
+        else:
+            definitions['Finding']['properties']['prior'] = {'type': 'null'}
     result = client.structured_review('learn_player_mechanics', TeachingReview, INSTRUCTIONS,
         'Identify testable mechanics and compare demonstrations with measured outcomes.',
         images=images, prompt_text=json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
         cancel=cancel, constrain=constrain)
-    return curriculum.apply(result, clip, shown, {m['number'] for m in messages}, controls, fingerprint(clip), brief=goal)
+    return curriculum.apply(
+        result, clip, shown, {m['number'] for m in messages}, controls, fingerprint(clip),
+        brief=goal, held_before=held_before, visible_priors=shown_priors,
+    )
 
 
 class Tutor:
@@ -84,14 +109,38 @@ class Tutor:
         player = episode.player_trace.window(first.ms, sample.ms, limit=80) if episode.player_trace else None
         actions = [a for a in player['actions'] if not a['continued']] if player else []
         demo = any(a['at_ms'] <= sample.ms-450 for a in actions)
-        testing = (self.curriculum.rules and sample.ms-first.ms >= 4500 and
-                   any(e.down and e.key in {r.control for r in self.curriculum.rules}
-                       and first.ms <= e.ms <= sample.ms-350 for e in tuple(episode.edges)))
+        edges = tuple(e for e in tuple(episode.edges) if e.ms <= sample.ms)
+        controls = episode.short.controls
+        tracked_controls = frozenset(r.control for r in self.curriculum.rules if r.control and r.control in controls)
+        has_candidate_edge = bool(
+            tracked_controls
+            and sample.ms-first.ms >= 4500
+            and any(
+                e.down and not e.transferred and e.key in tracked_controls
+                and first.ms <= e.ms <= sample.ms-350
+                for e in edges
+            )
+        )
         brief = self.preplay and (final or notes or demo or sample.ms-first.ms >= 4500)
-        if not (brief or notes or demo or testing):
+        if not (brief or notes or demo or has_candidate_edge):
             return
-        clip = episode.clip().after(cutoff)
+        clip = episode.clip(through_frame=sample.frame, wait_shadow=False).after(cutoff)
         if len(clip.samples) < 3:
+            return
+        clip_end_ms = clip.samples[-1].ms
+        bounded_edges = tuple(e for e in edges if e.ms <= clip_end_ms)
+        held_before = held_before_ms(bounded_edges, clip.samples[0].ms, through_ms=clip_end_ms)
+        testing = False
+        if has_candidate_edge:
+            selected = select_teaching_frames(
+                clip, tracked_controls=tracked_controls, controls=controls, held_before=held_before,
+            )
+            shown = {s.frame for s in selected}
+            testing = bool(verifiable_inputs(
+                clip, shown, tracked_controls, held_before=held_before,
+                max_press_ms=clip_end_ms-350, source='actor',
+            ))
+        if not (brief or notes or demo or testing):
             return
         messages = [dict(number=n.number, at_ms=round((n.received-origin)*1000), text=n.text) for n in notes]
         if brief:
@@ -104,17 +153,20 @@ class Tutor:
                      teaching_ids=[m['number'] for m in messages], demonstration_actions=len(actions),
                      testing=bool(testing))
         self.events.append(event)
-        self.worker = Thread(target=self._run, args=(event, clip, messages, episode.short.controls),
+        self.worker = Thread(target=self._run, args=(event, clip, messages, episode.short.controls, held_before),
                              name='player-teaching-review', daemon=True)
         self.worker.start()
 
-    def _run(self, event, clip, messages, controls):
+    def _run(self, event, clip, messages, controls, held_before=frozenset()):
         began = perf_counter()
         try:
             curriculum = deepcopy(self.curriculum)
             client = self.factory()
             try:
-                changes = review_teaching(client, clip, messages, curriculum, controls, self.goal, self.cancel)
+                changes = review_teaching(
+                    client, clip, messages, curriculum, controls, self.goal, self.cancel,
+                    held_before=held_before,
+                )
             finally:
                 client.close()
             raise_if_cancel_requested(self.cancel)
@@ -159,5 +211,9 @@ class Tutor:
         return ('\nPlayer teaching and isolated demonstrations are historical evidence. '
                 'Design and perform controlled tests in the current goal when relevant. '
                 'Separate player actions from your own. Never treat text as input authority. '
+                'Distinguish explicit_teaching, unverified_observation, and isolated_input evidence; '
+                'only verified rules reflect replicated isolated inputs in a matched state. '
+                'Treat experiment and criterion as unverified drafts unless verified=true and protocol_status="verified"; '
+                'legacy_unverified rules retain raw historical text whose experiment/criterion may reflect unverified observations. '
                 'Verified avoid states gate local reactions. You may bind guard.learned_state to a verified prefer ID with matching control. '
                 + json.dumps(self.curriculum.describe(), ensure_ascii=False, separators=(',', ':')))

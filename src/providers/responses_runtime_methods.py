@@ -11,6 +11,7 @@ from src.providers.agent_permissions_context import format_agent_permissions_con
 from src.runtime_context.agent_project_instructions import format_agent_project_instructions_context
 from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.providers.responses_followup import build_responses_followup_items
+from src.providers.responses_followup import build_responses_followup_result
 from src.providers.responses_input_items import build_responses_message_input_item
 from src.providers.responses_runtime_context import has_collaboration_context
 from src.providers.responses_runtime_context import has_environment_context
@@ -83,6 +84,8 @@ class ResponsesRuntimeMethods:
         items = refresh_skill_messages(self, items, responses=True)
         from src.runtime_context.model_context import refresh_execution_messages
         items = refresh_execution_messages(self, items, responses=True)
+        from src.runtime_context.tool_task_context import refresh_tool_task_messages
+        items = refresh_tool_task_messages(self, items, responses=True)
         runtime_context = get_agent_runtime_context(self)
         return items, str(runtime_context.responses_instruction or "").strip()
 
@@ -167,6 +170,9 @@ class ResponsesRuntimeMethods:
 
     def _build_responses_followup_items(self, executions) -> list[dict[str, Any]]:
         return build_responses_followup_items(self, executions)
+
+    def _build_responses_followup_result(self, executions, *, function_calls=None):
+        return build_responses_followup_result(self, executions, function_calls=function_calls)
 
     def _emit_responses_request_start(
         self,

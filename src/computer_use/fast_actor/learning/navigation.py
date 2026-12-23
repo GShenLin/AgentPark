@@ -4,15 +4,33 @@ from __future__ import annotations
 import json
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
 from src.runtime_cancellation import CancellationRequested, combine_cancel_sources
 from ...realtime.policy import Contract
-from ..vision_response import can_review_new_frame, transport_label
+from ..vision_response import classify_transport_failure
+from .attempt_input_evidence import build_planner_plan_context
+from .contracts import dedupe_prerequisites
 from .mission_evidence import Evidence
-from .route_probes import Assessment, CHECK, InvalidCheck, RouteProbes
+from .navigation_support import (
+    InvalidQuestionCatalog,
+    InvalidResearchQuestion,
+    PlanSnapshot,
+    close_plan_client,
+    constrain_public_question_schema,
+    freeze_public_questions,
+    plan_schema_constraints,
+    sanitize_cleanup_error,
+)
+from .route_probes import (
+    Assessment,
+    CHECK,
+    InvalidCheck,
+    RouteProbes,
+    extract_probe_evidence,
+)
 
 
 class Course(Contract):
@@ -47,7 +65,10 @@ INSTRUCTIONS = (
     'Compare actual outcomes '
     'with recent intents. If the route is uncertain, prefer in-world evidence (look around, test another branch, '
     'or approach visible interactables); only suggest checking menus/inventory for capabilities or prerequisites '
-    'when an explicit on-screen denial or lock indicates a missing item or tool. Treat a map bearing as relative to its display until oriented. '
+    'when an explicit on-screen denial or lock indicates a missing item or tool. '
+    'Treat prerequisites as historical comparison records, not proof that a restriction still holds or a control failed; '
+    'never treat occlusion, unverified movement, missing landmarks, or lack of visual proof as a current operation prerequisite. '
+    'Treat a map bearing as relative to its display until oriented. '
     'Compare waypoint readings tied to the same destination. Delta means change from the stated earlier '
     'reading. Direction arrows and position in a historical view can be obsolete after a turn. A detour '
     'can increase distance. Check actual crossings. No distance implies no measurable trend. '
@@ -94,10 +115,11 @@ class Navigator:
         self.factory = factory
         self.stop = Event()
         self.cancel = combine_cancel_sources(cancel, self.stop)
+        latest_lesson = strategy.lessons[-1] if strategy.lessons else None
         self.context = dict(goal=goal,
-                            prerequisites=[p.model_dump() for p in strategy.prerequisites],
+                            prerequisites=[p.model_dump() for p in dedupe_prerequisites(strategy.prerequisites)],
                             previous_encounters=[i.model_dump() for i in list(strategy.incidents)[-2:]],
-                            plan=strategy.plan.model_dump() if strategy.plan else None,
+                            plan=build_planner_plan_context(strategy.plan, latest_lesson),
                             verified_paths=[[[p.milestone, p.attribution] for p in t.path] for t in strategy.journeys],
                             failed_or_tested=[l.debrief.change for l in list(strategy.lessons)[-3:]])
         # Retain mission-specific guide answers alongside general ones. A more recent
@@ -133,100 +155,189 @@ class Navigator:
                 self.next_review = index
             current, self.ready = self.ready, None
             if current:
-                event, began = current
+                event, began, research_topic, proposal = current
                 age = monotonic()-began
                 if self.request_revision != self.revision:
                     event['state'] = 'superseded'
                 elif age > 18 or index-event['source'] > 4:
                     event['state'] = 'stale'
-                elif event['course']['status'] != 'uncertain':
-                    event.update(state='delivered', decision=index, age_ms=round(age*1000))
-                    self.context['last_estimate'] = event['course']
-                    self.stage = dict(source=event['source'], course=event['course'])
-                    self.replanned = True
                 else:
-                    event.update(state='probe_delivered', decision=index, age_ms=round(age*1000))
-                    self.stage = None
-                    self.replanned = True
-                    self.context.pop('last_estimate', None)
-                if event['state'] in ('delivered', 'probe_delivered'):
+                    if research_topic is not None:
+                        try:
+                            self.research(research_topic)
+                        except CancellationRequested:
+                            event['state'] = 'cancelled'
+                            raise
+                        except Exception as exc:
+                            event.update(
+                                state='failed',
+                                error=f'research_authorization_failed: {type(exc).__name__}',
+                                retryable=True,
+                            )
+                            raise
+                    event.update(proposal)
+                    if event['course']['status'] != 'uncertain':
+                        event.update(state='delivered', decision=index, age_ms=round(age*1000))
+                        self.context['last_estimate'] = event['course']
+                        self.stage = dict(source=event['source'], course=event['course'])
+                        self.replanned = True
+                    else:
+                        event.update(state='probe_delivered', decision=index, age_ms=round(age*1000))
+                        self.stage = None
+                        self.replanned = True
+                        self.context.pop('last_estimate', None)
                     self.probes.delivered(event)
-                if (event['state'] in ('delivered', 'probe_delivered')
-                        and event.get('public_question') is not None):
-                    self.research(self.questions[event['public_question']])
-                    self.questions.clear()
-                    event['research_started'] = True
+                    if research_topic is not None:
+                        self.questions.clear()
+                        event['research_started'] = True
             if not self.error and not self.active and index >= self.next_review:
-                if self.refresh_questions:
-                    # Refresh only between plans. The index set on which a decision was made stays frozen.
-                    self.questions = self.refresh_questions()
-                self.request_revision = self.revision
-                event = dict(source=index, state='pending')
-                self.active = event
-                self.error = None
-                self.events.append(event)
-                self.next_review = index+3
-                payload = dict(self.context, recent=list(trace)[-5:], new_references=references,
-                               previous_incident=incident, last_map=location)
-                if facts is not None:
-                    payload.update(last_tracked=facts.target_context(), actual_outcomes=facts.outcomes,
-                                   branch_history=facts.branches, assisted_views=facts.demonstrations,
-                                   named_locations=facts.marker_context(),
-                                   verified_passages=[v for v in facts.traversals if v['credited']],
-                                   shared_examples=facts.shared_examples, recent_availability=facts.availability,
-                                   shared_approaches=facts.approaches, waypoint=facts.waypoint,
-                                   observed_path=facts.path)
-                self.probes.supply(payload, facts)
-                if self.questions:
-                    payload['public_questions'] = self.questions.copy()
-                if self.replanned:
-                    payload.pop('plan', None)
-                # Snapshot on this thread. The Actor can append new pictures during inference.
-                pictures = self.atlas.images() + list(images)
-                Thread(target=self._plan, args=(event, monotonic(), payload, pictures),
-                       daemon=True, name='desktop-mission-planner').start()
+                raw_questions = self.refresh_questions() if self.refresh_questions else self.questions
+                try:
+                    snapshot = self._build_snapshot(
+                        images, trace, references, raw_questions=raw_questions,
+                        facts=facts, incident=incident, location=location,
+                    )
+                except CancellationRequested:
+                    raise
+                except Exception as exc:
+                    self.next_review = index+3
+                    reason = (f'plan_snapshot_failed: {exc}'
+                              if isinstance(exc, (InvalidCheck, InvalidQuestionCatalog))
+                              else f'plan_snapshot_failed: {type(exc).__name__}')
+                    self.events.append(dict(source=index, state='failed', error=reason, retryable=False))
+                    self.error = reason
+                else:
+                    if self.refresh_questions:
+                        self.questions = dict(snapshot.public_questions) if snapshot.public_questions else {}
+                    if self.cancel.is_set():
+                        return None
+                    self.request_revision = self.revision
+                    event = dict(source=index, state='pending')
+                    self.active = event
+                    self.error = None
+                    self.events.append(event)
+                    self.next_review = index+3
+                    Thread(target=self._plan, args=(event, monotonic(), snapshot),
+                           daemon=True, name='desktop-mission-planner').start()
             if current and current[0]['state'] in ('delivered', 'probe_delivered'):
                 return dict(current[0])
         return None
 
-    def _plan(self, event, began, payload, images):
+    def _build_snapshot(self, images, trace, references, *, raw_questions: Any,
+                        facts: Evidence | None, incident: dict | None, location: dict | None) -> PlanSnapshot:
+        frozen_questions = freeze_public_questions(raw_questions)
+        payload = dict(self.context, recent=list(trace)[-5:], new_references=references,
+                       previous_incident=incident, last_map=location)
+        if facts is not None:
+            payload.update(last_tracked=facts.target_context(), actual_outcomes=facts.outcomes,
+                           branch_history=facts.branches, assisted_views=facts.demonstrations,
+                           named_locations=facts.marker_context(),
+                           verified_passages=[v for v in facts.traversals if v['credited']],
+                           shared_examples=facts.shared_examples, recent_availability=facts.availability,
+                           shared_approaches=facts.approaches, waypoint=facts.waypoint,
+                           observed_path=facts.path)
+        self.probes.supply(payload, facts)
+        if frozen_questions:
+            payload['public_questions'] = dict(frozen_questions)
+        if self.replanned:
+            payload.pop('plan', None)
+        # Freeze request payload, citable IDs, and images on this thread before spawning worker.
+        return PlanSnapshot(
+            prompt_text=json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
+            images=tuple(self.atlas.images() + list(images)),
+            probe_evidence=extract_probe_evidence(payload) if 'open_probe' in payload else None,
+            public_questions=frozen_questions if frozen_questions else None,
+        )
+
+    def _plan(self, event, began, snapshot: PlanSnapshot):
+        research_topic: str | None = None
+        proposal: dict[str, Any] | None = None
+        primary_state: str | None = None
+        primary_error: str | None = None
+        primary_retryable = False
+        cleanup_error: dict[str, str] | None = None
+        close_cancelled = False
+
+        client: Any = None
         try:
             client = self.factory()
-            try:
-                checking = 'open_probe' in payload
-                if checking:
-                    schema = CheckedResearchCourse if 'public_questions' in payload else CheckedCourse
-                else:
-                    schema = ResearchCourse if 'public_questions' in payload else Course
-                result = client.structured_review('plan_course', schema, INSTRUCTIONS+(CHECK if checking else ''),
-                    'Compare current observations with past passages. Offer a durable subgoal.',
-                    prompt_text=json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
-                    images=images, cancel=self.cancel)
-                if (isinstance(result, ResearchCourse) and result.public_question is not None
-                        and result.public_question not in payload['public_questions']):
-                    raise ValueError('Planner selected an unknown public research index.')
-                check = self.probes.assess(payload, result.check) if checking else None
-            finally:
-                client.close()
-        except CancellationRequested:
-            info = dict(state='cancelled')
-        except InvalidCheck as exc:
-            info = dict(state='failed', error=str(exc), retryable=True)
-        except Exception as exc:
-            info = dict(state='failed', error=transport_label(exc), retryable=can_review_new_frame(exc))
-        else:
-            info = dict(state='ready', course=result.model_dump(exclude={'public_question', 'check'}))
+            checking = snapshot.probe_evidence is not None
+            researching = snapshot.public_questions is not None
+            if checking:
+                schema = CheckedResearchCourse if researching else CheckedCourse
+            else:
+                schema = ResearchCourse if researching else Course
+            constrain = plan_schema_constraints(snapshot.probe_evidence, snapshot.public_questions)
+            result = client.structured_review(
+                'plan_course',
+                schema,
+                INSTRUCTIONS + (CHECK if checking else ''),
+                'Compare current observations with past passages. Offer a durable subgoal.',
+                prompt_text=snapshot.prompt_text,
+                images=list(snapshot.images),
+                cancel=self.cancel,
+                constrain=constrain,
+            )
+            if isinstance(result, ResearchCourse) and result.public_question is not None:
+                if (snapshot.public_questions is None
+                        or result.public_question not in snapshot.public_questions):
+                    raise InvalidResearchQuestion('Planner selected an unknown public research index.')
+                research_topic = snapshot.public_questions[result.public_question]
+            check = self.probes.assess(snapshot.probe_evidence, result.check) if checking else None
+            proposal = dict(course=result.model_dump(exclude={'public_question', 'check'}))
             if check:
-                info['previous_probe'] = check
+                proposal['previous_probe'] = check
             if isinstance(result, ResearchCourse):
-                info['public_question'] = result.public_question
+                proposal['public_question'] = result.public_question
+            primary_state = 'ready'
+        except CancellationRequested:
+            primary_state = 'cancelled'
+        except (InvalidCheck, InvalidResearchQuestion) as exc:
+            primary_state = 'failed'
+            primary_error = str(exc)
+            primary_retryable = True
+        except Exception as exc:
+            primary_state = 'failed'
+            primary_error, primary_retryable = classify_transport_failure(exc)
+        finally:
+            if client is not None:
+                close_exc, close_reason = close_plan_client(client)
+                if close_exc is not None:
+                    if isinstance(close_exc, CancellationRequested):
+                        close_cancelled = True
+                    else:
+                        cleanup_error = sanitize_cleanup_error(
+                            close_exc, reason=close_reason or 'client_close_failed',
+                        )
+
         with self.lock:
             if self.stop.is_set():
                 return
+            if primary_state == 'cancelled':
+                info: dict[str, Any] = dict(state='cancelled')
+                if cleanup_error is not None:
+                    info['cleanup_error'] = cleanup_error
+            elif primary_state == 'failed':
+                info = dict(state='failed', error=primary_error, retryable=primary_retryable)
+                if cleanup_error is not None:
+                    info['cleanup_error'] = cleanup_error
+            elif self.cancel.is_set() or close_cancelled:
+                info = dict(state='cancelled')
+                if cleanup_error is not None:
+                    info['cleanup_error'] = cleanup_error
+            elif cleanup_error is not None:
+                err_label = (
+                    f"{cleanup_error['reason']}: {cleanup_error['error_type']}"
+                    if cleanup_error['reason'] == 'close_error_read_failed'
+                    else cleanup_error['error_type']
+                )
+                info = dict(state='failed', error=err_label, retryable=False, cleanup_error=cleanup_error)
+            else:
+                info = dict(state='ready')
             self.active = None
             event.update(info, elapsed_ms=round((monotonic()-began)*1000))
             if info['state'] == 'ready':
-                self.ready = event, began
+                self.ready = event, began, research_topic, proposal
             elif info['state'] == 'failed' and not info['retryable']:
                 self.error = info['error']
 

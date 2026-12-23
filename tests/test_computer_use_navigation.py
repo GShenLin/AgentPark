@@ -50,8 +50,8 @@ class Harness:
                         dict(player_available=True), since if valid else None, int(valid), 1)
         scheduler.tick(replace(signal, **kwargs), 0, TUNING, lambda: self.cancelled)
 
-    def navigation(self, steps=None):
-        return NavigationScheduler(NAV.segment(steps or [HOLD]), self, self.inputs, 0., clock=self.clock)
+    def navigation(self, steps=None, *, review=True):
+        return NavigationScheduler(NAV.segment(steps or [HOLD]), self, self.inputs, 0., clock=self.clock, review=review)
 
     def approach(self, overlap=50, diagonal=None):
         policy = Policy(**CUE, approach=dict(key='w', max_ms=500, overlap_ms=overlap, diagonal=diagonal))
@@ -291,3 +291,85 @@ def test_diagonal_requires_perpendicular_distinct_authorized_controls(other, ms,
     with pytest.raises(ValueError):
         Policy(**dict(CUE, control=control, tuning=dict(player_hold=hold)),
                approach=dict(key='w', max_ms=500, diagonal=dict(key=other, duration_ms=ms)))
+
+
+def _step_clock(*readings):
+    seq = iter(readings)
+    last = readings[-1]
+    return lambda: next(seq, last)
+
+
+def _fresh_signal(at, *, valid=True):
+    return Signal(2, at, at, 0, Match(1., 11, 11, 1, 1), dict(player_available=True), 0. if valid else None, int(valid), 1)
+
+
+@pytest.mark.parametrize('entry_s,edge_s,done,outcome', [
+    (.349999, .349999, False, 'pending'),
+    (.349999, .350000, True, 'late'),
+    (.349999, .350001, True, 'late'),
+    (.350001, .350001, True, 'late'),
+])
+def test_navigation_boundary_crossing_marks_unanswered_review_late(entry_s, edge_s, done, outcome):
+    h = Harness()
+    s = h.navigation([dict(HOLD, duration_ms=350)])
+    h.advance(s, 0)
+    s.clock = _step_clock(entry_s, edge_s)
+    s.tick(_fresh_signal(.349), 0, TUNING, lambda: False)
+    assert s.finished is done and s.held is (not done)
+    assert s.outcome == outcome and s.stats()['continuation'] == outcome
+    assert h.events == ([('w', True), ('w', False)] if done else [('w', True)])
+    s.clock = lambda: .351
+    s.tick(_fresh_signal(.349), 0, TUNING, lambda: False)
+    assert s.finished and not s.held and h.events == [('w', True), ('w', False)]
+    assert s.outcome == 'late' and s.stats()['continuation'] == 'late'
+    assert s.stats()['completed_steps'] == s.stats()['total_steps'] == 1
+
+
+@pytest.mark.parametrize('mode', ['carry', 'turn', 'finish'])
+def test_navigation_boundary_crossing_preserves_timely_proposal(mode):
+    h = Harness()
+    short = dict(HOLD, duration_ms=350)
+    s = h.navigation([short])
+    h.advance(s, 0)
+    h.now = .2
+    if mode == 'finish':
+        p = Proposal('finish', (), 7, 'done', 10)
+    else:
+        next_step = short if mode == 'carry' else dict(short, key='a')
+        p = Proposal('append', tuple(NAV.segment([next_step], offset=350, first_step=1)), 7, mode, 10)
+    s.offer(p)
+    s.clock = _step_clock(.349999, .350001)
+    s.tick(_fresh_signal(.349), 0, TUNING, lambda: False)
+    if mode == 'carry':
+        assert not s.finished and s.held and h.events == [('w', True)]
+        assert s.outcome == 'append' and s.completed == {0} and s.down == {'w': 1}
+        assert s.next_deadline == pytest.approx(.7)
+        s.clock = h.clock
+        h.advance(s, 700)
+        assert s.finished and not s.held and h.events == [('w', True), ('w', False)]
+        assert s.outcome == 'append' and s.stats()['completed_steps'] == 2
+    elif mode == 'turn':
+        assert not s.finished and s.held and h.events == [('w', True), ('w', False), ('a', True)]
+        assert s.outcome == 'append' and s.stats()['continuation'] == 'append'
+    else:
+        assert s.finished and not s.held and h.events == [('w', True), ('w', False)]
+        assert s.outcome == 'finish' and s.stats()['continuation'] == 'finish'
+
+
+def test_navigation_boundary_crossing_preserves_disabled_cancelled_and_scene_lost():
+    h = Harness()
+    s = h.navigation([dict(HOLD, duration_ms=350)], review=False)
+    h.advance(s, 0)
+    s.clock = _step_clock(.349999, .350001)
+    s.tick(_fresh_signal(.349), 0, TUNING, lambda: False)
+    assert s.finished and not s.held and h.events == [('w', True), ('w', False)]
+    assert s.outcome == 'disabled' and s.stats()['continuation'] == 'disabled'
+
+    for stop, cancelled, valid in (('cancelled', True, True), ('scene_lost', False, False)):
+        h = Harness()
+        s = h.navigation([dict(HOLD, duration_ms=350)])
+        h.advance(s, 0)
+        s.clock = _step_clock(.349999, .350001)
+        s.tick(_fresh_signal(.349, valid=valid), 0, TUNING, lambda: cancelled)
+        assert s.stop_reason == stop and not s.held and h.events == [('w', True), ('w', False)]
+        assert s.outcome == 'pending' and s.stats()['continuation'] == 'pending'

@@ -64,7 +64,8 @@ class RealtimeSession(ReflexEngine):
                         tuning=self.tuning.model_dump(), pause_reason=self.pause_reason,
                         control=self.policy.control, search=self.policy.search.model_dump(),
                         max_actions=self.policy.max_actions, review_calls=self.calls, probe_skips=self.probe_skips,
-                        expired_evaluations=self.expired_evaluations, reviews=self.reviews[-2:], result_verified=False,
+                        expired_evaluations=self.expired_evaluations, engine_diagnostics=self.diagnostics(),
+                        reviews=self.reviews[-2:], result_verified=False,
                         **(self.scheduler.stats() if self.scheduler else {}))
         if self.stream:
             data.update(self.stream.stats())

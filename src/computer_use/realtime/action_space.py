@@ -59,6 +59,22 @@ class ChunkAction(Contract):
         index, age = divmod(ms - self.at_ms, self.every_ms)
         return self.at_ms + index * self.every_ms >= starts_from and age < self.duration_ms
 
+    def pressed_at(self, origin: float, now: float, *, offset_ms: int = 0, starts_from: int = 0) -> bool:
+        """True when monotonic clock `now` lies in [origin + (offset_ms + start)/1000, ... + end/1000)."""
+        if now < origin + (offset_ms + self.at_ms) / 1000 or now >= origin + (offset_ms + self.end_ms) / 1000:
+            return False
+        if self.every_ms is None:
+            return self.at_ms >= starts_from
+        step_ms = self.every_ms
+        index = int(((now - origin) * 1000.0 - (offset_ms + self.at_ms)) // step_ms)
+        index = max(0, min(self.count - 1, index))
+        while index > 0 and now < origin + (offset_ms + self.at_ms + index * step_ms) / 1000:
+            index -= 1
+        while index + 1 < self.count and now >= origin + (offset_ms + self.at_ms + (index + 1) * step_ms) / 1000:
+            index += 1
+        start_ms = self.at_ms + index * step_ms
+        return start_ms >= starts_from and now < origin + (offset_ms + start_ms + self.duration_ms) / 1000
+
     @property
     def end_ms(self) -> int:
         return self.at_ms + self.duration_ms + (self.count - 1) * (self.every_ms or 0)

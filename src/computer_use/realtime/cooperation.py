@@ -22,6 +22,7 @@ class CooperativePlay:
         self.generation = -1
         self.receipt: DispatchReceipt | None = None
         self.skipped = set()
+        self._skipped_reasons: dict[str, str] = {}
         self.yields = Counter()
         self.withheld = deque(maxlen=256)
         self.withheld_lost_ms = -1
@@ -29,10 +30,17 @@ class CooperativePlay:
         self.mixed = False
         self.assisted_views = 0
 
+    @staticmethod
+    def _physical_key(key: str) -> str:
+        return {'ctrl': 'ctrl_l', 'shift': 'shift_l'}.get(key, key)
+
+    def owned_physical(self, key: str, held: frozenset[str]) -> str | None:
+        physical = self._physical_key(key)
+        return physical if physical in held else None
+
     def player_owns(self, key):
         _, held = self.player.shared_state()
-        physical = {'ctrl': 'ctrl_l', 'shift': 'shift_l'}.get(key, key)
-        return physical in held
+        return self.owned_physical(key, held) is not None
 
     def transfer(self, key, ms):
         self.actor.record(ms, key, False, transferred=True)
@@ -48,14 +56,31 @@ class CooperativePlay:
                 self.withheld_lost_ms = self.withheld[0][0]
             self.withheld.append((ms, key, reason))
             self.skipped.add(key)
+            self._skipped_reasons[key] = reason
         self.mixed = True
 
-    def filter(self, generation, wanted, directions, ms):
+    def skip_reason(self, key: str) -> str | None:
+        """Return the active withhold reason for a currently skipped control, or None."""
+        return self._skipped_reasons.get(key)
+
+    def filter(self, generation, wanted, directions, ms, *,
+               transferred_held: frozenset[str] = frozenset(),
+               resolve_wanted=None):
+        _, live_held = self.player.shared_state()
+        if resolve_wanted is not None:
+            wanted, late_transferred = resolve_wanted(live_held)
+            if late_transferred:
+                transferred_held = transferred_held | late_transferred
         if self.generation != generation:
             self.skipped.clear()
+            self._skipped_reasons.clear()
             self.generation = generation
         self.skipped.intersection_update(wanted)
-        _, held = self.player.shared_state()
+        if self._skipped_reasons:
+            for key in tuple(self._skipped_reasons):
+                if key not in self.skipped:
+                    del self._skipped_reasons[key]
+        held = live_held | transferred_held if transferred_held else live_held
         if held:
             self.mixed = True
             busy = set(held)

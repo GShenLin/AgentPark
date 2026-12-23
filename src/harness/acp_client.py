@@ -269,7 +269,7 @@ class AcpClient(JsonlProcess):
             elif "id" in value:
                 raise ValueError(f"Unexpected ACP response id {value.get('id')!r} outside an active request.")
 
-    def request(self, method: str, params: dict, *, on_poll=None, on_permission=None) -> dict:
+    def request(self, method: str, params: dict, *, on_poll=None, on_permission=None, on_checkpoint=None) -> dict:
         if self._primary_active or self._side_requests:
             raise RuntimeError("Cannot start an ACP request while another request is still pending.")
         session = params.get('sessionId')
@@ -295,6 +295,8 @@ class AcpClient(JsonlProcess):
                             raise ValueError("ACP session/update requires params.")
                         self.on_update(update_params)
                         self.commit_applied_seq()
+                        if on_checkpoint is not None:
+                            on_checkpoint()
                     elif "id" in message:
                         if message["method"] == "session/request_permission":
                             perm_params = message.get("params")
@@ -307,6 +309,8 @@ class AcpClient(JsonlProcess):
                                 outcome = permission_outcome(perm_params, on_permission)
                                 self._write({'id': message['id'], 'result': {'outcome': outcome}})
                                 self.commit_applied_seq()
+                                if on_checkpoint is not None:
+                                    on_checkpoint()
                                 continue
                             if isinstance(perm_params, dict) and self.allow_tool_once(perm_params):
                                 options = [o for o in perm_params["options"] if o["kind"] == "allow_once"]
@@ -315,6 +319,8 @@ class AcpClient(JsonlProcess):
                                 self._write({"id": message["id"], "result": {"outcome": {
                                     "outcome": "selected", "optionId": options[0]["optionId"]}}})
                                 self.commit_applied_seq()
+                                if on_checkpoint is not None:
+                                    on_checkpoint()
                                 continue
                             self._write({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
                             self.commit_applied_seq()
@@ -324,6 +330,8 @@ class AcpClient(JsonlProcess):
                             if client_params is not None and not isinstance(client_params, dict):
                                 self._write({"id": message["id"], "error": {"code": -32602, "message": "Params must be an object"}})
                                 self.commit_applied_seq()
+                                if on_checkpoint is not None:
+                                    on_checkpoint()
                                 continue
                             try:
                                 result = self.on_client_request(message["method"], client_params or {})
@@ -332,6 +340,8 @@ class AcpClient(JsonlProcess):
                             else:
                                 self._write({"id": message["id"], "result": result if isinstance(result, dict) else {}})
                             self.commit_applied_seq()
+                            if on_checkpoint is not None:
+                                on_checkpoint()
                             continue
                         self._write({"id": message["id"], "error": {"code": -32601, "message": "Client method not supported"}})
                         self.commit_applied_seq()
@@ -360,6 +370,8 @@ class AcpClient(JsonlProcess):
                     if not isinstance(side_result, dict):
                         raise ValueError(f"ACP {side_method} result must be an object.")
                     on_side_response(side_result)
+                    if on_checkpoint is not None:
+                        on_checkpoint()
                     continue
                 raise ValueError("Unexpected ACP response id.")
             self.protocol_clean = True

@@ -98,11 +98,13 @@ class FastDesktopActor:
                                    final_observation=public_observation if gameplay else last_observation,
                                    turn_timings=timings, **extra)
 
-        def publish(state, cancel):
+        def publish(state, cancel, *, capture_stage):
             nonlocal public_observation, gameplay_image
             if view:
                 _, ref = self.service.actor_reference(owner, state, cancel)
-                gameplay_image, public_observation = view.evidence(ref, state, turn, elapsed_ms(started))
+                gameplay_image, public_observation = view.evidence(
+                    ref, state, turn, elapsed_ms(started), capture_stage=capture_stage,
+                )
             if on_frame_event is not None:
                 on_frame_event(public_observation if view else state)
 
@@ -166,7 +168,7 @@ class FastDesktopActor:
                                                                      dict(options, window=selected), cancel)
                             selected = None
                             last_thumb = _observation_thumbnail(self.service, last_observation)
-                            publish(last_observation, cancel)
+                            publish(last_observation, cancel, capture_stage='pre_control_observation')
                         elif new_steers and not view:
                             windows = self.service.call('list_windows', owner, {}, cancel)['windows']
                         if view:
@@ -198,7 +200,7 @@ class FastDesktopActor:
                                 if not result.get('observation_available'):
                                     return finish('blocked', 'Live gameplay ended without a verified final view.')
                                 try:
-                                    publish(result, cancel)
+                                    publish(result, cancel, capture_stage='post_release_refresh')
                                 except ForegroundLost:
                                     raise
                                 except ComputerUseError as exc:
@@ -289,7 +291,7 @@ class FastDesktopActor:
                                 )
                                 if observed_new and last_observation is not None:
                                     last_thumb = _observation_thumbnail(self.service, last_observation)
-                                    publish(last_observation, cancel)
+                                    publish(last_observation, cancel, capture_stage='mid_run_observation')
                                 continue
 
                             if decision.kind in ('act_sequence', 'reflex'):
@@ -332,7 +334,7 @@ class FastDesktopActor:
                                     last_thumb = new_thumb
                                     last_observation = result
                                     try:
-                                        publish(last_observation, cancel)
+                                        publish(last_observation, cancel, capture_stage='post_action_observation')
                                     except ComputerUseError as exc:
                                         if not view:
                                             raise

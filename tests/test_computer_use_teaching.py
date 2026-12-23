@@ -134,7 +134,7 @@ def test_failed_forwarded_teaching_survives_archive_until_its_own_success(tmp_pa
     note = 'Check the panel'
     clip = footage()
     episode = NS(frames=list(clip.samples), short=NS(controls={'f'}), edges=[], monitor=StateMonitor(),
-                 player_trace=None, clip=lambda: clip)
+                 player_trace=None, clip=lambda *, through_frame=None, wait_shadow=True: clip)
     seen = []
 
     class Reviewer:
@@ -200,7 +200,7 @@ def test_session_scope_and_async_delivery(tmp_path):
 
     clip = footage()
     episode = NS(frames=list(clip.samples), short=NS(controls={'f'}), edges=[], monitor=StateMonitor(),
-                 player_trace=None, clip=lambda: clip)
+                 player_trace=None, clip=lambda *, through_frame=None, wait_shadow=True: clip)
     tutor = Tutor(inbox, Model, Event(), 'mission', Curriculum())
     try:
         tutor.tick(episode, origin)

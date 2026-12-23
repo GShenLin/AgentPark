@@ -76,7 +76,7 @@ def test_advice_reaches_short_actor_without_waiting_for_next_main_decision():
     now = short.appointment.due
     short.select(NS(seq=5, captured=now, match=NS(generation=1)), epoch, chunks, now, .1)
     assert chunks.active_controls(now)[0] == {'f'}
-    chunks.record_press('f')
+    chunks.record_press('f', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     assert short.history[-1]['actor_frame'] == sample.frame and short.history[-1]['presses'] == {'f': 1}
     assert actor.close()[0]['status'] == 'armed'
     assert reviewer.consult(scope=(0, 1), live=True, goal='test', steering=[], trace=[], cancel=Event(),
@@ -136,7 +136,7 @@ def test_guard_can_yield_redundant_presses_but_not_a_different_follow_up(interru
                    hold_ms=60, follow_up=[dict(control=tail, at_ms=280)])
     event = dict(frame=1, presses={}, state='active')
     chunks.trigger_reflex(cue.response(), 'test_response', 1., cooldown_ms=0, cue=cue, event=event)
-    chunks.record_press('w')
+    chunks.record_press('w', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     short.publish(1, None, guard=GuardPlan(control='f', earliest_ms=200, latest_ms=70,
                                            hold_ms=180, interrupt=interrupt))
     short.offer_contact(Forecast(3, 4, 300, 600, .8, 1., False), episode.clock.moves[3], 1, 1., epoch)

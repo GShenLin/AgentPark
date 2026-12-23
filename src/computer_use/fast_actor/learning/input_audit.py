@@ -2,6 +2,12 @@
 from collections import Counter, defaultdict
 from statistics import median
 
+from .guard_evidence import (
+    MAX_GUARD_RETIREMENTS,
+    summarize_guard_lifecycle,
+    trial_primary_press_count,
+)
+from ...realtime.horizon_contracts import trial_primary_pressed
 from .recording_types import Clip
 
 
@@ -131,7 +137,7 @@ def audit_windows(clip: Clip, controls=None):
     return _public(windows), audit
 
 
-def guard_coverage(clip: Clip, windows, guard_controls=()):
+def guard_coverage(clip: Clip, windows, guard_controls=(), *, max_retirements: int = MAX_GUARD_RETIREMENTS):
     """A held primary control is evidence of input, never proof of a successful defense."""
     offers = clip.opportunities
     trials = [t for t in clip.trials if t.get('reason') == 'timed_guard']
@@ -143,12 +149,7 @@ def guard_coverage(clip: Clip, windows, guard_controls=()):
     leads = [e['lead_ms'] for e in offers if e.get('lead_ms') is not None]
     if not leads:
         leads = [t['lead_ms'] for t in trials if t.get('lead_ms') is not None]
-    presses = []
-    for trial in trials:
-        primary = {trial['control']} if trial.get('control') else set()
-        if not trial.get('used_fallback'):
-            primary.update(trial.get('guard_controls', ()))
-        presses.append(sum(trial['presses'].get(k, 0) for k in primary))
+    press_counts = [trial_primary_press_count(trial) for trial in trials]
     losses = Counter(held=0, absent=0, unknown=0)
     intervals = [w for w in windows if w['key'] in guards]
     for loss in clip.discrete_losses:
@@ -162,8 +163,10 @@ def guard_coverage(clip: Clip, windows, guard_controls=()):
             losses['absent'] += 1
     result = dict(opportunity_status=dict(Counter(o['status'] for o in offers)),
                   plan_sources=dict(Counter(o['plan_source'] for o in offers)),
-                  timed_guard_presses=sum(presses), trials_with_press=sum(n > 0 for n in presses),
+                  timed_guard_presses=sum(press_counts),
+                  trials_with_press=sum(trial_primary_pressed(trial) for trial in trials),
                   discrete_losses=dict(losses))
     if leads:
         result['lead_ms'] = dict(min=min(leads), median=median(leads), max=max(leads))
+    result.update(summarize_guard_lifecycle(offers, trials, max_retirements=max_retirements))
     return result

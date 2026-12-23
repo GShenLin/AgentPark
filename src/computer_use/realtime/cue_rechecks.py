@@ -13,6 +13,11 @@ class Crossing:
     captured: float
     eligible: float
     previous: dict | None = None
+    origin_frame: int | None = None
+
+    @property
+    def source_frame(self) -> int:
+        return self.frame if self.origin_frame is None else self.origin_frame
 
 
 class CueRechecks:
@@ -23,6 +28,13 @@ class CueRechecks:
 
     def clear(self):
         self.pending.clear()
+
+    def retire_before(self, before_frame: int) -> int:
+        """Remove pending rechecks and retries whose originating crossing predates before_frame."""
+        stale = [index for index, crossing in self.pending.items() if crossing.source_frame < before_frame]
+        for index in stale:
+            del self.pending[index]
+        return len(stale)
 
     def blocked(self, cue: ColorCue, index: int, signal, *, ready_at: float | None):
         if cue.recheck_below_ms:
@@ -37,7 +49,8 @@ class CueRechecks:
         event['attempt'] = previous['attempt'] + 1 if previous else 1
         if event['attempt'] <= cue.retry_below:
             due = now + cue.cooldown_ms/1000
-            self.pending[index] = Crossing(cue, signal.seq, signal.captured, due, event)
+            origin_frame = crossing.source_frame if crossing is not None else signal.seq
+            self.pending[index] = Crossing(cue, signal.seq, signal.captured, due, event, origin_frame=origin_frame)
 
     @staticmethod
     def _confirmed(index: int, crossing: Crossing) -> bool:

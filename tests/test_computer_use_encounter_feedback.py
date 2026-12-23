@@ -58,7 +58,8 @@ def test_review_uses_same_intervention_frames_for_film_prompt_and_corrections():
     samples = footage().samples
     forecasts = tuple(Forecast(move, frame, frame*100, frame*100+140, .44, 1., False)
                       for frame, move in [(1, 7), (3, 8), (4, 8), (7, 9), (8, 10)])
-    trials = tuple(dict(reason='timed_guard', frame=i, presses={'x': 1}) for i in (1, 3, 4))
+    trials = tuple(dict(reason='timed_guard', frame=i, move=m, control='x', presses={'x': 1})
+                   for i, m in ((1, 7), (3, 8), (4, 8)))
     clip = replace(footage(), samples=samples, trials=trials, forecasts=forecasts)
     assert {f.frame for f in review_candidates(clip)} == {1, 4}
     _, data, frames = timeline(clip)

@@ -355,3 +355,31 @@ class GroupRepository:
         with self.connect() as db:
             rows = db.execute(query, params).fetchall()
         return [GroupTaskDispatch.model_validate_json(row["document"]) for row in rows]
+
+    def get_dispatch_optional(self, dispatch_id: str) -> GroupTaskDispatch | None:
+        clean_id = str(dispatch_id or "").strip()
+        if not clean_id:
+            return None
+        with self.connect() as db:
+            row = db.execute("SELECT document FROM group_dispatches WHERE id=?", (clean_id,)).fetchone()
+        return GroupTaskDispatch.model_validate_json(row["document"]) if row is not None else None
+
+    def list_dispatches_by_leader_session(
+        self,
+        group_id: str,
+        leader_session_id: str,
+        *,
+        limit: int = 20,
+    ) -> list[GroupTaskDispatch]:
+        session = str(leader_session_id or "").strip()
+        if not session:
+            return []
+        capped = max(1, min(int(limit), 100))
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT document FROM group_dispatches
+                   WHERE group_id=? AND leader_session_id=?
+                   ORDER BY created_at DESC LIMIT ?""",
+                (group_id, session, capped),
+            ).fetchall()
+        return [GroupTaskDispatch.model_validate_json(row["document"]) for row in rows]

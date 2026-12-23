@@ -11,6 +11,7 @@ import pytest
 from src.computer_use.fast_actor.learning.archive import Archive, Journal
 from src.computer_use.fast_actor.learning.damage_replay import DamageReplay
 from src.computer_use.fast_actor.learning.impact_evidence import capture_intervention
+from src.computer_use.fast_actor.learning.impact_store import parse_impact_lines
 from src.computer_use.fast_actor.learning.motor_learning import MotorMemory
 from src.computer_use.fast_actor.learning.receipt import short_advice
 from src.computer_use.fast_actor.learning.recording import Edge
@@ -19,6 +20,7 @@ from src.computer_use.realtime.chunk_runner import ChunkRunner
 from src.computer_use.realtime.impact import ImpactEvidence, ResponseWindow, TimingProposal
 from src.computer_use.realtime.move_clock import GuardPlan, MoveClock, Prefix
 from src.computer_use.realtime.phase_match import Study
+from src.computer_use.realtime.player_evidence import PlayerTimeline
 from src.computer_use.realtime.prefix_bank import PrefixBank
 from src.computer_use.realtime.replay_kernel import propose_timing
 from src.computer_use.realtime.resource_signal import Loss
@@ -70,17 +72,19 @@ def test_no_assumptions_about_unarmed_controls():
 def test_burst_uses_discrete_lower_frame_and_real_edges():
     early = NS(loss=Loss(5, 200, 240, .9, .8), ms=240, segment=1)
     sample = NS(loss=Loss(25, 1000, 1040, .8, .6), ms=1040, segment=1)
-    edges = [Edge(180, 1, 'x', True, 0, 0), Edge(991, 2, 'v', True, 0, 0, 19),
-             Edge(1015, 2, 'x', True, 0, 0, 19)]
+    edges = [Edge(180, 1, 'x', True, 0, 0), Edge(220, 1, 'x', False, 0, 0),
+             Edge(991, 2, 'v', True, 0, 0, 19), Edge(1015, 2, 'x', True, 0, 0, 19)]
     trial = dict(frame=19, reason='timed_guard', move=7, predicted_ms=1150, control='x', policy=2,
                  companion='v', lead_ms=120)
     ep = NS(frames=[early, sample], edges=edges, ages=[14.6], player_trace=None, short=NS(history=[trial]))
     actual = capture_intervention(ep, sample, PLAN)
     assert actual.gap_ms == 800 and actual.press_lead_ms == -15 and actual.predicted_error_ms == -150
     assert not actual.missing_companion and not actual.overlap
-    ep.edges.pop(1)
+    ep.edges = [e for e in ep.edges if e.key != 'v']
     assert capture_intervention(ep, sample, PLAN).missing_companion
-    ep.player_trace = NS(window=lambda *a, **k: dict(incomplete=True, actions=[], through_ms=1040))
+    trace = PlayerTimeline(['x', 'v'])
+    trace.sample(dict(available=False, events=[]), 1040)
+    ep.player_trace = trace
     assert capture_intervention(ep, sample, PLAN).overlap
 
 
@@ -96,12 +100,14 @@ def test_worker_persists_and_rearms_before_review_or_finish(tmp_path):
         assert replay.stats()['completed'] == 1, replay.stats()
         assert not replay.closed and replay.stats()['tasks'][0]['durable']
         journal = Journal.model_validate_json(archive.path.read_bytes())
-        assert journal.latest == 0 and not journal.reviews and len(journal.impacts) == 1
-        assert journal.impacts[0].timing.next_test == 'advance'
+        assert journal.latest == 0 and not journal.reviews
+        persisted = parse_impact_lines(archive.impacts_path.read_bytes())
+        assert len(persisted) == 1
+        assert persisted[0].timing.next_test == 'advance'
         loaded = Archive(tmp_path/'profile', 'app')
         loaded.restore(Strategy())
         loaded.save(Strategy())
-        assert loaded.impacts[0].timing == journal.impacts[0].timing
+        assert loaded.impacts[0].timing == persisted[0].timing
         for studies in (replay.snapshot(), loaded.impacts):
             clock = MoveClock([])
             clock.experimenting = True

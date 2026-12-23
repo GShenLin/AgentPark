@@ -37,9 +37,27 @@ class DriveReactions:
     def interrupted(self):
         self.holds.clear()
         self.rechecks.clear()
+        self.chunks.evidence.clear()
+
+    def retire_stale_policy(self, *, keep_rechecks_from: int | None = None) -> None:
+        """Clear active per-policy gauge/no-depletion arms without erasing telemetry history or fresh authorized rechecks."""
+        self.gauge_fired = False
+        self.watch_fired = False
+        self.release_armed = False
+        self.meters = ()
+        self.relocated = None
+        self.attempts = GaugeAttempts(None)
+        self.holds.clear()
+        if keep_rechecks_from is not None:
+            self.rechecks.retire_before(keep_rechecks_from)
+        else:
+            self.rechecks.clear()
 
     def arm(self, drive: Drive, now: float, *, generation: int, continuing_cues: bool = False,
-            measured_chunk: bool = False):
+            measured_chunk: bool = False, source_frame: int = -1, stale_change=None,
+            prompt_reading=None, prompt_frame: int | None = None,
+            prompt_confirmed_ms: int | None = None, prompt_received_ms: int | None = None,
+            observed_ms: int | None = None, activated_ms: int | None = None) -> str | None:
         self.watch_fired = False
         if not continuing_cues:
             self.rechecks.clear()
@@ -49,36 +67,64 @@ class DriveReactions:
             self.gauge_fired = False
             self.relocated = None
             self.meters = ()
-        self.chunks.set_policy(drive.chunk, drive.cues, now, generation=generation, wait_ms=drive.chunk_wait_ms,
-                               measured=measured_chunk and self.gauge_fired and self.release_armed)
+        return self.chunks.set_policy(
+            drive.chunk, drive.cues, now, generation=generation, wait_ms=drive.chunk_wait_ms,
+            measured=measured_chunk and self.gauge_fired and self.release_armed,
+            source_frame=source_frame, requires_unchanged=drive.chunk_requires_unchanged,
+            stale_change=stale_change,
+            prompt_control=(drive.chunk_prompt.control if drive.chunk_prompt is not None else None),
+            prompt_reading=prompt_reading, prompt_frame=prompt_frame,
+            prompt_confirmed_ms=prompt_confirmed_ms, prompt_received_ms=prompt_received_ms,
+            observed_ms=observed_ms, activated_ms=activated_ms,
+        )
 
-    def record_edge(self, key, down: bool, now: float):
+    def record_edge(self, key, down: bool, now: float, *, origin: str | None = None, reflex=None,
+                    press_ms: int | None = None):
         self.holds.record(key, down, now)
         if self.gauge_fired and key not in self.movement:
             for meter in self.meters:
                 meter.record_edge(key, down)
+        active = self.chunks.reflex
+        is_reflex_press = bool(
+            down and reflex is not None and reflex is active and origin == f'reflex:{reflex.reason}'
+        )
+        active_event = reflex.event if (is_reflex_press and reflex.event) else None
+        if is_reflex_press:
+            source = reflex.reason
+        elif origin == 'chunk' and active is None and self.chunks.base is not None:
+            source = 'base'
+        else:
+            source = origin
+        self.chunks.evidence.record_edge(
+            key, down, now, active_event=active_event, source=source,
+            reflex_triggers=self.chunks.reflex_triggers,
+        )
         if down:
             if self.gauge_fired:
-                self.attempts.press(key, now, base=self.chunks.reflex is None)
-            self.chunks.record_press(key)
+                self.attempts.press(key, now, base=active is None)
+            if origin is not None:
+                self.chunks.record_press(key, origin=origin, reflex=reflex, press_ms=press_ms)
 
-    def observe_status(self, signal, now: float) -> bool:
+    def observe_status(self, signal, now: float, *, generation: int | None = None) -> bool:
         if signal.seq == self._status_frame:
             return False
         self._status_frame = signal.seq
         match = signal.match
+        policy = generation if generation is not None else getattr(match, 'generation', None)
         cfg = self.config
         changed = match.status_revision != self.status_revision
         if changed:
             self.status_revision = match.status_revision
             self.hit_events += 1
             if cfg.on_hit == 'chunk' and cfg.hit_chunk is not None:
-                self.chunks.trigger_reflex(cfg.hit_chunk, 'hit_reflex', now, cooldown_ms=cfg.hit_cooldown_ms)
+                self.chunks.trigger_reflex(cfg.hit_chunk, 'hit_reflex', now, cooldown_ms=cfg.hit_cooldown_ms,
+                                           source_frame=signal.seq, generation=policy)
         if match.threat_flash:
             self.threat_events += 1
             if cfg.on_threat_flash is not None:
                 self.chunks.trigger_reflex(cfg.on_threat_flash, 'threat_reflex', now,
-                                           cooldown_ms=cfg.threat_cooldown_ms)
+                                           cooldown_ms=cfg.threat_cooldown_ms, source_frame=signal.seq,
+                                           generation=policy)
         return changed
 
     def replacement(self, drive: Drive, reaction: Literal['enter', 'icon_stop']) -> Drive:
@@ -109,8 +155,9 @@ class DriveReactions:
     def observe(self, drive: Drive, signal, now: float, *,
                 pending: bool, unavailable: frozenset[str] = frozenset()) -> Literal['enter', 'refresh', 'icon_stop'] | None:
         match = signal.match
+        self.chunks.expire_overdue_reflex(now)
         self.chunks.observe_clearance(drive.cues, signal)
-        self.chunks.evidence.observe(drive.cues, signal)
+        self.chunks.evidence.observe(drive.cues, signal, reflex_triggers=self.chunks.reflex_triggers)
         reading = match.gauge
         entered = refresh = False
         trigger = drive.on_gauge
@@ -137,7 +184,10 @@ class DriveReactions:
                 self.rechecks.pending.pop(edge.index, None)
                 if cue.after_hold and hold is None:
                     continue
-                event = self.chunks.respond_to_cue(cue, edge, signal, now, unavailable=unavailable)
+                source_frame = crossing.source_frame if crossing is not None else signal.seq
+                event = self.chunks.respond_to_cue(
+                    cue, edge, signal, now, unavailable=unavailable, source_frame=source_frame,
+                )
                 if crossing:
                     event.update(rechecked_from=crossing.frame,
                                  rechecked_ms=round((signal.captured-crossing.captured)*1000))
@@ -153,7 +203,7 @@ class DriveReactions:
                     if cue.refresh_review:
                         event['refresh_review'] = refresh = True
                     self.rechecks.triggered(cue, edge.index, signal, now, event, crossing)
-                    self.chunks.evidence.begin(event, drive.cues, signal)
+                    self.chunks.evidence.begin(event, drive.cues, signal, reflex_triggers=self.chunks.reflex_triggers)
                     selected = cue.priority
         if self.gauge_fired and self.meters:
             levels = reading.levels if reading else (None,) * len(self.meters)
@@ -208,7 +258,8 @@ class DriveReactions:
         elif not entered and match.watch_triggered and not self.watch_fired and drive.watch is not None:
             self.watch_fired = True
             action = ChunkAction(control=drive.watch.control, duration_ms=drive.watch.hold_ms)
-            self.chunks.trigger_reflex(ActionChunk(steps=[action]), 'watch_reflex', now, cooldown_ms=150)
+            self.chunks.trigger_reflex(ActionChunk(steps=[action]), 'watch_reflex', now, cooldown_ms=150,
+                                       source_frame=signal.seq, generation=match.generation)
         if entered:
             return 'enter'
         return 'refresh' if refresh else None

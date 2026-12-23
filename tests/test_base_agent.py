@@ -30,12 +30,39 @@ def test_read_provider_config_from_file_reads_latest_model_config(monkeypatch):
             {"type": "gemini", "apiKey": "second-key", "model": "second-model"},
         ]
     )
+    workspace_config = {
+        "conversationContext": {
+            "runtime": {
+                "toolResultSubmissionMaxChars": 1250,
+                "toolContextCompactionEveryToolCalls": 12,
+            },
+            "overrides": [
+                {
+                    "id": "second-model-policy",
+                    "name": "Second model policy",
+                    "model_ids": ["second-model"],
+                    "policy": {
+                        "runtime": {
+                            "toolResultSubmissionMaxChars": 3750,
+                            "toolContextCompactionEveryToolCalls": 7,
+                        }
+                    },
+                }
+            ],
+        }
+    }
     calls = []
+    workspace_calls = 0
 
     class DummyLoader:
         def get_provider_config(self, provider_name):
             calls.append(provider_name)
             return next(configs)
+
+        def get_workspace_config(self):
+            nonlocal workspace_calls
+            workspace_calls += 1
+            return workspace_config
 
     monkeypatch.setattr(base_agent_module, "ConfigLoader", lambda: DummyLoader())
 
@@ -48,9 +75,17 @@ def test_read_provider_config_from_file_reads_latest_model_config(monkeypatch):
         agent.config = second
 
     assert first["model"] == "first-model"
+    assert first["apiKey"] == "first-key"
+    assert first["toolResultSubmissionMaxChars"] == 1250
+    assert first["toolContextCompactionEveryToolCalls"] == 12
     assert second["model"] == "second-model"
+    assert second["apiKey"] == "second-key"
+    assert second["toolResultSubmissionMaxChars"] == 3750
+    assert second["toolContextCompactionEveryToolCalls"] == 7
     assert agent.config["apiKey"] == "second-key"
+    assert agent.config["toolResultSubmissionMaxChars"] == 3750
     assert calls == ["dummy", "dummy"]
+    assert workspace_calls == 2
 
 
 def test_internal_memory_disabled_skips_tail_injection_and_persistence():

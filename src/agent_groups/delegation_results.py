@@ -11,6 +11,7 @@ from .contracts import (
     GroupNotFound,
     GroupPermissionError,
     GroupTaskDispatch,
+    GroupTaskReportRecord,
     Identifier,
     Text,
 )
@@ -91,6 +92,16 @@ def _record_result_in_tx(
     dispatch.waiting_for_leader = False
     dispatch.result_summary = command.summary
     dispatch.artifacts = [item.strip() for item in command.artifacts if isinstance(item, str) and item.strip()]
+    dispatch.report_history = [
+        *dispatch.report_history[-49:],
+        GroupTaskReportRecord(
+            status=command.status,
+            summary=command.summary,
+            artifacts=list(dispatch.artifacts),
+            reported_by_tool=reported_by_tool,
+            created_at=now,
+        ),
+    ]
     if error:
         dispatch.error = error[:8000]
     elif command.status == "failed":
@@ -187,3 +198,28 @@ def record_node_task_result(
             reported_by_tool=reported_by_tool,
             error=error,
         )
+
+
+def mark_dispatch_feedback_status(
+    repo: GroupRepository,
+    dispatch_id: str,
+    *,
+    delivered: bool,
+    error: str = "",
+    callback_session_id: str = "",
+) -> GroupTaskDispatch | None:
+    """Update feedback delivery status and bind the latest fresh leader callback session."""
+    clean_session = str(callback_session_id or "").strip()[:160]
+    with repo.transaction() as db:
+        try:
+            dispatch = repo.read_dispatch(db, dispatch_id)
+        except GroupNotFound:
+            return None
+        dispatch.feedback_delivered = delivered
+        dispatch.feedback_error = error[:8000] if error else ""
+        if clean_session:
+            dispatch.last_callback_session_id = clean_session
+            if dispatch.report_history:
+                dispatch.report_history[-1].callback_session_id = clean_session
+        dispatch.updated_at = timestamp()
+        return repo.save_dispatch(db, dispatch)

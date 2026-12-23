@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -215,12 +216,26 @@ class GameplayView:
             raise ComputerUseError('Gameplay target or bounds changed. Select the viewport again.')
         return self._image(_decode(reference))
 
-    def evidence(self, reference, state, seq, elapsed):
+    def evidence(
+        self,
+        reference,
+        state,
+        seq,
+        elapsed,
+        *,
+        capture_stage: Literal[
+            'pre_control_observation',
+            'mid_run_observation',
+            'post_action_observation',
+            'post_release_refresh',
+        ],
+    ):
         """Crop callbacks and the final tool result too. Crop coordinates confer no input authority."""
         label, mime, data = self.image(reference)
         window = {'id': self.window['id']}
         shot = dict(id=f'gameplay-{seq}', image_order=0, historical=True, window=window,
-                    seq=seq, at_ms=elapsed, mime_type=mime, base64_image=data)
+                    seq=seq, at_ms=elapsed, timebase='run_elapsed_ms',
+                    capture_stage=capture_stage, mime_type=mime, base64_image=data)
         receipt = {k: state[k] for k in ('controls', 'input_events', 'input_events_truncated') if k in state}
         return (label, mime, data), dict(screenshots=[shot], window=window, observation_id=None, **receipt)
 
@@ -238,11 +253,13 @@ class GameplayView:
         """Build a cropped final-frame evidence payload directly from the last verified WGC frame."""
         try:
             _, mime, data = self.live_image(frame)
-        except Exception:
+        except ComputerUseError:
             return None
         window = {'id': self.window['id']}
+        age_ms = max(0, round((perf_counter() - frame.captured) * 1000))
         shot = dict(id=f'gameplay-live-{frame.seq}', image_order=0, historical=True, window=window,
-                    seq=frame.seq, at_ms=elapsed_ms, mime_type=mime, base64_image=data)
+                    seq=frame.seq, at_ms=elapsed_ms, timebase='session_ms', frame_age_ms=age_ms,
+                    capture_stage='session_final_frame', mime_type=mime, base64_image=data)
         return dict(screenshots=[shot], window=window, observation_id=None)
 
     def prompt(self, goal, steering, trace, turn, max_steps):

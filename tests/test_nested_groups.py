@@ -277,7 +277,8 @@ def test_three_level_delegation_help_escalation_and_tool_binding(tmp_path):
     coder_sess = d2["task"]["member_session_id"]
     core.group_tasks.mark_turn_started("org", "coder", task_lead_to_coder, member_session_id=coder_sess)
 
-    # 3) Coder asks Lead for mid-task help -> routes to lead_sess (NOT director!).
+    # 3) Coder asks Lead for mid-task help -> routes to a fresh session on lead (NOT director!)
+    # and carries parent_dispatch_id so lead's fresh session knows about director's parent task.
     help_c = core.group_tasks.ask_leader(
         "org", "coder",
         AskGroupLeader(task_id=task_lead_to_coder, message="回调地址用哪个域名？", pause_for_reply=True),
@@ -285,46 +286,58 @@ def test_three_level_delegation_help_escalation_and_tool_binding(tmp_path):
         active_dispatch_id=task_lead_to_coder,
     )
     assert help_c["leader_id"] == "lead"
-    assert help_c["leader_session_id"] == lead_sess
-    assert enqueued_pending[-1]["node_id"] == "lead"
-    assert enqueued_pending[-1]["payload"]["session_id"] == lead_sess
+    assert help_c["origin_leader_session_id"] == lead_sess
+    assert help_c["leader_session_id"] != lead_sess
+    assert enqueued_tasks[-1]["node_id"] == "lead"
+    assert enqueued_tasks[-1]["session_id"] == help_c["leader_session_id"]
+    lead_help_text = enqueued_tasks[-1]["payload"]["payload"]["parts"][0]["text"]
+    assert "关联上级任务:" in lead_help_text
+    assert task_dir_to_lead in lead_help_text
+    assert "完成登录模块" in lead_help_text
 
-    # 4) Lead escalates help upward to Director -> routes to dir-sess-1!
+    # 4) Lead escalates help upward to Director from the fresh help session -> routes to a fresh session on director!
     help_l = core.group_tasks.ask_leader(
         "org", "lead",
-        AskGroupLeader(message="客户 OAuth 回调域名未确认，请指示", pause_for_reply=True),
-        member_session_id=lead_sess,
+        AskGroupLeader(task_id=task_dir_to_lead, message="客户 OAuth 回调域名未确认，请指示", pause_for_reply=True),
+        member_session_id=help_c["leader_session_id"],
     )
     assert help_l["leader_id"] == "director"
-    assert help_l["leader_session_id"] == "dir-sess-1"
+    assert help_l["origin_leader_session_id"] == "dir-sess-1"
+    assert help_l["leader_session_id"] != "dir-sess-1"
     assert help_l["task"]["id"] == task_dir_to_lead
-    assert enqueued_pending[-1]["node_id"] == "director"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "dir-sess-1"
+    assert enqueued_tasks[-1]["node_id"] == "director"
+    assert enqueued_tasks[-1]["session_id"] == help_l["leader_session_id"]
 
     # 5) Director replies to Lead -> resumes task_dir_to_lead; Lead replies to Coder -> resumes task_lead_to_coder.
     resumed_lead = core.group_tasks.dispatch_task(
-        "org", "director", "dir-sess-1",
+        "org", "director", help_l["leader_session_id"],
         DispatchGroupTask(member_id="lead", member_session_id=lead_sess, title="域名确认", prompt="使用 auth.example.com"),
     )
     assert resumed_lead["resumed_task"] is True
     assert resumed_lead["task"]["id"] == task_dir_to_lead
+    assert resumed_lead["task"]["leader_session_id"] == "dir-sess-1"
 
     resumed_coder = core.group_tasks.dispatch_task(
-        "org", "lead", lead_sess,
+        "org", "lead", help_c["leader_session_id"],
         DispatchGroupTask(member_id="coder", member_session_id=coder_sess, title="域名确认", prompt="使用 auth.example.com"),
     )
     assert resumed_coder["resumed_task"] is True
     assert resumed_coder["task"]["id"] == task_lead_to_coder
+    assert resumed_coder["task"]["leader_session_id"] == lead_sess
 
-    # 6) Coder reports completion -> delivered to lead_sess.
+    # 6) Coder reports completion -> delivered into a fresh session on lead carrying parent task info.
     mcp_tools = CompanionMcpGroupTools(core)
     coder_done = mcp_tools.report_group_task_result(
         summary="OAuth 回调已完成并测试通过",
         caller={"graph_id": "org", "node_id": "coder", "session_id": coder_sess},
     )
     assert coder_done["ok"] is True
-    assert enqueued_pending[-1]["node_id"] == "lead"
-    assert enqueued_pending[-1]["payload"]["session_id"] == lead_sess
+    assert coder_done["origin_leader_session_id"] == lead_sess
+    assert coder_done["leader_session_id"] != lead_sess
+    assert coder_done["leader_session_id"] != help_c["leader_session_id"]
+    assert enqueued_tasks[-1]["node_id"] == "lead"
+    assert enqueued_tasks[-1]["session_id"] == coder_done["leader_session_id"]
+    assert task_dir_to_lead in enqueued_tasks[-1]["payload"]["payload"]["parts"][0]["text"]
 
     # 7) Lead inspects tasks: sees subordinate task in `tasks` and own assigned task in `assigned_tasks`.
     lead_tasks = mcp_tools.list_group_tasks(caller={"graph_id": "org", "node_id": "lead", "session_id": lead_sess})
@@ -343,9 +356,12 @@ def test_three_level_delegation_help_escalation_and_tool_binding(tmp_path):
     )
     assert lead_done["ok"] is True
     assert lead_done["task"]["id"] == task_dir_to_lead
-    assert enqueued_pending[-1]["node_id"] == "director"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "dir-sess-1"
-    assert "登录模块已由研发小组完成" in enqueued_pending[-1]["payload"]["payload"]["parts"][0]["text"]
+    assert lead_done["origin_leader_session_id"] == "dir-sess-1"
+    assert lead_done["leader_session_id"] != "dir-sess-1"
+    assert lead_done["leader_session_id"] != help_l["leader_session_id"]
+    assert enqueued_tasks[-1]["node_id"] == "director"
+    assert enqueued_tasks[-1]["session_id"] == lead_done["leader_session_id"]
+    assert "登录模块已由研发小组完成" in enqueued_tasks[-1]["payload"]["payload"]["parts"][0]["text"]
 
     # Top-level leader has no superior group to report to or ask for help.
     denied_report = mcp_tools.report_group_task_result(
@@ -506,36 +522,42 @@ def test_shared_member_across_multiple_leaders_and_mutual_delegation(tmp_path):
     assert ctx_payload["session_task"]["leader_node_id"] == "lead"
     assert len(ctx_payload["parent_groups"]) == 2
 
-    # Coder asks for help from sess_lead -> automatically routes to lead (NOT director)!
+    # Coder asks for help from sess_lead -> automatically routes to a fresh session on lead (NOT director)!
     help_res = mcp_tools.ask_group_leader(
         message="需要确认Lead任务细节",
         caller={"graph_id": "org", "node_id": "coder", "session_id": sess_lead},
     )
     assert help_res["ok"] is True
     assert help_res["leader_id"] == "lead"
-    assert help_res["leader_session_id"] == "lead-sess-B"
-    assert enqueued_pending[-1]["node_id"] == "lead"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "lead-sess-B"
+    assert help_res["origin_leader_session_id"] == "lead-sess-B"
+    assert help_res["leader_session_id"] != "lead-sess-B"
+    assert enqueued_tasks[-1]["node_id"] == "lead"
+    assert enqueued_tasks[-1]["session_id"] == help_res["leader_session_id"]
 
-    # Coder reports result from sess_dir (without passing task_id) -> routes to director's session!
+    # Coder reports result from sess_dir (without passing task_id) -> routes to a fresh session on director!
     rep_dir = mcp_tools.report_group_task_result(
         summary="Director任务完成",
         caller={"graph_id": "org", "node_id": "coder", "session_id": sess_dir},
     )
     assert rep_dir["ok"] is True
     assert rep_dir["task"]["id"] == task_dir
-    assert enqueued_pending[-1]["node_id"] == "director"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "dir-sess-A"
+    assert rep_dir["origin_leader_session_id"] == "dir-sess-A"
+    assert rep_dir["leader_session_id"] != "dir-sess-A"
+    assert enqueued_tasks[-1]["node_id"] == "director"
+    assert enqueued_tasks[-1]["session_id"] == rep_dir["leader_session_id"]
 
-    # Coder reports result from sess_lead -> routes to lead's session!
+    # Coder reports result from sess_lead -> routes to a fresh session on lead!
     rep_lead = mcp_tools.report_group_task_result(
         summary="Lead任务完成",
         caller={"graph_id": "org", "node_id": "coder", "session_id": sess_lead},
     )
     assert rep_lead["ok"] is True
     assert rep_lead["task"]["id"] == task_lead
-    assert enqueued_pending[-1]["node_id"] == "lead"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "lead-sess-B"
+    assert rep_lead["origin_leader_session_id"] == "lead-sess-B"
+    assert rep_lead["leader_session_id"] != "lead-sess-B"
+    assert rep_lead["leader_session_id"] != help_res["leader_session_id"]
+    assert enqueued_tasks[-1]["node_id"] == "lead"
+    assert enqueued_tasks[-1]["session_id"] == rep_lead["leader_session_id"]
 
     # Proactive askGroupLeader from an unrelated session with multiple leaders requires task_id or leader_id.
     ambiguous = mcp_tools.ask_group_leader(
@@ -564,8 +586,10 @@ def test_shared_member_across_multiple_leaders_and_mutual_delegation(tmp_path):
         caller={"graph_id": "org", "node_id": "director", "session_id": dir_sess_as_member},
     )
     assert dir_rep["ok"] is True
-    assert enqueued_pending[-1]["node_id"] == "coder"
-    assert enqueued_pending[-1]["payload"]["session_id"] == "coder-lead-sess"
+    assert dir_rep["origin_leader_session_id"] == "coder-lead-sess"
+    assert dir_rep["leader_session_id"] != "coder-lead-sess"
+    assert enqueued_tasks[-1]["node_id"] == "coder"
+    assert enqueued_tasks[-1]["session_id"] == dir_rep["leader_session_id"]
 
     # listGroup for both sides of the mutual cycle terminates cleanly and shows both roles.
     dir_cycle_view = core.group_tasks.list_group("org", "director", session_id="dir-sess-A")

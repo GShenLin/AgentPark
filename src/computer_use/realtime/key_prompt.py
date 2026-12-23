@@ -51,6 +51,10 @@ class Watch:
     def active_controls(self) -> tuple[str, ...]:
         return self.controls if self.controls else (self.control,)
 
+    def choice_key(self) -> tuple:
+        """Identity of a watch choice, ignoring only the runtime `measured` marker."""
+        return (self.source_frame, self.area, self.hold_ms, self.active_controls)
+
 
 @dataclass(frozen=True)
 class KeyHit:
@@ -117,11 +121,36 @@ def candidates(bgr, watch, *, report_other=None):
 
 class PromptReader:
     def __init__(self):
-        self.identity = self.previous = None
+        self.identity = self.watch_key = self.previous = None
         self.latched = False
+        self.latched_hit: KeyHit | None = None
         self.absent = self.hits = self.scans = self.matches = 0
         self.last_ms = -1
         self.unwatched: dict[str, dict] = {}
+
+    def handover_watch(self, old_watch: Watch, new_watch: Watch | None, *, executed_hit: KeyHit | None = None) -> None:
+        """Reconcile scanner state when an active watch is withdrawn or replaced by a new choice."""
+        old_key = old_watch.choice_key()
+        new_key = new_watch.choice_key() if new_watch is not None else None
+        if new_key == old_key:
+            return
+        if self.watch_key == old_key:
+            self.previous = None
+        if self.latched and self.latched_hit is not None and executed_hit is not self.latched_hit:
+            self.latched = False
+            self.latched_hit = None
+            self.previous = None
+            self.absent = 0
+
+    def release_unissued_hit(self, hit: KeyHit) -> bool:
+        """Release the anti-repeat latch when a hit returned by observe() was not queued."""
+        if not self.latched or self.latched_hit is not hit:
+            return False
+        self.latched = False
+        self.latched_hit = None
+        self.previous = None
+        self.absent = 0
+        return True
 
     def stats(self) -> dict:
         out = dict(scans=self.scans, matches=self.matches, hits=self.hits)
@@ -131,9 +160,12 @@ class PromptReader:
 
     def observe(self, image, watch, sample, epoch):
         identity = (epoch, watch.active_controls) if watch else None
+        watch_key = watch.choice_key() if watch else None
         if identity != self.identity:
-            self.identity, self.previous, self.latched = identity, None, False
-            self.absent = 0
+            self.identity, self.watch_key, self.previous = identity, watch_key, None
+            self.latched, self.latched_hit, self.absent = False, None, 0
+        elif watch_key != self.watch_key:
+            self.watch_key, self.previous = watch_key, None
         if not watch or epoch.is_set():
             return None
         if sample.ms-self.last_ms > 150:
@@ -157,6 +189,7 @@ class PromptReader:
             self.absent += 1
             if self.absent >= 4:
                 self.latched = False
+                self.latched_hit = None
             return None
         self.matches += 1
         letter, center, score, margin, side = result
@@ -172,4 +205,6 @@ class PromptReader:
         matched_watch = watch if letter == watch.control else Watch(
             letter, watch.area, watch.hold_ms, watch.source_frame, watch.measured, watch.controls
         )
-        return KeyHit(matched_watch, center, round(score, 4), round(margin, 4), previous[2])
+        hit = KeyHit(matched_watch, center, round(score, 4), round(margin, 4), previous[2])
+        self.latched_hit = hit
+        return hit

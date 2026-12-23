@@ -84,6 +84,7 @@ class GroupAgentTools:
                 self.session_id,
                 command,
                 access_role=self.access_role,
+                active_dispatch_id=self.active_dispatch_id,
             )
         led_group, _ = self._require_roles()
         if led_group is None:

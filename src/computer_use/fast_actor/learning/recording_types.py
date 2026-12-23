@@ -83,17 +83,21 @@ class Clip:
         if player is None and self.player_actions and self.player_actions['through_ms'] < samples[-1].ms:
             player = dict(source='player', from_ms=first.ms, through_ms=self.player_actions['through_ms'],
                           frame_ms=samples[-1].ms, incomplete=self.player_actions['incomplete'], omitted=0, actions=[])
-        return Clip(samples, tuple(e for e in self.inputs if e.ms >= first.ms),
-                    tuple(p for p in self.predictions if p.frame >= first.frame),
-                    tuple(e for e in self.trials if e['frame'] >= first.frame),
-                    player,
-                    tuple(f for f in self.forecasts if f.frame >= first.frame),
-                    tuple(s for s in self.studies if s.frame >= first.frame),
-                    self.cue_diagnostics,
-                    tuple(e for e in self.cue_events if e.get('frame', 0) >= first.frame),
-                    tuple(b for b in self.bursts if b.get('loss_frame', 0) >= first.frame),
-                    self.inputs_truncated or any(e.ms < first.ms for e in self.inputs),
-                    tuple(o for o in self.opportunities if o['frame'] >= first.frame), self.movement_keys)
+        result = Clip(samples, tuple(e for e in self.inputs if e.ms >= first.ms),
+                      tuple(p for p in self.predictions if p.frame >= first.frame),
+                      tuple(e for e in self.trials if e['frame'] >= first.frame),
+                      player,
+                      tuple(f for f in self.forecasts if f.frame >= first.frame),
+                      tuple(s for s in self.studies if s.frame >= first.frame),
+                      self.cue_diagnostics,
+                      tuple(e for e in self.cue_events if e.get('frame', 0) >= first.frame),
+                      tuple(b for b in self.bursts if b.get('loss_frame', 0) >= first.frame),
+                      self.inputs_truncated or any(e.ms < first.ms for e in self.inputs),
+                      tuple(o for o in self.opportunities if o['frame'] >= first.frame), self.movement_keys)
+        pin = getattr(self, '_shadow_pin', None)
+        if pin is not None:
+            object.__setattr__(result, '_shadow_pin', pin)
+        return result
 
     @property
     def losses(self) -> list[Loss]:
@@ -135,6 +139,19 @@ class SceneState:
         return result
 
 
+@dataclass
+class _PendingObservation:
+    frame: int
+    ms: int
+    has_discrete_loss: bool
+    has_event: bool
+    cue_events: tuple[dict, ...] | None
+    cue_diagnostics: tuple[dict, ...] | None
+    boundary_clip: Clip | None = None
+    has_edges: bool | None = None
+    edge_tail_id: int | None = None
+
+
 class IncidentWindows:
     """Disjoint footage centered on a measurement or visual prediction. No execution timeouts."""
     PRE_MS = 8000  # Include the longest induction lead plus negative observations.
@@ -150,28 +167,79 @@ class IncidentWindows:
         self.ready: deque[Clip] = deque(maxlen=2)
         self.skipped = 0
         self.last_response = -1
+        self._pending: deque[_PendingObservation] = deque()
+        self._retained_samples: deque[Sample] = deque()
+        self._window_pin_token: int | None = None
+        self._window_pin_shadow = None
 
-    def observe(self, episode, state: SceneState):
-        sample = state.sample
-        last = episode.short.history[-1] if episode.short.history else None
-        response = bool(last and last['frame'] > self.last_response and last.get('presses')
-                        and last.get('reason') in ('intercept', 'key_prompt', 'learned_state', 'timed_guard', 'visual_trial'))
-        if response:
-            self.last_response = last['frame']
-        if sample.loss and sample.loss.decline_from is None:
+    @property
+    def earliest_retained_frame(self) -> int | None:
+        if self._retained_samples:
+            return self._retained_samples[0].frame
+        if self._pending:
+            return self._pending[0].frame
+        return None
+
+    def _release_window_pin(self) -> None:
+        if self._window_pin_token is not None and self._window_pin_shadow is not None:
+            self._window_pin_shadow.release_window_pin(self._window_pin_token)
+        self._window_pin_token = None
+        self._window_pin_shadow = None
+
+    def _ensure_window_pin(self, shadow, first_frame: int, last_frame: int) -> None:
+        if shadow is None or not shadow.has_history:
+            return
+        if self._window_pin_token is None:
+            self._window_pin_token = shadow.pin_window(first_frame, last_frame)
+            self._window_pin_shadow = shadow
+        else:
+            shadow.expand_window_pin(self._window_pin_token, last_frame)
+
+    def _prune_retained_samples(self) -> None:
+        if not self._pending:
+            self._retained_samples.clear()
+            return
+        anchor_ms = self.first_ms if self.first_ms is not None else self._pending[0].ms
+        keep_ms = anchor_ms - self.PRE_MS
+        while self._retained_samples and (
+            self._retained_samples[0].frame <= self.through or self._retained_samples[0].ms < keep_ms
+        ):
+            self._retained_samples.popleft()
+
+    def _apply_complete(self, episode, obs: _PendingObservation,
+                        *, shadow_hits: tuple[Prediction, ...] | None = None) -> None:
+        shadow = getattr(episode, 'shadow', None)
+        if shadow_hits is None:
+            shadow_hits = (
+                shadow.predictions_for_frame(obs.frame, window_token=self._window_pin_token)
+                if shadow is not None and shadow.has_history else ()
+            )
+        if obs.has_discrete_loss:
             self.has_loss = True
-        meaningful_forecast = bool(state.forecast and (state.forecast.validated or sample.level is not None))
-        if sample.loss or state.predictions or meaningful_forecast or response:
-            self.last_ms = sample.ms
+        if obs.has_event or shadow_hits:
+            self.last_ms = obs.ms
             if self.first_ms is None:
-                self.first_ms = sample.ms
+                self.first_ms = obs.ms
         if self.first_ms is None:
             return
         post_ms = self.LOSS_POST_MS if self.has_loss else self.POST_MS
         max_span_ms = self.LOSS_MAX_SPAN_MS if self.has_loss else self.MAX_SPAN_MS
-        if sample.ms-self.last_ms < post_ms and sample.ms-self.first_ms < max_span_ms:
+        if obs.ms-self.last_ms < post_ms and obs.ms-self.first_ms < max_span_ms:
             return
-        clip = episode.clip()
+        samples_override = (
+            tuple(s for s in self._retained_samples if s.frame <= obs.frame)
+            if self._retained_samples else None
+        )
+        clip = episode.clip(
+            through_frame=obs.frame,
+            cue_events=obs.cue_events,
+            cue_diagnostics=obs.cue_diagnostics,
+            wait_shadow=False,
+            samples_override=samples_override,
+            has_edges=obs.has_edges,
+            edge_tail_id=obs.edge_tail_id,
+            window_token=self._window_pin_token,
+        )
         prior = next((s.frame for s in reversed(clip.samples) if s.ms < self.first_ms-self.PRE_MS), -1)
         clip = clip.after(max(self.through, prior))
         if clip.losses or clip.predictions or clip.forecasts or clip.trials:
@@ -186,6 +254,87 @@ class IncidentWindows:
             self.ready.append(clip)
         else:
             self.skipped += 1
-        self.through = sample.frame
+        self.through = obs.frame
         self.first_ms = self.last_ms = None
         self.has_loss = False
+
+    def advance(self, episode) -> None:
+        """Process queued frame observations in original order as soon as their shadow evidence is complete."""
+        if not self._pending:
+            return
+        shadow = getattr(episode, 'shadow', None)
+        use_shadow = bool(shadow is not None and shadow.has_history)
+        earliest_incomplete = abandoned_from = None
+        hits_by_frame: dict[int, tuple[Prediction, ...]] | None = None
+        if use_shadow:
+            earliest_incomplete, abandoned_from, hits_by_frame = shadow.advance_snapshot(self._window_pin_token)
+        while self._pending:
+            head = self._pending[0]
+            if use_shadow:
+                if abandoned_from is not None and head.frame >= abandoned_from:
+                    break
+                if earliest_incomplete is not None and head.frame >= earliest_incomplete:
+                    break
+            self._pending.popleft()
+            self._apply_complete(
+                episode, head,
+                shadow_hits=(hits_by_frame.get(head.frame, ()) if hits_by_frame is not None else ()),
+            )
+        self._prune_retained_samples()
+        if not self._pending:
+            self._release_window_pin()
+        elif self._window_pin_token is not None and self._window_pin_shadow is not None:
+            pin_floor = self._retained_samples[0].frame if self._retained_samples else self._pending[0].frame
+            self._window_pin_shadow.advance_window_pin(self._window_pin_token, pin_floor)
+
+    _RESPONSE_REASONS = frozenset({'intercept', 'key_prompt', 'learned_state', 'timed_guard', 'visual_trial'})
+
+    def observe(self, episode, state: SceneState, *, cue_events: tuple[dict, ...] | None = None,
+                cue_diagnostics: tuple[dict, ...] | None = None, wait_shadow: bool = True):
+        sample = state.sample
+        response_frame = episode.latest_response_frame(
+            sample.frame, through_ms=sample.ms, after_frame=self.last_response, reasons=self._RESPONSE_REASONS,
+        )
+        response = response_frame is not None
+        if response:
+            self.last_response = response_frame
+        has_discrete_loss = bool(sample.loss and sample.loss.decline_from is None)
+        meaningful_forecast = bool(state.forecast and (state.forecast.validated or sample.level is not None))
+        has_event = bool(sample.loss or state.predictions or meaningful_forecast or response)
+        shadow = getattr(episode, 'shadow', None)
+        if wait_shadow and shadow is not None and shadow.has_history:
+            shadow.wait_through(sample.frame)
+        self.advance(episode)
+        complete_now = (
+            shadow is None or not shadow.has_history or shadow.is_complete_through(sample.frame)
+        )
+        if not self._pending and complete_now:
+            self._apply_complete(
+                episode,
+                _PendingObservation(
+                    sample.frame, sample.ms, has_discrete_loss, has_event,
+                    cue_events, cue_diagnostics,
+                ),
+            )
+            return
+        if not self._retained_samples:
+            anchor_ms = self.first_ms if self.first_ms is not None else sample.ms
+            keep_ms = anchor_ms - self.PRE_MS
+            for s in episode.frames:
+                if s.frame > self.through and s.ms >= keep_ms and s.frame <= sample.frame:
+                    self._retained_samples.append(s)
+            if not self._retained_samples or self._retained_samples[-1].frame < sample.frame:
+                self._retained_samples.append(sample)
+        elif self._retained_samples[-1].frame < sample.frame:
+            self._retained_samples.append(sample)
+        pin_first = self._retained_samples[0].frame
+        self._ensure_window_pin(shadow, pin_first, sample.frame)
+        has_edges = bool(episode.edges)
+        edge_tail_id = id(episode.edges[-1]) if has_edges else None
+        self._pending.append(
+            _PendingObservation(
+                sample.frame, sample.ms, has_discrete_loss, has_event,
+                cue_events, cue_diagnostics, None, has_edges, edge_tail_id,
+            )
+        )
+        self.advance(episode)

@@ -1,8 +1,6 @@
 """Actor policy choices and control-scoped wire schema for continuous play."""
 from __future__ import annotations
 
-from copy import deepcopy
-from functools import lru_cache
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -14,9 +12,10 @@ from ..realtime.icon_watch import IconSample, IconWatch
 from ..realtime.interception import Intercept
 from ..realtime.move_clock import GuardPlan
 from ..realtime.move_playbook import CounterProposal
-from ..realtime.policy import Contract, inline_schema
+from ..realtime.policy import Contract
 from ..realtime.short_horizon import Trial
 from .live_memory import Recall
+from .live_schema import _TOP_LEVEL_SIBLING_ORDER, live_tool
 from .spatial import MapObservation
 
 
@@ -28,9 +27,10 @@ class Decision(Contract):
     kind: Literal['drive', 'maintain', 'recall', 'done', 'debrief', 'blocked', 'needs_confirmation']
     summary: str = Field(min_length=1, max_length=240)
     drive: Drive | None = Field(default=None, description=(
-        'Locomotion/view/chunk/cues ONLY. NEVER nest guard, defer_guard, on_loss, intercept, arm_now, '
-        'reserve_cues, reuse_cues, or move_counters inside drive — place them at TOP LEVEL alongside kind and drive.'))
-    recall: Recall | None = None
+        'Drive controls ONLY (view/keys/drive-local fields). '
+        'NEVER nest top-level decision options inside drive — place them at TOP LEVEL alongside kind and drive.'))
+    recall: Recall | None = Field(default=None, description=(
+        'Top-level (sibling of drive): recorded policy selection for kind=recall.'))
     lesson: int | None = Field(default=None, ge=1, description='ID of the prior plan you apply here.')
     study_controls: bool = Field(default=False, description=(
         'Save THIS visible instruction page for full label recognition after release, even when leaving now.'))
@@ -38,47 +38,52 @@ class Decision(Contract):
     independent_chunk: bool = Field(default=False, description=(
         'A chunk issued while measuring a target inherits its confirmed loss condition. Set true only '
         'for independent actions that should continue unchanged after this target disappears.'))
-    trial: Trial | None = None
+    trial: Trial | None = Field(default=None, description=(
+        'Top-level (sibling of drive): short-horizon rule timing trial for this drive (or recall when available).'))
     defer_prompt: bool = Field(default=False, description='Disable short-Actor keycap responses for this drive.')
     defer_guard: bool = Field(default=False, description=(
-        'Disable short-horizon guard experiments for this policy. Mutually exclusive with guard.'))
+        'Top-level (sibling of drive): disable short-horizon guard experiments for this policy. '
+        'Mutually exclusive with guard.'))
     guard: GuardPlan | None = Field(default=None, description=(
-        'Default timing experiment for recognized attacks without a dedicated per-move counter. Choose control, '
-        'hold and acceptable lead range. Local experiments optimize within your bounds.'))
+        'Top-level (sibling of drive): default timing experiment for recognized attacks without a dedicated '
+        'per-move counter. Choose control, hold and acceptable lead range. Local experiments optimize within your bounds.'))
     move_counters: list[CounterProposal] = Field(default_factory=list, max_length=4, description=(
-        'Author or update dedicated per-move single- or multi-beat counters (e.g. beat 0 at_ms=0 block, '
-        'beat 1 at_ms=340 dodge) bound to specific move_id values in the move catalog.'))
+        'Top-level (sibling of drive): author or update dedicated per-move single- or multi-beat counters '
+        '(e.g. beat 0 at_ms=0 block, beat 1 at_ms=340 dodge) bound to specific move_id values in the move catalog.'))
     adopt_counters: list[int] = Field(default_factory=list, max_length=8, description=(
-        'Authorize proposed per-move counters by move_id from counter_proposals so they execute immediately.'))
+        'Top-level (sibling of drive): authorize proposed per-move counters by move_id from counter_proposals '
+        'so they execute immediately.'))
     intercept: Intercept | None = Field(default=None, description=(
-        'Local response to moving tracks projected to enter your chosen zone on fresh frames. '
-        'Optional after_clear only after a completed response and two clear samples. This drive only.'))
+        'Top-level (sibling of drive): local response to moving tracks projected to enter your chosen zone '
+        'on fresh frames. Optional after_clear only after a completed response and two clear samples. This drive only.'))
     reuse_intercept: bool = Field(default=False, description=(
-        'Re-arm the displayed intercept plan on new evidence only. Omit intercept.'))
+        'Top-level (sibling of drive): re-arm the displayed intercept plan on new evidence only. Omit intercept.'))
     on_loss: ActionChunk | None = Field(default=None, description=(
-        'One finite response (repeat MUST be false) on the next confirmed player meter drop. '
-        'ONLY valid with kind=drive or kind=recall — omit completely on maintain, debrief, done, or blocked. '
+        'Top-level (sibling of drive): one finite response (repeat MUST be false) on the next confirmed player '
+        'meter drop. ONLY valid with kind=drive (or recall when available) — omit completely on other kinds. '
         'This reacts after a measured loss, it does not predict the first hit.'))
     if_obstructed: ActionChunk | None = Field(default=None, description=(
-        'Alternative finite chunk you choose for this drive ONLY if the concurrent verifier already '
-        'confirms obstruction in THIS frame. Replaces drive.chunk. No waiting.'))
+        'Top-level (sibling of drive): alternative finite chunk you choose for this drive ONLY if the concurrent '
+        'verifier already confirms obstruction in THIS frame. Replaces drive.chunk. No waiting.'))
     remember_icons: list[IconSample] = Field(default_factory=list, max_length=8, description=(
         'Save distinct visible symbols from this review by new name for icon_watch. Local to this viewport.'))
     take_over: bool = Field(default=False, description=(
         'End the observed active_reaction now and apply this drive or recall. '
         'Keep the rule for future events. Does not withdraw a newer response.'))
     keep_trigger: bool = Field(default=False, description=(
-        'With a new drive, preserve the currently armed_entry trigger, its response and cues. '
-        'Only before onset. Do not include a new trigger or cues.'))
+        'Top-level (sibling of drive): with a new drive, preserve the currently armed_entry trigger, its response '
+        'and cues. Only before onset. Do not include a new trigger or cues.'))
     reuse_icons: bool = Field(default=False, description=(
         'Repeat only the previous icon_watch with this new drive. Omit drive.icon_watch.'))
     reuse_cues: bool = Field(default=False, description=(
-        'Use available_cues from the earlier run with this drive. Add reserve_cues=true to keep them.'))
+        'Top-level (sibling of drive): use available_cues from the earlier run with this drive. '
+        'Add reserve_cues=true to keep them.'))
     arm_now: list[int] = Field(default_factory=list, max_length=8, description=(
-        'Unique IDs for drive/recall only. Excludes keep_trigger and reuse_cues. Arm now without the historical gauge '
-        'gate, retaining visual conditions and responses. Set reserve_cues to retain across drives.'))
+        'Top-level (sibling of drive): unique IDs for drive (or recall when available). Excludes keep_trigger and '
+        'reuse_cues. Arm now without the historical gauge gate, retaining visual conditions and responses. '
+        'Set reserve_cues to retain across drives.'))
     reserve_cues: bool = Field(default=False, description=(
-        'Keep these cues across drives. Save [] to clear. '
+        'Top-level (sibling of drive): keep these cues across drives. Save [] to clear. '
         'Otherwise a drive without its own cues inherits the saved reactions.'))
     map_view: MapObservation | None = Field(default=None, description=(
         'On the current flat map only, record your position before acting. Reuse the same surface name.'))
@@ -143,136 +148,4 @@ class Decision(Contract):
         return drive
 
 
-def live_tool(controls, records=0, saved_cues=False, *, learning=False, trials=(), lesson=0, advice=False,
-              meter=False, reusable_intercept=False, signals=(), counter_ids=(), in_combat=True):
-    tool = deepcopy(_live_tool_schema(tuple(controls), records, saved_cues, learning, tuple(trials), lesson))
-    if not meter:
-        tool['parameters']['properties'].pop('on_loss', None)
-    if not reusable_intercept or 'intercept' not in tool['parameters']['properties']:
-        tool['parameters']['properties'].pop('reuse_intercept')
-    if not in_combat:
-        # Pure non-combat traversal keeps recall/on_gauge/cues/arm_now/on_loss/intercept/guard ready
-        # for immediate arena entry, while trimming heavy mid-combat schemas (move_counters/on_no_depletion).
-        props = tool['parameters']['properties']
-        props.pop('move_counters', None)
-        props['drive']['properties'].pop('on_no_depletion', None)
-    if signals and learning:
-        select = tool['parameters']['properties']['arm_now']
-        select.update(uniqueItems=True, maxItems=min(len(signals), 8))
-        select['items']['enum'] = list(signals)
-    else:
-        tool['parameters']['properties'].pop('arm_now')
-    if counter_ids and learning:
-        adopt = tool['parameters']['properties']['adopt_counters']
-        adopt.update(uniqueItems=True, maxItems=min(len(counter_ids), 8))
-        adopt['items']['enum'] = list(counter_ids)
-    else:
-        tool['parameters']['properties'].pop('adopt_counters', None)
-    if learning and advice:
-        tool['parameters']['required'].append('used_advice')
-    return tool
-
-
-@lru_cache(maxsize=16)
-def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool, learning: bool,
-                      trials: tuple[int, ...], lesson: int):
-    schema = inline_schema(Decision)
-    drive = inline_schema(Drive)
-    props = drive['properties']
-    keys = [key for key in props['keys']['items']['enum'] if key in controls]
-    if keys:
-        props['keys']['items']['enum'] = keys
-    else:
-        props['keys'] = dict(type='array', maxItems=0, items=dict(type='string'))
-        props.pop('keys_ms')
-        props.pop('travel')
-        props.pop('on_stillness')
-        props.pop('stillness_yaw', None)
-        props.pop('stillness_resume', None)
-    buttons = [k for k in controls if k.startswith('mouse_')]
-    if buttons:
-        props['button'] = dict(type='string', enum=buttons)
-    else:
-        for key in ('button', 'hold_ms', 'interval_ms'):
-            del props[key]
-    if 'move_relative' not in controls:
-        props['view'] = dict(type='string', enum=['pan'])
-        for key in ('target', 'yaw', 'pan_ms', 'pitch', 'pitch_enabled', 'turns', 'stillness_yaw'):
-            props.pop(key, None)
-    chunk_allowed = [c for c in controls if c != 'move_relative']
-    fields = schema['properties']
-    if not learning:
-        fields['kind']['enum'].remove('debrief')
-        fields.pop('used_advice')
-        fields.pop('study_controls')
-        fields.pop('defer_guard')
-        fields.pop('defer_prompt')
-    if not (learning and lesson):
-        fields.pop('lesson')
-    else:
-        fields['lesson'] = dict(type='integer', enum=[lesson], description='If applying the previous plan, cite its ID.')
-    for name in ('trial', 'if_obstructed', 'on_loss', 'intercept', 'guard', 'move_counters'):
-        if not (learning and chunk_allowed) or (name == 'trial' and not trials):
-            fields.pop(name, None)
-        else:
-            _restrict_controls(fields[name], chunk_allowed)
-    if not (learning and chunk_allowed):
-        fields.pop('adopt_counters', None)
-    if 'trial' in fields:
-        fields['trial'] = inline_schema(Trial)
-        fields['trial']['properties']['rule']['enum'] = list(trials)
-        _restrict_controls(fields['trial'], chunk_allowed)
-    if keys:
-        _restrict_controls(props['on_stillness'], chunk_allowed)
-    if not (saved_cues and chunk_allowed):
-        schema['properties'].pop('reuse_cues')
-    if not chunk_allowed:
-        schema['properties'].pop('reserve_cues')
-        schema['properties'].pop('reuse_icons')
-        schema['properties'].pop('keep_trigger')
-        props.pop('chunk_wait_ms')
-        fields.pop('independent_chunk')
-    for name in ('chunk', 'watch', 'icon_watch', 'cues', 'on_gauge', 'on_no_depletion'):
-        if chunk_allowed:
-            _restrict_controls(props[name], chunk_allowed)
-        else:
-            del props[name]
-    schema['properties']['drive'] = drive
-    if records and chunk_allowed:
-        choice = inline_schema(Recall)
-        choice['properties']['slot']['maximum'] = records - 1
-        _restrict_controls(choice, chunk_allowed)
-        schema['properties']['recall'] = choice
-    else:
-        schema['properties'].pop('recall')
-        schema['properties']['kind']['enum'].remove('recall')
-    return dict(type='function', name='live_game', strict=False, parameters=schema,
-                description='Update ongoing game controls from this viewport, or end the session.')
-
-
-def _restrict_controls(node, allowed):
-    if isinstance(node, dict):
-        fields = node.get('properties', {})
-        for key in ('control', 'fallback_control'):
-            if key in fields:
-                node_k = fields[key]
-                if 'anyOf' in node_k:
-                    for branch in node_k['anyOf']:
-                        if isinstance(branch, dict) and branch.get('type') == 'string':
-                            branch['enum'] = allowed
-                elif node_k.get('type') == 'string':
-                    node_k['enum'] = allowed
-        for key in ('companion', 'fallback_companion'):
-            if key in fields:
-                comp = fields[key]
-                if 'anyOf' in comp:
-                    for branch in comp['anyOf']:
-                        if isinstance(branch, dict) and branch.get('type') == 'string':
-                            branch['enum'] = allowed
-                elif comp.get('type') == 'string':
-                    comp['enum'] = allowed
-        for child in node.values():
-            _restrict_controls(child, allowed)
-    elif isinstance(node, list):
-        for child in node:
-            _restrict_controls(child, allowed)
+__all__ = ['Decision', 'LiveDecisionError', 'live_tool', '_TOP_LEVEL_SIBLING_ORDER']

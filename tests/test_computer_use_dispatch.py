@@ -103,7 +103,7 @@ def slow_hud(tmp_path):
         if payload['text'] == 'busy':
             blocked.set()
             assert resume.wait(4)
-        return dict(hud_visible=payload['visible'] and payload['text'] != 'failed')
+        return dict(ok=True, hud_visible=payload['visible'] and payload['text'] != 'failed')
     host = SimpleNamespace(command=command, mailbox=tmp_path, close=lambda: None)
     hud = DesktopOverlayHud(host_factory=lambda: host)
     try:

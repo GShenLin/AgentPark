@@ -183,7 +183,10 @@ def test_summary_differentiates_prior_lessons_from_current_advice():
                for i in range(1, 6)]
     actions.append(dict(decision=6, adopted=True, advice_source=5))
     examples = decisions_with_evidence(actions)
-    assert examples['prior_reviews'][0] == actions[0]
+    first = examples['prior_reviews'][0]
+    assert {k: first[k] for k in actions[0]} == actions[0]
+    assert first['subsequent_timing']['relation'] == 'insufficient_timing'
+    assert first['subsequent_timing']['reason'] == 'no_policy_dispatch'
     assert len(examples['prior_reviews']) == 2 and examples['live_advice'] == actions[-1:]
 
 

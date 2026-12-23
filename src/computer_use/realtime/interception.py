@@ -117,7 +117,8 @@ class Interception:
             return None
         if event['state'] == 'active':
             return None
-        if (event['state'] != 'finished' or not event['presses'] or event.get('yielded')
+        dispatched = bool(event.get('presses') or event.get('shared_presses'))
+        if (event['state'] != 'finished' or not dispatched or event.get('yielded')
                 or ms > event['sample_ms'] + plan.response.duration_ms + plan.lead_ms + 180):
             self.follow = None
             return None

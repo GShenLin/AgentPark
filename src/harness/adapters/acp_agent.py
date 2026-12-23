@@ -6,13 +6,19 @@ from pathlib import Path
 from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.mcp.harness_bridge import build_acp_mcp_servers
 from src.process_broker import (
+    BrokerBufferGapError,
     BrokerConflictError,
     BrokerStaleWriterError,
     BrokerStreamDisconnectedError,
     get_workspace_process_broker,
 )
 
-from ..acp_broker_attach import commit_versioned_broker_state, record_broker_acp_ready, try_attach_broker_acp_session
+from ..acp_broker_attach import (
+    commit_versioned_broker_state,
+    record_broker_acp_ready,
+    retire_desynchronized_broker_process,
+    try_attach_broker_acp_session,
+)
 from ..contracts import AcpStatePersistError
 from ..acp_client import AcpClient
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
@@ -53,10 +59,12 @@ class Adapter(ResidentCliAdapter):
         self.remote_directive = ''
         self._known_tool_calls: dict[str, dict] = {}
         self._known_resumed_tools: dict[str, dict] = {}
+        self._state_dirty: bool = False
 
     def open(self, request, argv, env, options, events):
         self._known_tool_calls = {}
         self._known_resumed_tools = {}
+        self._state_dirty = False
         target_id, selections = options
         TARGETS[target_id].configure_env(env)
         self.state_dir = request.state_dir
@@ -90,13 +98,26 @@ class Adapter(ResidentCliAdapter):
         detach_source = pending_ctx.values.get("detach_event") if pending_ctx is not None else None
         if broker is not None:
             existing = broker.inspect(process_key=process_key)
-            if existing is not None and try_attach_broker_acp_session(
-                self, broker, existing, target_id=target_id, selections=selections,
-                sig_hash=sig_hash, request=request, events=events,
-                startup_updates=startup_updates, detach_source=detach_source,
-            ):
-                return
+            recovered_from_gap = False
             if existing is not None:
+                try:
+                    if try_attach_broker_acp_session(
+                        self, broker, existing, target_id=target_id, selections=selections,
+                        sig_hash=sig_hash, request=request, events=events,
+                        startup_updates=startup_updates, detach_source=detach_source,
+                    ):
+                        self._state_dirty = False
+                        return
+                except BrokerBufferGapError as exc:
+                    retire_desynchronized_broker_process(
+                        self,
+                        broker,
+                        process_id=str(existing["process_id"]),
+                        reason=exc,
+                    )
+                    startup_updates.clear()
+                    recovered_from_gap = True
+            if existing is not None and not recovered_from_gap:
                 proc_id = str(existing["process_id"])
                 observed_gen = int(existing.get("writer_generation") or 1)
                 pending_claim = getattr(self, "pending_claim", None)
@@ -304,6 +325,7 @@ class Adapter(ResidentCliAdapter):
                 state_dir=request.state_dir,
                 on_after_commit=lambda: write_json(state, {'session_id': sid, 'cwd': request.cwd}),
             )
+            self._state_dirty = False
             (request.state_dir / BRANCH_SELECTIONS_FILENAME).unlink(missing_ok=True)
         else:
             write_json(state, {'session_id': sid, 'cwd': request.cwd})
@@ -323,6 +345,7 @@ class Adapter(ResidentCliAdapter):
 
     def _handle_state_update(self, kind: str, update: dict) -> None:
         if self.session_state is not None and self.session_state.apply_update(kind, update):
+            self._state_dirty = True
             if self.state_dir is not None and not getattr(self.client, "is_broker_backed", False):
                 try:
                     self.session_state.save(self.state_dir)
@@ -331,6 +354,7 @@ class Adapter(ResidentCliAdapter):
 
     def _handle_pending_tools_update(self, pending_tools: dict) -> None:
         if self.session_state is not None and self.session_state.set_pending_tools(pending_tools):
+            self._state_dirty = True
             if self.state_dir is not None and not getattr(self.client, "is_broker_backed", False):
                 try:
                     self.session_state.save(self.state_dir)
@@ -339,6 +363,15 @@ class Adapter(ResidentCliAdapter):
 
     def _commit_broker_state(self) -> None:
         commit_versioned_broker_state(self.client, self.session_state, self.state_dir)
+        self._state_dirty = False
+
+    def _checkpoint_broker_state(self) -> None:
+        if self.client is None or not getattr(self.client, "is_broker_backed", False):
+            return
+        if self._state_dirty or int(getattr(self.client, "broker_state_version", 0) or 0) == 0:
+            self._commit_broker_state()
+            return
+        self.client.commit_broker_progress()
 
     def _check_broker_transport(self) -> None:
         if self.client is None or not getattr(self.client, "is_broker_backed", False):
@@ -354,6 +387,7 @@ class Adapter(ResidentCliAdapter):
         fields_by_id = {item['id']: dict(item) for item in self.session_state.controls}
         updated = apply_control_value(self.client, self.session_id, fields_by_id, config_id, value)
         self.session_state.apply_control_result(list(updated.values()), config_id, value)
+        self._state_dirty = True
         self._commit_broker_state()
         return self.session_state.to_dict()
 
@@ -423,5 +457,6 @@ class Adapter(ResidentCliAdapter):
             tool_calls=self._known_tool_calls,
             resumed_tools=self._known_resumed_tools,
             on_commit_broker_state=self._commit_broker_state,
+            on_checkpoint_broker_state=self._checkpoint_broker_state,
         )
         return result

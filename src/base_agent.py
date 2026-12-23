@@ -19,8 +19,10 @@ from src.providers.provider_pressure import record_provider_token_usage
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
 from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
 from src.providers.provider_runtime_events import emit_provider_runtime_notice
+from src.providers.provider_message_policy import ProviderMessagePolicy
 from src.providers.provider_message_policy import ProviderMessagePolicyMixin
 from src.tool.base_tool import BaseTool
+from src.tool.tool_non_retryable_warning import build_non_retryable_tool_warning
 from src.tool_failure_memory_notice import ToolFailureMemoryNoticeMixin
 from src.tool_context_compaction.tool_context_compaction_gate import ToolContextCompactionGateMixin
 from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
@@ -411,38 +413,25 @@ class BaseAgent(
         return result
 
     def _build_non_retryable_tool_warning(self, tool_name, cleaned_result):
-        if not isinstance(cleaned_result, str):
-            return None
-        try:
-            payload = json.loads(cleaned_result)
-        except Exception:
-            return None
-        if not isinstance(payload, dict):
-            return None
-
-        status = str(payload.get("status") or "").strip().lower()
-        retryable = payload.get("retryable")
-        blocked_status = {"blocked", "locked", "locked_or_readonly", "permission_denied"}
-        if retryable is False or status in blocked_status:
-            reason = (
-                str(payload.get("error") or payload.get("reason") or payload.get("hint") or status).strip()
-            )
-            safe_tool_name = str(tool_name or payload.get("tool") or "tool")
-            return (
-                f"Tool {safe_tool_name} returned a non-retryable result ({status or 'error'}). "
-                f"Reason: {reason}. Do not retry this call until external conditions change."
-            )
-        return None
+        return build_non_retryable_tool_warning(tool_name, cleaned_result)
 
     def _append_tool_execution_messages_then_warnings(self, executions, *, message_role="tool"):
         if message_role not in {"tool", "function"}:
             raise ValueError("Tool execution message role must be 'tool' or 'function'.")
+        execution_list = executions if isinstance(executions, list) else []
+        batch_id = ProviderMessagePolicy.new_tool_batch_id()
+        ProviderMessagePolicy.tag_tool_batch_assistant_message(getattr(self, "messages", None), execution_list, batch_id)
         non_retry_warnings = []
         image_messages = []
-        for execution in executions if isinstance(executions, list) else []:
-            self.Message(
+        for execution in execution_list:
+            receipt_id = ProviderMessagePolicy.new_tool_receipt_id()
+            ProviderMessagePolicy.record_tagged_message(
+                self,
+                self.Message,
                 message_role,
                 execution.cleaned_result,
+                batch_id=batch_id,
+                receipt_id=receipt_id,
                 tool_call_id=execution.call_id,
                 name=execution.func_name,
             )
@@ -451,9 +440,15 @@ class BaseAgent(
                 execution.cleaned_result,
             )
             if non_retry_warn:
-                non_retry_warnings.append(non_retry_warn)
+                non_retry_warnings.append((receipt_id, non_retry_warn))
             image_messages.extend(execution.images)
 
-        for non_retry_warn in non_retry_warnings:
-            self.RuntimeInstruction(non_retry_warn)
+        for receipt_id, non_retry_warn in non_retry_warnings:
+            ProviderMessagePolicy.record_tagged_message(
+                self,
+                self.RuntimeInstruction,
+                non_retry_warn,
+                batch_id=batch_id,
+                receipt_id=receipt_id,
+            )
         return image_messages

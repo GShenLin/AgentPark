@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 import uuid
 
 from src.process_broker import (
     BrokerCommitUncertainError,
+    BrokerConflictError,
     BrokerStaleWriterError,
     BrokerStreamDisconnectedError,
 )
@@ -347,6 +349,49 @@ def try_attach_broker_acp_session(
         client.detach(ack_cursor=False)
         adapter.client = None
         raise
+
+
+def retire_desynchronized_broker_process(
+    adapter,
+    broker,
+    *,
+    process_id: str,
+    reason: Exception,
+) -> None:
+    """Retire an exclusively claimed Broker child whose stdout ring buffer has an irrecoverable gap.
+
+    Uses writer_generation fencing (force_admin=False) so a superseded control plane can never
+    terminate a process claimed by another control plane.
+    """
+    own_gen = getattr(adapter, "owned_broker_generation", None)
+    if getattr(adapter, "owned_broker_process_id", "") != process_id or own_gen is None:
+        raise reason
+    try:
+        closed = broker.close_process(
+            process_id=process_id,
+            writer_generation=int(own_gen),
+            force_admin=False,
+        )
+    except BrokerStaleWriterError:
+        adapter.superseded_process_id = process_id
+        adapter.pending_claim = None
+        raise
+    if not closed:
+        refreshed = broker.inspect(process_id=process_id)
+        if refreshed is not None and (refreshed.get("alive") or refreshed.get("close_failed")):
+            raise BrokerConflictError(
+                f"Failed to retire desynchronized Broker ACP process {process_id} after buffer gap: {reason}"
+            ) from reason
+    adapter.owned_broker_process_id = ""
+    adapter.owned_broker_generation = None
+    adapter.pending_claim = None
+    adapter.session_state = None
+    adapter.session_id = None
+    print(
+        f"[acp-agent] retired desynchronized broker process {process_id} after stdout buffer gap "
+        f"({reason}); restarting session.",
+        file=sys.stderr,
+    )
 
 
 def record_broker_acp_ready(

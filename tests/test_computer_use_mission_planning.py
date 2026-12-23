@@ -26,8 +26,10 @@ def campaign():
     obj.calls = 9
     obj.options = LearningOptions(rounds=5)
     obj.cancel = NS(is_set=lambda: False)
-    obj.run = NS(steering=NS(revision=2), token=NS(reason=None))
+    obj.run = NS(steering=NS(revision=2), token=NS(reason=None), teaching=NS(since=lambda _: ()))
     obj.steering = 2
+    obj.teaching_cursor = 0
+    obj.stop = None
     obj.rounds = [dict(status='stalled', review=dict(source='A', debrief=dict(change='old path'))),
                   dict(status='stalled')]
     return obj
@@ -222,12 +224,17 @@ def test_not_reactivated_after_player_input_error_or_focus_loss():
     obj.cancel.check = lambda: None
     obj.target = {}
     obj.owner = 'owner'
+    obj.guard = NS(session=lambda *a, **kw: nullcontext())
 
     def changed(*args):
         from src.computer_use.contracts import ComputerUseError
         raise ComputerUseError('The game is no longer foreground.')
 
-    obj.service = NS(call=changed)
+    obj.service = NS(
+        call=changed,
+        access=lambda cancel: nullcontext(),
+        backend=NS(resolve=lambda window: dict(window, is_foreground=True)),
+    )
     assert obj.refresh(None) is None
     assert obj.stop == 'foreground_verification_failed'
 

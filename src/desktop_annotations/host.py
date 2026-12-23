@@ -1,6 +1,7 @@
 """Own one native Tauri overlay via atomic local mailboxes, without a web server."""
 import json
 import os
+import re
 import subprocess
 import threading
 import uuid
@@ -14,6 +15,26 @@ from src.desktop_host import (
 )
 
 
+_LEASE_MAILBOX_FILES = frozenset({
+    'command.tmp',
+    'command.json',
+    'stop.tmp',
+    'stop.json',
+    'pause.tmp',
+    'pause.json',
+})
+_LEASE_RESPONSE_FILE_RE = re.compile(r'response-(?:ready|fatal|[0-9a-f]{32})\.(?:json|tmp)')
+
+
+def _is_lease_mailbox_file(name: str) -> bool:
+    return name in _LEASE_MAILBOX_FILES or _LEASE_RESPONSE_FILE_RE.fullmatch(name) is not None
+
+
+def _combine_startup_and_cleanup_error(exc: Exception, cleanup_exc: Exception) -> RuntimeError:
+    primary = str(exc) if isinstance(exc, RuntimeError) else f'{type(exc).__name__}: {exc}'
+    return RuntimeError(f'{primary}; 桌面标注清理失败：{cleanup_exc}')
+
+
 class AnnotationHost:
     def __init__(self, root: Path):
         self.identity = uuid.uuid4().hex
@@ -24,48 +45,111 @@ class AnnotationHost:
             raise RuntimeError(f'桌面运行环境未安装，请运行 {DESKTOP_HOST_SETUP_HINT}。')
         env = desktop_host_env(root)
         self._lock = threading.Lock()
+        self.process = None
         self.mailbox = root / '.runtime/annotations' / self.identity
-        self.mailbox.mkdir(parents=True)
-        log_path = root / '.runtime/desktop-annotations.log'
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open('ab') as log:
-            self.process = subprocess.Popen(
-                [str(executable), f'--annotation-id={self.identity}', f'--owner-pid={os.getpid()}'],
-                cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+        self.mailbox.parent.mkdir(parents=True, exist_ok=True)
+        self.mailbox.mkdir(exist_ok=False)
         try:
+            log_path = root / '.runtime/desktop-annotations.log'
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open('ab') as log:
+                self.process = subprocess.Popen(
+                    [str(executable), f'--annotation-id={self.identity}', f'--owner-pid={os.getpid()}'],
+                    cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             ready = self._receive('ready', 15)
             self.displays = ready['displays']
-        except BaseException:
-            self.close()
+        except BaseException as exc:
+            try:
+                self.close()
+            except Exception as cleanup_exc:
+                if isinstance(exc, Exception):
+                    raise _combine_startup_and_cleanup_error(exc, cleanup_exc) from cleanup_exc
+                exc.add_note(f'桌面标注清理失败：{cleanup_exc}')
+                raise exc from cleanup_exc
             raise
+
+    def _read_reply_once(self, response: Path, fatal: Path, identity: str):
+        path = fatal if fatal.exists() else response
+        raw = path.read_text(encoding='utf-8')
+        result = json.loads(raw)
+        if result.get('id') == 'fatal':
+            raise RuntimeError(result.get('error') or '桌面标注没有确认操作成功。')
+        if result.get('id') == identity:
+            if result.get('ok') is not True:
+                raise RuntimeError(result.get('error') or '桌面标注没有确认操作成功。')
+            return result
+        return None
+
+    def _raise_if_fatal_reply(self, fatal: Path, deadline: float) -> None:
+        while True:
+            try:
+                if not fatal.exists():
+                    return
+                raw = fatal.read_text(encoding='utf-8')
+            except FileNotFoundError:
+                return
+            except PermissionError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise exc
+                time.sleep(min(0.03, remaining))
+            else:
+                result = json.loads(raw)
+                if result.get('id') == 'fatal':
+                    raise RuntimeError(result.get('error') or '桌面标注没有确认操作成功。')
+                return
+
+    def _raise_if_final_error_reply(
+        self,
+        response: Path,
+        fatal: Path,
+        identity: str,
+        deadline: float,
+    ) -> None:
+        while True:
+            try:
+                self._read_reply_once(response, fatal, identity)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise exc
+                time.sleep(min(0.03, remaining))
 
     def _receive(self, identity, timeout):
         deadline = time.monotonic() + timeout
         response = self.mailbox / f'response-{identity}.json'
         fatal = self.mailbox / 'response-fatal.json'
-        pending = None
         while time.monotonic() < deadline:
             try:
-                path = fatal if fatal.exists() else response
-                raw = path.read_text(encoding='utf-8')
-            except (FileNotFoundError, PermissionError) as exc:
+                result = self._read_reply_once(response, fatal, identity)
+            except (FileNotFoundError, PermissionError):
                 # Wait for the same acknowledgement. Never resend the command.
-                if isinstance(exc, PermissionError):
-                    pending = exc
+                pass
             else:
-                pending = None
-                result = json.loads(raw)
-                if result.get('id') == 'fatal' or result.get('id') == identity:
-                    if result.get('ok') is not True:
-                        raise RuntimeError(result.get('error') or '桌面标注没有确认操作成功。')
+                if result is not None:
+                    exited = self.process.poll() is not None
+                    self._raise_if_fatal_reply(fatal, deadline)
+                    if exited:
+                        raise RuntimeError('桌面标注进程已退出，请重新开启。')
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError('桌面标注未在限定时间内确认，请重新开启。')
                     return result
             if self.process.poll() is not None:
+                self._raise_if_final_error_reply(response, fatal, identity, deadline)
                 raise RuntimeError('桌面标注进程已退出，请重新开启。')
-            time.sleep(0.03)
-        if pending:
-            raise pending
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.03, remaining))
+        exited = self.process.poll() is not None
+        self._raise_if_final_error_reply(response, fatal, identity, deadline)
+        if exited:
+            raise RuntimeError('桌面标注进程已退出，请重新开启。')
         raise RuntimeError('桌面标注未在限定时间内确认，请重新开启。')
 
     def command(self, payload):
@@ -91,17 +175,16 @@ class AnnotationHost:
 
     def close(self):
         # Terminate only this lease's native host, including in-flight renders.
-        if self.process.poll() is None:
-            self.process.terminate()
+        process = getattr(self, 'process', None)
+        if process is not None and process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(timeout=3)
+                process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=3)
-        for path in self.mailbox.glob('response-*'):
-            if path.suffix in ('.tmp', '.json'):
-                path.unlink(missing_ok=True)
-        for name in ('command.tmp', 'command.json', 'stop.tmp', 'stop.json'):
-            (self.mailbox / name).unlink(missing_ok=True)
+                process.kill()
+                process.wait(timeout=3)
         if self.mailbox.exists():
+            for path in list(self.mailbox.iterdir()):
+                if _is_lease_mailbox_file(path.name) and not path.is_symlink() and path.is_file():
+                    path.unlink(missing_ok=True)
             self.mailbox.rmdir()

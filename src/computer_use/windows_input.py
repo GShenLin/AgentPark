@@ -8,6 +8,7 @@ import time
 
 from src.runtime_cancellation import raise_if_cancel_requested, sleep_with_cancel
 from .contracts import ComputerUseError, integer
+from .input_send_telemetry import record_send as _record_send
 
 
 ULONG_PTR = ctypes.c_size_t
@@ -86,33 +87,33 @@ def key_event(vk=0, scan=0, flags=0):
     native_cu = _native_input()
     if native_cu is not None and native_cu.send_key_event is not None:
         try:
-            native_cu.send_key_event(int(vk), int(scan), int(flags))
+            _record_send('key_event', lambda: native_cu.send_key_event(int(vk), int(scan), int(flags)))
             return
         except RuntimeError as exc:
             raise ComputerUseError(str(exc)) from exc
-    send(INPUT(1, INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
+    _record_send('key_event', lambda: send(INPUT(1, INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, AGENTPARK_INPUT_SIGNATURE)))))
 
 
 def mouse_event(flags, data=0):
     native_cu = _native_input()
     if native_cu is not None and native_cu.send_mouse_event is not None:
         try:
-            native_cu.send_mouse_event(int(flags), int(data) & 0xFFFFFFFF)
+            _record_send('mouse_event', lambda: native_cu.send_mouse_event(int(flags), int(data) & 0xFFFFFFFF))
             return
         except RuntimeError as exc:
             raise ComputerUseError(str(exc)) from exc
-    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
+    _record_send('mouse_event', lambda: send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, AGENTPARK_INPUT_SIGNATURE)))))
 
 
 def move_relative(dx: int, dy: int) -> None:
     native_cu = _native_input()
     if native_cu is not None and native_cu.send_move_relative is not None:
         try:
-            native_cu.send_move_relative(int(dx), int(dy))
+            _record_send('move_relative', lambda: native_cu.send_move_relative(int(dx), int(dy)))
             return
         except RuntimeError as exc:
             raise ComputerUseError(str(exc)) from exc
-    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, _MOUSEEVENTF_MOVE, 0, AGENTPARK_INPUT_SIGNATURE))))
+    _record_send('move_relative', lambda: send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, _MOUSEEVENTF_MOVE, 0, AGENTPARK_INPUT_SIGNATURE)))))
 
 
 def move_cursor(point):
@@ -120,22 +121,24 @@ def move_cursor(point):
     native_cu = _native_input()
     if native_cu is not None and native_cu.send_move_cursor is not None:
         try:
-            native_cu.send_move_cursor(int(point[0]), int(point[1]))
+            _record_send('move_cursor', lambda: native_cu.send_move_cursor(int(point[0]), int(point[1])))
             return
         except RuntimeError as exc:
             raise ComputerUseError(str(exc)) from exc
-    user32 = _input_api()
-    vx = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
-    vy = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
-    vw = max(1, user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
-    vh = max(1, user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN))
-    # Map physical pixel center to [0, 65535] virtual desktop space.
-    dx = round((point[0] - vx + 0.5) * 65535 / vw)
-    dy = round((point[1] - vy + 0.5) * 65535 / vh)
-    dx = max(0, min(65535, dx))
-    dy = max(0, min(65535, dy))
-    flags = _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
-    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
+    def _fallback():
+        user32 = _input_api()
+        vx = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
+        vy = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
+        vw = max(1, user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
+        vh = max(1, user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN))
+        # Map physical pixel center to [0, 65535] virtual desktop space.
+        dx = round((point[0] - vx + 0.5) * 65535 / vw)
+        dy = round((point[1] - vy + 0.5) * 65535 / vh)
+        dx = max(0, min(65535, dx))
+        dy = max(0, min(65535, dy))
+        flags = _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
+        send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, flags, 0, AGENTPARK_INPUT_SIGNATURE))))
+    _record_send('move_cursor', _fallback)
 
 
 def literal_text(text, cancel, guard):

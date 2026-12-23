@@ -16,6 +16,7 @@ from .icon_watch import IconHit, IconWatch
 from .motion_evidence import MovementSample
 from .pan_path import PanStep, validate_turns
 from .policy import Box, Contract, Match
+from .prompt_gate import ChunkPrompt, PromptGateReading
 
 # Limit frame age for new device edges and captured observations independently.
 LIVE_EDGE_MAX_AGE = 0.180
@@ -95,6 +96,15 @@ class Drive(Contract):
     chunk_wait_ms: int | None = Field(default=None, ge=0, description=(
         'If input is occupied, discard this unstarted chunk after this much delay. '
         'Zero requires immediate availability. Omit to allow waiting until superseded.'))
+    chunk_requires_unchanged: bool = Field(default=False, description=(
+        'Set true ONLY for a finite one-shot chunk (repeat=false) that depends on the observed scene state '
+        'remaining unchanged. Skips only this unstarted chunk if a confirmed meter drop or status change '
+        'occurs after capture before its first press, keeping keys, camera, and local reactions active.'))
+    chunk_prompt: ChunkPrompt | None = Field(default=None, description=(
+        'Set ONLY for a finite one-shot chunk (repeat=false) that depends on a currently visible framed '
+        'single-key prompt. Fresh perception frames verify the prompt is still present before the chunk '
+        'starts and skip only this unstarted chunk (requesting re-observation) if it disappears or changes, '
+        'keeping keys, camera, and local reactions active. Omit for promptless probes or ordinary actions.'))
     watch: WatchTrigger | None = None
     icon_watch: IconWatch | None = Field(default=None, description=(
         'Respond locally to named visual examples, even when their positions change. '
@@ -182,6 +192,13 @@ class Drive(Contract):
                 raise ValueError('Observe a control from the entry action or the current chunk.')
         if self.chunk_wait_ms is not None and self.chunk is None:
             raise ValueError('chunk_wait_ms requires a chunk.')
+        if self.chunk_requires_unchanged and (self.chunk is None or self.chunk.repeat):
+            raise ValueError('chunk_requires_unchanged requires a finite chunk.')
+        if self.chunk_prompt is not None:
+            if self.chunk is None or self.chunk.repeat:
+                raise ValueError('chunk_prompt requires a finite chunk.')
+            if self.chunk_prompt.control not in self.chunk.controls_used():
+                raise ValueError('chunk_prompt.control must be used by drive.chunk.')
         if self.travel and not self.keys:
             raise ValueError('Travel requires movement keys.')
         if self.on_stillness and (not self.travel or self.on_stillness.repeat):
@@ -215,6 +232,10 @@ class Drive(Contract):
             required.add(self.button)
         if self.chunk:
             required.update(self.chunk.controls_used())
+        if self.chunk_prompt is not None:
+            required.add(self.chunk_prompt.control)
+            if self.chunk_prompt.region is not None:
+                self.chunk_prompt.region.check(scope.area.width, scope.area.height)
         if self.on_stillness:
             required.update(self.on_stillness.controls_used())
         if self.watch:
@@ -281,8 +302,7 @@ def resolve_wanted_controls(
     automatic_steps: bool = True,
     origins: dict[str, str] | None = None,
 ) -> tuple[list[str], float]:
-    """Compute wanted controls for this 125Hz tick, including camera-aligned attack facing and arrival auto-brake."""
-    wanted: list[str] = []
+    """Compute wanted controls for this 125Hz tick, arbitrating opposing directions by source priority."""
     forward, left, right = directions.forward, directions.left, directions.right
     box_h = match.box_norm[3] if (match is not None and match.box_norm is not None) else 0.0
     near_feet = match is not None and match.offset_y is not None and match.offset_y >= 0.24
@@ -290,40 +310,68 @@ def resolve_wanted_controls(
         d.view == 'track' and d.button is None and found and match is not None
         and (match.scale_ratio >= 1.65 if d.travel else (match.scale_ratio >= 1.40 or box_h >= 0.26 or near_feet))
     )
-    if not suppress_move and not keys_expired:
-        wanted.extend(k for k in d.keys if not (arrived and k == forward))
-        # 125Hz local obstacle sidestep: when running straight forward ('w') into a tree trunk or prop
-        # (stuck=True, not arrived, no explicit strafe), glide around its edge instead of pushing blindly.
-        if (
-            automatic_steps and not arrived and match is not None and match.stuck and forward in wanted
-            and d.view != 'search' and d.yaw == 0 and not d.turns
-            and not {left, right}.intersection(wanted)
-        ):
-            sides = (left, right) if match.offset is not None and match.offset < 0 else (right, left)
-            side = next((k for k in sides if k and k in scope_controls), None)
-            if side:
-                wanted.append(side)
+
+    # Arbitrate opposing pairs from Directions.opposing by source priority:
+    # active chunk (reflex takeover or timed chunk step) > policy keys > button > automatic helpers.
+    chunk_blocked = directions.conflicting(chunk_controls)
+    active_chunk = [ctrl for ctrl in sorted(chunk_controls) if ctrl not in chunk_blocked]
+
+    raw_keys = [] if (suppress_move or keys_expired) else [k for k in d.keys if not (arrived and k == forward)]
+    keys_self_blocked = directions.conflicting(raw_keys).intersection(raw_keys)
+    active_keys = [k for k in raw_keys if k not in chunk_blocked and k not in keys_self_blocked]
+    keys_blocked = directions.conflicting(active_keys)
+
+    button_active = bool(button and (now < release_at if button in down else now >= next_press))
+    active_button = (
+        button if button_active and button not in chunk_blocked and button not in keys_blocked else None
+    )
+    explicit_blocked = chunk_blocked | keys_blocked | (
+        directions.conflicting((active_button,)) if active_button else frozenset()
+    )
+    explicit_controls = set(active_keys) | set(active_chunk) | ({active_button} if active_button else set())
+
+    auto_controls: list[str] = []
+    allow_auto = automatic_steps and not suppress_move and not is_reflex_chunk
+    # 125Hz local obstacle sidestep: when running straight forward into a prop
+    # (stuck=True, not arrived, no explicit lateral input, not under a reflex takeover), glide around its edge.
+    if (
+        allow_auto and not keys_expired and not arrived and match is not None and match.stuck
+        and forward in active_keys and d.view != 'search' and d.yaw == 0 and not d.turns
+        and not {left, right}.intersection(explicit_controls)
+    ):
+        sides = (left, right) if match.offset is not None and match.offset < 0 else (right, left)
+        side = next((k for k in sides if k and k in scope_controls and k not in explicit_blocked), None)
+        if side:
+            auto_controls.append(side)
+
     can_align = (
-        automatic_steps and not suppress_move and not directions.keys.intersection(d.keys)
+        allow_auto and not directions.keys.intersection(d.keys)
+        and not directions.keys.intersection(chunk_controls)
+        and forward not in explicit_blocked
         and forward in scope_controls and d.view != 'search' and d.button is not None
     )
     if can_align and button and button not in down and now >= next_press:
         if d.view == 'track' or abs(yaw_since_move) >= FACING_YAW_THRESHOLD:
             facing_align_until = max(facing_align_until, now + FACING_ALIGN_HOLD_SEC)
-    if can_align and now < facing_align_until and forward not in wanted:
-        wanted.append(forward)
+    if can_align and now < facing_align_until and forward not in active_keys and forward not in auto_controls:
+        auto_controls.append(forward)
+
+    wanted: list[str] = [*active_keys, *auto_controls]
     if origins is not None:
-        origins.update((k, 'keys' if k in d.keys else 'automatic') for k in wanted)
-    for ctrl in sorted(chunk_controls):
+        origins.update((k, 'keys') for k in active_keys)
+        origins.update((k, 'automatic') for k in auto_controls)
+    for ctrl in active_chunk:
         if origins is not None:
             origins[ctrl] = 'shared' if ctrl in wanted else 'chunk'
-
         if ctrl not in wanted:
             wanted.append(ctrl)
-    if button and button not in wanted and (now < release_at if button in down else now >= next_press):
-        wanted.append(button)
-        if origins is not None:
-            origins[button] = 'button'
+    if active_button:
+        if active_button not in wanted:
+            wanted.append(active_button)
+            if origins is not None:
+                origins[active_button] = 'button'
+        elif origins is not None:
+            origins[active_button] = 'shared'
     return wanted, facing_align_until
 
 
@@ -368,3 +416,4 @@ class DriveMatch(Match):
     counts_per_revolution: int | None = None
     panorama_matches: int = 0
     gauge: GaugeReading | None = None
+    prompt_gate: PromptGateReading | None = None

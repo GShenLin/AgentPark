@@ -62,7 +62,7 @@ def test_hud_stop_mailbox_triggers_interrupt_token_quickly(tmp_path):
 
         def command(self, payload):
             self.commands.append(payload)
-            return {'ok': True}
+            return {'ok': True, 'hud_visible': bool(payload.get('visible'))}
 
         def close(self):
             self.closed = True
@@ -76,7 +76,9 @@ def test_hud_stop_mailbox_triggers_interrupt_token_quickly(tmp_path):
         assert host.commands[-1]['visible'] is True
 
         started = time.monotonic()
-        (tmp_path / 'stop.json').write_text(json.dumps({'id': 'stop-1', 'reason': 'hud_stop_button'}), encoding='utf-8')
+        stop_tmp = tmp_path / 'stop.tmp'
+        stop_tmp.write_text(json.dumps({'id': 'stop-1', 'reason': 'hud_stop_button'}), encoding='utf-8')
+        stop_tmp.replace(tmp_path / 'stop.json')
         deadline = started + 0.5
         while not token.is_triggered and time.monotonic() < deadline:
             time.sleep(0.01)

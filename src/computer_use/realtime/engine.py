@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextvars import copy_context
+import inspect
 import os
 import threading
 from time import perf_counter, sleep
@@ -11,7 +12,9 @@ from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requ
 from ..action_inputs import ActionInputs
 from ..contracts import ComputerUseError, ForegroundLost
 from ..human_guard import HumanInterruptToken
+from ..input_send_telemetry import bind_send_recorder
 from .capture import Frame, MAX_FRAME_AGE
+from .engine_diagnostics import EngineDiagnostics
 from .feedback import Feedback
 from .policy import Signal, Tracker, Tuning
 from .scheduler import ReflexDevice
@@ -75,6 +78,10 @@ class ReflexEngine:
         self.verified_through = self.requested_through = 0.
         self.probe_skips = 0
         self.expired_evaluations = 0
+        self._diag = EngineDiagnostics()
+
+    def diagnostics(self, now: float | None = None) -> dict:
+        return self._diag.safe_snapshot(self, now)
 
     def _wake(self):
         # A low-level Windows hook can signal cancellation while SendInput is
@@ -124,8 +131,8 @@ class ReflexEngine:
                     self.signal = None
                     self.condition.wait_for(lambda: self.cancel.is_set() or not self.pause_token.is_paused, 0.05)
                 continue
-            started = perf_counter()
-            checked, controls = inputs.snapshot(live=True)
+            with self._diag.probe as started:
+                checked, controls = inputs.snapshot(live=True)
             if self.cancel.is_set():
                 return
             if not controls['player_available']:
@@ -187,6 +194,7 @@ class ReflexEngine:
                     max(0., started+probe_interval-perf_counter()))
 
     def _perceive(self, detector, tracker: Tracker | None):
+        accepts_seq = 'frame_seq' in inspect.signature(detector.detect).parameters
         while not self.cancel.is_set():
             frame = self.stream.frames.take(.025)
             if frame is None:
@@ -196,7 +204,12 @@ class ReflexEngine:
                         or not self.context or frame.captured < self.valid_from):
                     continue
                 revision, tuning = self.revision, self.tuning
-            match, roi = detector.detect(frame.pixels)
+            self._diag.note_frame(frame.seq)
+            with self._diag.detect:
+                match, roi = (
+                    detector.detect(frame.pixels, frame_seq=frame.seq)
+                    if accepts_seq else detector.detect(frame.pixels)
+                )
             with self.condition:
                 if self.cancel.is_set() or revision != self.revision or self.awaiting_foreground or not self.context:
                     continue
@@ -260,7 +273,8 @@ class ReflexEngine:
                 break
             if now >= next_check:
                 try:
-                    device.check()
+                    with self._diag.check:
+                        device.check()
                 except ForegroundLost:
                     if not self.wait_on_focus_loss:
                         raise
@@ -295,11 +309,14 @@ class ReflexEngine:
                     self.condition.wait(0.05)
                     continue
                 if now-(self.feedback.last or self.origin) > 2:
-                    raise ComputerUseError('No fresh evaluation for two seconds; session stopped.')
+                    raise ComputerUseError(
+                        f'No fresh evaluation for two seconds; session stopped.{self._diag.safe_stall_suffix(self, now)}'
+                    )
                 if self.context and now-self.context[0] > self.probe_limit:
                     self.signal = None
                 try:
-                    scheduler.tick(self.signal, self.revision, self.tuning, expired)
+                    with self._diag.tick:
+                        scheduler.tick(self.signal, self.revision, self.tuning, expired)
                 except ForegroundLost:
                     if not self.wait_on_focus_loss:
                         raise
@@ -343,7 +360,7 @@ class ReflexEngine:
                 workers=(), finish_on_cap=False, on_final_frame: Callable[[Frame], None] | None = None) -> dict | None:
         """Use the caller's guard, HUD and native lease. Always release before waiting for workers."""
         self.stream = stream
-        with ActionInputs(window, monitor, verified_root=device.verified_root).recording() as inputs:
+        with bind_send_recorder(self._diag.send_recorder), ActionInputs(window, monitor, verified_root=device.verified_root).recording() as inputs:
             self.origin = self.valid_from = inputs.origin
             self.scheduler = make_scheduler(inputs, self.origin)
             raise_if_cancel_requested(self.cancel)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import inspect
 from pathlib import Path
+import time
 
 from src.harness.contracts import HarnessDetachRequested, HarnessTurnError
 from src.message_protocol import envelope_text
@@ -15,6 +16,8 @@ from .user_inputs import take_user_inputs
 ACP_STEERING_METHOD = "_session/steering"
 ANTIGRAVITY_NOT_FOUND_WARNING = "⚠ NOT_FOUND (code 404): Requested entity was not found."
 ANTIGRAVITY_CONTINUE_PROMPT = "Continue from where the previous response stopped. Use the existing results of completed tool calls and do not repeat those operations."
+BROKER_CHECKPOINT_EVENT_INTERVAL = 256
+BROKER_CHECKPOINT_TIME_INTERVAL = 2.0
 
 
 def _take_pending_inputs(request) -> list[tuple[str, dict | None]]:
@@ -65,6 +68,7 @@ def run_acp_turn(
     tool_calls: dict[str, dict] | None = None,
     resumed_tools: dict[str, dict] | None = None,
     on_commit_broker_state: Callable[[], None] | None = None,
+    on_checkpoint_broker_state: Callable[[], None] | None = None,
 ):
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
@@ -90,6 +94,12 @@ def run_acp_turn(
         commit = getattr(client, "commit_broker_progress", None)
         if callable(commit):
             commit()
+
+    def _checkpoint_broker_progress() -> None:
+        if on_checkpoint_broker_state is not None:
+            on_checkpoint_broker_state()
+            return
+        _commit_broker_progress()
 
     while True:
         parser = AcpEvents(
@@ -174,6 +184,27 @@ def run_acp_turn(
         prompt_blocks = build_acp_prompt_blocks(prompt, current_envelope, prompt_capabilities=prompt_capabilities)
         params = {"sessionId": session_id, "prompt": prompt_blocks}
         options = {"on_poll": poll} if has_live_inputs else {}
+        if getattr(client, "is_broker_backed", False):
+            last_checkpoint_at = time.monotonic()
+
+            def _maybe_checkpoint() -> None:
+                nonlocal last_checkpoint_at
+                applied_seq = int(getattr(client, "applied_seq", 0) or 0)
+                acked_seq = int(getattr(client, "broker_acked_seq", 0) or 0)
+                unacked = applied_seq - acked_seq
+                if unacked <= 0:
+                    return
+                now = time.monotonic()
+                if (
+                    unacked < BROKER_CHECKPOINT_EVENT_INTERVAL
+                    and (now - last_checkpoint_at) < BROKER_CHECKPOINT_TIME_INTERVAL
+                ):
+                    return
+                _publish_pending(parser.all_active_tools())
+                _checkpoint_broker_progress()
+                last_checkpoint_at = now
+
+            options["on_checkpoint"] = _maybe_checkpoint
         if on_permission is not None:
             try:
                 sig = inspect.signature(on_permission)

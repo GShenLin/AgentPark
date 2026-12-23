@@ -43,6 +43,10 @@ class BrokerStreamDisconnectedError(BrokerError):
     """Raised when the Broker stdout subscription breaks while the remote child may still be alive."""
 
 
+class BrokerBufferGapError(BrokerStreamDisconnectedError):
+    """Raised when unacknowledged stdout events were evicted before reattach (irrecoverable on this child)."""
+
+
 class BrokerProtocolMismatchError(BrokerError):
     """Raised when a running Process Broker uses an incompatible protocol version."""
 

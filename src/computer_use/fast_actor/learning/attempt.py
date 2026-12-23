@@ -19,6 +19,7 @@ from .reflex_feedback import (
 from .review import input_windows
 from ..route_memory import view_signature
 from ..route_trail import TrailMemory
+from ...realtime.combat_observation import explicit_combat_intent
 from ...realtime.directions import Directions
 from ...realtime.drive_contracts import Drive
 from ..advice_contracts import AdviceReceipt
@@ -103,7 +104,8 @@ class Attempt:
         self.episode.short.standby_cues = standby_cues_from_examples(
             self.strategy.cue_examples, self.episode.size, scope.controls,
         )
-        if self.signals:
+        has_chunk_controls = any(c != 'move_relative' for c in scope.controls)
+        if self.signals and has_chunk_controls:
             choices = {}
             for i, item in self.signals.items():
                 cue = item.cue
@@ -114,24 +116,34 @@ class Attempt:
                     box=[cue.region.x, cue.region.y, cue.region.width, cue.region.height],
                 )
             self.instructions += (
-                '\nArchived visual signals (verify scene/HUD, arm via arm_now + reserve_cues=true before danger): '
+                '\nArchived visual signals (verify scene/HUD, arm via top-level arm_now + reserve_cues=true before danger): '
                 + json.dumps(choices, separators=(',', ':')))
-        self.instructions += (
-            '\nPlan for several seconds of model latency. Pick a useful continuous base action and local '
-            'branches before entering danger. Use intercept on approach and in close exchanges when '
-            'motion toward a visible protected point warrants an immediate response. Set x,y,radius '
-            'as viewport fractions. Local tracks are not identities. Pick your own finite response and '
-            'optional after_clear for an opening. Re-arm on each replacement if relevant. '
-            'Use preempt_movement to interrupt held travel and keys_ms to bound a measured approach. '
-            'Inspect actual press delays and subsequent losses, not just selected branches.')
+        if has_chunk_controls:
+            self.instructions += (
+                '\nPlan for several seconds of model latency. Pick a useful continuous base action and local '
+                'branches before entering danger. Use top-level intercept on approach and in close exchanges when '
+                'motion toward a visible protected point warrants an immediate response. Set x,y,radius '
+                'as viewport fractions. Local tracks are not identities. Pick your own finite response and '
+                'optional after_clear for an opening. Re-arm on each replacement if relevant. '
+                'Use preempt_movement to interrupt held travel and keys_ms to bound a measured approach. '
+                'Inspect actual press delays and subsequent losses, not just selected branches.')
+        else:
+            self.instructions += (
+                '\nPlan for several seconds of model latency. Pick a useful continuous base action '
+                'before entering danger. Inspect actual press delays and subsequent losses.')
         if self.episode.resource:
             meter = json.dumps(self.episode.resource.name, ensure_ascii=False)
+            on_loss_hint = (
+                'When exposure is plausible, consider arming top-level on_loss with '
+                'a finite response to a confirmed drop, even while exploring. It expires '
+                'on replacement. '
+                if has_chunk_controls else ''
+            )
             self.instructions += (f'\nObserved resource {meter} is a visually calibrated hypothesis. '
                                   'Recheck against the image. A missing reading is unknown. '
                                   'Anticipate attacks from movement and commit a timely local response '
-                                  'when supported. When exposure is plausible, consider arming on_loss with '
-                                  'a finite response to a confirmed drop, even while exploring. It expires '
-                                  'on replacement. Choose actions independently from discovered bindings. '
+                                  f'when supported. {on_loss_hint}'
+                                  'Choose actions independently from discovered bindings. '
                                   'When facing a repeated obstacle, consider unused learned '
                                   'abilities or a brief isolated experiment that will distinguish hypotheses.')
 
@@ -161,7 +173,7 @@ class Attempt:
         self.directions = self.bindings.directions(self.controls)
         readings = [state for state in ready if 0 <= now-state.sample.ms <= 450]
         prompt = self.instructions
-        clip = self.episode.clip()
+        clip = self.episode.clip(wait_shadow=False)
         effects = isolated_effects(clip, input_windows(clip), through=now, limit=5)
         self.effects = effects
         if effects:
@@ -185,31 +197,34 @@ class Attempt:
         pending_counters_preview = collect_pending_counters(
             motor, self.analyst.latest_counters if self.analyst else [], self.controls
         )
+        has_chunk_controls = any(c != 'move_relative' for c in self.controls)
         if motor.moves:
             if in_combat or pending_counters_preview:
                 prompt += ('\nLearned move phases with observed effect trials: '
                            + json.dumps(self.episode.retrieval.context(motor), ensure_ascii=False, separators=(',', ':')))
-                if self.tactics:
-                    prompt += ('\nIn combat, design a guard experiment when defense controls are known: choose the defense '
-                               'control, lead range, hold duration, interrupt setting and optional dodge fallback from '
-                               'observed attack timing and bar feedback. Your parallel short-horizon Actor also refines '
-                               'timing on live footage; omitting guard (and defer_guard) on follow-up combat turns keeps '
-                               'the currently armed guard active while letting it refine. Outside combat, set defer_guard=true. '
-                               'Require visible evidence before crediting defense. '
-                               + json.dumps(self.tactics.events[-2:], ensure_ascii=False, separators=(',', ':')))
-                else:
-                    prompt += ('\nIn combat, design a guard experiment when defense controls are known. '
-                               'Choose the defense control, lead range, hold duration, interrupt setting and optional '
-                               'dodge fallback from observed timing and bar feedback. Each distinct recognized attack '
-                               'can run another local trial without waiting for you. Unverified matches are experiments. '
-                               'Require visible evidence before crediting defense.')
+                if has_chunk_controls:
+                    if self.tactics:
+                        prompt += ('\nIn combat, design a top-level guard experiment when defense controls are known: choose the defense '
+                                   'control, lead range, hold duration, interrupt setting and optional dodge fallback from '
+                                   'observed attack timing and bar feedback. Your parallel short-horizon Actor also refines '
+                                   'timing on live footage; omitting top-level guard and defer_guard on follow-up combat turns keeps '
+                                   'the currently armed guard active while letting it refine. Outside combat, set top-level defer_guard=true. '
+                                   'Require visible evidence before crediting defense. '
+                                   + json.dumps(self.tactics.events[-2:], ensure_ascii=False, separators=(',', ':')))
+                    else:
+                        prompt += ('\nIn combat, design a top-level guard experiment when defense controls are known. '
+                                   'Choose the defense control, lead range, hold duration, interrupt setting and optional '
+                                   'dodge fallback from observed timing and bar feedback. Each distinct recognized attack '
+                                   'can run another local trial without waiting for you. Unverified matches are experiments. '
+                                   'Require visible evidence before crediting defense.')
             else:
-                prompt += (f'\nCombat move catalog ready ({len(motor.moves)} moves; full timing loads on combat contact; '
-                           'set defer_guard=true outside combat).')
+                defer_note = '; set top-level defer_guard=true outside combat' if has_chunk_controls else ''
+                prompt += (f'\nCombat move catalog ready ({len(motor.moves)} moves; full timing loads on combat contact'
+                           f'{defer_note}).')
         if motion:
             prompt += '\nLocal interception coverage and motion onsets: ' + json.dumps(motion)
-            if self.reusable_intercept:
-                prompt += ('\nUse reuse_intercept=true if this plan still applies: '
+            if self.reusable_intercept and has_chunk_controls:
+                prompt += ('\nUse top-level reuse_intercept=true if this plan still applies: '
                            + self.reusable_intercept.model_dump_json(exclude_defaults=True))
             if not self.episode.resource:
                 prompt += '\nRecent responses: ' + json.dumps(recent)
@@ -256,11 +271,15 @@ class Attempt:
         if self.episode.resource:
             response = dict(new_drops=losses, recent_responses=recent,
                             currently_armed=armed.model_dump(exclude_defaults=True) if armed else None)
+            on_loss_note = (
+                'On replacement, omit on_loss unless explicitly needed (place top-level on_loss alongside drive, '
+                'never inside drive). '
+                if has_chunk_controls else ''
+            )
             prompt += ('\nMeter feedback since prior decision [age_ms, before, after, decline_from]. '
                        'Non-null last field marks a gradual drain since that frame. Do not count each '
                        'threshold as a separate hit. '
-                       'A held input may not have prevented a drop. On replacement, omit on_loss unless '
-                       'explicitly needed (when set, place on_loss at TOP LEVEL alongside drive, NEVER inside drive). '
+                       f'A held input may not have prevented a drop. {on_loss_note}'
                        'Consider risk before starting any menu study. '
                        + json.dumps(response, separators=(',', ':')))
         if self.navigator:
@@ -421,49 +440,54 @@ class Attempt:
                 drive = alternate
         return drive, branch
 
-    def commit(self, decision, generation: int | None, branch, *, cues=(), measuring=False):
+    def commit(self, decision, generation: int | None, branch, *, cues=(), measuring=False, drive=None):
         receipt = self.current.receipt
         if generation is not None:
             if cues:
                 self.published_cues[generation] = tuple(cues)
-            self.episode.short.directions = self.directions
-            has_action_chunk = bool(
-                decision and decision.drive and decision.drive.chunk
-                and not decision.drive.chunk.controls_used().issubset(self.directions.keys)
-            )
+            short = self.episode.short
+            short.directions = self.directions
+            active_drive = drive if drive is not None else (decision.drive if decision else None)
+            combat_intent = explicit_combat_intent(active_drive, decision=decision)
             in_traversal = bool(
-                decision and decision.drive and decision.drive.travel
-                and not measuring and not decision.drive.on_gauge and not decision.guard and not has_action_chunk
+                active_drive and active_drive.travel
+                and not measuring and not combat_intent
             )
-            is_wall_backup = bool(
-                decision and decision.drive and not decision.drive.travel
-                and decision.drive.keys_ms is not None and not has_action_chunk
-                and decision.drive.button is None and decision.drive.on_gauge is None
-                and bool(decision.drive.keys)
-                and set(decision.drive.keys).issubset(
-                    {self.directions.backward, self.directions.left, self.directions.right}
-                )
+            combat_continuation = bool(
+                not in_traversal
+                and (short.guard is not None or short.combat_active)
             )
             carried_guard = None
+            carried_standby = False
+            allow_experiment = False
+            combat_active = False
             if decision and decision.guard is not None:
                 carried_guard = decision.guard
-            elif decision and not decision.defer_guard and not in_traversal and not is_wall_backup:
-                combat_drive = bool(
-                    measuring
-                    or self.episode.short.guard is not None
-                    or (decision.drive is not None)
+                allow_experiment = True
+                combat_active = True
+            elif decision and not decision.defer_guard and not in_traversal:
+                if measuring or combat_intent or combat_continuation:
+                    carried_guard = short.guard or short.standby_guard
+                    carried_standby = carried_guard is not None
+                    allow_experiment = True
+                    combat_active = True
+            explicit_counters = bool(
+                decision and (
+                    any(mid in self.pending_counters for mid in decision.adopt_counters)
+                    or any(prop.to_move_counter(self.controls, authorized=True) is not None
+                           for prop in decision.move_counters)
                 )
-                if combat_drive:
-                    carried_guard = self.episode.short.guard or self.episode.short.standby_guard
-            self.episode.short.publish(generation, decision.trial if decision else None,
-                                       guard=carried_guard,
-                                       allow_experiment=bool(
-                                           decision and not decision.defer_guard and not in_traversal and not is_wall_backup
-                                       ),
-                                       allow_prompt=bool(decision and not decision.defer_prompt and not in_traversal),
-                                       intercept=decision.intercept if decision else None,
-                                       on_loss=decision.on_loss if decision else None,
-                                       captured_ms=self.last_view_ms, measuring=measuring)
+            )
+            short.publish(generation, decision.trial if decision else None,
+                          guard=carried_guard,
+                          allow_experiment=allow_experiment,
+                          allow_prompt=bool(decision and not decision.defer_prompt and not in_traversal),
+                          intercept=decision.intercept if decision else None,
+                          on_loss=decision.on_loss if decision else None,
+                          captured_ms=self.last_view_ms, measuring=measuring,
+                          carried_standby=carried_standby,
+                          combat_active=combat_active,
+                          explicit_counters=explicit_counters)
         if decision:
             if decision.guard is not None:
                 self.strategy.default_guard = decision.guard

@@ -15,10 +15,18 @@ window.desktopHud.onUpdate(({ text, step, paused }) => {
   pauseBtn.classList.toggle('resume', isPaused)
 })
 
+pillEl.addEventListener('mousedown', (event) => {
+  event.preventDefault()
+})
+
 pauseBtn.addEventListener('click', () => {
-  window.desktopHud.pause()
+  Promise.resolve(window.desktopHud.pause()).catch((error) => {
+    console.error('Desktop HUD pause command failed:', error)
+  })
 })
 
 stopBtn.addEventListener('click', () => {
-  window.desktopHud.stop()
+  Promise.resolve(window.desktopHud.stop()).catch((error) => {
+    console.error('Desktop HUD stop command failed:', error)
+  })
 })

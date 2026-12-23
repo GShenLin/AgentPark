@@ -10,6 +10,7 @@ from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested, combine_cancel_sources, raise_if_cancel_requested
 from src.tool_contracts import report_tool_progress
 from ..contracts import ComputerUseError
+from ..realtime.combat_observation import explicit_combat_intent
 from ..realtime.drive import Drive, DriveScheduler, LIVE_FRAME_GAP_TOLERANCE
 from ..realtime.engine import ReflexEngine
 from ..realtime.icon_watch import IconCatalog
@@ -31,6 +32,7 @@ class LivePlan:
         self.pause_token = pause_token
         self.advisor = self.attempt = None
         self.debrief_requested = False
+        self.goal_claim: dict | None = None
         self.goal, self.steering = goal, steering
         self.advice_scope = (object(),)
         self.prompt = (f'Goal: {goal}\nUser steering: {steering}\n'
@@ -61,17 +63,68 @@ class LivePlan:
             return 'transport_error'
         return 'blocked' if self.status in ('blocked', 'error') else 'accepted'
 
+    def _trace_decision(self, frame, engine, images, decision, drive, state, *, policy, disposition):
+        trace_rec = self.attempt.episode.trace_recorder if (self.attempt and self.attempt.episode) else None
+        if trace_rec is None:
+            return
+        area = getattr(self.view.scope, 'area', None)
+        viewport = (
+            (int(area['width']), int(area['height']))
+            if isinstance(area, dict)
+            else (int(area.width), int(area.height))
+        ) if area is not None else None
+        trace_rec.enqueue_decision(
+            frame_seq=frame.seq,
+            at_ms=round((frame.captured - engine.origin) * 1000),
+            decided_ms=round((perf_counter() - engine.origin) * 1000),
+            policy=policy,
+            disposition=disposition,
+            b64_jpeg=images[-1][2],
+            decision_kind=decision.kind,
+            summary=decision.summary,
+            state=state,
+            raw_drive=drive,
+            inference_ms=self.inference_ms[-1] if self.inference_ms else None,
+            viewport=viewport,
+        )
+
     def _review(self, engine, detector):
+        self._active_review = None
+        try:
+            self._run_review_loop(engine, detector)
+        finally:
+            review = self._active_review
+            self._active_review = None
+            if review is not None and engine.scheduler is not None:
+                with engine.condition:
+                    engine.scheduler.visual.clear_review(review)
+
+    def _run_review_loop(self, engine, detector):
         generation = previous = 0
         retrying = False
         schema_retries = 0
         schema_hint = ''
         prior_watch = None
         while self.calls < self.budget:
+            if self._active_review is not None and engine.scheduler is not None:
+                with engine.condition:
+                    engine.scheduler.visual.clear_review(self._active_review)
+                self._active_review = None
             if self.pause_token is not None:
                 self.pause_token.wait_if_paused(engine.cancel)
             frame, invalidated, state, motion = self.observations.next_frame(engine, previous)
+            self._active_review = invalidated
             previous = frame.seq
+            with engine.condition:
+                writer = engine.scheduler
+                short = self.attempt.episode.short if (self.attempt and self.attempt.episode) else writer.short
+                captured_in_combat = bool(
+                    writer.policy_combat
+                    or writer.reactions.gauge_fired
+                    or explicit_combat_intent(writer.drive)
+                    or (short is not None and (short.combat_active or short.guard is not None))
+                    or (writer.pending_source is not None and writer.pending_source[1])
+                )
             observed = self.observations.observe(frame, state, motion, self.observations.sweep)
             images, sample = observed.images, observed.motion
             measuring, controls = observed.measuring, observed.controls
@@ -102,7 +155,7 @@ class LivePlan:
                                                player_assisted=state.get('player_assisted', False),
                                                player_actions=state.get('player_actions'),
                                                measuring=measuring, location=location, sensors={k: state[k] for k in (
-                                                   'recent_reactions', 'active_reaction', 'chunk_waits', 'lowest_verified_fill',
+                                                   'recent_reactions', 'active_reaction', 'chunk_waits', 'policy_timing', 'lowest_verified_fill',
                                                    'bar_levels', 'cue_diagnostics', 'resource_states', 'withheld_states', 'feature_motion', 'cue_sources', 'without_drop', 'remaining_index',
                                                    'gauge_region', 'anchored_fill', 'additional_gauges', 'recent_icons',
                                                    'previous_gauge_loss', 'visual_events', 'priority_skips') if k in state})
@@ -146,52 +199,58 @@ class LivePlan:
                     if drive and drive.on_no_depletion and not drive.on_gauge and not measuring:
                         raise LiveDecisionError('An existing measured goal or on_gauge.depletion_step is required.')
             except CancellationRequested:
+                raise_if_cancel_requested(engine.cancel)
                 if not invalidated.is_set():
                     raise
+                decision = drive = None
             except (ValidationError, LiveDecisionError, VisualResponseError) as exc:
+                raise_if_cancel_requested(engine.cancel)
                 if invalidated.is_set():
-                    continue
-                if self.calls >= self.budget:
-                    break
-                if schema_retries >= 5:
+                    decision = drive = None
+                elif self.calls >= self.budget or schema_retries >= 5:
                     raise
-                if isinstance(exc, ValidationError):
-                    parts = []
-                    for err in exc.errors()[:3]:
-                        loc_tuple = err.get('loc', ())
-                        loc = '.'.join(str(x) for x in loc_tuple)
-                        msg = err.get('msg', 'invalid')
-                        if (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 2
-                                and loc_tuple[0] == 'drive' and str(loc_tuple[1]) in Decision.model_fields):
-                            field = loc_tuple[1]
-                            parts.append(f'drive.{field}: move "{field}" to TOP LEVEL (sibling of drive), NOT inside drive')
-                        elif (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 1
-                                and str(loc_tuple[0]) in Drive.model_fields):
-                            field = loc_tuple[0]
-                            parts.append(f'{field}: move "{field}" INSIDE drive={{...}}, NOT at top level')
-                        elif (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 2
-                                and loc_tuple[0] == 'drive' and str(loc_tuple[1]) in ('preempt_movement', 'steps', 'repeat', 'repeat_from_ms')):
-                            field = loc_tuple[1]
-                            parts.append(f'drive.{field}: move "{field}" INSIDE drive.chunk={{...}}, NOT directly on drive')
-                        elif err.get('type') == 'extra_forbidden':
-                            parts.append(f'{loc}: remove unsupported key "{loc}"')
-                        else:
-                            parts.append(f'{loc}: {msg}' if loc else msg)
-                    schema_hint = '; '.join(parts)[:300]
                 else:
-                    schema_hint = str(exc)[:300]
-                self.trace.append(f'frame {frame.seq} schema_retry: {schema_hint}')
-                schema_retries += 1
-                # A malformed replacement cannot revoke the last validated policy.
-                # Its existing deadlines, visual interrupts and stop rules remain active.
-                continue
+                    if isinstance(exc, ValidationError):
+                        parts = []
+                        for err in exc.errors()[:3]:
+                            loc_tuple = err.get('loc', ())
+                            loc = '.'.join(str(x) for x in loc_tuple)
+                            msg = err.get('msg', 'invalid')
+                            if (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 2
+                                    and loc_tuple[0] == 'drive' and str(loc_tuple[1]) in Decision.model_fields):
+                                field = loc_tuple[1]
+                                parts.append(f'drive.{field}: move "{field}" to TOP LEVEL (sibling of drive), NOT inside drive')
+                            elif (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 1
+                                    and str(loc_tuple[0]) in Drive.model_fields):
+                                field = loc_tuple[0]
+                                parts.append(f'{field}: move "{field}" INSIDE drive={{...}}, NOT at top level')
+                            elif (err.get('type') == 'extra_forbidden' and len(loc_tuple) == 2
+                                    and loc_tuple[0] == 'drive' and str(loc_tuple[1]) in ('preempt_movement', 'steps', 'repeat', 'repeat_from_ms')):
+                                field = loc_tuple[1]
+                                parts.append(f'drive.{field}: move "{field}" INSIDE drive.chunk={{...}}, NOT directly on drive')
+                            elif err.get('type') == 'extra_forbidden':
+                                parts.append(f'{loc}: remove unsupported key "{loc}"')
+                            else:
+                                parts.append(f'{loc}: {msg}' if loc else msg)
+                        schema_hint = '; '.join(parts)[:300]
+                    else:
+                        schema_hint = str(exc)[:300]
+                    self.trace.append(f'frame {frame.seq} schema_retry: {schema_hint}')
+                    schema_retries += 1
+                    # A malformed replacement cannot revoke the last validated policy.
+                    # Its existing deadlines, visual interrupts and stop rules remain active.
+                    continue
             except (ProviderTransportError, VisualStreamError) as exc:
                 # No game input is replayed. Drop the policy and review a fresh frame after a transient fault.
-                if retrying or not can_review_new_frame(exc) or self.calls >= self.budget:
+                raise_if_cancel_requested(engine.cancel)
+                if invalidated.is_set():
+                    decision = drive = None
+                elif retrying or not can_review_new_frame(exc) or self.calls >= self.budget:
                     raise
-                self.trace.append(f'{transport_label(exc)}. Releasing controls for a fresh visual review.')
-                retrying = True
-                drive = Drive(view='pan', keys=[])
+                else:
+                    self.trace.append(f'{transport_label(exc)}. Releasing controls for a fresh visual review.')
+                    retrying = True
+                    drive = Drive(view='pan', keys=[])
             finally:
                 self.inference_ms.append(round((perf_counter()-started)*1000))
             raise_if_cancel_requested(engine.cancel)
@@ -212,16 +271,32 @@ class LivePlan:
                 if engine.cancel.is_set():
                     return
                 if engine.awaiting_foreground:
+                    engine.scheduler.visual.clear_review(invalidated)
+                    self._active_review = None
                     self.trace.append(f'frame {frame.seq} paused: awaiting foreground window')
                     continue
                 if invalidated.is_set():
+                    engine.scheduler.visual.clear_review(invalidated)
+                    self._active_review = None
                     engine.scheduler.reviews_discarded += 1
                     self.trace.append(f'frame {frame.seq} superseded by {engine.scheduler.visual.superseded_by}')
                     continue
+                combat_plan = explicit_combat_intent(
+                    drive,
+                    decision=decision,
+                    measuring=measuring,
+                )
+                obs_dependent = bool(
+                    combat_plan
+                    or (captured_in_combat and (drive is None or not drive.travel))
+                )
                 if drive and decision:
                     cause = engine.scheduler.visual.expired(frame.seq, measuring=measuring,
-                                                            tracking=drive.view == 'track')
+                                                            tracking=drive.view == 'track',
+                                                            combat=obs_dependent)
                     if cause:
+                        engine.scheduler.visual.clear_review(invalidated)
+                        self._active_review = None
                         engine.scheduler.reviews_discarded += 1
                         age = round((perf_counter()-frame.captured)*1000)
                         self.expired_plans.append(dict(frame=frame.seq, age_ms=age, reason=cause,
@@ -263,16 +338,31 @@ class LivePlan:
                     if self.attempt and decision.kind not in ('drive', 'recall'):
                         self.attempt.commit(decision, None, branch)
                     if decision.kind == 'maintain':
+                        self._trace_decision(frame, engine, images, decision, drive, state,
+                                             policy=None, disposition='maintain')
+                        engine.scheduler.visual.clear_review(invalidated)
+                        self._active_review = None
                         continue
                     if decision.recall:
                         self.recalled.append(dict(frame=frame.seq, slot=decision.recall.slot,
                                                   phase=decision.recall.phase, adapted=bool(decision.recall.action)))
                     if decision.kind not in ('drive', 'recall'):
+                        self._trace_decision(frame, engine, images, decision, drive, state,
+                                             policy=None, disposition='terminal')
                         self.debrief_requested = decision.kind == 'debrief'
+                        if decision.kind == 'done':
+                            self.goal_claim = dict(
+                                frame=frame.seq,
+                                at_ms=round((frame.captured - engine.origin) * 1000),
+                                summary=decision.summary,
+                            )
                         self.status = {'done': 'completed', 'debrief': 'blocked'}.get(decision.kind, decision.kind)
                         self.summary = decision.summary
                         return
                 if self.calls >= self.budget:
+                    if decision is not None:
+                        self._trace_decision(frame, engine, images, decision, drive, state,
+                                             policy=None, disposition='budget_exhausted')
                     break
                 generation += 1
                 prior_watch = drive.icon_watch
@@ -282,15 +372,35 @@ class LivePlan:
                 engine.scheduler.take_over_frame = (state.get('active_reaction', {}).get('frame')
                                                     if decision and decision.take_over else None)
                 if self.attempt:
-                    self.attempt.commit(decision, generation, branch, cues=drive.cues, measuring=measuring)
+                    self.attempt.commit(decision, generation, branch, cues=drive.cues,
+                                        measuring=measuring, drive=drive)
                 # The observed target owns just this chunk, including a recalled loop.
                 engine.scheduler.measured_chunk = (generation if measuring and drive.chunk and decision
                                                     and not decision.independent_chunk else None)
+                published_combat = bool(
+                    combat_plan
+                    or (self.attempt and self.attempt.episode and self.attempt.episode.short.combat_active)
+                )
+                published_obs_dependent = bool(
+                    published_combat
+                    or (captured_in_combat and not drive.travel)
+                )
                 engine.scheduler.pending = generation, drive
+                engine.scheduler.pending_source = (frame.seq, published_combat)
+                engine.scheduler.pending_observed_ms = round((frame.captured - engine.origin) * 1000)
+                engine.scheduler.pending_obs_dependency = (
+                    (generation, frame.seq) if published_obs_dependent else None
+                )
                 detector.publish(generation, patch)
+                if decision is not None:
+                    self._trace_decision(frame, engine, images, decision, drive, state,
+                                         policy=generation, disposition='queued_pending')
+                engine.scheduler.visual.clear_review(invalidated)
+                self._active_review = None
                 engine.condition.notify_all()
             if self.hud and decision is not None:
                 self.hud.update_status(decision.summary[:40], step=f'实时 {self.calls}')
+        raise_if_cancel_requested(engine.cancel)
         self.status, self.summary = 'max_steps', 'Review budget exhausted. Controls released.'
 
     def _worker(self, engine, detector):
@@ -333,38 +443,58 @@ class LivePlan:
         stream = reflex.WgcStream(window, observation)
         stream.max_frame_age = LIVE_FRAME_GAP_TOLERANCE
         def retain_evidence(frame):
-            self.last_evidence = self.view.live_evidence(frame, round((perf_counter()-frame.captured)*1000))
+            session_ms = max(0, round((frame.captured - engine.origin) * 1000))
+            self.last_evidence = self.view.live_evidence(frame, session_ms)
 
         if self.attempt:
             from .learning.cue_memory import entry_choices
             self.attempt.bind(scope)
             self.records = entry_choices(self.attempt.strategy.entry_examples, scope, self.records)
-            archive = getattr(self.attempt, 'archive', None)
-            archive_path = getattr(archive, 'path', None)
-            if archive_path is not None:
+            archive_path = getattr(getattr(self.attempt, 'archive', None), 'path', None)
+            trace_enabled = bool(getattr(getattr(self.attempt, 'options', None), 'trace_frames', False))
+            if archive_path is not None and not trace_enabled:
                 run_root = archive_path.parent.parent / 'runs' / archive_path.stem
                 self.recorder = LiveFrameRecorder(run_root, label=f'r{self.attempt.strategy.number + 1}')
         episode = self.attempt.episode if self.attempt else None
         workers = [('game-review', lambda: self._worker(engine, detector))]
+        dedicated_terminal = bool(episode and episode.terminal_screens.has_references)
         if episode:
+            episode._terminal_watcher_dedicated = dedicated_terminal
             workers.append(('temporal-perception', lambda: episode.observe(engine, detector)))
-        initial_cph = (float(self.attempt.strategy.counts_per_half)
-                       if self.attempt and self.attempt.strategy.counts_per_half else None)
+            if dedicated_terminal:
+                workers.append(('terminal-watch', lambda: episode.observe_terminal_screens(engine, detector)))
+        initial_cph = float(self.attempt.strategy.counts_per_half) if self.attempt and self.attempt.strategy.counts_per_half else None
+        failed = True
         try:
-            receipt = engine.execute(window, monitor, device, stream, detector,
-                None,
+            if self.attempt:
+                from .learning.frame_trace import attach_episode_trace
+                attach_episode_trace(self.attempt, scope)
+            receipt = engine.execute(window, monitor, device, stream, detector, None,
                 lambda inputs, origin: DriveScheduler(device, inputs, origin, scope, detector=detector,
                     on_depletion=ledger.record_depletion if ledger else None, short=episode.short if episode else None,
                     initial_counts_per_half=initial_cph),
-                workers=workers, finish_on_cap=True,
-                on_final_frame=retain_evidence)
+                workers=workers, finish_on_cap=True, on_final_frame=retain_evidence)
+            failed = False
         finally:
             if episode:
-                if episode.tactics:
-                    episode.timing_choices = episode.tactics.close()
-                episode.damage.finish()
-                if episode.tutor and episode.frames:
-                    episode.tutor.tick(episode, engine.origin, final=True)
+                episode._terminal_watcher_dedicated = False
+                try:
+                    if episode.tactics:
+                        episode.timing_choices = episode.tactics.close()
+                    episode.damage.finish()
+                    if episode.tutor and episode.frames:
+                        episode.tutor.tick(episode, engine.origin, final=True)
+                    wait_shadow = (
+                        not failed
+                        and not cancel.is_set()
+                        and not engine.errors
+                        and not engine.remaining_workers
+                    )
+                    episode.finish_shadow(wait=wait_shadow, cancel=cancel)
+                finally:
+                    if not episode.shadow.closed:
+                        episode.finish_shadow(wait=False)
+                    episode.close_trace(reason='exception' if failed else (engine.token.reason or 'normal'))
             if engine.scheduler:
                 stats = engine.scheduler.stats()
                 stats['expired_plans'] = self.expired_plans
@@ -376,10 +506,12 @@ class LivePlan:
                                     capture_intervals_ms=self.observations.capture_intervals_ms, policy_ready_ms=self.policy_ready_ms,
                                     journal_wait_ms=self.observations.journal_wait_ms,
                                     expired_evaluations=engine.expired_evaluations, probe_skips=engine.probe_skips,
-                                    evaluated=feedback['evaluated'], evaluated_fps=feedback['evaluated_fps'],
+                                    engine_diagnostics=engine.diagnostics(), evaluated=feedback['evaluated'], evaluated_fps=feedback['evaluated_fps'],
                                     **stream.stats())
                 if episode:
                     self.metrics.update(perception=episode.stats(), debrief_requested=self.debrief_requested)
+                    if self.goal_claim is not None:
+                        self.metrics['goal_claim'] = dict(self.goal_claim)
         if (self.attempt and engine.errors and len(engine.errors) == 1
                 and not engine.remaining_workers and not engine.scheduler.held
                 and engine.control_surface_error in ('native_focus', 'focus_changed')):

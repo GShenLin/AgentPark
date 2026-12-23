@@ -16,7 +16,13 @@ async function confirmViewport(width, height) {
     matchingPaints = window.innerWidth === width && window.innerHeight === height ? matchingPaints + 1 : 0
   }
 }
+function reportPainted(id, errorMessage) {
+  Promise.resolve(window.annotations.painted(id, errorMessage)).catch((error) => {
+    console.error('Desktop annotation acknowledgement failed:', error)
+  })
+}
 window.annotations.receive(async ({ id, drawing, viewport }) => {
+  let drawError = null
   try {
     canvas.replaceChildren()
     const { width, height } = viewport
@@ -52,6 +58,9 @@ window.annotations.receive(async ({ id, drawing, viewport }) => {
       } else throw new Error('Unknown annotation shape.')
     }
     await confirmViewport(width, height)
-    window.annotations.painted(id)
-  } catch (error) { canvas.replaceChildren(); window.annotations.painted(id, error.message) }
+  } catch (error) {
+    canvas.replaceChildren()
+    drawError = error && error.message ? error.message : String(error)
+  }
+  reportPainted(id, drawError)
 })

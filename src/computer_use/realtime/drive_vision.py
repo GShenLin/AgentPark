@@ -19,6 +19,7 @@ from .icon_watch import IconCatalog, IconDetector
 from .motion_evidence import MotionEvidence
 from .neural_tracker import VisualTargetTracker
 from .panorama import Panorama
+from .prompt_gate import PromptGateDetector
 from .vision import Reference
 
 TRACK_SCALES = (0.80, 1.0, 1.25)
@@ -103,6 +104,7 @@ class PreparedTarget:
     survey: bool = False
     gauge: GaugeDetector | None = None
     icons: IconDetector | None = None
+    prompt_gate: PromptGateDetector | None = None
 
 
 class DriveDetector(Reference):
@@ -209,6 +211,15 @@ class DriveDetector(Reference):
         bgr = self.viewport(frame.pixels) if drive.on_gauge is not None or drive.view == 'track' else None
         gauge = (GaugeDetector(drive.on_gauge, self.scale, review_bgr=bgr)
                  if drive.on_gauge is not None else None)
+        prompt_gate = (
+            PromptGateDetector(
+                drive.chunk_prompt,
+                area_size=(self.area.width, self.area.height),
+                source_frame=getattr(frame, 'seq', -1),
+                source_bgr=self.prompt_viewport(frame.pixels),
+            )
+            if getattr(drive, 'chunk_prompt', None) is not None else None
+        )
         watcher = (
             RegionWatchDetector(
                 drive.watch.region,
@@ -222,8 +233,9 @@ class DriveDetector(Reference):
         if drive.view != 'track' or drive.target is None:
             # Explicit search/pan clears any stale tracker so it cannot hijack camera search onto a wrong object.
             survey = drive.survey and not drive.pitch
-            if watcher is not None or cues is not None or survey or gauge is not None or icons is not None:
-                return PreparedTarget(None, 0, watcher, cues, survey, gauge, icons)
+            if (watcher is not None or cues is not None or survey or gauge is not None
+                    or icons is not None or prompt_gate is not None):
+                return PreparedTarget(None, 0, watcher, cues, survey, gauge, icons, prompt_gate)
             return None
         target = drive.target
         box = (
@@ -241,7 +253,7 @@ class DriveDetector(Reference):
         )
         tracker.init(bgr, box)
         levels = len(TRACK_SCALES) if tracker.active_backend == 'correlation_2d' else 1
-        return PreparedTarget(tracker, levels, watcher, cues, gauge=gauge, icons=icons)
+        return PreparedTarget(tracker, levels, watcher, cues, gauge=gauge, icons=icons, prompt_gate=prompt_gate)
 
     def publish(self, generation: int, prepared: PreparedTarget | None) -> None:
         with self.lock:
@@ -268,6 +280,13 @@ class DriveDetector(Reference):
                 self._pan_dx = 0
             self.reference = (generation, prepared)
 
+    def settle_prompt_gate(self, generation: int) -> None:
+        """Stop prompt-gate scanning for this generation once its gated chunk starts pressing."""
+        with self.lock:
+            current_gen, prepared = self.reference
+            if current_gen == generation and prepared is not None and prepared.prompt_gate is not None:
+                prepared.prompt_gate.settle()
+
     def attach_cues(self, generation: int, cues) -> bool:
         """Attach Actor-authorized standby combat cues onto an active generation that has none yet."""
         if not cues:
@@ -287,7 +306,7 @@ class DriveDetector(Reference):
             self.reference = (generation, updated)
             return True
 
-    def detect(self, pixels):
+    def detect(self, pixels, *, frame_seq: int | None = None):
         with self.lock:
             generation, prepared = self.reference
             moving = bool(self._direction)
@@ -310,10 +329,19 @@ class DriveDetector(Reference):
         tracker_ms = 0.0
         watch_triggered = False
         icon_hit = None
+        prompt_gate_reading = None
         cue_edges = cue_levels = cue_diagnostics = response_levels = resources = ()
         gauge = motion_sample = None
 
         bgr = self.viewport(pixels)
+        if prepared is not None and prepared.prompt_gate is not None:
+            gate = prepared.prompt_gate
+            if gate.settled and gate.last_reading is not None and gate.last_reading.generation == generation:
+                prompt_gate_reading = gate.last_reading
+            else:
+                prompt_gate_reading = gate.observe(
+                    self.prompt_viewport(pixels), generation=generation, frame=frame_seq,
+                )
         if prepared is not None and prepared.survey:
             if epoch != self._last_epoch or moving:
                 self.panorama.reset()
@@ -395,5 +423,6 @@ class DriveDetector(Reference):
             counts_per_revolution=self.panorama.estimate,
             panorama_matches=self.panorama.samples,
             gauge=gauge,
+            prompt_gate=prompt_gate_reading,
         )
         return match, np.empty((0, 0, 4), np.uint8)

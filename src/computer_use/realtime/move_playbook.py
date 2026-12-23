@@ -12,6 +12,8 @@ from pydantic import Field, model_validator
 from .action_space import ActionChunk, ChunkAction, LiveDispatchControl
 from .policy import Contract
 
+MAX_COUNTER_BEATS = 6
+
 
 class CounterBeat(Contract):
     """One timed beat inside a per-move counter sequence."""
@@ -68,7 +70,7 @@ class CounterFallback(Contract):
 class MoveCounter(Contract):
     """Authorized (or proposed) multi-beat counter bound to a specific Move."""
 
-    beats: list[CounterBeat] = Field(min_length=1, max_length=6)
+    beats: list[CounterBeat] = Field(min_length=1, max_length=MAX_COUNTER_BEATS)
     earliest_ms: int = Field(ge=30, le=1500)
     latest_ms: int = Field(ge=0, le=1400)
     interrupt: bool = True
@@ -134,7 +136,7 @@ class CounterProposal(Contract):
     """Structured per-move counter proposal from analysis or direct Actor authorship."""
 
     move_id: int = Field(ge=1)
-    beats: list[CounterBeat] = Field(min_length=1, max_length=6)
+    beats: list[CounterBeat] = Field(min_length=1, max_length=MAX_COUNTER_BEATS)
     earliest_ms: int = Field(ge=30, le=1500)
     latest_ms: int = Field(ge=0, le=1400)
     interrupt: bool = True

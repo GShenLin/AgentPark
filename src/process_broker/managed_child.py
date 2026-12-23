@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-import queue
 import select
 import socket
 import subprocess
@@ -13,10 +12,9 @@ from typing import Any
 
 from .os_child import spawn_owned_process, terminate_owned_process
 from .protocol import MAX_LINE_BYTES, RESERVED_PROTOCOL_METADATA_KEYS
+from .stdout_buffer import MAX_BUFFER_BYTES, MAX_BUFFER_EVENTS, StdoutRingBuffer
 
-MAX_BUFFER_EVENTS = 4096
-MAX_BUFFER_BYTES = 32 * 1024 * 1024
-MAX_SUBSCRIBER_QUEUE = 1024
+SUBSCRIBER_BATCH_LIMIT = 256
 MAX_STDIN_QUEUE = 256
 STDIN_ENQUEUE_TIMEOUT = 5.0
 STDERR_TAIL_LINES = 200
@@ -35,8 +33,6 @@ def peer_disconnected(sock: socket.socket) -> bool:
 
 @dataclass(eq=False)
 class Subscriber:
-    events: queue.Queue[dict[str, Any]] = field(default_factory=lambda: queue.Queue(maxsize=MAX_SUBSCRIBER_QUEUE))
-    overflow: threading.Event = field(default_factory=threading.Event)
     invalidated: threading.Event = field(default_factory=threading.Event)
     writer_generation: int | None = None
     sock: socket.socket | None = None
@@ -78,15 +74,12 @@ class ManagedChild:
 
         self.lock = threading.RLock()
         self._stdin_cond = threading.Condition(self.lock)
+        self._event_cond = threading.Condition(self.lock)
         self._stdin_deque: deque[bytes | None] = deque()
         self._stdin_closed = False
         self._stdin_error: str = ""
 
-        self.events: deque[tuple[int, str]] = deque()
-        self.events_bytes = 0
-        self.last_seq = 0
-        self.min_seq = 1
-        self.evicted_any = False
+        self.stdout_buffer = StdoutRingBuffer(max_events=MAX_BUFFER_EVENTS, max_bytes=MAX_BUFFER_BYTES)
         self.stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
         self.subscribers: set[Subscriber] = set()
         self.exited = False
@@ -132,10 +125,22 @@ class ManagedChild:
         if self.closing or self.close_failed or self.disposed or self.exited:
             raise RuntimeError(f"Managed process {self.process_id} is no longer running (close_failed={self.close_failed}).")
 
+    @property
+    def last_seq(self) -> int:
+        return self.stdout_buffer.last_seq
+
+    @property
+    def min_seq(self) -> int:
+        return self.stdout_buffer.min_seq
+
+    @property
+    def evicted_any(self) -> bool:
+        return self.stdout_buffer.evicted_any
+
     def _prune_dead_subscribers_locked(self) -> int:
         dead: list[Subscriber] = []
         for sub in self.subscribers:
-            if sub.invalidated.is_set() or sub.overflow.is_set():
+            if sub.invalidated.is_set():
                 dead.append(sub)
             elif sub.sock is not None and peer_disconnected(sub.sock):
                 sub.invalidated.set()
@@ -229,6 +234,7 @@ class ManagedChild:
             for sub in list(self.subscribers):
                 if sub.writer_generation is not None and sub.writer_generation <= old_gen:
                     sub.invalidated.set()
+            self._event_cond.notify_all()
             return self._summary_locked()
 
     def update_metadata(
@@ -505,7 +511,7 @@ class ManagedChild:
             err = f"Managed process stdin write failed: {type(exc).__name__}: {exc}"
             with self.lock:
                 self._stdin_error = err
-                self._broadcast_locked({"event": "error", "error": err})
+                self._event_cond.notify_all()
         finally:
             try:
                 if not self.process.stdin.closed:
@@ -513,51 +519,70 @@ class ManagedChild:
             except OSError:
                 pass
 
+    def _eof_event_locked(self) -> dict[str, Any]:
+        return {
+            "event": "eof",
+            "exit_code": self.exit_code,
+            "error": self.stdout_error or self._stdin_error,
+            "stderr": "".join(self.stderr_tail)[-STDERR_PREVIEW_CHARS:],
+        }
+
     def attach_subscriber(
         self,
         after_seq: int,
         *,
         writer_generation: int | None = None,
         sock: socket.socket | None = None,
-    ) -> tuple[Subscriber | None, list[tuple[int, str]], dict[str, Any] | None, dict[str, Any], dict[str, Any] | None]:
+    ) -> tuple[Subscriber | None, dict[str, Any] | None, dict[str, Any]]:
         with self.lock:
             if self.close_failed:
                 raise RuntimeError(f"Managed process {self.process_id} is in close_failed state and cannot be attached.")
             if writer_generation is not None:
                 self._require_writer_locked(writer_generation)
-            gap: dict[str, Any] | None = None
-            if self.evicted_any and after_seq + 1 < self.min_seq:
-                gap = {"requested_after_seq": after_seq, "first_available_seq": self.min_seq}
-            backlog = [(seq, line) for seq, line in self.events if seq > after_seq]
+            gap = self.stdout_buffer.gap_for(after_seq)
             snap = self._summary_locked()
-            if self.exited:
-                eof_event = {
-                    "event": "eof",
-                    "exit_code": self.exit_code,
-                    "error": self.stdout_error or self._stdin_error,
-                    "stderr": "".join(self.stderr_tail)[-STDERR_PREVIEW_CHARS:],
-                }
-                return None, backlog, gap, snap, eof_event
+            if gap is not None or self.exited:
+                return None, gap, snap
             sub = Subscriber(writer_generation=writer_generation, sock=sock)
             self.subscribers.add(sub)
-            return sub, backlog, gap, snap, None
+            return sub, None, snap
+
+    def read_subscriber_batch(
+        self,
+        sub: Subscriber | None,
+        after_seq: int,
+        *,
+        max_events: int = SUBSCRIBER_BATCH_LIMIT,
+        timeout: float = 0.1,
+    ) -> tuple[list[tuple[int, str]], dict[str, Any] | None]:
+        with self.lock:
+            for waited in (False, True):
+                if sub is not None and sub.invalidated.is_set():
+                    return [], {"event": "error", "error": "Subscriber superseded by newer writer."}
+                gap = self.stdout_buffer.gap_for(after_seq)
+                if gap is not None:
+                    return [], {
+                        "event": "error",
+                        "error": (
+                            "Broker subscriber fell behind stdout ring buffer "
+                            f"(requested after_seq={gap['requested_after_seq']}, "
+                            f"first_available={gap['first_available_seq']})."
+                        ),
+                    }
+                if self._stdin_error and not self.exited:
+                    return [], {"event": "error", "error": self._stdin_error}
+                batch = self.stdout_buffer.slice_after(after_seq, limit=max_events)
+                if batch:
+                    return batch, None
+                if self.exited or sub is None:
+                    return [], self._eof_event_locked()
+                if waited:
+                    return [], None
+                self._event_cond.wait(timeout=timeout)
+            return [], None
 
     def detach_subscriber(self, sub: Subscriber) -> None:
         with self.lock:
-            self.subscribers.discard(sub)
-
-    def _broadcast_locked(self, event: dict[str, Any]) -> None:
-        dropped: list[Subscriber] = []
-        for sub in self.subscribers:
-            if sub.overflow.is_set() or sub.invalidated.is_set():
-                dropped.append(sub)
-                continue
-            try:
-                sub.events.put_nowait(event)
-            except queue.Full:
-                sub.overflow.set()
-                dropped.append(sub)
-        for sub in dropped:
             self.subscribers.discard(sub)
 
     def _read_stdout(self) -> None:
@@ -571,16 +596,8 @@ class ManagedChild:
                 line = raw_line.decode("utf-8", errors="strict")
                 line_bytes = len(raw_line)
                 with self.lock:
-                    self.last_seq += 1
-                    seq = self.last_seq
-                    self.events.append((seq, line))
-                    self.events_bytes += line_bytes
-                    while len(self.events) > MAX_BUFFER_EVENTS or self.events_bytes > MAX_BUFFER_BYTES:
-                        _, evicted = self.events.popleft()
-                        self.evicted_any = True
-                        self.events_bytes = max(0, self.events_bytes - len(evicted.encode("utf-8")))
-                    self.min_seq = self.events[0][0] if self.events else self.last_seq + 1
-                    self._broadcast_locked({"event": "stdout", "seq": seq, "line": line})
+                    self.stdout_buffer.append(line, encoded_bytes=line_bytes)
+                    self._event_cond.notify_all()
         except Exception as exc:
             error_text = f"{type(exc).__name__}: {exc}"
         finally:
@@ -597,12 +614,7 @@ class ManagedChild:
                     self.exit_code = int(code)
                 if error_text and not self.stdout_error:
                     self.stdout_error = error_text
-                self._broadcast_locked({
-                    "event": "eof",
-                    "exit_code": self.exit_code,
-                    "error": self.stdout_error or self._stdin_error,
-                    "stderr": "".join(self.stderr_tail)[-STDERR_PREVIEW_CHARS:],
-                })
+                self._event_cond.notify_all()
                 self.subscribers.clear()
 
     def _read_stderr(self) -> None:
@@ -651,12 +663,7 @@ class ManagedChild:
             self.close_failed = False
             self.close_error = ""
             self.disposed = True
-            self._broadcast_locked({
-                "event": "eof",
-                "exit_code": self.exit_code,
-                "error": self.stdout_error or self._stdin_error,
-                "stderr": "".join(self.stderr_tail)[-STDERR_PREVIEW_CHARS:],
-            })
+            self._event_cond.notify_all()
             self.subscribers.clear()
 
     def close(self, *, graceful_timeout: float = 3.0) -> None:

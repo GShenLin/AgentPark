@@ -1,0 +1,7 @@
+[[permission]]
+identifier = "allow-annotation-hud"
+description = "Allow the local embedded desktop control HUD window to invoke pause and stop commands."
+commands.allow = [
+  "hud_pause",
+  "hud_stop",
+]

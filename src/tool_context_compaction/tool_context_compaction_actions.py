@@ -3,10 +3,17 @@ from __future__ import annotations
 from typing import Any
 
 from src.providers.provider_message_policy import ProviderMessagePolicy
+from src.tool.tool_tasks import runtime_tool_tasks_snapshot
 from src.tool_context_compaction.tool_context_checkpoint import render_tool_context_checkpoint
+from src.tool_context_compaction.tool_context_compaction_exchanges import tool_exchange_candidate_groups
 
 
 TOOL_CONTEXT_SUMMARY_PREFIX = "[Tool Context Summary]"
+TOOL_CONTEXT_SUMMARY_TASK_BOUNDARY_NOTE = (
+    "Note: This summary is model-authored working memory, not authoritative runtime state "
+    "for tool tasks. Always use live <runtime_tool_tasks> state as the source of truth "
+    "for active or finished task_ids."
+)
 
 
 class ToolContextCompactionActionsMixin:
@@ -38,7 +45,12 @@ class ToolContextCompactionActionsMixin:
         eligible_ids = set(candidate_map.keys())
         keep_ids = self._normalize_message_id_set(keep_message_ids) & eligible_ids
         delete_ids = self._normalize_message_id_set(delete_message_ids) & eligible_ids
-        normalized_rewrites = self._normalize_tool_context_rewrites(rewrites, eligible_ids)
+        normalized_rewrites = self._normalize_tool_context_rewrites(
+            rewrites,
+            eligible_ids,
+            target_messages=target_messages,
+            candidate_map=candidate_map,
+        )
         summary_text = self._normalize_tool_context_summary(summary)
 
         if action_text == "replace" and not summary_text:
@@ -92,6 +104,7 @@ class ToolContextCompactionActionsMixin:
             "removed_count": len(removed_ids),
             "rewritten_count": len(rewritten_ids),
             "summary_inserted": bool(summary_text),
+            "runtime_tool_tasks": runtime_tool_tasks_snapshot(self),
         }
 
     @staticmethod
@@ -103,7 +116,13 @@ class ToolContextCompactionActionsMixin:
         return render_tool_context_checkpoint(summary)
 
     @staticmethod
-    def _normalize_tool_context_rewrites(rewrites: list, eligible_ids: set[str]) -> dict[str, str]:
+    def _normalize_tool_context_rewrites(
+        rewrites: list,
+        eligible_ids: set[str],
+        *,
+        target_messages: list[dict[str, Any]] | None = None,
+        candidate_map: dict[str, int] | None = None,
+    ) -> dict[str, str]:
         normalized: dict[str, str] = {}
         for item in rewrites:
             if not isinstance(item, dict):
@@ -111,6 +130,14 @@ class ToolContextCompactionActionsMixin:
             message_id = str(item.get("message_id") or "").strip()
             if message_id not in eligible_ids:
                 continue
+            if isinstance(target_messages, list) and isinstance(candidate_map, dict):
+                index = candidate_map.get(message_id)
+                if not isinstance(index, int) or index < 0 or index >= len(target_messages):
+                    continue
+                message = target_messages[index]
+                role = str(message.get("role") or "").strip().lower() if isinstance(message, dict) else ""
+                if role not in {"tool", "function"}:
+                    continue
             normalized[message_id] = str(item.get("content") or "")
         return normalized
 
@@ -133,35 +160,11 @@ class ToolContextCompactionActionsMixin:
         messages: list[dict[str, Any]],
         candidate_map: dict[str, int],
     ) -> list[set[str]]:
-        groups: list[set[str]] = []
-        for assistant_id, assistant_index in candidate_map.items():
-            if not isinstance(assistant_index, int) or assistant_index < 0 or assistant_index >= len(messages):
-                continue
-            assistant = messages[assistant_index]
-            if not isinstance(assistant, dict):
-                continue
-            if str(assistant.get("role") or "").strip().lower() != "assistant":
-                continue
-            call_ids = self._message_tool_call_ids(assistant)
-            if not call_ids:
-                continue
-            group = {assistant_id}
-            for candidate_id, candidate_index in candidate_map.items():
-                if candidate_id == assistant_id:
-                    continue
-                if not isinstance(candidate_index, int) or candidate_index < 0 or candidate_index >= len(messages):
-                    continue
-                message = messages[candidate_index]
-                if not isinstance(message, dict):
-                    continue
-                role = str(message.get("role") or "").strip().lower()
-                if role not in {"tool", "function"}:
-                    continue
-                tool_call_id = str(message.get("tool_call_id") or message.get("call_id") or "").strip()
-                if tool_call_id in call_ids:
-                    group.add(candidate_id)
-            groups.append(group)
-        return groups
+        return tool_exchange_candidate_groups(
+            messages,
+            candidate_map,
+            message_tool_call_ids=self._message_tool_call_ids,
+        )
 
     @staticmethod
     def _message_tool_call_ids(message: dict[str, Any]) -> set[str]:
@@ -208,7 +211,7 @@ class ToolContextCompactionActionsMixin:
             if not isinstance(message, dict):
                 continue
             role = str(message.get("role") or "").strip().lower()
-            if role not in {"tool", "function"} and not ProviderMessagePolicy.is_instruction_message(message):
+            if role not in {"tool", "function"}:
                 continue
             message["content"] = content
             rewritten.add(message_id)
@@ -345,7 +348,7 @@ class ToolContextCompactionActionsMixin:
         reason: str,
     ) -> None:
         summary_message = self.RuntimeInstructionMessage(
-            f"{TOOL_CONTEXT_SUMMARY_PREFIX}\nReason: {reason}\n{summary}"
+            f"{TOOL_CONTEXT_SUMMARY_PREFIX}\nReason: {reason}\n{summary}\n{TOOL_CONTEXT_SUMMARY_TASK_BOUNDARY_NOTE}"
         )
         insert_at = max(0, min(index, len(messages)))
         messages.insert(insert_at, summary_message)

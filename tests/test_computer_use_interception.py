@@ -165,25 +165,37 @@ def test_rearm_explicitly_without_replaying_proposals():
 
 
 def test_review_generation_can_only_cite_supplied_frames_and_visible_contacts():
+    from src.computer_use.fast_actor.learning.recording_types import Clip, Sample
     from src.computer_use.fast_actor.learning.review import Assessment, evidence_constraints
     from src.computer_use.fast_actor.learning.incident_review import IncidentReview
-    loss = SimpleNamespace(frame=12)
-    clip = SimpleNamespace(discrete_losses=[loss], losses=[loss],
-                           trials=[], samples=[SimpleNamespace(frame=i, ms=i*100, segment=1) for i in range(1, 13)],
-                           forecasts=[SimpleNamespace(frame=i, ms=i*100, contact_ms=i*100+200, move=i)
-                                      for i in (1, 9, 12)])
+    from src.computer_use.realtime.move_clock import Forecast
+    from src.computer_use.realtime.resource_signal import Loss
+
+    def pair_set(defn, start_key, end_key):
+        branches = defn['anyOf'] if 'anyOf' in defn else [defn]
+        return {
+            (start, end)
+            for branch in branches
+            for start in branch['properties'][start_key]['enum']
+            for end in branch['properties'][end_key]['enum']
+        }
+
+    loss = Loss(12, 1200, 1200, .9, .8)
+    samples = tuple(Sample(i, i * 100, 1, b'', None, loss if i == 12 else None, Motion(), 1)
+                    for i in range(1, 13))
+    forecasts = tuple(Forecast(i, i, i * 100, i * 100 + 200, .9, 1., True) for i in (1, 9, 12))
+    clip = Clip(samples, (), (), (), forecasts=forecasts)
     for model in (Assessment, IncidentReview):
         schema = model.model_json_schema()
         evidence_constraints({4, 9, 12}, clip)(schema)
         assert schema['properties']['evidence_frame']['enum'] == [4, 9, 12]
         assert schema['properties']['false_alarms']['items']['enum'] == [9]
-        assert schema['$defs']['Strike']['properties']['contact']['enum'] == [4, 9, 12]
+        assert pair_set(schema['$defs']['Strike'], 'windup', 'contact') == {(4, 9), (4, 12), (9, 12)}
         design = schema['$defs']['Design']['properties']
-        assert design['example']['enum'] == [4, 9, 12]
+        assert design['example']['enum'] == [4, 9]
         assert design['contact']['enum'] == [12]
         if model is Assessment:
-            encounter = schema['$defs']['Encounter']['properties']
-            assert encounter['first']['enum'] == encounter['last']['enum'] == [4, 9, 12]
+            assert pair_set(schema['$defs']['Encounter'], 'first', 'last') == {(4, 9), (4, 12), (9, 12)}
         assert 'enum' not in model.model_json_schema()['properties']['evidence_frame']
 
 

@@ -36,8 +36,11 @@ def test_damage_process_burst_keeps_every_hit_and_throttles_start_times():
     assert [s.frame for s in replay.snapshot()] == [48, 49, 53, 55]
     assert all(s.tested and s.passes for s in replay.snapshot())
     jobs = stats['jobs']
+    assert len(jobs) == 4
+    assert [j['frames'] for j in jobs] == [[48], [49], [53], [55]]
     assert all(j['pid'] != os.getpid() and j['status'] == 'learned' for j in jobs)
-    assert all(b['launched_ms']-a['launched_ms'] >= 1000 for a,b in zip(jobs, jobs[1:]))
+    assert len({j['pid'] for j in jobs}) == 1
+    assert jobs[0]['reused'] is False and all(j['reused'] is True for j in jobs[1:])
     assert replay.thread and not replay.thread.is_alive()
 
 

@@ -313,6 +313,7 @@ act_sequence.tool_timeout_seconds = 15
 act_sequence.tool_cooperative_cancellation = True
 start_desktop_task.tool_timeout_seconds = 320
 start_desktop_task.tool_cooperative_cancellation = True
+start_desktop_task.tool_exclusive_key = 'start_desktop_task'
 
 _TASK_ID = {'type': 'string', 'minLength': 1, 'description': 'Exact task_id from this Agent run.'}
 annotate_window_watch_declaration = _declaration('annotate_window_watch',

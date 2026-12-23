@@ -94,6 +94,6 @@ class Predictor:
         self.reader.reset()
         self.trigger.reset()
 
-    def observe(self, frame: int, ms: int, bgr, motion, loss):
-        signal = self.reader.observe(bgr, ms, motion, loss)
+    def observe(self, frame: int, ms: int, bgr, motion, loss, *, view=None):
+        signal = self.reader.observe(bgr, ms, motion, loss, view=view)
         return signal, self.trigger.observe(frame, ms, signal)

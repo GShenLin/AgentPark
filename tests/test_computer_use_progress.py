@@ -13,8 +13,27 @@ from tests.test_computer_use_actor_plans import game, run_actor
 from tests.test_computer_use_live import live
 
 
-def review(effect='crossed', place='arch', revisit=None, milestone='passed gate'):
-    return EffectReview(place=place, revisit=revisit, effect=effect, evidence='gate now behind player',
+def review(effect='crossed', place='arch', revisit=None, milestone='passed gate',
+           goal_progress=None, affected_subject=None):
+    if goal_progress is None:
+        if effect in ('crossed', 'objective_changed', 'verified_action'):
+            goal_progress = 'advances_goal'
+        elif effect == 'uncertain':
+            goal_progress = 'unclear'
+        else:
+            goal_progress = 'neutral'
+    if affected_subject is None:
+        if effect == 'crossed':
+            affected_subject = 'route_or_stage'
+        elif effect in ('objective_changed', 'verified_action'):
+            affected_subject = 'goal_target'
+        elif effect == 'uncertain':
+            affected_subject = 'unclear'
+        else:
+            affected_subject = 'unrelated_or_view'
+    return EffectReview(place=place, revisit=revisit, effect=effect,
+                        goal_progress=goal_progress, affected_subject=affected_subject,
+                        evidence='gate now behind player',
                         milestone=milestone, note='check the far side', limitation='')
 
 

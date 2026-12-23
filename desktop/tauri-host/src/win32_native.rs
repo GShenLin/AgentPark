@@ -20,11 +20,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, MessageBoxW,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HWND_TOPMOST, MB_ICONERROR, MB_OK, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetCursorPos, GetWindowRect, MessageBoxW, SetWindowPos, MB_ICONERROR, MB_OK, SWP_NOACTIVATE,
+    SWP_NOZORDER,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -51,72 +48,6 @@ pub fn set_titlebar_dark_mode(hwnd: HWND, dark: bool) {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &value as *const BOOL as *const _,
             size_of::<BOOL>() as u32,
-        );
-    }
-}
-
-pub fn set_exclude_from_capture(hwnd: HWND) -> Result<(), String> {
-    unsafe {
-        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
-            .map_err(|e| format!("SetWindowDisplayAffinity failed: {e}"))
-    }
-}
-
-pub fn configure_overlay_window(hwnd: HWND, click_through: bool) {
-    unsafe {
-        let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        ex_style |= (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
-        if click_through {
-            ex_style |= (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
-        }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
-}
-
-pub fn show_inactive_topmost(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
-}
-
-pub fn hide_window_native(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
-}
-
-pub fn is_window_visible_native(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() }
-}
-
-pub fn set_physical_bounds_noactivate(hwnd: HWND, rect: Rect) {
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            SWP_NOACTIVATE,
         );
     }
 }

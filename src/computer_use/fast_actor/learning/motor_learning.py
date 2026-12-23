@@ -1,17 +1,25 @@
 """Separate recognition, contact timing and intervention evidence across independent clips."""
 from __future__ import annotations
 
-from collections import deque
+from collections.abc import Iterable, Sequence
+from dataclasses import is_dataclass, replace
 
-import numpy as np
 from pydantic import ConfigDict, Field
 
-from ...realtime.move_clock import Move, Prefix, Strike, TimingResult
-from ...realtime.prefix_match import GRID, TEMPOS, feature, sequence, similarity
+from ...realtime.move_clock import Move, Strike, TimingResult
 from ...realtime.policy import Contract
-from ...realtime.impact import TimingExperiment
+from .prefix_learning import prefix_from
 from .recording import assisted
+from .recording_types import Clip
 from .guard_review import audit_guards
+from .strike_attribution import plan_advance_batch, rejected_batch_rows
+from .strike_conflicts import source_digest
+from .strike_timing import (
+    ambiguous_contact_row,
+    conflicting_prior_loss,
+    link_timing,
+    loss_segment,
+)
 from .view_learning import learn_view, update_source
 
 INSTRUCTIONS = (
@@ -27,7 +35,8 @@ INSTRUCTIONS = (
     'is not an evade. Unchanged health or a key alone proves neither. Use unknown or clear=false when unsure. '
     'Classify from pictures before considering any predicted timestamps. Never label scenery as attacks. '
     'In false_alarms cite only listed candidate frame IDs where surrounding images rule out that '
-    'attack phase. No damage is not a false alarm. Leave ambiguous or incomplete intervals out.'
+    'attack phase. No damage is not a false alarm. Leave ambiguous or incomplete intervals out. '
+    'Never place a candidate frame in false_alarms if strikes confirms the same move on the same segment matching its predicted contact window.'
 )
 
 
@@ -42,52 +51,17 @@ def constrain_strikes(schema, displayed):
             schema['required'].append(key)
 
 
-def prefix_from(clip, note, windup, contact, digest, features, *, contact_ms=None):
-    target_ms = contact.ms if contact_ms is None else contact_ms
-    lead = target_ms-windup.ms
-    if not 80 <= lead <= 2000 or windup.segment != contact.segment:
-        return None, 'discontinuous_or_outside_horizon'
-    if not features:
-        history = deque(maxlen=48)
-        prev = None
-        for sample in clip.samples:
-            if prev and (prev.segment != sample.segment or sample.ms-prev.ms > 100):
-                history.clear()
-            prev = sample
-            history.append((sample.ms, feature(sample.decode())))
-            features[sample.frame] = {t: sequence(history, t) for t in TEMPOS}
-    view = features[windup.frame][1.]
-    if view is None:
-        return None, 'missing_preceding_frames'
-    crop = view[note.box.slice(GRID[::-1])]
-    height, width = crop.shape[:2]
-    if min(height, width) < 4 or np.std(crop[:, :, 3]) < 4.:
-        return None, 'insufficient_motion'
-    # Hard negatives in the same sequence exclude the labelled attack. They are
-    # calibration data only. No part of this sequence validates the new template.
-    negatives = [similarity(candidate, crop) for s in clip.samples
-                 if s.ms < windup.ms-240 or s.ms > target_ms+150
-                 for candidate in features[s.frame].values() if candidate is not None]
-    # Short clips may lack neutral footage. Also challenge the prefix with
-    # temporally scrambled poses, where no true preparation exists.
-    for candidate in features[windup.frame].values():
-        if candidate is not None:
-            reverse = candidate[:, :, [2, 1, 0, 3]].copy()
-            reverse[:, :, 3] = 255-reverse[:, :, 3]
-            negatives.append(similarity(reverse, crop))
-    if len(negatives) < 6:
-        return None, 'insufficient_context'
-    # Max over translations has a different null distribution at each crop size.
-    # Explore the extreme tail in observation-only mode. An independently
-    # confirmed match sets the execution threshold on this exact prefix.
-    threshold = max(1.e-6, float(np.quantile(negatives, .999)))
-    if threshold >= 1.:
-        return None, 'ambiguous_background'
-    return Prefix(source=f'{digest}:motion:{windup.frame}:{contact.frame}', width=width, height=height, lead_ms=lead,
-                  threshold=threshold, features=crop.tobytes().hex()), None
-
-
-def outcome(clip, forecast, note, at, windup, move):
+def outcome(
+    clip,
+    forecast,
+    note,
+    at,
+    windup,
+    move,
+    *,
+    claimed_loss_frames: frozenset[int] = frozenset(),
+    exact_claimed_loss_frames: frozenset[int] = frozenset(),
+):
     event = next((e for e in clip.trials if e.get('reason') == 'timed_guard'
                   and e['frame'] == forecast.frame
                   and (e['move'] == move.number or (forecast.impact_key and e.get('impact_key') == forecast.impact_key))), None)
@@ -124,38 +98,40 @@ def outcome(clip, forecast, note, at, windup, move):
         return 'incomplete_chord'
     if note.outcome not in ('guard', 'perfect', 'hit', 'evade'):
         return 'not_a_guard_test'
-    if note.outcome != 'hit' and any(abs(loss.at_ms-at) <= 100 for loss in clip.losses):
+    frames = {s.frame: s for s in getattr(clip, 'samples', ())}
+    seg = getattr(windup, 'segment', None)
+    if seg is None and forecast.frame in frames:
+        seg = frames[forecast.frame].segment
+    if note.outcome != 'hit' and any(
+            abs(loss.at_ms - at) <= 100 for loss in clip.losses
+            if (seg is None or loss_segment(clip, frames, loss) == seg)
+            and not (loss.decline_from is None and loss.frame in exact_claimed_loss_frames and loss.at_ms != at)):
         return 'conflicting_feedback'
-    recorded_outcome = note.outcome
-    if recorded_outcome == 'guard':
-        deltas = event.get('bar_deltas') or {}
-        hp_delta = event.get('hp_delta')
-        if deltas and all(v >= -0.01 for v in deltas.values()) and (hp_delta is None or hp_delta >= -0.005):
-            recorded_outcome = 'perfect'
+    if conflicting_prior_loss(
+            clip, frames, forecast, note, at, windup, press, claimed_loss_frames=claimed_loss_frames) is not None:
+        return 'conflicting_prior_loss'
     move.trials.append(TimingResult(control=control, companion=companion, hold_ms=event['hold_ms'],
-                                   requested_ms=event['lead_ms'], actual_ms=at-press, result=recorded_outcome))
+                                   requested_ms=event['lead_ms'], actual_ms=at-press, result=note.outcome))
     del move.trials[:-48]
-    return recorded_outcome
+    return note.outcome
 
 
-def link_timing(clip, contact, move, row):
-    """Resolve a damage worker's anonymous proposal only with a clear visual label."""
-    frames = {s.frame: s for s in clip.samples}
-    losses = {loss.frame for loss in clip.discrete_losses}
-    candidates = [s for s in clip.studies if s.timing and s.frame in losses and s.frame in frames
-                  and frames[s.frame].segment == contact.segment and abs(s.at_ms-contact.ms) <= 65]
-    if len(candidates) != 1:
-        row['timing_link'] = 'missing_or_ambiguous_impact'
-        return
-    timing = candidates[0].timing
-    observed = timing.evidence
-    row.update(impact_key=observed.key, timing_link=timing.next_test)
-    if (timing.target_lead_ms is None or not observed.response or observed.overlap
-            or observed.missing_companion or any(t.key == observed.key for t in move.timing_experiments)):
-        return
-    move.timing_experiments.append(TimingExperiment(key=observed.key, response=observed.response,
-        lead_ms=timing.target_lead_ms, finding=timing.finding, next_test=timing.next_test))
-    row['proposed_lead_ms'] = timing.target_lead_ms
+def _admit_evidence(existing: list, incoming) -> list:
+    """Keep every unique source without fixed truncation, preserving verified evidence."""
+    by_source = {}
+    order: list[str] = []
+    for item in (*existing, *incoming):
+        if item is None:
+            continue
+        prev = by_source.get(item.source)
+        if prev is None:
+            by_source[item.source] = item
+            order.append(item.source)
+        elif item.verified and not prev.verified:
+            by_source[item.source] = item
+    merged = [by_source[src] for src in order]
+    merged.sort(key=lambda item: item.verified, reverse=True)
+    return merged
 
 
 class MotorMemory(Contract):
@@ -185,79 +161,137 @@ class MotorMemory(Contract):
         target.counter = counter
         return True
 
-    def advance(self, clip, notes: list[Strike], digest: str, false_alarms=()):
+    def advance(self, clip: Clip, notes: Sequence[Strike], digest: str, false_alarms: Iterable[int] = ()):
         if not clip.samples or digest in self.reviewed:
             return []
+        existing = {m.number: m for m in self.moves}
+        plan = plan_advance_batch(clip, notes, existing, self.refuted_impacts, digest, false_alarms)
+        audit_clip = (
+            replace(clip, trials=tuple(t for t in clip.trials if t.get('frame') not in plan.conflicted_alarms))
+            if plan.conflicted_alarms and is_dataclass(clip) and getattr(clip, 'trials', ())
+            else clip
+        )
+        if not plan.admitted:
+            rows = rejected_batch_rows(clip, notes, plan, existing)
+            rows.extend(
+                audit_guards(
+                    audit_clip, notes, existing, digest,
+                    attribution=plan.batch, excluded_forecasts=plan.matched_alarm_frames, record_exposures=False,
+                )
+            )
+            return rows
         self.revision += 1
         self.reviewed.append(digest)
         del self.reviewed[:-64]
-        existing = {m.number: m for m in self.moves}
-        frames = {s.frame:s for s in clip.samples}
-        changes, features, matched, contacts = [], {}, set(), set()
+        frames, batch = plan.frames, plan.batch
+        credited_moves: set[int] = set()
+        credited_sources: set[tuple[int, str]] = set()
+        changes, features = [], {}
+        seen_alarm_frames: set[int] = set()
         for f in clip.forecasts:
-            if f.frame not in false_alarms or f.contact_ms > clip.samples[-1].ms:
+            if f.frame not in plan.alarm_frames or f.frame in seen_alarm_frames:
                 continue
-            if f.impact_key:
-                if f.impact_key not in self.refuted_impacts:
-                    self.refuted_impacts.append(f.impact_key)
-                changes.append(dict(impact_key=f.impact_key, frame=f.frame, status='refuted_impact', score=f.score))
+            if f.frame in plan.ambiguous_alarm_frames:
+                seen_alarm_frames.add(f.frame)
+                changes.append(dict(frame=f.frame, status='ambiguous_false_alarm'))
                 continue
-            if f.move not in existing:
+            if f.frame in plan.incomplete_alarm_frames:
+                seen_alarm_frames.add(f.frame)
+                changes.append(dict(frame=f.frame, status='incomplete_false_alarm'))
                 continue
-            matched.add(f.frame)
-            move = existing[f.move]
+            target = plan.unique_alarm_targets.get(f.frame)
+            if target is None:
+                continue
+            seen_alarm_frames.add(f.frame)
+            if target.impact_key:
+                if target.impact_key not in self.refuted_impacts:
+                    self.refuted_impacts.append(target.impact_key)
+                changes.append(dict(impact_key=target.impact_key, frame=target.frame, status='refuted_impact', score=target.score))
+                continue
+            if target.move not in existing:
+                continue
+            if target.frame in plan.conflicted_alarms:
+                changes.append(dict(move=target.move, frame=target.frame, status='conflicting_false_alarm',
+                                    score=target.score, conflicting_contact=plan.conflict_by_alarm[target.frame].contact))
+                continue
+            if digest and source_digest(target.source) == digest:
+                changes.append(dict(move=target.move, frame=target.frame, status='same_source_clip', score=target.score))
+                continue
+            move = existing[target.move]
             move.classify(False)
-            update_source(move, f, False)
-            changes.append(dict(move=f.move, frame=f.frame, status='refuted', score=f.score))
-        for note in notes:
+            update_source(move, target, False)
+            changes.append(dict(move=target.move, frame=target.frame, status='refuted', score=target.score))
+        # Process strikes in canonical chronological order so Move state is invariant to notes permutation,
+        # while emitting rows in the original notes order.
+        strike_order = sorted(
+            range(len(notes)),
+            key=lambda idx: (
+                frames[notes[idx].contact].ms if notes[idx].contact in frames else float('inf'),
+                frames[notes[idx].windup].ms if notes[idx].windup in frames else float('inf'),
+                notes[idx].contact,
+                notes[idx].windup,
+                idx,
+            ),
+        )
+        strike_rows: dict[int, dict] = {}
+        for strike_index in strike_order:
+            note = notes[strike_index]
             row = dict(name=note.name, contact=note.contact, outcome=note.outcome, evidence=note.evidence)
-            changes.append(row)
-            a, b = frames.get(note.windup), frames.get(note.contact)
-            if not note.clear or not a or not b or a.segment != b.segment or a.ms >= b.ms or b.frame in contacts:
-                row.update(status='uncertain_or_outside_clip')
+            strike_rows[strike_index] = row
+            reject_reason = batch.rejected.get(strike_index)
+            if reject_reason is not None:
+                if reject_reason == 'conflicting_false_alarm':
+                    c = plan.conflict_by_strike[strike_index]
+                    row.update(move=c.move, status='conflicting_false_alarm', conflicting_frame=c.forecast_frame,
+                               error_ms=c.error_ms, predicted_ms=c.predicted_contact_ms, observed_ms=c.observed_contact_ms)
+                else:
+                    row.update(status=reject_reason)
                 continue
-            contacts.add(b.frame)
+            a, b = frames[note.windup], frames[note.contact]
             move = existing.get(note.move)
-            if note.move is not None and move is None:
-                row.update(status='unknown_identity')
+            claimed_by_others = batch.claimed_by_others(strike_index)
+            exact_claimed_by_others = batch.exact_claimed_by_others(strike_index)
+            resolution = batch.resolutions[strike_index]
+            contact_ms = resolution.contact_ms
+            f = batch.strike_forecasts.get(strike_index)
+            if (q_res := plan.quarantined.get(strike_index)) is not None:
+                row.update(ambiguous_contact_row(clip, q_res, move, f))
                 continue
-            contact_ms = b.ms
-            if note.outcome == 'hit':
-                matching_losses = [loss for loss in clip.discrete_losses
-                                   if loss.frame in frames and frames[loss.frame].segment == b.segment
-                                   and abs(loss.at_ms - b.ms) <= 120]
-                if len(matching_losses) == 1 and 80 <= matching_losses[0].at_ms - a.ms <= 2000:
-                    contact_ms = matching_losses[0].at_ms
             if move:
                 row['move'] = move.number
-                forecasts = [f for f in clip.forecasts if f.move == move.number and f.frame not in matched
-                             and f.frame in frames and frames[f.frame].segment == b.segment
-                             and a.ms-300 <= f.ms < contact_ms]
-                if forecasts:
-                    f = min(forecasts, key=lambda event: abs(event.contact_ms-contact_ms))
-                    matched.add(f.frame)
-                    error = contact_ms-f.contact_ms
+                same_clip = move.number in plan.same_clip_moves
+                if f is not None and not f.impact_key:
+                    error = contact_ms - f.contact_ms
                     row.update(error_ms=error, predicted_ms=f.contact_ms, observed_ms=contact_ms)
-                    if abs(error) <= 240:
-                        update_source(move, f, True)
-                        move.classify(True)
-                        if abs(error) <= 180:
-                            move.residuals.append(error + f.correction_ms)
-                            del move.residuals[:-16]
-                        row['timing_result'] = outcome(clip, f, note, contact_ms, a, move)
+                    if same_clip or bool(digest and source_digest(f.source) == digest):
+                        row['timing_result'] = 'same_source_clip'
+                    elif abs(error) <= 240:
+                        source_key = (move.number, f.source)
+                        if source_key not in credited_sources:
+                            update_source(move, f, True)
+                            credited_sources.add(source_key)
+                        if move.number not in credited_moves:
+                            move.classify(True)
+                            if abs(error) <= 180:
+                                move.residuals.append(error + f.correction_ms)
+                                del move.residuals[:-16]
+                            credited_moves.add(move.number)
+                        row['timing_result'] = outcome(
+                            clip, f, note, contact_ms, a, move,
+                            claimed_loss_frames=claimed_by_others,
+                            exact_claimed_loss_frames=exact_claimed_by_others,
+                        )
                     else:
                         move.classify(False)
                         row['timing_result'] = 'prediction_error'
-                else:
-                    imp_forecasts = [f for f in clip.forecasts if f.impact_key and f.frame not in matched
-                                     and f.frame in frames and frames[f.frame].segment == b.segment
-                                     and a.ms-300 <= f.ms < contact_ms and abs(contact_ms - f.contact_ms) <= 240]
-                    if imp_forecasts:
-                        f = min(imp_forecasts, key=lambda event: abs(event.contact_ms-contact_ms))
-                        matched.add(f.frame)
-                        row['timing_result'] = outcome(clip, f, note, contact_ms, a, move)
+                elif f is not None and f.impact_key and not same_clip:
+                    row['timing_result'] = outcome(
+                        clip, f, note, contact_ms, a, move,
+                        claimed_loss_frames=claimed_by_others,
+                        exact_claimed_loss_frames=exact_claimed_by_others,
+                    )
             prefix, reason = prefix_from(clip, note, a, b, digest, features, contact_ms=contact_ms)
-            view, tracking = learn_view(clip, note, a, b, digest, contact_ms=contact_ms)
+            view, tracking = learn_view(clip, note, a, b, digest, resolution=resolution)
             row['tracking'] = tracking
             if not prefix and not view:
                 row.update(status=reason)
@@ -270,21 +304,20 @@ class MotorMemory(Contract):
                 self.moves.append(move)
             else:
                 if view:
-                    move.views.append(view)
-                    move.views.sort(key=lambda v: v.verified, reverse=True)
-                    del move.views[4:]
+                    move.views = _admit_evidence(move.views, (view,))
                 if prefix:
-                    move.prefixes.append(prefix)
-                    move.prefixes.sort(key=lambda p: p.verified, reverse=True)
-                    del move.prefixes[4:]
+                    move.prefixes = _admit_evidence(move.prefixes, (prefix,))
             if view:
                 row['view'] = view.model_dump(exclude={'poses', 'source'})
             if note.outcome == 'hit':
-                link_timing(clip, b, move, row)
+                link_timing(clip, b, move, row, resolution)
             move.last_observed = self.revision
             row.update(status='calibrated' if move.validated else 'shadow', move=move.number,
                        lead_ms=(prefix or view).lead_ms, threshold=round((prefix or view).threshold, 3))
-        changes.extend(audit_guards(clip, notes, existing, digest))
+        changes.extend(strike_rows[idx] for idx in range(len(notes)))
+        changes.extend(
+            audit_guards(audit_clip, notes, existing, digest, attribution=batch, excluded_forecasts=plan.matched_alarm_frames)
+        )
         self._prune_dead()
         self.moves.sort(key=lambda m: (m.validated, m.last_observed, m.number), reverse=True)
         return changes
@@ -306,18 +339,8 @@ class MotorMemory(Contract):
         src, dst = by_id.get(source_id), by_id.get(target_id)
         if not src or not dst:
             return False
-        seen_p = {p.source for p in dst.prefixes}
-        for p in src.prefixes:
-            if p.source not in seen_p:
-                dst.prefixes.append(p)
-        dst.prefixes.sort(key=lambda p: p.verified, reverse=True)
-        del dst.prefixes[4:]
-        seen_v = {v.source for v in dst.views}
-        for v in src.views:
-            if v.source not in seen_v:
-                dst.views.append(v)
-        dst.views.sort(key=lambda v: v.verified, reverse=True)
-        del dst.views[4:]
+        dst.prefixes = _admit_evidence(dst.prefixes, src.prefixes)
+        dst.views = _admit_evidence(dst.views, src.views)
         dst.residuals = (dst.residuals + src.residuals)[-16:]
         dst.exposures = (dst.exposures + src.exposures)[-16:]
         dst.trials = (dst.trials + src.trials)[-48:]

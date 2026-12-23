@@ -169,6 +169,12 @@ class MissionEvidence:
                 self._inspected_panels.clear()
             result = dict(index=event['after'], place=event['place'], effect=event['effect'],
                           evidence=event['evidence'], credited=event['credited'])
+            if event.get('goal_progress'):
+                result['goal_progress'] = event['goal_progress']
+            if event.get('affected_subject'):
+                result['affected_subject'] = event['affected_subject']
+            if event.get('credit_denied'):
+                result['credit_denied'] = event['credit_denied']
             if event.get('limitation'):
                 result['limitation'] = event['limitation']
             if event.get('controls'):

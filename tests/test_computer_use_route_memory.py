@@ -65,7 +65,9 @@ def test_returning_to_a_view_gets_context_without_resetting_deadline():
     a, b = view(), view(2)
     ledger.observe(1, 1, ('a', '', 'a'), [], True, route=a)
     pair = ledger.observe(1, 2, ('b', '', 'b'), ['a', 'w'], True, route=b)
-    ledger.record(pair, EffectReview(effect='crossed', milestone='cross', evidence='new bank',
+    ledger.record(pair, EffectReview(effect='crossed', goal_progress='advances_goal',
+                                     affected_subject='route_or_stage',
+                                     milestone='cross', evidence='new bank',
                                      place='bank', revisit=None, note='', limitation=''))
     assert ledger.report()['recorded_routes'] == 1
     t = 0.
@@ -94,8 +96,10 @@ def test_shared_crossing_retains_visible_route_but_no_invented_motion_or_turn_an
         dict(control='w', at_ms=10, duration_ms=300, continued=False, held=False)])
     pair = ledger.observe(1, 3, ('c', '', 'c'), ['move_relative'], True, route=b, player_actions=human)
     assert 'turn_history' not in ledger.context()
-    ledger.record(pair, EffectReview(effect='crossed', milestone='cross', evidence='new bank',
-                                   place='bank', revisit=None, note='', limitation=''))
+    ledger.record(pair, EffectReview(effect='crossed', goal_progress='advances_goal',
+                                     affected_subject='route_or_stage',
+                                     milestone='cross', evidence='new bank',
+                                     place='bank', revisit=None, note='', limitation=''))
     passage, = memory.lookup(a)
     assert passage['attribution'] == 'mixed' and passage['place'] == 'bank'
     assert 'movement_ms' not in passage and 'relative_counts' not in passage

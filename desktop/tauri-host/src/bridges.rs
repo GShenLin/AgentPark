@@ -180,7 +180,7 @@ pub fn annotation_bridge_script() -> String {
         }
       },
       painted(id, error) {
-        void invoke('annotation_painted', { id, error: error || null });
+        return invoke('annotation_painted', { id, error: error || null });
       },
     }),
     configurable: false,
@@ -220,8 +220,8 @@ pub fn hud_bridge_script() -> String {
           callback(value);
         }
       },
-      pause() { void invoke('hud_pause'); },
-      stop() { void invoke('hud_stop'); },
+      pause() { return invoke('hud_pause'); },
+      stop() { return invoke('hud_stop'); },
     }),
     configurable: false,
     enumerable: true,

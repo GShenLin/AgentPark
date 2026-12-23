@@ -7,6 +7,7 @@ from .tool_prompts import apply_tool_prompt
 from .tool_load_errors import ToolLoadError
 from .tool_function_execution import execute_local_tool_function
 from .tool_invocation import invoke_tool_function
+from .tool_tasks import resolve_tool_exclusive_key
 from .tool_task_tools import TASK_CONTROL_TOOLS, control_declarations
 
 from .tool_event_protocol import build_tool_call_end
@@ -155,6 +156,7 @@ class BaseTool:
         return execute_local_tool_function(
             func=dispatch, args={}, agent=self.agent, tool_name=name,
             timeout_seconds=timeout_seconds, cancel_source=cancel_source,
+            exclusive_key=resolve_tool_exclusive_key(func, name),
         )
 
     def execute_tool_call(self, call):

@@ -7,6 +7,7 @@ from src.providers.agent_context_history import save_agent_context_history
 from src.providers.agent_turn_context import load_agent_turn_context_reference
 from src.providers.agent_turn_context import save_agent_turn_context_reference
 from src.providers.mid_turn_user_inputs import consume_mid_turn_user_messages
+from src.providers.provider_message_policy import MESSAGE_KIND_FIELD, MID_TURN_USER_INPUT_KIND
 from src.providers.responses_runtime_context import build_responses_agent_environment_context
 from src.providers.responses_runtime_context import build_responses_turn_context
 from src.providers.responses_runtime_context import runtime_context_history_items
@@ -23,7 +24,11 @@ from src.providers.responses_runtime_support import abort_responses_item_tool_ru
 from src.providers.responses_runtime_support import close_responses_item_tool_runner
 from src.providers.responses_runtime_support import consume_responses_mid_turn_input_items
 from src.providers.responses_runtime_support import emit_responses_turn_debug
-from src.providers.responses_runtime_support import finish_responses_tools
+from src.providers.responses_runtime_support import finish_responses_tools_batch
+from src.providers.responses_batch_transient import (
+    build_responses_tool_followup_transition,
+    rebuild_responses_input_with_transient,
+)
 from src.providers.responses_runtime_outcomes import handle_empty_response, finish_response_turn
 from src.runtime_cancellation import CancellationRequested
 from src.tool.tool_call_protocol import to_openai_tool_call
@@ -79,7 +84,7 @@ def send_via_responses(
     )
     _emit_turn_debug = partial(emit_responses_turn_debug, self, mode_decision)
 
-    tool_recovery = ResponsesToolRecovery()
+    tool_recovery, pending_batch_transient = ResponsesToolRecovery(), None
     while True:
         refreshed_tools, registry_changed = consume_registered_tool_change(self, regular_active_tools)
         if registry_changed:
@@ -98,7 +103,7 @@ def send_via_responses(
                 self._session_context_compaction_active_tools(regular_active_tools),
                 web_search_mode,
             )
-            current_input = self._build_responses_input(self._get_messages_with_memory())
+            current_input = rebuild_responses_input_with_transient(self, pending_batch_transient)
             explicit_context_input = list(current_input)
         item_tool_runner = ResponsesItemLevelToolRunner(self, run_tools=run_tools) if use_item_level_mode else None
 
@@ -169,7 +174,7 @@ def send_via_responses(
                 self._session_context_compaction_active_tools(regular_active_tools),
                 web_search_mode,
             )
-            current_input = self._build_responses_input(self._get_messages_with_memory())
+            current_input = rebuild_responses_input_with_transient(self, pending_batch_transient)
             explicit_context_input = list(current_input)
             _close_item_tool_runner()
             continue
@@ -177,6 +182,7 @@ def send_via_responses(
             request_api="responses",
             request_summary=last_request_summary,
         )
+        pending_batch_transient = None
         recovered_tools = None
         try:
             result = self._send_responses_request(
@@ -216,6 +222,8 @@ def send_via_responses(
             self._emit_provider_request_completed(last_request_summary, result)
             self._emit_responses_service_tier_result(result)
             content, function_calls, response_id = self._parse_responses_output_envelopes(result)
+            if item_tool_runner is not None:
+                function_calls = item_tool_runner.reconcile_completed_calls(function_calls)
             turn_structured_result = self._parse_responses_structured_result(result)
             structured_result = structured_result_accumulator.add(turn_structured_result)
             self._last_responses_structured_result = dict(structured_result)
@@ -272,7 +280,7 @@ def send_via_responses(
 
             continuation_items = (recovered_tools.continuation_items if recovered_tools is not None
                                   else self._responses_continuation_input_items(result, function_calls))
-            executions, followup_items = finish_responses_tools(
+            executions, followup_items, batch_transient = finish_responses_tools_batch(
                 self, item_tool_runner, function_calls, response_id=response_id,
                 stream=use_stream, recovered=recovered_tools, headers=headers,
             )
@@ -306,7 +314,7 @@ def send_via_responses(
             if compaction_completed and compaction_changed:
                 mid_turn_user_messages = consume_mid_turn_user_messages(self)
                 for message in mid_turn_user_messages:
-                    self.Message("user", message.get("content"), persist=False)
+                    self.Message("user", message.get("content"), persist=False, **{MESSAGE_KIND_FIELD: MID_TURN_USER_INPUT_KIND})
                 current_input = self._build_responses_input(self._get_messages_with_memory())
                 explicit_context_input = list(current_input)
                 tools_payload = self._build_responses_tools(regular_active_tools, web_search_mode)
@@ -340,42 +348,28 @@ def send_via_responses(
                 self._close_current_agent_step(reason="invalid_tool_continuation")
                 return content or "Error: invalid function call continuation in Responses API."
 
-            gate_started = self._run_tool_context_compaction_gate_if_needed(executions)
-            if self._session_context_compaction_active_now():
-                tools_payload = self._build_responses_tools(
-                    self._session_context_compaction_active_tools(regular_active_tools),
-                    web_search_mode,
-                )
-            elif self._tool_context_compaction_gate_active_now():
-                tools_payload = self._build_responses_tools(
-                    self._tool_context_compaction_active_tools(active_tools),
-                    web_search_mode,
-                )
-            else:
-                tools_payload = self._build_responses_tools(regular_active_tools, web_search_mode)
-
-            if gate_started or self._tool_context_compaction_gate_active_now():
-                current_input = self._build_responses_input(self._get_messages_with_memory())
-                explicit_context_input = list(current_input)
-                _emit_turn_debug(
-                    response_id=response_id,
-                    content=content,
-                    function_call_count=len(function_calls),
-                    next_continuation_mode="tool_context_compaction_gate",
-                    request_input_item_count=request_input_item_count,
-                    followup_item_count=len(followup_items),
-                    stream=use_stream,
-                )
-                continue
-
-            mid_turn_user_items = consume_responses_mid_turn_input_items(self)
-            explicit_context_input = explicit_context_input + continuation_items + followup_items + mid_turn_user_items
-            current_input = list(explicit_context_input)
+            transition = build_responses_tool_followup_transition(
+                self,
+                executions=executions,
+                continuation_items=continuation_items,
+                followup_items=followup_items,
+                recovered=recovered_tools,
+                explicit_context_input=explicit_context_input,
+                active_tools=active_tools,
+                regular_active_tools=regular_active_tools,
+                web_search_mode=web_search_mode,
+                consume_mid_turn_input_items=consume_responses_mid_turn_input_items,
+                batch_transient=batch_transient,
+            )
+            current_input = transition.current_input
+            explicit_context_input = transition.explicit_context_input
+            tools_payload = transition.tools_payload
+            pending_batch_transient = transition.pending_batch_transient
             _emit_turn_debug(
                 response_id=response_id,
                 content=content,
                 function_call_count=len(function_calls),
-                next_continuation_mode="explicit_context",
+                next_continuation_mode=transition.continuation_mode,
                 request_input_item_count=request_input_item_count,
                 followup_item_count=len(followup_items),
                 stream=use_stream,

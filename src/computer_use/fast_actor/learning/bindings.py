@@ -34,6 +34,8 @@ KEY_DISCOVERY = (
     'Use offered for an equip or unlock question, selected for a preview, active only for an explicit active '
     'or equipped indicator, unavailable for a visible restriction. A tutorial, inventory entry, action request, '
     'prompt dismissal or key press alone does not establish activation. Quote the indicator. Null if absent. '
+    'Never treat view occlusion, unverified movement, missing landmarks, ordinary lack of progress, or a terminal state '
+    'as availability=unavailable or as a limitation; leave limitation as "" unless an explicit on-screen denial or prerequisite is shown. '
     'Classify the immediate control effect independently from task progress. A clear isolated animation '
     'can establish a gesture even when the objective is unchanged. Do not infer hits, immunity or benefit. '
     'Also report controls learned from THIS observation only. Empty array unless directly supported. '

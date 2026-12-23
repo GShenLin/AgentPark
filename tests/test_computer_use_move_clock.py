@@ -99,7 +99,7 @@ def test_schedule_edges_actual_time_feedback_and_experiment():
     assert not chunks.reflex
     tick(short, epoch, chunks, 2.124)
     assert chunks.active_controls(2.124)[0] == {'f'}
-    chunks.record_press('f')
+    chunks.record_press('f', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     chunks.active_controls(2.30)
     event = short.history[-1]
     assert event['state'] == 'finished' and event['lead_ms'] == 120
@@ -127,7 +127,7 @@ def test_stale_or_late_forecasts_never_dispatch(kind):
 def test_no_false_success(case):
     short, epoch, chunks, f, move = setup_guard()
     tick(short, epoch, chunks, 2.12)
-    chunks.record_press('f')
+    chunks.record_press('f', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     chunks.active_controls(2.32)
     event = short.history[-1]
     if case == 'yielded':
@@ -161,7 +161,7 @@ def test_refutation_disarms_and_does_not_grant_credit():
 def test_confirmed_precision_and_timing_are_distinct():
     short, epoch, chunks, f, move = setup_guard()
     tick(short, epoch, chunks, 2.12)
-    chunks.record_press('f')
+    chunks.record_press('f', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     chunks.active_controls(2.32)
     clip = replace(film(4), forecasts=(replace(f, contact_ms=824),), trials=tuple(short.history),
                    inputs=(Edge(721, 1, 'f', True, 0, 0, 15),))
@@ -193,7 +193,7 @@ def test_wrong_identity_is_timing_evidence_only_and_changes_next_experiment():
     from src.computer_use.realtime.resource_signal import Loss
     short, epoch, chunks, f, move = setup_guard()
     tick(short, epoch, chunks, 2.12)
-    chunks.record_press('f')
+    chunks.record_press('f', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
     chunks.clear()
     clip = film(8)
     samples = list(clip.samples)

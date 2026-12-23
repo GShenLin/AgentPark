@@ -1,20 +1,28 @@
+use crate::annotation_mailbox::write_atomic_json;
 use crate::bridges::hud_bridge_script;
 use crate::geometry::Rect;
-use crate::webview2_policy::attach_permission_policy;
-use crate::win32_native::{
-    configure_overlay_window, hide_window_native, is_window_visible_native,
-    set_exclude_from_capture, set_physical_bounds_noactivate, show_inactive_topmost, DisplayInfo,
+use crate::overlay_window::{
+    build_non_activating_overlay_window, hide_overlay_window, show_overlay_window,
+    OverlayWindowSpec,
 };
+use crate::win32_native::DisplayInfo;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 pub const HUD_LABEL: &str = "annotation-hud";
+const HUD_LOGICAL_WIDTH: f64 = 460.0;
+const HUD_LOGICAL_HEIGHT: f64 = 44.0;
+const HUD_TOP_MARGIN_LOGICAL: f64 = 14.0;
 
-pub fn emit_mailbox_signal(mailbox: &Path, seq: &AtomicU64, filename: &str, reason: &str) {
+pub fn emit_mailbox_signal(
+    mailbox: &Path,
+    seq: &AtomicU64,
+    filename: &str,
+    reason: &str,
+) -> Result<(), String> {
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -24,34 +32,60 @@ pub fn emit_mailbox_signal(mailbox: &Path, seq: &AtomicU64, filename: &str, reas
         "id": format!("{ms}-{next:x}"),
         "reason": reason,
     });
-    let tmp = mailbox.join(format!("{filename}.tmp"));
-    let target = mailbox.join(format!("{filename}.json"));
-    if fs::write(&tmp, payload.to_string()).is_err() {
-        return;
-    }
-    for attempt in 0..6 {
-        match fs::rename(&tmp, &target) {
-            Ok(()) => return,
-            Err(_) if attempt < 5 => std::thread::sleep(Duration::from_millis(15)),
-            Err(_) => return,
-        }
+    write_atomic_json(mailbox, filename, &payload.to_string())
+}
+
+pub fn compute_hud_physical_rect(displays: &[DisplayInfo]) -> Rect {
+    let primary = displays
+        .iter()
+        .find(|d| d.is_primary)
+        .or_else(|| displays.first());
+
+    let (x, y, scale) = if let Some(d) = primary {
+        let pill_w_phys = (HUD_LOGICAL_WIDTH * d.scale_factor).round() as i32;
+        let px = d.physical_bounds.x + (d.physical_bounds.width - pill_w_phys) / 2;
+        let py = d.physical_bounds.y + (HUD_TOP_MARGIN_LOGICAL * d.scale_factor).round() as i32;
+        (px, py, d.scale_factor)
+    } else {
+        (500, HUD_TOP_MARGIN_LOGICAL as i32, 1.0)
+    };
+    Rect {
+        x,
+        y,
+        width: (HUD_LOGICAL_WIDTH * scale).round() as i32,
+        height: (HUD_LOGICAL_HEIGHT * scale).round() as i32,
     }
 }
 
-pub fn hide_hud(app: &AppHandle, hud_visible: &AtomicBool) {
-    if let Some(win) = app.get_webview_window(HUD_LABEL) {
-        if let Ok(hwnd) = win.hwnd() {
-            hide_window_native(hwnd);
-        }
-        let _ = win.hide();
-        let still_visible = win
-            .hwnd()
-            .map(is_window_visible_native)
-            .unwrap_or(false);
-        hud_visible.store(still_visible, Ordering::SeqCst);
-    } else {
-        hud_visible.store(false, Ordering::SeqCst);
+pub fn hud_window_spec(displays: &[DisplayInfo]) -> OverlayWindowSpec {
+    OverlayWindowSpec {
+        label: HUD_LABEL,
+        asset_path: "hud.html",
+        allowed_url_suffix: "/hud.html",
+        title: "AgentPark · 桌面控制状态",
+        logical_width: HUD_LOGICAL_WIDTH,
+        logical_height: HUD_LOGICAL_HEIGHT,
+        click_through: false,
+        lock_zoom_factor: false,
+        initial_physical_bounds: Some(compute_hud_physical_rect(displays)),
     }
+}
+
+pub fn hide_hud(app: &AppHandle, hud_visible: &AtomicBool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(HUD_LABEL) {
+        hide_overlay_window(&win)?;
+    }
+    hud_visible.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn hud_update_script(input: &Value) -> String {
+    let payload = json!({
+        "text": input.get("text").and_then(|v| v.as_str()).unwrap_or("AgentPark 正在控制桌面"),
+        "step": input.get("step").and_then(|v| v.as_str()).unwrap_or(""),
+        "paused": input.get("paused").and_then(|v| v.as_bool()).unwrap_or(false),
+    });
+    format!("window.__apHudUpdate && window.__apHudUpdate({payload})")
 }
 
 pub fn ensure_hud_window(
@@ -62,83 +96,108 @@ pub fn ensure_hud_window(
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
         return Ok(win);
     }
-    let primary = displays
-        .iter()
-        .find(|d| d.is_primary)
-        .or_else(|| displays.first());
-
-    let (x, y, scale) = if let Some(d) = primary {
-        let pill_w_phys = (460.0 * d.scale_factor).round() as i32;
-        let px = d.physical_bounds.x + (d.physical_bounds.width - pill_w_phys) / 2;
-        let py = d.physical_bounds.y + (14.0 * d.scale_factor).round() as i32;
-        (px, py, d.scale_factor)
-    } else {
-        (500, 14, 1.0)
-    };
-    let pill_w_phys = (460.0 * scale).round() as i32;
-    let pill_h_phys = (44.0 * scale).round() as i32;
-
-    let hud = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("hud.html".into()))
-        .title("AgentPark · 桌面控制状态")
-        .inner_size(460.0, 44.0)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .skip_taskbar(true)
-        .resizable(false)
-        .always_on_top(true)
-        .visible(false)
-        .data_directory(profile_dir.to_path_buf())
-        .initialization_script(&hud_bridge_script())
-        .on_navigation(|url| url.as_str().ends_with("/hud.html"))
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()
-        .map_err(|e| format!("Failed to build HUD window: {e}"))?;
-
-    attach_permission_policy(&hud, None);
-    if let Ok(hwnd) = hud.hwnd() {
-        set_exclude_from_capture(hwnd)?;
-        configure_overlay_window(hwnd, false);
-        set_physical_bounds_noactivate(
-            hwnd,
-            Rect {
-                x,
-                y,
-                width: pill_w_phys,
-                height: pill_h_phys,
-            },
-        );
-    }
-    Ok(hud)
+    let spec = hud_window_spec(displays);
+    build_non_activating_overlay_window(app, &spec, profile_dir, &hud_bridge_script())
 }
 
-pub fn apply_hud_command(
-    app: &AppHandle,
-    profile_dir: &Path,
-    displays: &[DisplayInfo],
-    hud_visible: &AtomicBool,
-    input: &Value,
-) -> Result<bool, String> {
-    let visible = input.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
-    if visible {
-        let hud = ensure_hud_window(app, profile_dir, displays)?;
-        let payload = json!({
-            "text": input.get("text").and_then(|v| v.as_str()).unwrap_or("AgentPark 正在控制桌面"),
-            "step": input.get("step").and_then(|v| v.as_str()).unwrap_or(""),
-            "paused": input.get("paused").and_then(|v| v.as_bool()).unwrap_or(false),
-        });
-        let _ = hud.eval(&format!(
-            "window.__apHudUpdate && window.__apHudUpdate({payload})"
-        ));
-        let shown = if let Ok(hwnd) = hud.hwnd() {
-            show_inactive_topmost(hwnd);
-            is_window_visible_native(hwnd)
-        } else {
-            false
-        };
-        hud_visible.store(shown, Ordering::SeqCst);
-    } else {
-        hide_hud(app, hud_visible);
+pub fn eval_hud_window(app: &AppHandle, script: &str) -> Result<(), String> {
+    let hud = app
+        .get_webview_window(HUD_LABEL)
+        .ok_or_else(|| "HUD window missing.".to_string())?;
+    hud.eval(script)
+        .map_err(|e| format!("Failed to update HUD view: {e}"))
+}
+
+pub fn show_hud_window(app: &AppHandle) -> Result<(), String> {
+    let hud = app
+        .get_webview_window(HUD_LABEL)
+        .ok_or_else(|| "HUD window missing.".to_string())?;
+    show_overlay_window(&hud)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_display(is_primary: bool, x: i32, width: i32, scale: f64) -> DisplayInfo {
+        DisplayInfo {
+            id: if is_primary { "1" } else { "2" }.to_string(),
+            label: "Display".to_string(),
+            width,
+            height: 1080,
+            x,
+            y: 0,
+            physical_bounds: Rect {
+                x,
+                y: 0,
+                width,
+                height: 1080,
+            },
+            dip_bounds: Rect {
+                x: (x as f64 / scale).round() as i32,
+                y: 0,
+                width: (width as f64 / scale).round() as i32,
+                height: (1080.0 / scale).round() as i32,
+            },
+            scale_factor: scale,
+            is_primary,
+        }
     }
-    Ok(hud_visible.load(Ordering::SeqCst))
+
+    #[test]
+    fn hud_spec_computes_primary_bounds_and_keeps_clicks_enabled() {
+        let displays = vec![sample_display(true, 0, 1920, 1.5)];
+        let spec = hud_window_spec(&displays);
+        assert_eq!(spec.label, HUD_LABEL);
+        assert!(!spec.click_through);
+        assert_eq!(
+            spec.initial_physical_bounds,
+            Some(Rect {
+                x: (1920 - 690) / 2,
+                y: 21,
+                width: 690,
+                height: 66,
+            })
+        );
+        assert_eq!(
+            compute_hud_physical_rect(&[]),
+            Rect {
+                x: 500,
+                y: 14,
+                width: 460,
+                height: 44,
+            }
+        );
+    }
+
+    #[test]
+    fn emit_mailbox_signal_writes_json_and_errors_on_unwritable_mailbox() {
+        let base = std::env::temp_dir().join(format!(
+            "agentpark-hud-signal-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let seq = AtomicU64::new(0);
+        emit_mailbox_signal(&base, &seq, "pause", "hud_pause_button").unwrap();
+        let raw = std::fs::read_to_string(base.join("pause.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["reason"], "hud_pause_button");
+        assert!(parsed["id"].as_str().unwrap_or("").ends_with("-1"));
+
+        // Second consecutive pause signal must cleanly replace existing pause.json.
+        emit_mailbox_signal(&base, &seq, "pause", "hud_pause_button").unwrap();
+        let raw2 = std::fs::read_to_string(base.join("pause.json")).unwrap();
+        let parsed2: Value = serde_json::from_str(&raw2).unwrap();
+        assert_eq!(parsed2["reason"], "hud_pause_button");
+        assert!(parsed2["id"].as_str().unwrap_or("").ends_with("-2"));
+        assert!(!base.join("pause.tmp").exists());
+
+        let missing = base.join("does-not-exist");
+        let err = emit_mailbox_signal(&missing, &seq, "stop", "hud_stop_button").unwrap_err();
+        assert!(err.contains("stop"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

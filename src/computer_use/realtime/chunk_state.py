@@ -26,6 +26,80 @@ class ActiveChunkState:
     generation: int | None = None
     admission: dict | None = None
     retrigger: set[str] = field(default_factory=set)
+    step_roles: tuple[tuple[int, str], ...] = ()
+    active_step_roles: dict[str, tuple[int, str]] = field(default_factory=dict)
+    parent_reflex: ActiveChunkState | None = None
+    source_frame: int = -1
+    requires_unchanged: bool = False
+    requires_prompt: bool = False
+    prompt_control: str | None = None
+    prompt_verified: bool = False
+    prompt_hold_since: float | None = None
+    prompt_first_absent_frame: int | None = None
+    prompt_first_absent_ms: int | None = None
+    observed_ms: int | None = None
+    activated_ms: int | None = None
+    dispatched_presses: dict[str, int] = field(default_factory=dict)
+    first_press_ms: int | None = None
+    first_press_deadline: float | None = None
+    first_press_completed: bool = False
+    first_beat_yielded: bool = False
+    cooldown_id: str = ''
+    cooldown_at: float | None = None
+    previous_cooldown_at: float | None = None
+
+    @property
+    def first_step_at_ms(self) -> int:
+        return min((step.at_ms for step in self.chunk.steps), default=0)
+
+    @property
+    def has_later_beats(self) -> bool:
+        return any(beat > 0 for beat, _ in self.step_roles)
+
+    def is_first_press_key(self, key: str) -> bool:
+        """True when pressing key satisfies the beat-0 primary start requirement."""
+        if not self.step_roles:
+            return True
+        role_info = self.active_step_roles.get(key)
+        if role_info is not None:
+            return role_info == (0, 'primary')
+        return any(
+            idx < len(self.step_roles) and step.control == key and self.step_roles[idx] == (0, 'primary')
+            for idx, step in enumerate(self.chunk.steps)
+        )
+
+    def is_beat0_key(self, key: str) -> bool:
+        """True when key belongs to beat 0 (or an unroled single-phase timed chunk)."""
+        if not self.step_roles:
+            return True
+        role_info = self.active_step_roles.get(key)
+        if role_info is not None:
+            return role_info[0] == 0
+        return any(
+            idx < len(self.step_roles) and step.control == key and self.step_roles[idx][0] == 0
+            for idx, step in enumerate(self.chunk.steps)
+        )
+
+    def mark_press_completed(self, key: str) -> None:
+        if not self.first_press_completed and self.is_first_press_key(key):
+            self.first_press_completed = True
+
+    def beat0_expired(self, at: float) -> bool:
+        return (
+            self.first_press_deadline is not None
+            and not self.first_press_completed
+            and at > self.first_press_deadline
+        )
+
+    def past_first_press_deadline(self, at: float) -> bool:
+        return self.beat0_expired(at) and not (self.has_later_beats and self.first_beat_yielded)
+
+    @property
+    def has_dispatched_press(self) -> bool:
+        return bool(
+            self.dispatched_presses
+            or (self.event and (self.event.get('presses') or self.event.get('shared_presses')))
+        )
 
     def priority_at(self, now: float) -> int:
         if self.cue and self.cleared_at is None and now < self.priority_until:
@@ -54,7 +128,7 @@ class ActiveChunkState:
         first = self.chunk.steps[0]
         if first.control != exclude and self.chunk.controls_used() == {first.control}:
             return (self.event['presses'].get(first.control, 0) > 0
-                    and (now-self.started_at)*1000 >= first.at_ms+first.duration_ms
+                    and now >= self.started_at + (first.at_ms + first.duration_ms) / 1000
                     and sum(step.count for step in self.chunk.steps) > 1)
         if self.cue.pattern == 'left_bar' and (now - self.started_at) >= 0.35:
             used = self.chunk.controls_used()

@@ -4,11 +4,25 @@ from dataclasses import dataclass
 import json
 from time import perf_counter
 
+import numpy as np
+
 from src.runtime_cancellation import CancellationRequested
 from ..realtime.drive import LIVE_FRAME_GAP_TOLERANCE
 from ..realtime.player_evidence import compact_actions
 from ..realtime.travel import timing_hint
 from .progress import Image
+from .stillness_evidence import (
+    STILLNESS_HISTORY_WINDOW,
+    extract_stillness_followup,
+    format_observation_context,
+    frame_diff_gt8,
+    interval_withheld,
+    sample_small_gray,
+    stillness_key,
+    stillness_record,
+    summarize_movement_ms,
+    update_stillness_record,
+)
 
 
 @dataclass(frozen=True)
@@ -19,6 +33,10 @@ class LiveObservation:
     controls: list[str]
 
 
+def _frame_interval(from_frame: int | None, to_frame: int) -> str:
+    return f'{from_frame}->{to_frame}' if from_frame is not None else f'before->{to_frame}'
+
+
 class ObservationHistory:
     def __init__(self, view):
         self.view = view
@@ -26,6 +44,11 @@ class ObservationHistory:
         self.journal_wait_ms = []
         self.attempts = deque(maxlen=12)
         self.previous = None
+        self.previous_seq = None
+        self._prev_gray: np.ndarray | None = None
+        self._intervals: deque[dict] = deque(maxlen=STILLNESS_HISTORY_WINDOW)
+        self._stillness_by_key: dict[tuple[int | None, int], dict] = {}
+        self._aligned_stillness_keys: set[tuple[int | None, int]] = set()
         self.captured = 0.0
         self.sweep = []
 
@@ -34,6 +57,8 @@ class ObservationHistory:
         sweep_scope = None
         self.sweep.clear()
         with engine.condition:
+            if engine.scheduler is not None:
+                engine.scheduler.visual.clear_review()
             while not engine.cancel.is_set():
                 frame, signal, writer = engine.latest_frame, engine.signal, engine.scheduler
                 if (signal and frame and signal.seq == frame.seq
@@ -43,19 +68,28 @@ class ObservationHistory:
                         and frame.seq > max(previous, writer.applied_seq)
                         and perf_counter()-frame.captured <= LIVE_FRAME_GAP_TOLERANCE):
                     if not writer.awaiting_feedback_frame(frame.captured):
-                        if writer.partner:
-                            began = perf_counter()
-                            covered = engine.cover_inputs(frame.captured, writer.visual.review)
-                            self.journal_wait_ms.append(round((perf_counter()-began)*1000, 2))
-                            # The writer and detector remain live during the probe.
-                            if (not covered or engine.signal is None or writer.pending is not None
-                                    or writer.paused_at is not None or writer.applied_seq >= frame.seq
-                                    or writer.reactions.status_revision != signal.match.status_revision):
-                                continue
-                        sample = motion[1] if motion and motion[0] is writer.visual.review else None
-                        if writer.visual.review is not sweep_scope:
-                            self.sweep.clear()
-                        return frame, writer.visual.review, writer.review_snapshot(frame.captured), sample
+                        review = writer.visual.begin_review(frame.seq)
+                        accepted = False
+                        try:
+                            if writer.partner:
+                                began = perf_counter()
+                                covered = engine.cover_inputs(frame.captured, review)
+                                self.journal_wait_ms.append(round((perf_counter()-began)*1000, 2))
+                                # The writer and detector remain live during the probe.
+                                if (not covered or engine.signal is None or writer.pending is not None
+                                        or writer.paused_at is not None or writer.applied_seq >= frame.seq
+                                        or writer.reactions.status_revision != signal.match.status_revision
+                                        or writer.visual.review is not review):
+                                    continue
+                            sample = motion[1] if motion and motion[0] is review else None
+                            if review is not sweep_scope:
+                                self.sweep.clear()
+                            snapshot = writer.review_snapshot(frame.captured)
+                            accepted = True
+                            return frame, review, snapshot, sample
+                        finally:
+                            if not accepted:
+                                writer.visual.clear_review(review)
                     if writer.visual.review is not sweep_scope:
                         sweep_scope = writer.visual.review
                         self.sweep.clear()
@@ -68,14 +102,80 @@ class ObservationHistory:
                 engine.condition.wait(.008)
         raise CancellationRequested('Session ended.')
 
+    def _collect_stillness(self, *, prev_seq: int | None, frame_seq: int, controls: list[str],
+                           relative_counts: tuple[int, int] | list[int], state: dict,
+                           diff_gt8: float | None, withheld_in_interval: bool) -> tuple[list[dict], list[dict]]:
+        raw_events = state.get('stillness_updates')
+        if raw_events is None:
+            last = state.get('last_stillness')
+            raw_events = [last] if isinstance(last, dict) and 'frame' in last else []
+        interval = _frame_interval(prev_seq, frame_seq)
+        new_records: list[dict] = []
+        followups: list[dict] = []
+        for ev in raw_events:
+            if not isinstance(ev, dict) or 'frame' not in ev:
+                continue
+            key = stillness_key(ev)
+            existing = self._stillness_by_key.get(key)
+            if existing is not None:
+                if ev.get('reflex_edges_aligned'):
+                    self._aligned_stillness_keys.add(key)
+                followup = update_stillness_record(
+                    existing, ev, aligned_record=key in self._aligned_stillness_keys
+                )
+                if followup is not None:
+                    followups.append(followup)
+                continue
+            ev_frame = int(ev['frame'])
+            if ev_frame > frame_seq:
+                continue
+            if prev_seq is not None and ev_frame <= prev_seq:
+                # Never re-attribute an earlier stillness event as a new stall; preserve any in-interval reflex edges.
+                followup = extract_stillness_followup(ev)
+                if followup is not None:
+                    followups.append(followup)
+                continue
+            record = stillness_record(
+                ev, interval=interval, controls=controls,
+                relative_counts=relative_counts, state=state,
+                diff_gt8=diff_gt8, withheld_in_interval=withheld_in_interval,
+            )
+            self._stillness_by_key[key] = record
+            if ev.get('reflex_edges_aligned'):
+                self._aligned_stillness_keys.add(key)
+            new_records.append(record)
+        return new_records, followups
+
     def observe(self, frame, state, motion, sweep) -> LiveObservation:
-        prev_image, prev_captured = self.previous, self.captured
-        image = self.view.live_image(frame)
-        images = [image]
+        prev_image, prev_captured, prev_seq = self.previous, self.captured, self.previous_seq
+        raw_image = self.view.live_image(frame)
         measuring = bool(state.get('gauge_triggered') and 'lowest_verified_fill' in state)
-        pure_turn = state.get('dispatched') == ['move_relative']
+        has_stillness_input = bool(
+            state['stillness_updates'] if 'stillness_updates' in state else state.get('last_stillness')
+        )
+        if measuring and not has_stillness_input:
+            curr_gray = None
+            diff_gt8 = None
+        else:
+            curr_gray = sample_small_gray(frame, raw_image, self.view)
+            diff_gt8 = frame_diff_gt8(self._prev_gray, curr_gray)
+        self._prev_gray = curr_gray
+        controls = state['dispatched']
+        relative_counts = state['relative_counts']
+        withheld_now = interval_withheld(state, prev_seq, frame.seq)
+        new_stillness, reflex_followups = self._collect_stillness(
+            prev_seq=prev_seq, frame_seq=frame.seq, controls=controls,
+            relative_counts=relative_counts, state=state, diff_gt8=diff_gt8,
+            withheld_in_interval=withheld_now,
+        )
+        current_label = (f'Current frame {frame.seq} (current): {raw_image[0]}'
+                         if raw_image[0] else f'Current frame {frame.seq} (current)')
+        image = (current_label, raw_image[1], raw_image[2])
+        images = [image]
+        pure_turn = controls == ['move_relative']
         needs_temporal = bool(
             motion is not None or state.get('stuck') or state.get('watch_triggered')
+            or (not measuring and not pure_turn and bool(new_stillness))
             or (not measuring and not pure_turn and state.get('view') == 'pan'
                 and (not state.get('held') or 'keys_remaining_ms' in state))
         )
@@ -83,31 +183,80 @@ class ObservationHistory:
             self.capture_intervals_ms.append(round((frame.captured - prev_captured)*1000))
         if needs_temporal and prev_image is not None and 0.15 <= (frame.captured - prev_captured) <= 8.0:
             dt_s = round(frame.captured - prev_captured, 1)
-            images = [(f'Previous frame (-{dt_s}s, historical)', prev_image[1], prev_image[2]), image]
+            prev_tag = f'Previous frame {prev_seq}' if prev_seq is not None else 'Previous frame'
+            images = [(f'{prev_tag} (-{dt_s}s, historical)', prev_image[1], prev_image[2]), image]
         sample = None
         for dx, shot in sweep:
-            label = f'Sweep sample (historical, cumulative dx={dx} counts during pan)'
+            age = frame.captured - shot.captured
+            label = f'Sweep sample frame {shot.seq} (-{age:.2f}s, historical, cumulative dx={dx} counts during pan)'
             images.insert(-1, (label, *self.view.live_image(shot)[1:]))
         if motion is not None:
             age = frame.captured - motion.captured
-            sample = (f'Motion sample (-{age:.2f}s, historical)', *self.view.live_image(motion)[1:])
+            sample = (f'Motion sample frame {motion.seq} (-{age:.2f}s, historical)', *self.view.live_image(motion)[1:])
             images.insert(-1, sample)
-        self.previous, self.captured = image, frame.captured
-        controls = state['dispatched']
+        self.previous, self.captured, self.previous_seq = raw_image, frame.captured, frame.seq
+        feature_motion = state.get('feature_motion')
+        feature_motion_px = (
+            feature_motion.get('median_px_per_sample')
+            if isinstance(feature_motion, dict) else None
+        )
+        active_reaction = state.get('active_reaction')
+        move_ms = summarize_movement_ms(state.get('movement_ms'))
+        self._intervals.append(dict(
+            interval=_frame_interval(prev_seq, frame.seq),
+            from_frame=prev_seq,
+            to_frame=frame.seq,
+            controls=list(controls),
+            move_ms=move_ms,
+            dx=int(relative_counts[0]),
+            dy=int(relative_counts[1]),
+            frame_diff_gt8=diff_gt8,
+            feature_motion_px=feature_motion_px,
+            stillness=new_stillness,
+            stillness_reflex=reflex_followups,
+            active_stillness_reflex=bool(
+                isinstance(active_reaction, dict) and active_reaction.get('reason') == 'stillness'
+            ),
+            player_assisted=bool(state.get('player_assisted') or state.get('player_actions')),
+            withheld=withheld_now,
+            interrupted=state['interrupted_policy'].get('reason') if state.get('interrupted_policy') else None,
+        ))
+        retained_keys = {stillness_key(ev) for row in self._intervals for ev in row['stillness']}
+        if len(self._stillness_by_key) > len(retained_keys):
+            self._stillness_by_key = {k: v for k, v in self._stillness_by_key.items() if k in retained_keys}
+            self._aligned_stillness_keys.intersection_update(retained_keys)
         if controls or state.get('player_actions') or state.get('withheld'):
-            self.attempts.append(dict(frame=frame.seq, controls=controls,
-                                      actor_actions=state.get('actor_actions'), withheld=state.get('withheld'),
-                                      policy_activation=state.get('policy_activation'),
-                                      player_actions=compact_actions(state['player_actions']) if state.get('player_actions') else None,
-                                      relative_counts=state['relative_counts'],
-                                      counts_per_revolution=state.get('counts_per_revolution'),
-                                      camera_only=controls == ['move_relative'],
-                                      motion_frame=motion.seq if motion else None))
+            attempt = dict(
+                frame=frame.seq, from_frame=prev_seq, controls=controls,
+                actor_actions=state.get('actor_actions'), withheld=state.get('withheld'),
+                policy_activation=state.get('policy_activation'),
+                player_actions=compact_actions(state['player_actions']) if state.get('player_actions') else None,
+                relative_counts=relative_counts,
+                counts_per_revolution=state.get('counts_per_revolution'),
+                camera_only=controls == ['move_relative'],
+                motion_frame=motion.seq if motion else None,
+            )
+            if diff_gt8 is not None:
+                attempt['frame_diff_gt8'] = diff_gt8
+            if new_stillness:
+                attempt['stillness'] = new_stillness
+            self.attempts.append(attempt)
         return LiveObservation(images, sample, measuring, controls)
 
     def describe(self, frame, state, inference_ms):
         active = {k: v for k, v in state.items() if k in ('held', 'view', 'keys_remaining_ms')
-                  or (v and k not in ('dispatched', 'relative_counts', 'tracker', 'turns', 'pulses', 'cue_sources'))}
+                  or (v and k not in ('dispatched', 'relative_counts', 'tracker', 'turns', 'pulses',
+                                      'cue_sources', 'stillness_updates', 'interval_blocked_controls'))}
+        current_row = (
+            self._intervals[-1]
+            if self._intervals and self._intervals[-1]['to_frame'] == frame.seq else None
+        )
+        if 'last_stillness' in active and current_row is not None:
+            last = active['last_stillness']
+            from_frame = current_row['from_frame']
+            if (isinstance(last, dict) and 'frame' in last and from_frame is not None
+                    and int(last['frame']) <= from_frame and last.get('state') != 'active'):
+                active.pop('last_stillness', None)
         if state.get('player_actions'):
             active['player_actions'] = compact_actions(state['player_actions'])
         if state.get('tracking'):
@@ -115,13 +264,29 @@ class ObservationHistory:
         if inference_ms:
             active['last_decision_ms'] = inference_ms[-1]
             active['decision_latency'] = timing_hint(inference_ms, state.get('keys_remaining_ms'))
-        recent = [(a['frame'], a['controls'], *a['relative_counts']) for a in list(self.attempts)[-5:]]
-        together = [[a['frame'], [[k[0], k[2], k[4]] for k in a['player_actions']['actions']]]
+        recent = [(_frame_interval(a.get('from_frame'), a['frame']), a['controls'], *a['relative_counts'])
+                  for a in list(self.attempts)[-5:]]
+        together = [[_frame_interval(a.get('from_frame'), a['frame']),
+                     [[k[0], k[2], k[4]] for k in a['player_actions']['actions']]]
                     for a in list(self.attempts)[-4:] if a['frame'] != frame.seq and a.get('player_actions')]
-        prior = ('Previous player inputs [frame,[control,ms,held]]: '
+        prior = (' Previous player inputs [from_frame->to_frame,[control,ms,held]]: '
                  + json.dumps(together, separators=(',', ':'))) if together else ''
-        return (f'Frame {frame.seq}, live controls: {json.dumps(active, separators=(",", ":"))}. '
-                f'Actual inputs [frame,controls,dx,dy]: {recent} (Actor only). {prior}')
+        if recent:
+            inputs_summary = (
+                f'Past actual inputs [from_frame->to_frame,controls,dx,dy]: {recent} '
+                f'(Actor only; already executed during each observation interval before Current frame {frame.seq}, '
+                f'not a pending plan for Current frame {frame.seq}. '
+                f'Verify on Current frame {frame.seq} whether any prior target is still visible).'
+            )
+        else:
+            inputs_summary = (
+                f'Past actual inputs [from_frame->to_frame,controls,dx,dy]: [] '
+                f'(Actor only; none recorded before Current frame {frame.seq}).'
+            )
+        measuring = bool(state.get('gauge_triggered') and 'lowest_verified_fill' in state)
+        stillness_summary = format_observation_context(list(self._intervals), frame.seq, measuring=measuring)
+        return (f'Current frame {frame.seq}, live controls: {json.dumps(active, separators=(",", ":"))}. '
+                f'{inputs_summary}{stillness_summary}{prior}')
 
 
 def _known_item(item, records, *, action=False):

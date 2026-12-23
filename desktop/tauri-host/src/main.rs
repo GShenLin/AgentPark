@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod annotation_commands;
+mod annotation_lease;
+mod annotation_mailbox;
+mod annotation_poll;
 mod annotations;
 mod annotations_hud;
 mod bridges;
@@ -8,6 +12,7 @@ mod geometry;
 mod layout_store;
 mod node_window;
 mod node_window_commands;
+mod overlay_window;
 mod peer_board;
 mod tray_channel;
 mod tray_host;

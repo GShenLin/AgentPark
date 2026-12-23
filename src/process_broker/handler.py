@@ -2,18 +2,14 @@
 from __future__ import annotations
 
 import os
-import queue
 import secrets
-import select
-import socket
 import socketserver
-import threading
 from typing import Any
 
 from .managed_child import ManagedChild, peer_disconnected
 from .protocol import BROKER_PROTOCOL_VERSION, read_frame, send_frame
 
-SUBSCRIBER_WRITE_TIMEOUT = 5.0
+SUBSCRIBER_WRITE_TIMEOUT = 15.0
 
 
 class BrokerRequestHandler(socketserver.StreamRequestHandler):
@@ -216,40 +212,28 @@ class BrokerRequestHandler(socketserver.StreamRequestHandler):
         after_seq = int(req.get("after_seq", 0) or 0)
         writer_gen = req.get("writer_generation")
         self.connection.settimeout(SUBSCRIBER_WRITE_TIMEOUT)
-        sub, backlog, gap, snap, eof_event = child.attach_subscriber(
+        sub, gap, snap = child.attach_subscriber(
             after_seq, writer_generation=writer_gen, sock=self.connection
         )
         try:
             self._reply({"ok": True, "subscribed": True, "process": snap, "gap": gap})
-            for seq, line in backlog:
-                if sub is not None and (sub.overflow.is_set() or sub.invalidated.is_set()):
-                    msg = "Subscriber superseded by newer writer." if sub.invalidated.is_set() else "Broker subscriber queue overflow."
-                    send_frame(self.connection, {"event": "error", "error": msg})
-                    return
-                send_frame(self.connection, {"event": "stdout", "seq": seq, "line": line})
-            if eof_event is not None:
-                send_frame(self.connection, eof_event)
+            if gap is not None:
                 return
-            assert sub is not None
+            cursor = after_seq
             while not self.server.shutdown_event.is_set():
-                if sub.invalidated.is_set():
-                    send_frame(self.connection, {"event": "error", "error": "Subscriber superseded by newer writer."})
-                    return
-                if sub.overflow.is_set():
-                    send_frame(self.connection, {"event": "error", "error": "Broker subscriber queue overflow."})
-                    return
-                try:
-                    event = sub.events.get(timeout=0.1)
-                except queue.Empty:
-                    if peer_disconnected(self.connection):
-                        return
+                batch, terminal = child.read_subscriber_batch(sub, cursor, timeout=0.1)
+                if batch:
+                    for seq, line in batch:
+                        if sub is not None and sub.invalidated.is_set():
+                            send_frame(self.connection, {"event": "error", "error": "Subscriber superseded by newer writer."})
+                            return
+                        send_frame(self.connection, {"event": "stdout", "seq": seq, "line": line})
+                        cursor = seq
                     continue
-                if sub.invalidated.is_set() or sub.overflow.is_set():
-                    msg = "Subscriber superseded by newer writer." if sub.invalidated.is_set() else "Broker subscriber queue overflow."
-                    send_frame(self.connection, {"event": "error", "error": msg})
+                if terminal is not None:
+                    send_frame(self.connection, terminal)
                     return
-                send_frame(self.connection, event)
-                if event.get("event") in {"eof", "error"}:
+                if peer_disconnected(self.connection):
                     return
         except OSError:
             return

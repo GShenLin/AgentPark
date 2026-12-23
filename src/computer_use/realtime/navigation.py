@@ -172,6 +172,17 @@ class NavigationScheduler:
         self.stop_reason = reason
         self.release()
 
+    def _reach_boundary(self, now: float):
+        if now < self.boundary:
+            return
+        if self.outcome == 'pending':
+            self.outcome = 'late'
+        for key, step in list(self.down.items()):
+            after = self.joined_steps.pop(step, None)
+            if after is not None:
+                self.completed.add(step)
+                self.down[key] = after
+
     def tick(self, signal: Signal | None, revision: int, tuning: Tuning, cancelled):
         if self.stop_reason or self.finished:
             return
@@ -192,19 +203,13 @@ class NavigationScheduler:
             if self.stop_reason:
                 self.release()
                 return
-        if now >= self.boundary:
-            if self.outcome == 'pending':
-                self.outcome = 'late'
-            for before, after in self.joined_steps.items():
-                self.completed.add(before)
-                for key, step in self.down.items():
-                    if step == before:
-                        self.down[key] = after
-            self.joined_steps.clear()
+        self._reach_boundary(now)
         while self.queue:
             edge = self.queue[0]
             due = self.started + edge.at_ms/1000
-            if self.clock() < due:
+            edge_now = self.clock()
+            self._reach_boundary(edge_now)
+            if edge_now < due:
                 break
             if edge.key is None or edge.down:
                 if edge.key is not None and not self.device.verify_reflex(edge.key, edge.area, 'none'):
@@ -212,9 +217,18 @@ class NavigationScheduler:
                     return self._stop('control_conflict')
                 if edge.key is None:
                     self.device.check()
-                if cancelled() or self.clock()-signal.captured > MAX_FRAME_AGE or self.clock()-due > MAX_FRAME_AGE:
+                if cancelled():
                     return self._stop('stale_edge')
-            edge = take_due_edge(self.queue, (self.clock()-self.started)*1000)
+                frame_now = self.clock()
+                self._reach_boundary(frame_now)
+                if frame_now - signal.captured > MAX_FRAME_AGE:
+                    return self._stop('stale_edge')
+                due_now = self.clock()
+                self._reach_boundary(due_now)
+                if due_now - due > MAX_FRAME_AGE:
+                    return self._stop('stale_edge')
+            dispatch_now = self.clock()
+            edge = take_due_edge(self.queue, (dispatch_now-self.started)*1000)
             if edge.key is None:
                 self.device.relative(edge.dx, edge.dy)
             else:
@@ -228,6 +242,7 @@ class NavigationScheduler:
             if edge.at_ms + edge.span_ms == self.step_end[edge.step]:
                 self.completed.add(edge.step)
             self._record(edge, due)
+            self._reach_boundary(dispatch_now)
 
     def stats(self):
         return dict(held=self.held, conflicts=self.conflicts, continuation=self.outcome,

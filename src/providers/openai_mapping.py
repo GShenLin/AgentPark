@@ -92,6 +92,8 @@ class OpenAIResponsesMapping(ResponsesMapping):
             if item_type != "function_call":
                 continue
             call_id = str(item.get("call_id") or "").strip()
+            if call_id in seen_function_call_ids:
+                continue
             call = function_call_by_id.get(call_id)
             if call is None:
                 continue

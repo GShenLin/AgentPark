@@ -57,12 +57,28 @@ def test_per_move_multi_beat_counter_executes_block_then_dodge_and_respects_auth
     short.select(NS(seq=20, captured=due, match=NS(generation=1)), epoch, chunks, due, 0.1)
     assert short.history[-1]['per_move_counter'] is True
     assert short.history[-1]['beats'] == 2
-    # Beat 0 at t=due: mouse_right pressed!
+    # Beat 0 sampled at due+20ms (wanted control) and physically pressed inside the first-press window:
     assert chunks.active_controls(due + 0.02)[0] == {'mouse_right'}
+    chunks.record_press('mouse_right', origin=f'reflex:{chunks.reflex.reason}', reflex=chunks.reflex)
+    assert short.history[-1]['primary_presses'].get('mouse_right', 0) >= 1
     # Gap between beats at t=due+0.20s: released cleanly!
     assert chunks.active_controls(due + 0.20)[0] == set()
     # Beat 1 at t=due+0.32s: d + shift dodge fires automatically with 0ms LLM latency!
     assert chunks.active_controls(due + 0.32)[0] == {'d', 'shift'}
+
+    # Negative control: sampling beat 0 without a primary press receipt expires past deadline (no beat 1).
+    unpressed_chunks = ChunkRunner()
+    short.offer_contact(f, move, 1, 2.0, epoch)
+    unpressed_due = short.appointment.due
+    short.select(NS(seq=20, captured=unpressed_due, match=NS(generation=1)), epoch, unpressed_chunks, unpressed_due, 0.1)
+    assert unpressed_chunks.active_controls(unpressed_due + 0.02)[0] == {'mouse_right'}
+    assert short.history[-1]['primary_presses'] == {}
+    assert unpressed_chunks.active_controls(unpressed_due + 0.20)[0] == set()
+    assert unpressed_chunks.reflex is None and short.history[-1]['state'] == 'expired'
+    assert unpressed_chunks.active_controls(unpressed_due + 0.32)[0] == set()
+    short.guard_journal.sync_dispatched()
+    assert short.opportunities[-1]['pressed'] is False
+    assert short.opportunities[-1]['lifecycle'] == 'dispatched_unpressed'
 
     # Outside combat (defer_guard=True -> guard=None, allow_experiment=False), MoveCounter MUST NOT fire!
     short.publish(2, None, guard=None, allow_experiment=False)
@@ -129,7 +145,7 @@ def test_opener_audit_detects_harmful_opening_skill_and_demotes_poisoned_entries
     assert only_bad == []
 
 
-def test_motor_outcome_accepts_preempted_handoff_and_upgrades_zero_drain_guard_to_perfect():
+def test_motor_outcome_accepts_preempted_handoff_without_upgrading_guard_to_perfect():
     _, _, _, f, move = setup_guard()
     event = dict(
         frame=f.frame, policy=1, reason='timed_guard', move=move.number,
@@ -145,8 +161,8 @@ def test_motor_outcome_accepts_preempted_handoff_and_upgrades_zero_drain_guard_t
     )
     clip = replace(film(4), forecasts=(f,), trials=(event,), inputs=edges)
     res = outcome(clip, f, NOTE.model_copy(update=dict(move=move.number, outcome='guard')), 840, NS(ms=600), move)
-    assert res == 'perfect'
-    assert move.trials[-1].result == 'perfect'
+    assert res == 'guard'
+    assert move.trials[-1].result == 'guard'
 
 
 def test_attempt_turn_one_prompt_and_counter_adoption_end_to_end():
@@ -409,6 +425,12 @@ def test_review_episode_retries_compact_filmstrip_on_curl_timeout():
             result = Assessment.model_validate(dict(
                 outcome='defeat',
                 evidence_frame=clip.samples[0].frame,
+                terminal_evidence=dict(
+                    state='visible_defeat',
+                    source='displayed_frame',
+                    frame=clip.samples[0].frame,
+                    visible_fact='visible defeat screen shown on frame',
+                ),
                 evidence='timed out once then succeeded',
                 hypothesis='test retry',
                 uncertainty='none',
@@ -452,6 +474,12 @@ def test_structured_review_self_corrects_undisplayed_frame_citation():
         return json.dumps(dict(
             outcome='defeat',
             evidence_frame=chosen_frame,
+            terminal_evidence=dict(
+                state='visible_defeat',
+                source='displayed_frame',
+                frame=valid_frame,
+                visible_fact='visible defeat state shown on displayed frame',
+            ),
             evidence='grounded on retry',
             hypothesis='test citation retry',
             uncertainty='none',
@@ -495,6 +523,12 @@ def test_structured_review_retries_on_missing_tool_call_visual_response_error():
         return json.dumps(dict(
             outcome='defeat',
             evidence_frame=valid_frame,
+            terminal_evidence=dict(
+                state='visible_defeat',
+                source='displayed_frame',
+                frame=valid_frame,
+                visible_fact='visible defeat state shown on displayed frame',
+            ),
             evidence='called tool on retry',
             hypothesis='test tool retry',
             uncertainty='none',
@@ -715,16 +749,35 @@ def test_encounter_ordering_error_is_actionable_and_structured_review_self_corre
     assert result.first == 3605 and result.last == 3663
     assert 'got first=3663, last=3663; MUST satisfy first < last' in client.prompts[1]
 
-    # evidence_constraints excludes the final frame from Encounter.first and the first frame from Encounter.last.
-    from types import SimpleNamespace
+    # evidence_constraints enforces strictly ordered (first < last) Encounter frame pairs in the schema.
+    from jsonschema import Draft202012Validator
+    from src.computer_use.fast_actor.learning.recording_types import Clip
     from src.computer_use.fast_actor.learning.review import Assessment, evidence_constraints
 
-    clip = SimpleNamespace(discrete_losses=(), losses=(), samples=(), trials=(), forecasts=())
+    clip = Clip((), (), (), ())
     schema = Assessment.model_json_schema()
     evidence_constraints({100, 200, 300}, clip)(schema)
-    enc_props = schema['$defs']['Encounter']['properties']
-    assert enc_props['first']['enum'] == [100, 200]
-    assert enc_props['last']['enum'] == [200, 300]
+    enc_def = schema['$defs']['Encounter']
+    branches = enc_def['anyOf']
+    allowed_pairs = set()
+    for branch in branches:
+        first_vals = branch['properties']['first']['enum']
+        last_vals = branch['properties']['last']['enum']
+        assert first_vals and last_vals and max(first_vals) < min(last_vals)
+        for first_val in first_vals:
+            for last_val in last_vals:
+                assert (first_val, last_val) not in allowed_pairs
+                allowed_pairs.add((first_val, last_val))
+    assert allowed_pairs == {(100, 200), (100, 300), (200, 300)}
+
+    enc_validator = Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/Encounter'})
+    for first_val in (100, 200, 300):
+        for last_val in (100, 200, 300):
+            sample = dict(
+                actor='boss', first=first_val, last=last_val,
+                sequence='overhead swing', result='contact', confidence='clear',
+            )
+            assert enc_validator.is_valid(sample) is (first_val < last_val)
 
     single_schema = Assessment.model_json_schema()
     evidence_constraints({100}, clip)(single_schema)

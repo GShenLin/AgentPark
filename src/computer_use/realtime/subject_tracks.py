@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from math import dist, hypot
+from math import dist, hypot, isfinite
 
 import cv2
 import numpy as np
+
+PATCH_WIDTH = 256
+PATCH_SIDES = (48, 96)
 
 
 @dataclass(frozen=True)
@@ -42,13 +45,40 @@ class Track:
     speeds: deque = field(default_factory=lambda: deque(maxlen=12))
 
 
+def patch_frame_shape(shape) -> tuple[int, int] | None:
+    """Return the `(h, w)` working frame shape used by `Subjects.observe` for `patch`."""
+    if not shape or len(shape) < 2 or shape[0] <= 0 or shape[1] <= 0:
+        return None
+    return round(PATCH_WIDTH * shape[0] / shape[1]), PATCH_WIDTH
+
+
+def patch_valid_mask(x: float, y: float, shape: tuple[int, int], side: int) -> np.ndarray | None:
+    """Return 10x10 mask of cells strictly inside `shape`, or None if all 100 cells are in-bounds."""
+    h, w = shape
+    if h <= 0 or w <= 0 or side <= 0 or not (isfinite(x) and isfinite(y)):
+        return np.zeros((10, 10), dtype=bool)
+    cx, cy = float(w * x), float(h * y)
+    half = (side - 1) * .5
+    if cx >= half and cx <= w - 1. - half and cy >= half and cy <= h - 1. - half:
+        return None
+    xx = cx + np.arange(side, dtype=np.float64) - half
+    yy = cy + np.arange(side, dtype=np.float64) - half
+    vx = (xx >= 0.) & (xx <= w - 1.)
+    vy = (yy >= 0.) & (yy <= h - 1.)
+    step = side / 10.
+    gx = np.array([vx[int(np.floor(c * step)):int(np.ceil((c + 1) * step))].all() for c in range(10)], dtype=bool)
+    gy = np.array([vy[int(np.floor(c * step)):int(np.ceil((c + 1) * step))].all() for c in range(10)], dtype=bool)
+    mask = gy[:, None] & gx[None, :]
+    return None if mask.all() else mask
+
+
 def patch(frame, x, y):
     h, w = frame.shape[:2]
     center = (float(w*x), float(h*y))
     region = cv2.getRectSubPix(frame, (96, 96), center)
     gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
     views = []
-    for side in (48, 96):
+    for side in PATCH_SIDES:
         start = (96-side)//2
         small = cv2.resize(gray[start:start+side, start:start+side], (10, 10), interpolation=cv2.INTER_AREA)
         views.append(cv2.addWeighted(small, 2., cv2.GaussianBlur(small, (5, 5), 0), -2., 128.))
@@ -82,7 +112,7 @@ class Subjects:
             obj.y = .5+(obj.y-.5)*zoom + dy + obj.vy*dt
         if not motion.groups and not self.active:
             return ()
-        frame = cv2.resize(bgr, (256, round(256*bgr.shape[0]/bgr.shape[1])), interpolation=cv2.INTER_AREA)
+        frame = cv2.resize(bgr, (PATCH_WIDTH, round(PATCH_WIDTH*bgr.shape[0]/bgr.shape[1])), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         h, w = gray.shape
         observations = [(g, *patch(frame, g.x, g.y)) for g in motion.groups]

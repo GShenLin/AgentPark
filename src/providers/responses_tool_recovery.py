@@ -63,15 +63,22 @@ class ResponsesToolRecovery:
             continuation = runtime._responses_continuation_input_items(
                 {"output": runner.completed_output}, calls,
             )
-            # A timed-out/cancelled worker may still have side effects. Do not
-            # let another model request decide to repeat an uncertain operation.
+            # A timed-out/cancelled worker may still have side effects, and
+            # conflicting duplicate stream calls are protocol-ambiguous. Do not
+            # let another model request repeat or reinterpret dispatched work.
             uncertain = [e.call_id for e in executions if e.status in {"timeout", "cancelled"}]
-            decision = self._next_attempt(runtime, error) if not uncertain else None
+            conflicts = runner.call_conflicts()
+            decision = self._next_attempt(runtime, error) if (not uncertain and not conflicts) else None
             if decision is None:
                 runtime.Message("assistant", None, tool_calls=[to_openai_tool_call(c) for c in calls])
                 runtime._build_responses_followup_items(executions)
-                reason = (f"Uncertain tool outcomes: {uncertain}" if uncertain
-                          else "Stream recovery not permitted or recovery budget exhausted")
+                if conflicts:
+                    conflict_ids = [c["call_id"] for c in conflicts]
+                    reason = f"Conflicting duplicate function_call events: {conflict_ids}"
+                elif uncertain:
+                    reason = f"Uncertain tool outcomes: {uncertain}"
+                else:
+                    reason = "Stream recovery not permitted or recovery budget exhausted"
                 raise RuntimeError(f"{reason}; completed tool results preserved. {error}") from error
             attempt, limit = decision
             notice = {
@@ -79,8 +86,7 @@ class ResponsesToolRecovery:
                 "content": [{"type": "input_text", "text": (
                     "The preceding provider response stream failed and was not completed. "
                     "The recorded tool calls were already dispatched; their results follow in this context. "
-                    "Continue from these results. Do not repeat operations merely to recover the failed stream. "
-                    f"Transport failure: {error.error}"
+                    "Continue from these results. Do not repeat operations merely to recover the failed stream."
                 )}],
             }
             runtime._emit_responses_notice(stage="openai_responses_tool_recovery_ready", payload={

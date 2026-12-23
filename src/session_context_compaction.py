@@ -4,8 +4,10 @@ import json
 import math
 from typing import Any
 
+from src.providers.provider_message_policy import ProviderMessagePolicy
 from src.session_context_compaction_tool import compact_session_context
 from src.session_context_compaction_tool import compact_session_context_declaration
+from src.session_context_compaction_tool import session_compaction_protocol_message_ids
 
 
 SESSION_CONTEXT_CHECKPOINT_PREFIX = "[Session Context Checkpoint]"
@@ -108,7 +110,8 @@ class SessionContextCompactionMixin:
 
         insert_at = min(selected)
         selected_ids = {id(messages[index]) for index in selected}
-        messages[:] = [message for message in messages if id(message) not in selected_ids]
+        removed_receipt_ids = ProviderMessagePolicy.tool_receipt_ids_in_messages([messages[index] for index in selected])
+        messages[:] = [m for m in messages if id(m) not in selected_ids and not ProviderMessagePolicy.is_tool_warning_for_receipt_ids(m, removed_receipt_ids)]
         checkpoint_text = self._render_session_context_checkpoint(reason_text, summary_payload)
         messages.insert(insert_at, self.RuntimeInstructionMessage(checkpoint_text))
         self._session_context_compaction_changed = True
@@ -185,22 +188,8 @@ class SessionContextCompactionMixin:
         messages = getattr(self, "messages", None)
         prompt = getattr(self, "_session_context_compaction_prompt", None)
         if isinstance(messages, list):
-            protocol_call_ids: set[str] = set()
-            for message in messages:
-                if not isinstance(message, dict):
-                    continue
-                for call in message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []:
-                    function = call.get("function") if isinstance(call, dict) else None
-                    if isinstance(function, dict) and function.get("name") == "compact_session_context":
-                        call_id = str(call.get("id") or "").strip()
-                        if call_id:
-                            protocol_call_ids.add(call_id)
-            messages[:] = [
-                message
-                for message in messages
-                if message is not prompt
-                and not self._is_session_compaction_protocol_message(message, protocol_call_ids)
-            ]
+            protocol_ids = session_compaction_protocol_message_ids(messages, prompt=prompt)
+            messages[:] = [m for m in messages if m is not prompt and id(m) not in protocol_ids]
         if bool(getattr(self, "_session_context_compaction_had_previous_function", False)):
             self.tools.function_map["compact_session_context"] = getattr(
                 self, "_session_context_compaction_previous_function", None
@@ -355,20 +344,6 @@ class SessionContextCompactionMixin:
             f"Reason: {reason}\n"
             + json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True)
         )
-
-    @staticmethod
-    def _is_session_compaction_protocol_message(message: object, call_ids: set[str]) -> bool:
-        if not isinstance(message, dict):
-            return False
-        if str(message.get("name") or "") == "compact_session_context":
-            return True
-        if str(message.get("tool_call_id") or "") in call_ids:
-            return True
-        for call in message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []:
-            function = call.get("function") if isinstance(call, dict) else None
-            if isinstance(function, dict) and function.get("name") == "compact_session_context":
-                return True
-        return False
 
     def _positive_config_int(self, key: str) -> int:
         value = getattr(self, "config", {}).get(key)

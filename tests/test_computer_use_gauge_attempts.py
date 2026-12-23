@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +21,7 @@ def entry():
     return Drive(view='pan', keys=[], on_gauge=trigger, cues=RULES)
 
 
-def game():
+def game(*, second_window_at: float | None = 1.20):
     writer, edges, tick = scheduler_fixture()
     plan = Recall(slot=0, phase='approach', on_no_depletion=RULE).resolve((entry(),))
     writer.pending = 1, plan
@@ -30,12 +31,15 @@ def game():
 
     at(1.)
     at(1.1)
+    if second_window_at is not None:
+        at(second_window_at)
     at(1.21)
     return writer, edges, at
 
 
 def test_only_real_presses_count_and_only_one_response_before_effect():
     writer, edges, at = game()
+    assert edges == [('mouse_left', True), ('mouse_left', False)] * 2
     snap = writer.review_snapshot()['without_drop']
     assert snap['presses'] == {'mouse_left': 2} and snap['ms'] == 210
     assert not writer.stats()['no_depletion_events']
@@ -125,3 +129,30 @@ def test_actor_can_change_response_while_goal_is_being_measured():
     assert ('w', True) not in edges and ('d', True) in edges
     assert len(writer.stats()['gauge_events']) == 1
     assert writer.stats()['no_depletion_events'][0]['policy'] == 2
+
+
+@pytest.mark.parametrize(('second_window_at', 'expect_second_press'), [
+    (None, False),                            # Skips [1.12, 1.21) completely -> 1.21 exact end never presses
+    (math.nextafter(1.12, -math.inf), False), # Immediately before second window start -> still 1 press
+    (1.12, True),                             # Exact second window start [1.12, 1.21) -> 2nd press & release at 1.21
+    (1.20, True),                             # Inside second window -> 2nd press & release at 1.21
+])
+def test_second_repeat_window_sampling_controls_real_press_count_and_no_depletion(
+    second_window_at: float | None, expect_second_press: bool,
+):
+    writer, edges, at = game(second_window_at=second_window_at)
+    expected_count = 2 if expect_second_press else 1
+    assert edges == [('mouse_left', True), ('mouse_left', False)] * expected_count
+    snap = writer.review_snapshot()['without_drop']
+    assert snap['presses'] == {'mouse_left': expected_count} and snap['ms'] == 210
+    assert not writer.stats()['no_depletion_events']
+    at(1.32)
+    after = writer.review_snapshot()
+    if expect_second_press:
+        assert edges[-1] == ('w', True)
+        assert after['active_reaction']['reason'] == 'no_depletion'
+        assert len(writer.stats()['no_depletion_events']) == 1
+    else:
+        assert ('w', True) not in edges
+        assert 'active_reaction' not in after
+        assert not writer.stats()['no_depletion_events']

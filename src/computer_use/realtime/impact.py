@@ -9,6 +9,9 @@ from .action_space import LiveDispatchControl
 from .guard_timing import compatible_hold
 from .policy import Contract
 
+# Forecast-to-contact alignment tolerance (ms) shared by evidence consumers and capture.
+MAX_PREDICTION_ERROR_MS = 240
+
 
 class ResponseWindow(Contract):
     control: LiveDispatchControl

@@ -5,24 +5,24 @@ from dataclasses import replace
 from functools import partial
 from time import perf_counter, sleep
 
-from pydantic import ValidationError
-
 from src.runtime_cancellation import CancellationRequested
 from src.tool_contracts import report_tool_progress
 from ...contracts import ComputerUseError
 from ..live_memory import Scene
 from ..turn_control import RunCancellation
-from ..vision_response import transport_label
 from .archive import Archive
 from .attempt import Attempt
-from .contracts import LearningOptions
+from .contracts import Debrief, LearningOptions, verify_debrief_memory_admission
 from .cue_memory import remember_cues
+from .goal_verification import run_goal_verification
 from .guide_catalog import GuideCatalog
 from .incident_review import IncidentLearner
 from .navigation import Navigator
 from .map_store import MapStore
 from .mission_evidence import MissionEvidence
 from .receipt import local_timing, short_advice
+from .review_cleanup import run_campaign_review
+from .review_diagnostics import current_review_recorder
 from .tutor import Tutor
 from .tactics import TacticalActor
 
@@ -55,6 +55,7 @@ class Campaign:
                            player_mechanics=self.strategy.curriculum.describe(),
                            prior_reviews=self.strategy.number, prior_impacts=len(self.archive.impacts), places=len(self.strategy.places),
                            routes=len(self.strategy.routes), trails=len(self.strategy.trails),
+                           terminal_screens=len(self.strategy.terminal_screens),
                            journeys=len(self.strategy.journeys), references=len(self.strategy.answers),
                            meter=self.strategy.meter is not None, rules=self.strategy.detectors.describe())
         self.guide = GuideCatalog(options.public_guide, options.public_questions) if options.public_guide else None
@@ -176,16 +177,20 @@ class Campaign:
                 return 'repeated_stall'
         return None
 
-    def complete(self, actor, result, metadata, review_client):
+    def complete(self, actor, result, metadata, review_client, goal_verifier=None):
         metadata['planning'] = actor.attempt.navigator.close()
         fg_switch = (result.status == 'stopped'
                      and result.interrupt_reason == 'foreground_changed' and not self.cancel.is_set())
         metadata['incidents'] = actor.attempt.analyst.close(grace_sec=15.0 if fg_switch else 0.0)
         self.steps += result.steps_executed
         self.calls += result.llm_turns
-        row = dict(round=len(self.rounds)+1, status=result.status, summary=result.summary,
+        row = dict(round=len(self.rounds)+1,
+                   status='unverified' if result.status == 'completed' else result.status,
+                   actor_status=result.status, summary=result.summary,
                    elapsed_ms=result.elapsed_ms, decisions=result.llm_turns, steps=result.steps_executed,
                    advisory={k: metadata[k] for k in ('requests', 'completed', 'delivered', 'graph_guidance_hits', 'error') if k in metadata})
+        if result.status == 'completed':
+            row['actor_summary'] = result.summary
         row['navigation'] = dict(
             route_matches=len((metadata.get('progress') or {}).get('route_matches') or ()),
             graph_guidance_hits=int(metadata.get('graph_guidance_hits') or 0),
@@ -287,6 +292,12 @@ class Campaign:
         # This clock starts only after control has ended. It never limits live input.
         self.review_cancel = RunCancellation(self.cancel, self.run.token,
                                              perf_counter() + self.config.review_grace_sec)
+        if result.status == 'completed':
+            _, self.stop = run_goal_verification(
+                campaign=self, actor=actor, result=result, metadata=metadata,
+                review_client=review_client, row=row, goal_verifier=goal_verifier,
+            )
+            return
         self.stop = self._can_review(actor, result, metadata, review_cancel=self.review_cancel)
         if self.stop:
             return
@@ -298,52 +309,32 @@ class Campaign:
                                   controls_released=True), request_report=True)
         row['selections'] = actor.attempt.report(metadata)
         state = row['review_state'] = dict(status='analyzing', prior_reviews=self.strategy.number)
-        try:
-            # Retain the double-Esc stop throughout analysis, without holding a desktop lease.
-            with actor.human_guard.session(self.review_cancel, token=self.run.token):
-                client = review_client()
-                try:
-                    if actor.attempt.study.pages:
-                        row['study'] = actor.attempt.study.read(client, self.bindings, self.review_cancel)
-                        row['bindings'] = self.bindings.report(self.scene.controls, actor.attempt.binding_start)
-                        self.bindings.save()
-                    public = self.guide.choices(self.strategy.answers) if self.options.public_guide else None
-                    report = self.strategy.learn(episode=actor.attempt.episode, result=result,
-                        assistance=metadata, options=self.options, goal=self.run.goal, client=client,
-                        cancel=self.review_cancel, guide_choices=public,
-                        round_index=len(self.rounds), round_budget=self.options.rounds)
-                    self._publish_review(row, state, report)
-                finally:
-                    client.close()
-                self.stop = self._can_continue(result, row['review'])
-                if not self.stop:
-                    self.query = row['review'].get('research_request')
-                row['transition'] = self.stop or 'continue'
-                report_tool_progress(dict(state='mission_reviewed', round=row['round'],
-                    status=result.status, transition=row['transition'],
-                    renewal=row['review'].get('renewal')), request_report=True)
-        except CancellationRequested:
-            self.stop = self.run.token.reason or ('review_cancelled' if self.cancel.is_set()
-                else 'review_expired' if self.review_cancel.expired else 'review_interrupted')
-            state['interruption'] = self.stop
-        except Exception as exc:
-            self.stop = 'review_failed'
-            if isinstance(exc, ValidationError) and exc.errors():
-                e0 = exc.errors()[0]
-                loc = '.'.join(str(x) for x in e0.get('loc', ()))
-                row['error'] = f"{loc}: {e0['msg']}" if loc else e0['msg']
-            else:
-                row['error'] = str(exc)[:180] if isinstance(exc, ValueError) else transport_label(exc)
+        run_campaign_review(
+            self, actor, result, metadata, review_client, row, state,
+            report_progress=report_tool_progress,
+        )
 
     def _publish_review(self, row, state, report):
         """An analysis is a lesson only after the same revision has committed."""
+        recorder = current_review_recorder()
         state['status'] = 'generated'
         row['uncommitted_review'] = report
+        if recorder is not None:
+            recorder.generated = True
+            recorder.mark_phase('publish_admission')
+        if report.get('status') == 'reviewed' and 'debrief' in report:
+            verify_debrief_memory_admission(Debrief.model_validate(report['debrief']))
+        if recorder is not None:
+            recorder.mark_phase('publish_cancel_check')
         self.review_cancel.check()
+        if recorder is not None:
+            recorder.mark_phase('save_strategy')
         self.memory.save_strategy(self.revision, self.strategy, archive=self.archive)
         row['review'] = row.pop('uncommitted_review')
         state.update(status='committed' if report['status'] == 'reviewed' else report['status'],
                      durable=self.archive.path is not None, latest=self.strategy.number)
+        if recorder is not None and report.get('status') == 'reviewed':
+            recorder.committed = True
 
     def _wait_for_target(self):
         """The input lease has ended. Never activate a window or sample another application."""

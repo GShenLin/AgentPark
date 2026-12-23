@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 import os
 import threading
 from typing import Any, Callable
@@ -14,6 +15,8 @@ from .human_guard import (
     Win32LowLevelInputMonitor,
 )
 from .overlay_hud import DesktopOverlayHud, acquire_shared_hud
+
+LOGGER = logging.getLogger(__name__)
 
 
 class _OwnerDirectSession:
@@ -37,55 +40,113 @@ class _OwnerDirectSession:
         self.in_flight = 0
         self.idle_timer: threading.Timer | None = None
         self._unsub_cancel = None
+        self._close_lock = threading.Lock()
+        self._closed = False
+
+    def _bind_started_hud(self) -> None:
+        hide_closed = False
+        need_register = False
+        with self._close_lock:
+            if self._closed:
+                hide_closed = self.hud is not None
+            else:
+                self.hud_started = True
+                need_register = self._unsub_cancel is None
+        if hide_closed and self.hud is not None:
+            self.hud.hide(token=self.token)
+            return
+        if need_register:
+            unsub = register_cancel_callback(self.token.signal, self._on_triggered)
+            drop_unsub = False
+            with self._close_lock:
+                if self._closed or self._unsub_cancel is not None:
+                    drop_unsub = True
+                else:
+                    self._unsub_cancel = unsub
+            if drop_unsub and callable(unsub):
+                unsub()
 
     def start(self, label: str) -> None:
-        if self.monitor is not None and not self.monitor.start():
-            self.monitor = None
+        with self._close_lock:
+            monitor = None if self._closed else self.monitor
+        if monitor is not None and not monitor.start():
+            with self._close_lock:
+                if self.monitor is monitor:
+                    self.monitor = None
+        elif monitor is not None:
+            with self._close_lock:
+                stop_now = self._closed
+                if stop_now and self.monitor is monitor:
+                    self.monitor = None
+            if stop_now:
+                monitor.stop()
+                return
         if self.hud is not None:
-            self.hud_started = self.hud.start(self.token, label=label, required=False)
-            if self.hud_started and self._unsub_cancel is None:
-                self._unsub_cancel = register_cancel_callback(self.token.signal, self._on_triggered)
+            if self.hud.start(self.token, label=label, required=False):
+                self._bind_started_hud()
 
     def ensure_hud(self, label: str) -> None:
         if self.hud is None:
             return
         if self.hud_started and self.hud.is_active_for(self.token):
-            self.hud.update_status(label, step='', token=self.token)
-            return
-        self.hud_started = self.hud.start(self.token, label=label, required=False)
-        if self.hud_started and self._unsub_cancel is None:
-            self._unsub_cancel = register_cancel_callback(self.token.signal, self._on_triggered)
+            self.hud.sync_signals(self.token)
+            if self.token.is_triggered:
+                return
+            if self.hud.is_active_for(self.token):
+                self.hud.update_status(label, step='', token=self.token)
+                return
+        if self.hud.start(self.token, label=label, required=False):
+            self._bind_started_hud()
+        else:
+            with self._close_lock:
+                self.hud_started = False
 
     def _on_triggered(self) -> None:
         # Immediately hide HUD on Double-Esc / Stop even during LLM thinking gaps,
         # while keeping self.token latched so the very next tool call returns interrupted_by_user.
-        if self.hud is not None and self.hud_started:
+        with self._close_lock:
+            if self.hud is None or not self.hud_started:
+                return
             self.hud_started = False
-            threading.Thread(
-                target=self.hud.hide,
-                kwargs={'token': self.token},
-                name='computer-use-hud-stop-hide',
-                daemon=True,
-            ).start()
+            hud, token = self.hud, self.token
+        threading.Thread(
+            target=hud.hide,
+            kwargs={'token': token},
+            name='computer-use-hud-stop-hide',
+            daemon=True,
+        ).start()
 
     def cancel_idle(self) -> None:
-        timer, self.idle_timer = self.idle_timer, None
+        with self._close_lock:
+            timer, self.idle_timer = self.idle_timer, None
         if timer is not None:
             timer.cancel()
 
     def close(self, *, keep_hud: bool = False) -> None:
-        self.cancel_idle()
-        unsub, self._unsub_cancel = self._unsub_cancel, None
-        if callable(unsub):
-            unsub()
-        self.detector.close()
-        if self.monitor is not None:
-            self.monitor.stop()
-            self.monitor = None
-        if self.hud is not None and self.hud_started:
-            if not keep_hud or self.token.is_triggered:
-                self.hud.hide(token=self.token)
-            self.hud_started = False
+        with self._close_lock:
+            self._closed = True
+            timer, self.idle_timer = self.idle_timer, None
+            unsub, self._unsub_cancel = self._unsub_cancel, None
+            monitor, self.monitor = self.monitor, None
+            hud_was_started = self.hud_started
+            if hud_was_started:
+                self.hud_started = False
+        should_hide = bool(self.hud is not None and hud_was_started and (not keep_hud or self.token.is_triggered))
+        if timer is not None:
+            timer.cancel()
+        try:
+            if callable(unsub):
+                unsub()
+        finally:
+            try:
+                self.detector.close()
+            finally:
+                try:
+                    if monitor is not None:
+                        monitor.stop()
+                finally:
+                    if should_hide and self.hud is not None:
+                        self.hud.hide(token=self.token)
 
 
 class DirectDesktopSessionManager:
@@ -106,12 +167,6 @@ class DirectDesktopSessionManager:
         self._lock = threading.Lock()
         self._sessions: dict[str, _OwnerDirectSession] = {}
 
-    def _close_locked(self, owner: str, *, keep_hud: bool = False) -> _OwnerDirectSession | None:
-        session = self._sessions.pop(owner, None)
-        if session is not None:
-            session.close(keep_hud=keep_hud)
-        return session
-
     def _on_idle_expire(self, owner: str, expected: _OwnerDirectSession) -> None:
         with self._lock:
             current = self._sessions.get(owner)
@@ -128,7 +183,10 @@ class DirectDesktopSessionManager:
             return
         timer = threading.Timer(self.idle_timeout_sec, self._on_idle_expire, args=(owner, session))
         timer.daemon = True
-        session.idle_timer = timer
+        with session._close_lock:
+            if session._closed:
+                return
+            session.idle_timer = timer
         timer.start()
 
     def close(self, owner: str, *, keep_hud: bool = False) -> tuple[str | None, str]:
@@ -140,9 +198,27 @@ class DirectDesktopSessionManager:
             session = self._sessions.pop(owner, None)
         if session is None:
             return None, '', (lambda: None)
-        reason, detail = session.token.reason, session.token.detail
-        kept_hud = bool(keep_hud and session.hud is not None and session.hud_started and not session.token.is_triggered)
-        session.close(keep_hud=keep_hud)
+        sync_error: Exception | None = None
+        try:
+            if session.hud is not None:
+                session.hud.sync_signals(session.token)
+        except Exception as exc:
+            sync_error = exc
+        finally:
+            reason, detail = session.token.reason, session.token.detail
+            kept_hud = bool(
+                sync_error is None
+                and keep_hud
+                and session.hud is not None
+                and session.hud_started
+                and not session.token.is_triggered
+            )
+            session.close(keep_hud=kept_hud)
+        if sync_error is not None:
+            if session.token.is_triggered:
+                LOGGER.error('Direct desktop HUD signal sync failed after stop publication.', exc_info=sync_error)
+                return reason, detail, (lambda: None)
+            raise sync_error
         if kept_hud:
             hud, token = session.hud, session.token
             return reason, detail, (lambda: hud.hide(token=token))
@@ -164,43 +240,65 @@ class DirectDesktopSessionManager:
 
         label = f'直接控制桌面 · {method}'
         created = False
+        stale_triggered: _OwnerDirectSession | None = None
         with self._lock:
             session = self._sessions.get(owner)
             if session is not None and session.token.is_triggered:
-                reason, detail = session.token.reason or 'double_escape', session.token.detail
-                self._sessions.pop(owner, None)
-                session.close(keep_hud=False)
-                raise HumanOverrideInterrupt(reason, detail)
-            if session is None:
-                session = _OwnerDirectSession(
-                    owner,
-                    hud=self._hud_factory(),
-                    enable_os_hooks=enable_os_hooks,
-                    double_escape_window_sec=self.double_escape_window_sec,
-                )
-                self._sessions[owner] = session
-                created = True
-            session.cancel_idle()
-            session.in_flight += 1
+                stale_triggered = self._sessions.pop(owner, None)
+            else:
+                if session is None:
+                    session = _OwnerDirectSession(
+                        owner,
+                        hud=self._hud_factory(),
+                        enable_os_hooks=enable_os_hooks,
+                        double_escape_window_sec=self.double_escape_window_sec,
+                    )
+                    self._sessions[owner] = session
+                    created = True
+                session.cancel_idle()
+                session.in_flight += 1
 
-        if created:
-            session.start(label)
-        else:
-            session.ensure_hud(label)
+        if stale_triggered is not None:
+            reason, detail = stale_triggered.token.reason or 'double_escape', stale_triggered.token.detail
+            stale_triggered.close(keep_hud=False)
+            raise HumanOverrideInterrupt(reason, detail)
 
         listener_attached = False
-        if service is not None and session.hud is not None and session.hud_started:
-            service.add_listener(session.hud)
-            listener_attached = True
-
-        cancel = session.token.combine(upstream_cancel)
+        setup_failed = False
         try:
+            try:
+                if created:
+                    session.start(label)
+                else:
+                    session.ensure_hud(label)
+            except Exception as exc:
+                if session.token.is_triggered:
+                    LOGGER.exception('Direct desktop session preparation failed after stop publication.')
+                    try:
+                        session.token.raise_if_triggered()
+                    except HumanOverrideInterrupt as interrupt:
+                        raise interrupt from exc
+                setup_failed = True
+                raise
+
+            if service is not None and session.hud is not None and session.hud_started:
+                try:
+                    service.add_listener(session.hud)
+                except Exception:
+                    setup_failed = True
+                    raise
+                listener_attached = True
+
+            try:
+                cancel = session.token.combine(upstream_cancel)
+            except Exception:
+                setup_failed = True
+                raise
             session.token.wait_if_paused(upstream_cancel)
             yield session.token, cancel, session.monitor
             session.token.raise_if_triggered()
         except CancellationRequested:
             if session.token.is_triggered:
-                self.close(owner, keep_hud=False)
                 session.token.raise_if_triggered()
             raise
         finally:
@@ -209,7 +307,7 @@ class DirectDesktopSessionManager:
             should_close = False
             with self._lock:
                 session.in_flight = max(0, session.in_flight - 1)
-                if session.token.is_triggered:
+                if session.token.is_triggered or (setup_failed and session.in_flight == 0):
                     if self._sessions.get(owner) is session:
                         self._sessions.pop(owner, None)
                     should_close = True

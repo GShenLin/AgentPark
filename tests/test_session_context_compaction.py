@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import copy
 import json
+
+import pytest
 
 from src.base_agent import BaseAgent
 from src.session_context_compaction import SESSION_CONTEXT_CHECKPOINT_PREFIX
@@ -104,7 +107,25 @@ def test_persisted_session_checkpoint_is_restored_by_new_agent_instance(tmp_path
     assert restored.messages[1]["content"] == "new input"
 
 
-def test_responses_compaction_retries_strict_schema_then_continues_normal_request(tmp_path, monkeypatch):
+_EXPECTED_DEFAULT_TASK_TOOLS = [
+    "read_tool_task",
+    "wait_tool_task",
+    "stop_tool_task",
+]
+
+
+def _expected_responses_function_tool(declaration: dict) -> dict:
+    function = declaration["function"]
+    return {
+        "type": "function",
+        "name": function["name"],
+        "description": str(function.get("description") or ""),
+        "parameters": copy.deepcopy(function["parameters"]),
+    }
+
+
+@pytest.fixture
+def deepseek_compaction_agent(tmp_path, monkeypatch):
     from src.providers.deepseek_agent import DeepSeekAgent
 
     # This protocol test supplies its own configuration; construction must not
@@ -124,6 +145,19 @@ def test_responses_compaction_retries_strict_schema_then_continues_normal_reques
         reasoningEffort="high",
     )
     agent._read_provider_config_from_file = lambda: dict(agent.config)
+    return agent
+
+
+@pytest.fixture
+def no_tools_deepseek_compaction_agent(deepseek_compaction_agent):
+    deepseek_compaction_agent.tool_declarations.clear()
+    deepseek_compaction_agent.function_map.clear()
+    assert deepseek_compaction_agent.tool_declarations == []
+    assert deepseek_compaction_agent.function_map == {}
+    return deepseek_compaction_agent
+
+
+def _run_responses_compaction_retry_flow(agent):
     agent.Message("user", "old request " + "A" * 600, persist=False)
     agent.Message("assistant", "old answer " + "B" * 600, persist=False)
     agent.Message("user", "finish the current request", persist=False)
@@ -189,8 +223,8 @@ def test_responses_compaction_retries_strict_schema_then_continues_normal_reques
         assert payload["tool_choice"] == "required"
         assert [tool["name"] for tool in payload["tools"]] == ["compact_session_context"]
         assert payload["reasoning"]["effort"] == "none"
-    assert "tools" not in payloads[2]
     assert payloads[2]["reasoning"]["effort"] == "high"
+    assert "compact_session_context" not in agent.function_map
     events = agent._agent_step_ledger().read()
     assert sum(event["event"] == "session_context_compacted" for event in events) == 1
     provider_events = [
@@ -205,3 +239,45 @@ def test_responses_compaction_retries_strict_schema_then_continues_normal_reques
     ]
     assert len({event["step_id"] for event in provider_events}) == 3
     assert provider_events[0]["request_id"] != provider_events[3]["request_id"]
+    assert len({
+        provider_events[0]["request_id"],
+        provider_events[3]["request_id"],
+        provider_events[6]["request_id"],
+    }) == 3
+    return payloads
+
+
+def test_responses_compaction_retries_strict_schema_then_continues_without_tools(
+    no_tools_deepseek_compaction_agent,
+):
+    payloads = _run_responses_compaction_retry_flow(no_tools_deepseek_compaction_agent)
+
+    assert "tools" not in payloads[2]
+    assert "tool_choice" not in payloads[2]
+    assert no_tools_deepseek_compaction_agent.tool_declarations == []
+
+
+def test_responses_compaction_retries_strict_schema_then_restores_default_tools(
+    deepseek_compaction_agent,
+):
+    regular_declarations = copy.deepcopy(list(deepseek_compaction_agent.tool_declarations))
+    regular_tool_names = [tool["function"]["name"] for tool in regular_declarations]
+    assert regular_tool_names == _EXPECTED_DEFAULT_TASK_TOOLS
+    expected_responses_tools = [
+        _expected_responses_function_tool(declaration)
+        for declaration in regular_declarations
+    ]
+
+    payloads = _run_responses_compaction_retry_flow(deepseek_compaction_agent)
+
+    restored_tools = payloads[2]["tools"]
+    restored_tool_names = [tool["name"] for tool in restored_tools]
+    assert restored_tool_names == regular_tool_names
+    assert restored_tool_names == _EXPECTED_DEFAULT_TASK_TOOLS
+    assert "compact_session_context" not in restored_tool_names
+    assert len(restored_tool_names) == len(set(restored_tool_names)) == len(_EXPECTED_DEFAULT_TASK_TOOLS)
+    assert restored_tools == expected_responses_tools
+    assert payloads[2]["tool_choice"] == "auto"
+    assert [
+        tool["function"]["name"] for tool in deepseek_compaction_agent.tool_declarations
+    ] == regular_tool_names

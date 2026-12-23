@@ -27,8 +27,9 @@ from .contracts import (
 from .loop import FastDesktopActor
 from .learning.bindings import profile_folder
 from .learning.campaign import Campaign
-from .learning.receipt import handoff
-from .model_routing import actor_endpoint, auxiliary, learning_options, owner_endpoint
+from .learning.goal_contracts import GoalVerifierSpec
+from .learning.receipt import apply_learning_outcome, handoff
+from .model_routing import actor_endpoint, auxiliary, goal_verifier_role, learning_options, owner_endpoint
 from .gameplay import Gameplay, select_live_area, select_static_anchor
 from .prompt import _match_window
 from ..realtime.policy import Box
@@ -335,6 +336,13 @@ def dispatch_fast_task(
                 run.teaching.bind(get_agent_runtime_context(agent))
             campaign = (Campaign(options, cfg, run, cancel, actor, gameplay_scope, owner, profile_folder(agent))
                         if options else None)
+            goal_verifier = None
+            if campaign:
+                gv_role, gv_ep = goal_verifier_role(roles)
+                goal_verifier = GoalVerifierSpec(
+                    factory=partial(gv_ep.client, OpenAIResponsesFastVisionClient, cfg),
+                    descriptor=dict(role=gv_role, **gv_ep.describe()),
+                )
             research = None
             if 'research' in roles:
                 source = roles['research']
@@ -362,7 +370,7 @@ def dispatch_fast_task(
                     run.advisor = advisor = None
                 if not campaign:
                     break
-                campaign.complete(actor, result, metadata, reviewer)
+                campaign.complete(actor, result, metadata, reviewer, goal_verifier)
                 if campaign.stop:
                     break
                 gameplay_scope = campaign.refresh(gameplay_scope)
@@ -391,6 +399,7 @@ def dispatch_fast_task(
             payload['computer_use']['tracking'] = gameplay_scope.tracker.model_dump(exclude={'temporal_frames'})
         if campaign:
             payload['learning'] = campaign.payload()
+            payload = apply_learning_outcome(payload)
             if 'loaded' in payload['learning'] and campaign.archive.path:
                 payload = handoff(payload, campaign.archive.path.parent.parent)
         return json.dumps(payload, ensure_ascii=False)

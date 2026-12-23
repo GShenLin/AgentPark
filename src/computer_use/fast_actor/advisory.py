@@ -12,7 +12,8 @@ from .advice_prompts import ROUTE_CONTEXT, previous_tip, review_context
 from .advice_contracts import AdviceReceipt, AdvisorClient, ReviewRequest, Snapshot, TacticalNote
 from .progress import ProgressLedger
 from .reference_search import SearchError
-from .vision_response import can_review_new_frame, transport_label
+from .advisory_diagnostics import format_advisory_error
+from .vision_response import can_review_new_frame
 
 
 class ParallelAdvisor:
@@ -316,7 +317,7 @@ class ParallelAdvisor:
             source.stop.set()
         except Exception as exc:
             # A live observation is replaceable, a failed request is never replayed.
-            failure = transport_label(exc)
+            failure = format_advisory_error(exc)
             recoverable = can_review_new_frame(exc)
         finally:
             with self._lock:
@@ -349,7 +350,8 @@ class ParallelAdvisor:
                                 observed = self.progress.history[-1]
                                 self._metrics['reviews'][-1]['comparison'] = {
                                     key: observed[key] for key in ('before', 'after', 'input_at', 'effect',
-                                        'credited', 'evidence', 'player_assisted', 'attribution', 'limitation')
+                                        'goal_progress', 'affected_subject', 'credited', 'credit_denied',
+                                        'evidence', 'player_assisted', 'attribution', 'limitation')
                                     if key in observed}
                             if self.bindings and source.pair.live:
                                 self.bindings.record(source.pair, answer.bindings, effect=answer.effect)

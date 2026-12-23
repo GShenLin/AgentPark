@@ -285,6 +285,12 @@ def _place_similarity(a: str, b: str) -> float:
     return 2.0 * len(ba & bb) / (len(ba) + len(bb))
 
 
+def _route_identity(item: Passage | SavedRoute) -> tuple[str | None, str, str, str, str]:
+    """Directed route dedup identity preserving distinct origins, destinations, outcomes, and attribution."""
+    origin = item.from_place[:120] if item.from_place else None
+    return (origin, item.place[:120], item.outcome, item.attribution, item.evidence[:80])
+
+
 class RouteMemory:
     """Scene-local & persistable visual route archive. Describes what followed a similar view, never input replay."""
 
@@ -296,9 +302,9 @@ class RouteMemory:
         with self._lock:
             items = tuple(self._passages)
         out: list[SavedRoute] = []
-        seen: set[tuple[str, str, str, str]] = set()
+        seen: set[tuple[str | None, str, str, str, str]] = set()
         for item in items:
-            key = (item.place, item.outcome, item.attribution, item.evidence[:80])
+            key = _route_identity(item)
             if key in seen:
                 continue
             seen.add(key)
@@ -312,9 +318,9 @@ class RouteMemory:
             return 0
         added = 0
         with self._lock:
-            existing = {(p.place, p.outcome, p.attribution, p.evidence[:80]) for p in self._passages}
+            existing = {_route_identity(p) for p in self._passages}
             for item in reversed(records):
-                key = (item.place, item.outcome, item.attribution, item.evidence[:80])
+                key = _route_identity(item)
                 if key in existing:
                     continue
                 self._passages.appendleft(Passage.from_saved(item))

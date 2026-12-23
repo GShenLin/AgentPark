@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from src.providers.provider_message_policy import MESSAGE_KIND_FIELD, MID_TURN_USER_INPUT_KIND
 from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 
 
@@ -29,7 +30,7 @@ def consume_mid_turn_user_messages(agent: Any) -> list[dict[str, Any]]:
 def append_mid_turn_user_messages(agent: Any) -> list[dict[str, Any]]:
     messages = consume_mid_turn_user_messages(agent)
     for message in messages:
-        agent.Message("user", message.get("content"), persist=False)
+        agent.Message("user", message.get("content"), persist=False, **{MESSAGE_KIND_FIELD: MID_TURN_USER_INPUT_KIND})
     if messages:
         emit = getattr(agent, "_emit_provider_runtime_notice", None)
         if callable(emit):

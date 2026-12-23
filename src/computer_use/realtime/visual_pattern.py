@@ -12,7 +12,7 @@ from pydantic import Field, model_validator
 
 from .policy import Contract
 from .resource_signal import Loss
-from .temporal_pattern import Template, TransitionReader, hue_mask
+from .temporal_pattern import SequenceBank, Template, TransitionFeatures, TransitionFrame, TransitionReader, hue_mask
 from .trajectory import Motion
 
 
@@ -100,6 +100,48 @@ class Pattern:
 
 
 
+class FrameView:
+    """Per-frame lazy cache shared across ObjectReaders evaluating the exact same BGR frame."""
+
+    def __init__(self, bgr: np.ndarray | None, ms: int, motion: Motion, *,
+                 sequences: SequenceBank | None = None,
+                 share_gray: bool = False, share_hsv: bool = False):
+        self.bgr = bgr
+        self.ms = ms
+        self.motion = motion
+        self.sequences = sequences
+        self.share_gray = share_gray
+        self.share_hsv = share_hsv
+        self._gray: np.ndarray | None = None
+        self._hsv: np.ndarray | None = None
+        self._transition_frame: TransitionFrame | None = None
+        self._transition_features: dict[int | None, TransitionFeatures | None] = {}
+
+    def gray(self) -> np.ndarray:
+        if self._gray is None:
+            self._gray = cv2.cvtColor(self.bgr, cv2.COLOR_BGR2GRAY)
+        return self._gray
+
+    def hsv(self) -> np.ndarray:
+        if self._hsv is None:
+            self._hsv = cv2.cvtColor(self.bgr, cv2.COLOR_BGR2HSV)
+        return self._hsv
+
+    def transition_frame(self) -> TransitionFrame:
+        if self._transition_frame is None:
+            self._transition_frame = TransitionFrame(self.bgr)
+        return self._transition_frame
+
+    def transition_features(self, hue: int | None) -> TransitionFeatures | None:
+        if hue not in self._transition_features:
+            if self.sequences is None:
+                return None
+            self._transition_features[hue] = self.sequences.push(
+                self.transition_frame(), self.ms, self.motion, hue,
+            )
+        return self._transition_features[hue]
+
+
 class ObjectReader:
     """Replay and live inference use exactly the same causal history and spatial filters."""
 
@@ -113,10 +155,16 @@ class ObjectReader:
         if self.transition:
             self.transition.reset()
 
-    def observe(self, bgr, ms: int, motion: Motion, loss: Loss | None) -> ObjectSignal:
+    def observe(self, bgr, ms: int, motion: Motion, loss: Loss | None, *,
+                view: FrameView | None = None) -> ObjectSignal:
         spec = self.pattern.design
         if self.transition:
-            match = self.transition.observe(bgr, ms, motion)
+            if view is not None and view.sequences is not None:
+                features = view.transition_features(spec.hue)
+                plane_shape = view.transition_frame().plane(spec.hue).shape
+                match = self.transition.observe_features(features, ms=ms, shape=plane_shape)
+            else:
+                match = self.transition.observe(bgr, ms, motion)
             if match is None:
                 return ObjectSignal(0.)
             return ObjectSignal(match.score, match.center, match.size, age_ms=match.age_ms)
@@ -126,7 +174,7 @@ class ObjectReader:
             return self._movement(motion)
         if self.history and not 0 < ms-self.history[-1][0] <= 180:
             self.reset()
-        obj = self._appearance(bgr)
+        obj = self._appearance(bgr, view=view)
         if obj.center is None:
             self.reset()
             return obj
@@ -158,7 +206,7 @@ class ObjectReader:
                                     age_ms=group.age_ms, growth=group.expansion)
         return best
 
-    def _appearance(self, bgr: np.ndarray) -> ObjectSignal:
+    def _appearance(self, bgr: np.ndarray, *, view: FrameView | None = None) -> ObjectSignal:
         spec = self.pattern.design
         h, w = bgr.shape[:2]
         sy, sx = spec.search.slice(bgr.shape) if spec.search else (slice(0, h), slice(0, w))
@@ -170,11 +218,11 @@ class ObjectReader:
             ph, pw = patch.shape
             if ph > roi.shape[0] or pw > roi.shape[1]:
                 return ObjectSignal(0.)
-            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            gray = view.gray()[sy, sx] if (view is not None and view.share_gray) else cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
             _, peak, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, patch, cv2.TM_CCOEFF_NORMED))
             x, y, size, score = x+pw*.5, y+ph*.5, sqrt(pw*ph/(w*h)), float(peak)
         else:
-            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            hsv = view.hsv()[sy, sx] if (view is not None and view.share_hsv) else cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
             saturation, value = self.pattern.color_floor
             mask = hue_mask(hsv, spec.hue) & (hsv[:, :, 1] >= saturation) & (hsv[:, :, 2] >= value)
             if not mask.any():

@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "annotation-overlay",
+  "description": "Allow only the local embedded desktop annotation overlay window to acknowledge painted frames.",
+  "local": true,
+  "windows": ["annotation-overlay"],
+  "permissions": [
+    "allow-annotation-overlay"
+  ]
+}

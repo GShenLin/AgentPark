@@ -3,6 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from src.providers.mid_turn_user_inputs import consume_mid_turn_user_messages
+from src.providers.provider_message_policy import MESSAGE_KIND_FIELD, MID_TURN_USER_INPUT_KIND
+from src.providers.responses_batch_transient import (
+    ResponsesBatchTransient,
+    build_transient_from_followup_record,
+)
 from src.providers.responses_tool_recovery import RecoveredToolResults
 from src.providers.tool_call_execution import ToolCallItem, execute_tool_call_items_parallel
 from src.tool.tool_call_protocol import ToolCallExecution
@@ -92,7 +97,12 @@ class ResponsesStreamCallbacks:
 def consume_responses_mid_turn_input_items(runtime: object) -> list[dict[str, Any]]:
     messages = consume_mid_turn_user_messages(runtime)
     for message in messages:
-        runtime.Message("user", message.get("content"), persist=False)
+        runtime.Message(
+            "user",
+            message.get("content"),
+            persist=False,
+            **{MESSAGE_KIND_FIELD: MID_TURN_USER_INPUT_KIND},
+        )
     items = runtime._build_responses_input(messages)
     if items:
         runtime._emit_responses_notice(
@@ -123,10 +133,10 @@ def close_responses_item_tool_runner(runner: object) -> None:
         runner.close()
 
 
-def finish_responses_tools(
+def finish_responses_tools_batch(
     runtime, runner, function_calls: list[ToolCallItem], *, response_id: str, stream: bool,
     recovered: RecoveredToolResults | None, headers: dict[str, str],
-) -> tuple[list[ToolCallExecution], list[dict[str, Any]]]:
+) -> tuple[list[ToolCallExecution], list[dict[str, Any]], ResponsesBatchTransient | None]:
     if recovered is not None:
         executions = recovered.executions
     elif runner is not None:
@@ -140,15 +150,33 @@ def finish_responses_tools(
         response_id=response_id, function_call_count=len(function_calls),
         execution_count=len(executions), stream=stream,
     )
+    batch_transient: ResponsesBatchTransient | None = None
     try:
-        # Persist each result before a cancellable wait. The continuation sends
-        # these outputs as input and never restarts the already dispatched calls.
-        followup = runtime._build_responses_followup_items(executions)
+        # Persist each result and freeze batch identity before any cancellable wait.
+        # The continuation sends these outputs as input and never restarts dispatched calls.
+        build_result = getattr(runtime, "_build_responses_followup_result", None)
+        if callable(build_result):
+            followup_record = build_result(executions, function_calls=function_calls)
+            followup = list(followup_record.followup_items)
+            batch_transient = build_transient_from_followup_record(followup_record, recovered=recovered)
+        else:
+            followup = runtime._build_responses_followup_items(executions)
     finally:
         close_responses_item_tool_runner(runner)
     if recovered is not None:
         followup.append(recovered.notice)
         recovered.wait_for_model(runtime, headers)
+    return executions, followup, batch_transient
+
+
+def finish_responses_tools(
+    runtime, runner, function_calls: list[ToolCallItem], *, response_id: str, stream: bool,
+    recovered: RecoveredToolResults | None, headers: dict[str, str],
+) -> tuple[list[ToolCallExecution], list[dict[str, Any]]]:
+    executions, followup, _transient = finish_responses_tools_batch(
+        runtime, runner, function_calls, response_id=response_id,
+        stream=stream, recovered=recovered, headers=headers,
+    )
     return executions, followup
 
 
@@ -204,4 +232,5 @@ __all__ = [
     "emit_responses_turn_debug",
     "finish_responses_message",
     "finish_responses_tools",
+    "finish_responses_tools_batch",
 ]

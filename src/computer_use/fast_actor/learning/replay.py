@@ -6,8 +6,8 @@ from hashlib import blake2b
 
 from src.runtime_cancellation import raise_if_cancel_requested
 from ...realtime.anticipation import Condition, Prediction, Rule, Trigger, strength
-from ...realtime.temporal_pattern import Template
-from ...realtime.visual_pattern import Design, ObjectReader, ObjectSignal, Pattern
+from ...realtime.temporal_pattern import SequenceBank, Template
+from ...realtime.visual_pattern import Design, FrameView, ObjectReader, ObjectSignal, Pattern
 from .recording import Clip, Sample
 
 
@@ -99,17 +99,25 @@ def responses(rule: Rule, series: list[tuple[Sample, ObjectSignal]]) -> tuple[Pr
 
 def _series(patterns: tuple[Pattern, ...], clip: Clip, cancel):
     readers = [ObjectReader(p) for p in patterns]
+    sequences = SequenceBank() if any(p.transition is not None for p in patterns) else None
+    needs_pixels = any(p.design.method in ('color_cluster', 'pose') for p in patterns)
+    share_gray = sum(1 for p in patterns if p.transition is None and p.design.method == 'pose') > 1
+    share_hsv = sum(1 for p in patterns if p.transition is None and p.design.method == 'color_cluster') > 1
     series = [[] for p in patterns]
     prior = None
     for s in clip.samples:
         raise_if_cancel_requested(cancel)
         if prior != s.segment:
+            if sequences is not None:
+                sequences.reset()
             for reader in readers:
                 reader.reset()
             prior = s.segment
-        pixels = s.decode() if patterns[0].design.method in ('color_cluster', 'pose') else None
+        pixels = s.decode() if needs_pixels else None
+        view = (FrameView(pixels, s.ms, s.motion, sequences=sequences, share_gray=share_gray, share_hsv=share_hsv)
+                if pixels is not None else None)
         for reader, signals in zip(readers, series, strict=True):
-            signals.append((s, reader.observe(pixels, s.ms, s.motion, s.loss)))
+            signals.append((s, reader.observe(pixels, s.ms, s.motion, s.loss, view=view)))
     return series
 
 

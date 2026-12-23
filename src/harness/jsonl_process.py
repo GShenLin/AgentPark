@@ -9,7 +9,7 @@ import subprocess
 import threading
 from typing import Any
 
-from src.process_broker import BrokerStaleWriterError, BrokerStreamDisconnectedError
+from src.process_broker import BrokerBufferGapError, BrokerStaleWriterError, BrokerStreamDisconnectedError
 from src.runtime_cancellation import raise_if_cancel_requested
 from .contracts import HarnessDetachRequested
 from .process import stop_process
@@ -32,7 +32,7 @@ class JsonlProcess:
         self.job = None
         self.closed = threading.Event()
         self.disposed = False
-        self.inbox = queue.Queue(maxsize=256)
+        self.inbox = queue.Queue(maxsize=4096)
         self.errors = deque(maxlen=100)
         self.process = None
         self._broker = _broker
@@ -46,6 +46,7 @@ class JsonlProcess:
         self.last_seq = int(_broker_after_seq or 0)
         self.popped_seq = int(_broker_after_seq or 0)
         self.applied_seq = int(_broker_after_seq or 0)
+        self.broker_acked_seq = int(_broker_after_seq or 0)
         self.set_cancel_source(cancel_source)
         self.set_detach_source(detach_source)
 
@@ -57,6 +58,21 @@ class JsonlProcess:
                 after_seq=self.last_seq,
                 writer_generation=self.writer_generation,
             )
+            if self._subscription.gap:
+                gap = self._subscription.gap
+                self._broker_stream_lost.set()
+                self._broker_eof.set()
+                self.closed.set()
+                self.disposed = True
+                try:
+                    self._subscription.close()
+                finally:
+                    self._subscription = None
+                raise BrokerBufferGapError(
+                    "Broker stdout buffer gap detected before reattach "
+                    f"(requested after_seq={gap.get('requested_after_seq')}, "
+                    f"first_available={gap.get('first_available_seq')})."
+                )
             self.workers = [
                 threading.Thread(
                     target=self._read_broker,
@@ -242,7 +258,7 @@ class JsonlProcess:
             return None
         assert self.writer_generation is not None
         try:
-            return self._broker.commit_rpc(
+            summary = self._broker.commit_rpc(
                 process_id=self.broker_process_id,
                 completed_ids=completed_ids,
                 applied_seq=self.applied_seq,
@@ -251,6 +267,11 @@ class JsonlProcess:
                 metadata_patch=metadata_patch,
                 writer_generation=self.writer_generation,
             )
+            raw_acked = summary.get("rpc_acked_seq") if isinstance(summary, dict) else None
+            acked = raw_acked if type(raw_acked) is int else self.applied_seq
+            if acked > self.broker_acked_seq:
+                self.broker_acked_seq = acked
+            return summary
         except BrokerStaleWriterError:
             self._broker_superseded.set()
             raise
@@ -269,7 +290,7 @@ class JsonlProcess:
             return None
         assert self.writer_generation is not None
         try:
-            return self._broker.ack_seq(
+            summary = self._broker.ack_seq(
                 process_id=self.broker_process_id,
                 applied_seq=self.applied_seq,
                 state_version=state_version,
@@ -277,6 +298,11 @@ class JsonlProcess:
                 metadata_patch=metadata_patch,
                 writer_generation=self.writer_generation,
             )
+            raw_acked = summary.get("rpc_acked_seq") if isinstance(summary, dict) else None
+            acked = raw_acked if type(raw_acked) is int else self.applied_seq
+            if acked > self.broker_acked_seq:
+                self.broker_acked_seq = acked
+            return summary
         except BrokerStaleWriterError:
             self._broker_superseded.set()
             raise
@@ -317,7 +343,7 @@ class JsonlProcess:
                 gap = self._subscription.gap
                 self._broker_stream_lost.set()
                 self._put(
-                    BrokerStreamDisconnectedError(
+                    BrokerBufferGapError(
                         "Broker stdout buffer gap detected before reattach "
                         f"(requested after_seq={gap.get('requested_after_seq')}, "
                         f"first_available={gap.get('first_available_seq')})."

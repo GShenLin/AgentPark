@@ -10,9 +10,19 @@ from pydantic import Field
 
 from src.computer_use_settings import FILENAME, load_computer_use_settings
 from src.local_model_bindings import model_path
+from ...realtime.phase_match import superseded_parent_keys
 from ...realtime.policy import Contract
 from .archive import Journal, write_record, record_lock as lock
+from .archive_lock import archive_file_lock, raise_with_cleanup_error
 from .bindings import Finding, Page
+from .impact_store import (
+    impacts_path_for,
+    invalidate_index,
+    parse_impact_lines,
+    read_impacts_detached,
+    rewrite_studies,
+    sync_impacts,
+)
 
 
 def project_root():
@@ -24,11 +34,56 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+def learning_revision(path: Path, *, raw: bytes | None = None) -> str:
+    data = path.read_bytes() if raw is None else raw
+    impacts_path = impacts_path_for(path)
+    if not impacts_path.exists():
+        return digest(data)
+    hasher = sha256(data)
+    hasher.update(b'\x00')
+    hasher.update(impacts_path.read_bytes())
+    return hasher.hexdigest()
+
+
 def decode(kind, raw):
     return (Page if kind == 'bindings' else Journal).model_validate_json(raw)
 
 
 def describe(path, kind):
+    if kind == 'learning':
+        with archive_file_lock(path, create_parent=False):
+            raw = path.read_bytes()
+            value = decode(kind, raw)
+            entry = sync_impacts(path, value.application, read_journal=lambda p: decode('learning', p.read_bytes()),
+                                 journal=value)
+            impacts = tuple(entry.combined.values())
+            impacts_path = impacts_path_for(path)
+            mtime = path.stat().st_mtime
+            if impacts_path.exists():
+                mtime = max(mtime, impacts_path.stat().st_mtime)
+            info = dict(kind=kind, key=path.stem, revision=learning_revision(path, raw=raw), updated=int(mtime * 1000),
+                        application=value.application)
+        linked = {trial.key: move.number for move in value.motor.moves for trial in move.timing_experiments}
+        refuted = set(value.motor.refuted_impacts)
+        superseded = superseded_parent_keys(impacts, refuted=refuted)
+        return dict(info, latest=value.latest, places=value.places,
+                    moves=value.motor.describe(), impact_count=len(impacts),
+                    impact_timings=[dict(s.timing.describe(), frame=s.frame, at_ms=s.at_ms,
+                        linked_move=linked.get(s.timing.evidence.key),
+                        refuted=s.timing.evidence.key in refuted, replaced=s.timing.evidence.key in superseded)
+                        for s in impacts],
+                    mechanics=[r.describe() for r in value.curriculum.rules],
+                    cue_examples=[item.model_dump() for item in value.cue_examples],
+                    entry_examples=[dict(source=item.source, bars=len(item.drive.on_gauge.regions),
+                                         cues=len(item.drive.cues)) for item in value.entry_examples],
+                    journeys=[x.model_dump() for x in value.journeys],
+                    reviews=[r.model_dump() for r in value.reviews],
+                    prerequisites=[p.model_dump() for p in value.prerequisites],
+                    incidents=[i.model_dump() for i in value.incidents],
+                    meter=value.meter.name if value.meter else None,
+                    references=[r.model_dump() for r in value.references],
+                    rules=value.rules.restore().describe() if value.rules else [],
+                    tracked=value.tracked.model_dump() if value.tracked else None)
     raw = path.read_bytes()
     info = dict(kind=kind, key=path.stem, revision=digest(raw), updated=int(path.stat().st_mtime * 1000))
     if kind == 'maps':
@@ -38,30 +93,7 @@ def describe(path, kind):
                                                         for k, v in surfaces.items()})
     value = decode(kind, raw)
     info['application'] = value.application
-    if kind == 'bindings':
-        return dict(info, bindings=value.model_dump()['bindings'])
-    linked = {trial.key: move.number for move in value.motor.moves for trial in move.timing_experiments}
-    refuted = set(value.motor.refuted_impacts)
-    superseded = {s.timing.evidence.parent_key for s in value.impacts
-                  if s.timing.anchor_frame is not None and not s.timing.evidence.overlap}
-    return dict(info, latest=value.latest, places=value.places,
-                moves=value.motor.describe(), impact_count=len(value.impacts),
-                impact_timings=[dict(s.timing.describe(), frame=s.frame, at_ms=s.at_ms,
-                    linked_move=linked.get(s.timing.evidence.key),
-                    refuted=s.timing.evidence.key in refuted, replaced=s.timing.evidence.key in superseded)
-                    for s in value.impacts],
-                mechanics=[r.describe() for r in value.curriculum.rules],
-                cue_examples=[item.model_dump() for item in value.cue_examples],
-                entry_examples=[dict(source=item.source, bars=len(item.drive.on_gauge.regions),
-                                     cues=len(item.drive.cues)) for item in value.entry_examples],
-                journeys=[x.model_dump() for x in value.journeys],
-                reviews=[r.model_dump() for r in value.reviews],
-                prerequisites=[p.model_dump() for p in value.prerequisites],
-                incidents=[i.model_dump() for i in value.incidents],
-                meter=value.meter.name if value.meter else None,
-                references=[r.model_dump() for r in value.references],
-                rules=value.rules.restore().describe() if value.rules else [],
-                tracked=value.tracked.model_dump() if value.tracked else None)
+    return dict(info, bindings=value.model_dump()['bindings'])
 
 
 def inventory():
@@ -88,6 +120,32 @@ def change(request: Mutation):
         if root.name != 'space-'+request.space:
             raise ValueError('Memory space changed. Refresh before editing.')
         path = root/request.kind/(request.key+'.json')
+        if request.kind == 'learning':
+            with archive_file_lock(path, create_parent=False):
+                if learning_revision(path) != request.revision:
+                    raise ValueError('Memory changed. Refresh before editing.')
+                if request.action != 'archive':
+                    raise ValueError('Select a control binding.')
+                backup = root/'history'/request.kind/f'{request.key}-{uuid4().hex}.json'
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                impacts_path = impacts_path_for(path)
+                impacts_backup = backup.with_suffix('.impacts.jsonl')
+                moved_impacts = False
+                try:
+                    if impacts_path.exists():
+                        impacts_path.replace(impacts_backup)
+                        moved_impacts = True
+                    path.replace(backup)
+                except BaseException as exc:
+                    if moved_impacts:
+                        try:
+                            impacts_backup.replace(impacts_path)
+                        except BaseException as cleanup_exc:
+                            raise_with_cleanup_error(exc, cleanup_exc, 'restore archived impact log')
+                    raise
+                finally:
+                    invalidate_index(path)
+                return
         raw = path.read_bytes()
         if digest(raw) != request.revision:
             raise ValueError('Memory changed. Refresh before editing.')
@@ -125,12 +183,42 @@ def import_profile(folder: Path, root: Path):
                 target = root/kind/src.name
                 report = dict(source=str(src), target=str(target), conflicts=[], written=False)
                 result.append(report)
+                if kind == 'learning':
+                    incoming_impacts = read_impacts_detached(src, incoming)
+                    incoming_meta = incoming.model_copy(update=dict(impacts=[]))
+                    with archive_file_lock(target, create_parent=True):
+                        if target.exists():
+                            existing = decode(kind, target.read_bytes())
+                            existing_impacts = read_impacts_detached(target, existing)
+                            existing_meta = existing.model_copy(update=dict(impacts=[]))
+                            if (existing_meta, existing_impacts) != (incoming_meta, incoming_impacts):
+                                report['conflicts'].append('existing learning')
+                            continue
+                        target_impacts = impacts_path_for(target)
+                        if target_impacts.exists():
+                            parse_impact_lines(target_impacts.read_bytes())
+                            report['conflicts'].append('orphaned impact log')
+                            continue
+                        wrote_impacts = False
+                        if incoming_impacts:
+                            rewrite_studies(target_impacts, list(incoming_impacts))
+                            wrote_impacts = True
+                        try:
+                            write_record(target, incoming_meta)
+                        except BaseException as exc:
+                            if wrote_impacts:
+                                try:
+                                    target_impacts.unlink(missing_ok=True)
+                                except BaseException as cleanup_exc:
+                                    invalidate_index(target)
+                                    raise_with_cleanup_error(exc, cleanup_exc, 'remove orphaned impact log')
+                            invalidate_index(target)
+                            raise
+                        invalidate_index(target)
+                        report['written'] = True
+                    continue
                 if target.exists():
                     existing = decode(kind, target.read_bytes())
-                    if kind == 'learning':
-                        if existing != incoming:
-                            report['conflicts'].append('existing learning')
-                        continue
                     entries = list(existing.bindings)
                     for fact in incoming.bindings:
                         other = next((v for v in entries if v.slot == fact.slot and v.basis == fact.basis), None)

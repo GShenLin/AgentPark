@@ -49,7 +49,9 @@ class OpenAIChatRuntime(OpenAIChatTransport, HostBoundService):
         thinking_mode: object,
         stream: bool,
     ) -> dict[str, Any]:
-        normalized_messages = ProviderMessagePolicy(instruction_role="system").normalize_messages(messages)
+        from src.runtime_context.tool_task_context import refresh_tool_task_messages
+        refreshed_messages = refresh_tool_task_messages(self, messages, responses=False)
+        normalized_messages = ProviderMessagePolicy(instruction_role="system").normalize_messages(refreshed_messages)
         payload: dict[str, Any] = {
             "model": self.config["model"],
             "messages": prepare_chat_completions_messages(normalized_messages),

@@ -18,8 +18,19 @@ from .contracts import (
     Text,
     Title,
 )
-from .delegation_help import AskGroupLeader, record_help_request, record_node_help_request, resume_waiting_dispatch
-from .delegation_results import ReportGroupTaskResult, record_group_result, record_node_task_result
+from .delegation_help import (
+    AskGroupLeader,
+    record_help_callback_session,
+    record_help_request,
+    record_node_help_request,
+    resume_waiting_dispatch,
+)
+from .delegation_results import (
+    ReportGroupTaskResult,
+    mark_dispatch_feedback_status,
+    record_group_result,
+    record_node_task_result,
+)
 from .member_inspection import inspect_group_members, inspect_node_groups
 from .repository import GroupRepository, timestamp
 
@@ -74,6 +85,9 @@ class GroupDelegation:
         command: DispatchGroupTask,
         *,
         access_role: Literal["developer", "nondeveloper"] = "developer",
+        origin_leader_message_id: str = "",
+        origin_context_excerpt: str = "",
+        parent_dispatch_id: str = "",
     ) -> GroupTaskDispatch:
         now = timestamp()
         with self.repo.transaction() as db:
@@ -91,6 +105,9 @@ class GroupDelegation:
                 group_id=group.id,
                 leader_node_id=leader_id,
                 leader_session_id=str(leader_session_id or "default").strip() or "default",
+                origin_leader_message_id=str(origin_leader_message_id or "").strip()[:160],
+                origin_context_excerpt=str(origin_context_excerpt or "").strip()[:16000],
+                parent_dispatch_id=str(parent_dispatch_id or "").strip()[:160],
                 member_node_id=command.member_id,
                 title=command.title,
                 prompt=command.prompt,
@@ -156,12 +173,7 @@ class GroupDelegation:
             items = self.repo.list_dispatches(
                 group.id, member_id=effective_member, status=command.status, limit=command.limit,
             )
-        enriched = []
-        for item in items:
-            entry = item.model_dump()
-            if item.status in ("queued", "running") and live_progress_reader is not None:
-                entry["live"] = live_progress_reader(item.member_node_id, item.member_session_id or "default")
-            enriched.append(entry)
+        enriched = self._enrich_dispatches(items, live_progress_reader)
         return {"group_id": group.id, "leader_id": group.leader_id, "tasks": enriched, "count": len(enriched)}
 
     def _enrich_dispatches(
@@ -216,7 +228,9 @@ class GroupDelegation:
             if dispatch.group_id in parent_ids:
                 return self.list_tasks(dispatch.group_id, actor_id, command, live_progress_reader=live_progress_reader)
             raise GroupNotFound("group task dispatch not found")
-        if led_group is None:
+        if led_group is None or command.member_id == actor_id:
+            if not parent_groups:
+                return self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
             if len(parent_groups) == 1:
                 return self.list_tasks(parent_groups[0].id, actor_id, command, live_progress_reader=live_progress_reader)
             enriched = self._list_member_tasks_across_groups(
@@ -234,22 +248,6 @@ class GroupDelegation:
             }
         if not parent_groups:
             return self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
-        if command.member_id == actor_id:
-            if len(parent_groups) == 1:
-                return self.list_tasks(parent_groups[0].id, actor_id, command, live_progress_reader=live_progress_reader)
-            enriched = self._list_member_tasks_across_groups(
-                parent_groups, actor_id, command, live_progress_reader=live_progress_reader,
-            )
-            return {
-                "group_id": parent_groups[0].id,
-                "leader_id": parent_groups[0].leader_id,
-                "parent_groups": [
-                    {"group_id": g.id, "group_name": g.name, "leader_id": g.leader_id}
-                    for g in parent_groups
-                ],
-                "tasks": enriched,
-                "count": len(enriched),
-            }
         result = self.list_tasks(led_group.id, actor_id, command, live_progress_reader=live_progress_reader)
         if command.member_id is None:
             assigned_tasks = self._list_member_tasks_across_groups(
@@ -329,58 +327,31 @@ class GroupDelegation:
             dispatch.completed_at = dispatch.completed_at or now
             return self.repo.save_dispatch(db, dispatch)
 
-    def record_result(
-        self,
-        group_id: str,
-        member_id: str,
-        command: ReportGroupTaskResult,
-        *,
-        member_session_id: str = "",
-        active_dispatch_id: str = "",
-        reported_by_tool: bool = True,
-        error: str = "",
-    ) -> tuple[GroupTaskDispatch, bool]:
+    def record_result(self, group_id: str, member_id: str, command: ReportGroupTaskResult, *,
+                      member_session_id: str = "", active_dispatch_id: str = "",
+                      reported_by_tool: bool = True, error: str = "") -> tuple[GroupTaskDispatch, bool]:
         return record_group_result(
-            self.repo,
-            group_id,
-            member_id,
-            command,
-            member_session_id=member_session_id,
-            active_dispatch_id=active_dispatch_id,
-            reported_by_tool=reported_by_tool,
-            error=error,
+            self.repo, group_id, member_id, command, member_session_id=member_session_id,
+            active_dispatch_id=active_dispatch_id, reported_by_tool=reported_by_tool, error=error,
         )
 
-    def record_node_result(
-        self,
-        member_id: str,
-        command: ReportGroupTaskResult,
-        *,
-        member_session_id: str = "",
-        active_dispatch_id: str = "",
-        reported_by_tool: bool = True,
-        error: str = "",
-    ) -> tuple[GroupTaskDispatch, bool]:
+    def record_node_result(self, member_id: str, command: ReportGroupTaskResult, *,
+                           member_session_id: str = "", active_dispatch_id: str = "",
+                           reported_by_tool: bool = True, error: str = "") -> tuple[GroupTaskDispatch, bool]:
         return record_node_task_result(
-            self.repo,
-            member_id,
-            command,
-            member_session_id=member_session_id,
-            active_dispatch_id=active_dispatch_id,
-            reported_by_tool=reported_by_tool,
-            error=error,
+            self.repo, member_id, command, member_session_id=member_session_id,
+            active_dispatch_id=active_dispatch_id, reported_by_tool=reported_by_tool, error=error,
         )
 
-    def mark_feedback_status(self, dispatch_id: str, *, delivered: bool, error: str = "") -> GroupTaskDispatch | None:
-        with self.repo.transaction() as db:
-            try:
-                dispatch = self.repo.read_dispatch(db, dispatch_id)
-            except GroupNotFound:
-                return None
-            dispatch.feedback_delivered = delivered
-            dispatch.feedback_error = error[:8000] if error else ""
-            dispatch.updated_at = timestamp()
-            return self.repo.save_dispatch(db, dispatch)
+    def mark_feedback_status(self, dispatch_id: str, *, delivered: bool, error: str = "",
+                             callback_session_id: str = "") -> GroupTaskDispatch | None:
+        return mark_dispatch_feedback_status(
+            self.repo, dispatch_id, delivered=delivered, error=error, callback_session_id=callback_session_id,
+        )
+
+    def record_help_callback_session(self, dispatch_id: str, help_id: str,
+                                     callback_session_id: str) -> GroupTaskDispatch | None:
+        return record_help_callback_session(self.repo, dispatch_id, help_id, callback_session_id)
 
     def record_help_request(self, group_id: str, member_id: str, command: AskGroupLeader, *,
                             member_session_id: str = "", active_dispatch_id: str = ""):

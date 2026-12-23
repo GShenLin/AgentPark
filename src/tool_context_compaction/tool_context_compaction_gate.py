@@ -6,6 +6,11 @@ from typing import Any
 from src.tool_context_compaction.tool_context_compaction_actions import TOOL_CONTEXT_SUMMARY_PREFIX
 from src.tool_context_compaction.tool_context_compaction_actions import ToolContextCompactionActionsMixin
 from src.tool_context_compaction.tool_context_compaction_admission import ToolContextCompactionAdmissionMixin
+from src.tool_context_compaction.tool_context_compaction_exchanges import (
+    parts_include_function_call,
+    protected_internal_exchange_indices,
+    tool_calls_include_internal,
+)
 from src.providers.provider_message_policy import ProviderMessagePolicy
 from src.value_parsing import parse_optional_int_value
 from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionLimits
@@ -72,6 +77,7 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
         self._tool_context_compaction_applied = False
         self._tool_context_compaction_changed = False
         self._tool_context_compaction_retry_count = 0
+        self._tool_context_compaction_retry_prompts = []
         self._tool_context_compaction_rejected_call_ids = set()
         self._tool_context_compaction_gate_prompt = prompt_message
         self.messages.append(self._tool_context_compaction_gate_prompt)
@@ -148,22 +154,17 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
         if not isinstance(messages, list):
             raise TypeError("agent.messages must be a list for tool context compaction retry")
         self._tool_context_compaction_retry_count = retry_count + 1
-        messages[:] = [
-            message
-            for message in messages
-            if not (
-                isinstance(message, dict)
-                and str(message.get("content") or "").startswith(TOOL_CONTEXT_COMPACTION_RETRY_PREFIX)
-            )
-        ]
+        retry_prompts = getattr(self, "_tool_context_compaction_retry_prompts", None)
+        retry_prompt_ids = {id(item) for item in retry_prompts} if isinstance(retry_prompts, list) else set()
+        messages[:] = [message for message in messages if id(message) not in retry_prompt_ids]
         detail = str(reason or "").strip()
         suffix = f" Previous attempt: {detail}" if detail else ""
-        messages.append(
-            self.RuntimeInstructionMessage(
-                f"{TOOL_CONTEXT_COMPACTION_RETRY_PREFIX}\n"
-                f"{RAW_CONTEXT_COMPACTION_RETRY_PROMPT}{suffix}"
-            )
+        retry_message = self.RuntimeInstructionMessage(
+            f"{TOOL_CONTEXT_COMPACTION_RETRY_PREFIX}\n"
+            f"{RAW_CONTEXT_COMPACTION_RETRY_PROMPT}{suffix}"
         )
+        self._tool_context_compaction_retry_prompts = [retry_message]
+        messages.append(retry_message)
         return True
 
     def _tool_context_compaction_active_tools(self, active_tools: object) -> object:
@@ -188,16 +189,15 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
                     after_message=prompt_message,
                 )
             )
+            retry_prompts = getattr(self, "_tool_context_compaction_retry_prompts", None)
+            retry_prompt_ids = {id(item) for item in retry_prompts} if isinstance(retry_prompts, list) else set()
             self.messages[:] = [
                 message
                 for message in self.messages
                 if id(message) not in protocol_exchange_message_ids
+                and id(message) not in retry_prompt_ids
                 and message is not prompt_message
                 and not self._is_tool_context_compaction_protocol_message(message)
-                and not (
-                    isinstance(message, dict)
-                    and str(message.get("content") or "").startswith(TOOL_CONTEXT_COMPACTION_RETRY_PREFIX)
-                )
             ]
         if bool(getattr(self, "_tool_context_compaction_had_previous_function", False)):
             self.tools.function_map["compact_tool_context"] = getattr(
@@ -216,6 +216,7 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
         self._tool_context_compaction_applied = False
         self._tool_context_compaction_changed = False
         self._tool_context_compaction_retry_count = 0
+        self._tool_context_compaction_retry_prompts = []
         self._tool_context_compaction_rejected_call_ids = set()
         self._reset_tool_context_compaction_window(
             suppress_current_input=compaction_changed,
@@ -237,9 +238,10 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
             if isinstance(message, dict) and str(message.get("role") or "").strip().lower() == "user":
                 latest_user_index = index
 
+        protected_indices = protected_internal_exchange_indices(messages, INTERNAL_TOOL_NAMES)
         candidates: list[dict[str, Any]] = []
         for index, message in enumerate(messages):
-            if index <= latest_user_index or not isinstance(message, dict):
+            if index <= latest_user_index or index in protected_indices or not isinstance(message, dict):
                 continue
             if not self._is_tool_context_compaction_candidate(message):
                 continue
@@ -254,36 +256,11 @@ class ToolContextCompactionGateMixin(ToolContextCompactionActionsMixin, ToolCont
         if role in {"tool", "function"}:
             return True
         if isinstance(message.get("tool_calls"), list) and message.get("tool_calls"):
-            return not self._tool_calls_are_internal(message.get("tool_calls"))
-        if isinstance(message.get("parts"), list) and self._parts_include_function_call(message.get("parts")):
+            return not tool_calls_include_internal(message.get("tool_calls"), INTERNAL_TOOL_NAMES)
+        if isinstance(message.get("parts"), list) and parts_include_function_call(message.get("parts")):
             return True
-        if ProviderMessagePolicy.is_instruction_message(message):
-            content = str(message.get("content") or "")
-            return content.startswith("Tool ") and "non-retryable result" in content
-        return False
-
-    @staticmethod
-    def _tool_calls_are_internal(tool_calls: object) -> bool:
-        if not isinstance(tool_calls, list) or not tool_calls:
-            return False
-        names: list[str] = []
-        for item in tool_calls:
-            if not isinstance(item, dict):
-                continue
-            function_item = item.get("function")
-            if isinstance(function_item, dict):
-                name = str(function_item.get("name") or "").strip()
-                if name:
-                    names.append(name)
-        return bool(names) and all(name in INTERNAL_TOOL_NAMES for name in names)
-
-    @staticmethod
-    def _parts_include_function_call(parts: object) -> bool:
-        if not isinstance(parts, list):
-            return False
-        for part in parts:
-            if isinstance(part, dict) and "functionCall" in part:
-                return True
+        if ProviderMessagePolicy.is_tool_warning_message(message):
+            return True
         return False
 
     def _build_tool_context_candidate(self, index: int, message: dict[str, Any]) -> dict[str, Any]:

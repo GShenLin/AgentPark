@@ -14,9 +14,30 @@ from src.runtime_cancellation import (
 from src.tool_contracts import _CURRENT_TASK, current_tool_task, report_tool_progress
 from .task_contract import build_local_task_metadata
 from .tool_invocation import ToolInvocationContractError
-from .tool_execution_result import ToolExecutionResult, build_error_result, normalize_tool_execution_result
+from .tool_execution_result import (
+    TERMINAL_ERROR_STATUSES,
+    ToolExecutionResult,
+    build_error_result,
+    normalize_tool_execution_result,
+)
 
 _BIND_LOCK = threading.Lock()
+_INTERNAL_COMPACTION_TOOLS = frozenset({"compact_tool_context", "compact_session_context"})
+_TRUSTED_TERMINAL_STATUSES = frozenset(TERMINAL_ERROR_STATUSES | {"completed"})
+
+
+class UnknownToolTaskError(ValueError):
+    """Raised when a tool task handle does not belong to the active Agent run."""
+
+
+def resolve_tool_exclusive_key(func, tool_name: str) -> str | None:
+    raw = getattr(func, "tool_exclusive_key", None)
+    if raw is True:
+        return str(tool_name or "").strip() or None
+    if isinstance(raw, str):
+        key = raw.strip()
+        return key or None
+    return None
 
 
 def validate_wait_seconds(value):
@@ -26,10 +47,16 @@ def validate_wait_seconds(value):
 
 
 class ToolTask:
-    def __init__(self, *, tool_name, agent, cancel_source, operation):
+    def __init__(self, *, tool_name, agent, cancel_source, operation, exclusive_key=None):
         self.task_id = uuid.uuid4().hex
         self.tool_name = tool_name
+        self.exclusive_key = (
+            str(exclusive_key).strip()
+            if isinstance(exclusive_key, str) and exclusive_key.strip()
+            else None
+        )
         self.started = time.monotonic()
+        self.finished_at: float | None = None
         self.condition = threading.Condition()
         self.done = threading.Event()
         self.cancel = CancellationSignal()
@@ -37,6 +64,8 @@ class ToolTask:
         self.result = None
         self.progress = {}
         self.state_version = 1
+        self.handle_exposed = False
+        self.terminal_delivered = False
         self.report_requested = False
         self.pending_notice: str | None = None
         self.next_report_at = None
@@ -60,6 +89,7 @@ class ToolTask:
                 _CURRENT_TASK.reset(token)
             with self.condition:
                 self.result = result
+                self.finished_at = time.monotonic()
                 self.state_version += 1
                 self.done.set()
                 callbacks = list(self.completion_callbacks)
@@ -89,7 +119,9 @@ class ToolTask:
     def snapshot(self, *, notice=None):
         with self.condition:
             if self.done.is_set():
+                self.terminal_delivered = True
                 return self.result
+            self.handle_exposed = True
             contract = build_local_task_metadata(
                 task_id=self.task_id,
                 tool_name=self.tool_name,
@@ -112,6 +144,39 @@ class ToolTask:
                 payload["report_reason"] = notice
             return ToolExecutionResult(status="running", result=payload, tool_name=self.tool_name)
 
+    def lifecycle_summary(self):
+        with self.condition:
+            return self._lifecycle_summary_locked()
+
+    def _lifecycle_summary_locked(self):
+        if not self.done.is_set():
+            summary = {
+                "task_id": self.task_id,
+                "tool": self.tool_name,
+                "status": "running",
+                "finished": False,
+                "handle_exposed": bool(self.handle_exposed),
+                "state_version": int(self.state_version),
+                "cancel_requested": bool(is_cancel_requested(self.cancel_source)),
+            }
+            if self.exclusive_key:
+                summary["exclusive_key"] = self.exclusive_key
+            return summary
+        raw_status = str(getattr(self.result, "status", "completed") or "completed").strip().lower()
+        terminal_status = raw_status if raw_status in _TRUSTED_TERMINAL_STATUSES else "completed"
+        summary = {
+            "task_id": self.task_id,
+            "tool": self.tool_name,
+            "status": terminal_status,
+            "finished": True,
+            "handle_exposed": bool(self.handle_exposed),
+            "result_delivered": bool(self.terminal_delivered),
+            "state_version": int(self.state_version),
+        }
+        if self.exclusive_key:
+            summary["exclusive_key"] = self.exclusive_key
+        return summary
+
     def wait(self, seconds, *, cancel_source=None, initial=False):
         if seconds is not None:
             if initial:
@@ -130,6 +195,7 @@ class ToolTask:
                     self.cancel.set()
                     self.condition.wait(0.5)
                     if not self.done.is_set():
+                        self.handle_exposed = True
                         return build_error_result("cancellation_failed", tool_name=self.tool_name,
                                                   error="Cancellation requested; task has not stopped yet.",
                                                   result={"task_id": self.task_id, "finished": False})
@@ -151,29 +217,102 @@ class ToolTaskRegistry:
         self.closed = False
 
     def start(self, **kwargs):
+        task, existing, _ = self.start_or_existing(**kwargs)
+        if existing is not None:
+            raise ValueError(f"Exclusive tool task already running: {existing.task_id}")
+        return task
+
+    def start_or_existing(self, *, exclusive_key=None, **kwargs):
+        key = str(exclusive_key).strip() if isinstance(exclusive_key, str) and exclusive_key.strip() else None
         with self.lock:
             if self.closed:
                 raise ValueError("Agent run has ended")
+            if key is not None:
+                for task in self.tasks.values():
+                    if task.exclusive_key != key:
+                        continue
+                    with task.condition:
+                        if not task.done.is_set():
+                            task.handle_exposed = True
+                            return None, task, task._lifecycle_summary_locked()
             if sum(not task.done.is_set() for task in self.tasks.values()) >= 32:
                 raise ValueError("Too many running tool tasks (maximum 32)")
             if len(self.tasks) >= 256:
-                completed = next((key for key, task in self.tasks.items() if task.done.is_set()), None)
-                if completed is not None:
-                    del self.tasks[completed]
-            task = ToolTask(**kwargs)
+                evict_key = self._select_eviction_key_locked()
+                if evict_key is not None:
+                    del self.tasks[evict_key]
+            task = ToolTask(exclusive_key=key, **kwargs)
             self.tasks[task.task_id] = task
             try:
                 task.worker.start()
             except BaseException:
                 del self.tasks[task.task_id]
                 raise
-            return task
+            return task, None, None
+
+    def _select_eviction_key_locked(self):
+        untracked = None
+        delivered = None
+        unread = None
+        for key, task in self.tasks.items():
+            with task.condition:
+                if not task.done.is_set():
+                    continue
+                tracked = task.handle_exposed or task.exclusive_key is not None
+                is_delivered = task.terminal_delivered
+            if not tracked:
+                untracked = key
+                break
+            if is_delivered and delivered is None:
+                delivered = key
+            elif not is_delivered and unread is None:
+                unread = key
+        return untracked or delivered or unread
 
     def get(self, task_id):
         with self.lock:
-            if not isinstance(task_id, str) or task_id not in self.tasks:
-                raise ValueError("Unknown tool task for this Agent run")
+            if self.closed or not isinstance(task_id, str) or task_id not in self.tasks:
+                raise UnknownToolTaskError("Unknown tool task for this Agent run")
             return self.tasks[task_id]
+
+    def runtime_state_snapshot(self, *, exclude_task=None, max_finished: int = 8):
+        with self.lock:
+            if self.closed:
+                return _empty_runtime_snapshot()
+            tasks = list(self.tasks.values())
+        active = []
+        unread_finished = []
+        delivered_finished = []
+        for task in tasks:
+            if task is exclude_task or task.tool_name in _INTERNAL_COMPACTION_TOOLS:
+                continue
+            with task.condition:
+                is_done = task.done.is_set()
+                tracked = task.handle_exposed or task.exclusive_key is not None
+                is_delivered = task.terminal_delivered
+                order_key = task.finished_at if task.finished_at is not None else task.started
+                summary = task._lifecycle_summary_locked() if (not is_done or tracked) else None
+            if summary is None:
+                continue
+            if not is_done:
+                active.append((task.started, summary))
+            elif not is_delivered:
+                unread_finished.append((order_key, summary))
+            else:
+                delivered_finished.append((order_key, summary))
+        active.sort(key=lambda item: item[0])
+        unread_finished.sort(key=lambda item: item[0])
+        delivered_finished.sort(key=lambda item: item[0])
+        limit = max(0, int(max_finished))
+        delivered_window = [item for _, item in delivered_finished[-limit:]] if limit else []
+        omitted_count = max(0, len(delivered_finished) - len(delivered_window))
+        return {
+            "active_tasks": [item for _, item in active],
+            "unread_finished_tasks": [item for _, item in unread_finished],
+            "finished_tasks": delivered_window,
+            "finished_tasks_truncated": omitted_count > 0,
+            "omitted_finished_task_count": omitted_count,
+        }
 
     def close(self):
         with self.lock:
@@ -199,6 +338,29 @@ def task_registry_for(agent):
             registry = ToolTaskRegistry()
             agent._tool_task_registry = registry
         return registry
+
+
+def _empty_runtime_snapshot():
+    return {
+        "active_tasks": [],
+        "unread_finished_tasks": [],
+        "finished_tasks": [],
+        "finished_tasks_truncated": False,
+        "omitted_finished_task_count": 0,
+    }
+
+
+def runtime_tool_tasks_snapshot(agent, *, max_finished: int = 8):
+    if agent is None:
+        return _empty_runtime_snapshot()
+    with _BIND_LOCK:
+        registry = getattr(agent, "_tool_task_registry", None)
+    if registry is None:
+        return _empty_runtime_snapshot()
+    return registry.runtime_state_snapshot(
+        exclude_task=current_tool_task(),
+        max_finished=max_finished,
+    )
 
 
 @contextmanager

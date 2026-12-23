@@ -103,17 +103,19 @@ def _record_help_in_tx(
 
     now = timestamp()
     artifacts = [item.strip() for item in command.artifacts if isinstance(item, str) and item.strip()]
+    resolved_member_session = str(member_session_id or (dispatch.member_session_id if dispatch is not None else "") or "").strip()[:160]
     help_request = GroupHelpRequest(
         id=uuid.uuid4().hex,
         message=command.message,
         artifacts=artifacts,
         pause_for_reply=command.pause_for_reply,
         created_at=now,
+        member_session_id=resolved_member_session,
     )
     if dispatch is not None:
         dispatch.status = "running"
         dispatch.started_at = dispatch.started_at or now
-        if member_session_id:
+        if member_session_id and not dispatch.member_session_id:
             dispatch.member_session_id = member_session_id
         if command.pause_for_reply:
             dispatch.waiting_for_leader = True
@@ -229,18 +231,24 @@ def resume_waiting_dispatch(
         target: GroupTaskDispatch | None = None
         for row in rows:
             item = GroupTaskDispatch.model_validate_json(row["document"])
-            if item.member_session_id == member_session_id and item.waiting_for_leader:
+            if not item.waiting_for_leader:
+                continue
+            unreplied_sessions = {
+                req.member_session_id for req in item.help_requests if not req.replied_at and req.member_session_id
+            }
+            if item.member_session_id == member_session_id or member_session_id in unreplied_sessions:
                 target = item
                 break
         if target is None:
             return None
         now = timestamp()
+        reply_session_id = str(leader_session_id or "default").strip() or "default"
         target.waiting_for_leader = False
-        target.leader_session_id = str(leader_session_id or "default").strip() or "default"
         target.updated_at = now
         for req in reversed(target.help_requests):
             if not req.replied_at:
                 req.leader_reply = reply_prompt[:32000]
+                req.reply_session_id = reply_session_id
                 req.replied_at = now
                 break
         repo.save_dispatch(db, target)
@@ -253,7 +261,32 @@ def resume_waiting_dispatch(
                 "dispatch_id": target.id,
                 "member_node_id": member_id,
                 "member_session_id": member_session_id,
+                "reply_session_id": reply_session_id,
             },
             recipients=[],
         )
         return target
+
+
+def record_help_callback_session(
+    repo: GroupRepository,
+    dispatch_id: str,
+    help_id: str,
+    callback_session_id: str,
+) -> GroupTaskDispatch | None:
+    """Persist the fresh leader session ID allocated for a mid-task help request."""
+    clean_session = str(callback_session_id or "").strip()[:160]
+    if not dispatch_id or not clean_session:
+        return None
+    with repo.transaction() as db:
+        try:
+            dispatch = repo.read_dispatch(db, dispatch_id)
+        except GroupNotFound:
+            return None
+        dispatch.last_callback_session_id = clean_session
+        for req in reversed(dispatch.help_requests):
+            if req.id == help_id:
+                req.callback_session_id = clean_session
+                break
+        dispatch.updated_at = timestamp()
+        return repo.save_dispatch(db, dispatch)

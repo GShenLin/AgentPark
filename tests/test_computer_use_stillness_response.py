@@ -53,7 +53,7 @@ def test_correct_once_same_tick_without_resuming_blocked_motion():
     stalled(writer, 1.58, delay=.021)
     assert edges == [('w', True), ('w', False), ('d', True)]
     current = writer.state_snapshot()['last_stillness']
-    assert current == dict(policy=1, frame=1580, state='active', held_ms=580,
+    assert current == dict(policy=1, frame=1580, keys=['w'], state='active', held_ms=580,
                            age_ms=21, control='d', presses={'d': 1})
     stalled(writer, 1.71)
     tick(1.9)

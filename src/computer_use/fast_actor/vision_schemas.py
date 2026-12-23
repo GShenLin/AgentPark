@@ -256,9 +256,14 @@ def _gameplay_step_tool_schema(scope: GameplayChoices) -> dict[str, Any]:
 def live_instructions(learning: bool):
     if learning:
         return LIVE_ACTOR_INSTRUCTIONS + (
-            ' Independently learn controls from UI and reversible isolated tests. Stop with kind="debrief" ONLY when '
-            'combat HUD bars are GONE and a full-screen defeat/death overlay or respawn checkpoint is visibly shown — '
-            'NEVER emit kind="debrief" while the player/enemy HUD bars or live combat arena are still visible, even at '
-            '1% HP, red low-HP vignette, motion blur, or knockdown; emit kind="drive" to guard/heal/fight instead. '
-            'Consult previous lessons as hypotheses.')
+            ' Independently learn controls from UI and reversible isolated tests. '
+            'Use kind="debrief" ONLY in two distinct cases and state which one applies in summary: '
+            '(1) an unambiguous terminal defeat/failure/reset state directly visible in the CURRENT frame '
+            '(never infer defeat from transient hit flashes, screen tints or vignettes, blur, occlusion, '
+            'low or changing meters, or prior-round memory), or '
+            '(2) a voluntary release to review a completed or exhausted experiment or reassess approach without claiming defeat. '
+            'When the current frame is ambiguous or active play still appears ongoing without an unmistakable terminal state, '
+            'never claim defeat; reobserve cautiously (e.g. neutral or safe drive/maintain) or, if releasing voluntarily '
+            'to review, explicitly report voluntary release or uncertainty rather than defeat. '
+            'Consult previous lessons as hypotheses, never as proof of the current frame.')
     return LIVE_ACTOR_INSTRUCTIONS + ' Use known bindings. If an essential binding is unknown and no alternative exists, ask.'
