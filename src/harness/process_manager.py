@@ -516,10 +516,14 @@ class HarnessProcesses:
                 float(shared.last_used_at or now),
                 float(bproc.get("last_used_at") or 0.0) if isinstance(bproc, dict) else 0.0,
             )
+            unique_nodes = {item["node_id"] for item in sessions_payload if item.get("node_id")}
+            unique_graphs = {item["graph_id"] for item in sessions_payload if item.get("graph_id")}
+            display_node = next(iter(unique_nodes)) if len(unique_nodes) == 1 else shared.target_id
+            display_graph = next(iter(unique_graphs)) if len(unique_graphs) == 1 else "shared"
             rows.append({
                 "harness_id": shared.installation,
-                "graph_id": "shared",
-                "node_id": shared.target_id,
+                "graph_id": display_graph,
+                "node_id": display_node,
                 "state": "running" if busy else "ready",
                 "error": "",
                 "pid": bproc.get("pid") if isinstance(bproc, dict) else shared.pid,

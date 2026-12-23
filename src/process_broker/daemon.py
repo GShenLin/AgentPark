@@ -70,7 +70,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
             if idle_attached_ttl is None else float(idle_attached_ttl)
         )
         self.idle_unattached_ttl = (
-            _env_float("AGENTPARK_BROKER_UNATTACHED_IDLE_TTL_SECONDS", DEFAULT_IDLE_UNATTACHED_IDLE_TTL_SECONDS)
+            _env_float("AGENTPARK_BROKER_UNATTACHED_IDLE_TTL_SECONDS", DEFAULT_IDLE_UNATTACHED_TTL_SECONDS)
             if idle_unattached_ttl is None else float(idle_unattached_ttl)
         )
         self.reaper_interval = (

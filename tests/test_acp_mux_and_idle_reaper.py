@@ -343,7 +343,7 @@ def test_broker_idle_reaper_reaps_unattached_then_attached_and_spares_busy(tmp_p
         idle_attached_ttl=0.45,
         reaper_interval=0.05,
     )
-    sleeper = [sys.executable, "-u", "-c", "import time; time.sleep(60)"]
+    sleeper = [sys.executable, "-u", "-c", "import sys; sys.stdin.read()"]
     sub_attached = None
     try:
         p_unattached = broker.spawn(
