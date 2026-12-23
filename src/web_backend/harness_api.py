@@ -221,6 +221,8 @@ class HarnessApiDomain(DomainBase):
     def graph_processes(self, graph_id: str, request: Request, node_ids: str = ""):
         self._require_owner(request)
         graph = self.graph_runtime._sanitize_graph_id(graph_id)
+        if hasattr(self.core, "graph_api"):
+            self.core.graph_api.require_graph_visible(graph, request)
         requested = [item.strip() for item in str(node_ids or "").split(",") if item.strip()]
         if not requested:
             graph_dir = self.graph_runtime._graph_dir(graph) if hasattr(self.graph_runtime, "_graph_dir") else ""
