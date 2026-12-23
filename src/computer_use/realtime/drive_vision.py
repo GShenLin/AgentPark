@@ -387,6 +387,7 @@ class DriveDetector(Reference):
         reading = self.telemetry.observe_frame(
             bgr,
             moving=moving,
+            motion_epoch=motion_epoch if now >= turn_until else None,
             target_box_norm=box_norm,
             status_crop=None,
         )

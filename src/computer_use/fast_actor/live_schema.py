@@ -259,7 +259,8 @@ def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool,
                 'ONLY set when drive.travel=true AND drive.keys has movement keys (omit when travel=false or keys=[]). '
                 'Finite detour (repeat=false); steps for the same control or opposing movement directions MUST NOT '
                 'overlap in [at_ms, at_ms + duration_ms). Place stillness_yaw/stillness_resume directly on drive, '
-                'NOT inside on_stillness.'
+                'NOT inside on_stillness. Choose a brief, visibly safe alternate approach. '
+                'Avoid replaying just the blocked keys with no steering. Omit if no safe detour is visible.'
             ),
         )
         props['travel']['description'] = (

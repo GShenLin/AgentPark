@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from src.native import computer_use as native_cu
+from .scene_expansion import SceneExpansion
 from .travel import STILLNESS_SECONDS
 
 
@@ -208,6 +209,7 @@ class CombatTelemetryAnalyzer:
         self.threat_threshold = threat_threshold
         self.clock = clock
         self._prev_small: np.ndarray | None = None
+        self._expansion = SceneExpansion()
         self._motion_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=120)
         self._radial_u: tuple[np.ndarray, np.ndarray] | None = None
         self._prev_threat_ratio: float = 0.0
@@ -241,6 +243,7 @@ class CombatTelemetryAnalyzer:
         bgr: np.ndarray,
         *,
         moving: bool = False,
+        motion_epoch: int | None = 0,
         target_box_norm: tuple[float, float, float, float] | None = None,
         status_crop: np.ndarray | None = None,
     ) -> TelemetryReading:
@@ -255,7 +258,9 @@ class CombatTelemetryAnalyzer:
         stuck = False
         sector_flow_px: tuple[float, float, float] | None = None
         if self.stuck_detection:
-            small = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            small = cv2.resize(gray, (96, 54), interpolation=cv2.INTER_AREA)
+            short_still = False
             # Exclude lower-center third-person avatar zone (rows 18..51, cols 28..68) and use median
             # so running-in-place avatar animation or localized weather cannot mask wall collisions.
             bg_mask = getattr(self, '_bg_mask', None)
@@ -316,12 +321,12 @@ class CombatTelemetryAnalyzer:
                         and abs(radial_exp) < 0.10
                         and uniform_pan < 0.55
                     )
-                    stuck = (
+                    short_still = (
                         span_mag < 0.38
                         or flat_wall_drift
                         or (span_mag < 0.90 and abs(radial_exp) < 0.10 and uniform_pan < 0.35)
                     )
-                    if not stuck and (now - self._motion_frames[0][0]) >= macro_window:
+                    if (now - self._motion_frames[0][0]) >= macro_window:
                         # Catch oscillatory rock/corner snags where 0.45s bobbed back and forth
                         # yet net 1.2s coherent translation and radial expansion cancel near zero.
                         # Guard against Farneback aliasing on fast open-stair/corridor travel by
@@ -345,6 +350,12 @@ class CombatTelemetryAnalyzer:
                             macro_radial = abs(float(np.median((mx * ux + my * uy)[bg_mask])))
                             if macro_mag < 1.8 and macro_shift < 0.35 and macro_radial < 0.12:
                                 stuck = True
+            # Repeated textures can alias in a direct 450 ms comparison.
+            # Never overrule the long-window oscillation detector.
+            expanding = self._expansion.observe(
+                gray, now, motion_epoch if moving else None, candidate=short_still and not stuck,
+            )
+            stuck = stuck or (short_still and not expanding)
 
         threat_flash = False
         threat_score = 0.0

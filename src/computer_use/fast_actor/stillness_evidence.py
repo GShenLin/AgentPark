@@ -263,6 +263,37 @@ def interval_change_summary(row: dict) -> dict:
     return item
 
 
+def _repeated_stops(intervals: list[dict]) -> str:
+    """Describe successive stopped policies, not a guess at the obstacle or a forced turn."""
+    keys = None
+    policies = []
+    changes = []
+    for row in reversed(intervals):
+        if not row['stillness'] or row['player_assisted'] or row['withheld'] or row['interrupted']:
+            break
+        # A stop, detour, and second stop under one policy count as one attempt.
+        event = row['stillness'][-1]
+        policy = event['policy']
+        held = sorted(event['keys'])
+        if (policy is None or not held or event.get('no_reported_actor_input') or event.get('yielded')
+                or (policies and (policy != policies[-1] - 1 or held != keys))):
+            break
+        keys = held
+        policies.append(policy)
+        if row['frame_diff_gt8'] is None:
+            break
+        changes.append(row['frame_diff_gt8'])
+    if len(policies) < 2:
+        return ''
+    return (
+        f' Repeated stops with {keys} across {len(policies)} consecutive policies. '
+        f'Fractions of viewport pixels changing by >8 between these reviews, oldest first: '
+        f'{changes[:len(policies)-1][::-1]}. '
+        'Check current landmarks, active detours and menus. If still pinned, change approach toward '
+        'a visible opening instead of extending the same hold.'
+    )
+
+
 def format_observation_context(intervals: list[dict], current_frame: int, *, measuring: bool = False) -> str:
     recent_stillness = [ev for row in intervals for ev in row['stillness']]
     if recent_stillness:
@@ -285,7 +316,7 @@ def format_observation_context(intervals: list[dict], current_frame: int, *, mea
             )
         if post:
             summary += f' Intervals after latest stillness: {json.dumps(post, separators=(",", ":"))}.'
-        return summary
+        return summary if measuring else summary + _repeated_stops(intervals)
     if measuring:
         return ''
     measured = [

@@ -214,10 +214,10 @@ def test_non_combat_live_tool_omits_combat_only_schemas_while_preserving_entry()
     combat = live_tool(controls, records=1, saved_cues=True, learning=True, meter=True, signals=(1,), in_combat=True)
     nav = live_tool(controls, records=1, saved_cues=True, learning=True, meter=True, signals=(1,), in_combat=False)
     assert 'guard' in combat['parameters']['properties']
-    assert 'guard' not in nav['parameters']['properties']
     assert 'move_counters' not in nav['parameters']['properties']
     assert 'on_no_depletion' not in nav['parameters']['properties']['drive']['properties']
-    # Entry arming fields stay available for approaching an arena.
+    # The current entry contract lets traversal arm a guard before combat begins.
+    assert nav['parameters']['properties']['guard'] == combat['parameters']['properties']['guard']
     assert 'recall' in nav['parameters']['properties']
     assert 'arm_now' in nav['parameters']['properties']
     assert 'on_gauge' in nav['parameters']['properties']['drive']['properties']
