@@ -11,7 +11,6 @@ from .jobs import LeaseLost, PipelineLease
 from .privacy import redact
 from .prompts import instructions
 from .settings import MemorySettings
-from .sources import load_sources
 from .store import MemoryStore
 from .artifacts import prune_generations
 
@@ -31,7 +30,7 @@ class MemoryPipeline:
         with self.store.connect() as db:
             run_id = db.execute("INSERT INTO runs(started_at,status) VALUES(?,'running')", (now,)).lastrowid
         try:
-            self.store.sync(load_sources(self.store.node_dir))
+            self.store.sync_if_changed(force=True)
             self._extract(lease, report, now, active_trace)
             self._consolidate(lease, report, now)
             report["status"] = "partial_failure" if report["failed"] else "succeeded"
@@ -97,7 +96,7 @@ class MemoryPipeline:
         else:
             output = Consolidation.parse(self.model.complete("consolidate", instructions("consolidate"), payload), set(current))
         # Recheck the source files after slow inference, not just the old DB snapshot.
-        self.store.sync(load_sources(self.store.node_dir))
+        self.store.sync_if_changed(force=True)
         # The manifest already carries content identity. A short generation ID keeps session paths usable on Windows.
         generation = uuid.uuid4().hex
         folder = self.store.root / "generations" / generation

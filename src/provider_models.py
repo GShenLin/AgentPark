@@ -51,6 +51,8 @@ def resolve_provider_model(provider: dict[str, Any], requested_model: object = N
     requested = str(requested_model or "").strip()
     if requested:
         if requested not in model_ids:
+            if provider.get("official") is True:
+                return requested
             selected = _active_model.get()
             if selected is not None and selected.matches(provider, requested):
                 return requested

@@ -13,6 +13,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/GShenLin/AgentPark/stargazers"><img src="https://img.shields.io/github/stars/GShenLin/AgentPark?style=for-the-badge" alt="GitHub Stars" /></a>
+  <a href="https://github.com/GShenLin/AgentPark/releases"><img src="https://img.shields.io/github/v/release/GShenLin/AgentPark?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-7C3AED?style=for-the-badge" alt="Supported Platforms" />
+</p>
+
+<p align="center">
   <a href="docs/GettingStart.md">快速开始</a> ·
   <a href="docs/platform-concepts.md">平台概念</a> ·
   <a href="docs/workflows.md">工作流与事件</a> ·
@@ -211,3 +218,10 @@ AgentPark 将**模型连接**与**执行运行时**清晰解耦，支持在一�
 - **移动端：** Android（Java · Chaquopy 内嵌 Python 3.12 · 原生 WebRTC）
 - **开发约束：** [AGENTS.md](AGENTS.md)
 - **开源协议：** [MIT](LICENSE)
+
+---
+
+<p align="center">
+  <strong>AgentPark 对你有帮助，或正在用它构建项目？</strong><br />
+  <a href="https://github.com/GShenLin/AgentPark/stargazers">在 GitHub 上给项目点一个 ⭐</a>，让更多开发者发现它。
+</p>

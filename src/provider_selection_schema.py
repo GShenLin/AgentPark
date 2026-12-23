@@ -10,6 +10,7 @@ def provider_selection_schema(
     *,
     provider_options: list[dict[str, str]] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    is_official = isinstance(provider, dict) and provider.get("official") is True
     return {
         "provider_id": {
             "type": "select",
@@ -18,7 +19,7 @@ def provider_selection_schema(
             "description": "Select a configured Provider supported by this node.",
         },
         "model": {
-            "type": "select",
+            "type": "combobox" if is_official else "select",
             "label": "model",
             "options": [
                 {"value": model, "label": model}

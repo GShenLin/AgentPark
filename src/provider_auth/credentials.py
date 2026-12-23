@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from src.provider_auth_contracts import register_credentials_resolver
 
 from .codex_oauth import RESPONSES_BASE_URL, refresh_authorization as refresh_openai
-from .ark_oidc_credentials import resolve_doubao_oauth_api_key
+from .ark_oauth import resolve_doubao_oauth_api_key
 from .deepseek_oauth import read_account_credential as read_deepseek_account
 from .google_adc import resolve_vertex_adc_request
 from .kimi_oauth import refresh_authorization as refresh_kimi
@@ -46,10 +46,17 @@ def resolve_provider_request_credentials(
             raise ValueError("A bound ChatGPT account is required.")
         return ProviderRequestCredentials(RESOURCE, {"Authorization": "Bearer " + access_token(account_id)})
     if auth_mode == "api_key":
+        store_provider_id = {"claude": "anthropic", "grok": "xai"}.get(provider_id, provider_id)
+        stored = get_account(store_provider_id, account_id) if store_provider_id else None
         api_key = resolve_provider_api_key(config)
+        resolved_base_url = str(
+            config.get("baseUrl")
+            or (stored.base_url if stored and stored.kind == "api_key" else "")
+            or ""
+        ).rstrip("/")
         if provider_id in {"anthropic", "claude"}:
             return ProviderRequestCredentials(
-                base_url=str(config["baseUrl"]).rstrip("/"),
+                base_url=resolved_base_url,
                 headers={
                     "x-api-key": api_key,
                     "anthropic-version": str(config.get("anthropicVersion") or "2023-06-01"),
@@ -57,11 +64,11 @@ def resolve_provider_request_credentials(
             )
         if provider_id == "gemini":
             return ProviderRequestCredentials(
-                base_url=str(config["baseUrl"]).rstrip("/"),
+                base_url=resolved_base_url,
                 headers={"x-goog-api-key": api_key},
             )
         return ProviderRequestCredentials(
-            base_url=str(config["baseUrl"]).rstrip("/"),
+            base_url=resolved_base_url,
             headers={"Authorization": f"Bearer {api_key}"},
         )
     if auth_mode == "vertex_adc" and provider_id in {"gemini", "vertex", "google"}:
@@ -121,7 +128,8 @@ def resolve_provider_api_key(config: dict) -> str:
     auth_mode = str(config.get("authMode") or "api_key").strip().lower()
     if auth_mode != "api_key":
         raise ValueError(f"Provider authMode {auth_mode!r} does not use an API key.")
-    provider_id = str(config.get("authProvider") or config.get("type") or "").strip().lower()
+    raw_provider_id = str(config.get("authProvider") or config.get("type") or "").strip().lower()
+    provider_id = {"claude": "anthropic", "grok": "xai"}.get(raw_provider_id, raw_provider_id)
     account_id = str(config.get("authAccountId") or "").strip() or None
     stored = get_account(provider_id, account_id) if provider_id else None
     if account_id and (not stored or stored.kind != "api_key"):

@@ -26,6 +26,7 @@ from ..node_memory_records import (
     write_markdown_records as _write_markdown_records,
 )
 from ..node_memory_transaction import run_memory_transaction as _run_node_memory_transaction
+from ..session_tree import clear_session_tree_unlocked
 
 
 def clear_node_memory(memory_path: str, messages_path: str) -> int:
@@ -61,6 +62,7 @@ def _clear_conversation_unlocked(memory_path: str, messages_path: str) -> int:
         return 0
 
     clear_checkpoint(node_dir)
+    clear_session_tree_unlocked(node_dir)
     notify_conversation_cleared(node_dir)
 
     paths_to_clear: set[str] = set()

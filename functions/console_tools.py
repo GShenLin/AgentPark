@@ -9,9 +9,10 @@ from functions.console_command_contract import (
 from functions.console_completion_policy import ConsoleCommandProfile
 from functions.console_completion_policy import analyze_console_completion
 from functions.console_completion_policy import classify_console_command
+from functions.console_output_accumulator import BoundedStreamSnapshot
 from functions.console_output_policy import build_console_command_result
 from functions.console_output_policy import resolve_tool_submission_char_limit
-from functions.console_process_runtime import collect_process_output
+from functions.console_process_runtime import collect_process_output_bounded
 from functions.console_shell import ConsoleLaunch
 from functions.console_process_runtime import start_process_pipe_readers
 from functions.console_process_runtime import terminate_process
@@ -197,6 +198,39 @@ def _build_console_command_result(
     )
 
 
+def _decode_stream_snapshot(
+    snapshot: BoundedStreamSnapshot,
+    *,
+    stream_name: str,
+    preserve_head: bool,
+) -> tuple[str, dict]:
+    if not snapshot.spilled:
+        return _decode_output(snapshot.raw_bytes), {}
+    meta: dict = {
+        f"{stream_name}_spilled": True,
+        f"{stream_name}_total_bytes": snapshot.total_bytes,
+        f"{stream_name}_total_lines": snapshot.total_lines,
+    }
+    if snapshot.spill_path:
+        meta[f"{stream_name}_full_output_path"] = snapshot.spill_path
+    tail_text = snapshot.tail_bytes.decode("utf-8", errors="replace")
+    if preserve_head:
+        head_text = snapshot.head_bytes.decode("utf-8", errors="replace")
+        notice = (
+            f"\n... <{stream_name} spilled {snapshot.total_bytes} bytes; "
+            f"full output saved to {snapshot.spill_path}> ...\n"
+            if snapshot.spill_path
+            else f"\n... <{stream_name} spilled {snapshot.total_bytes} bytes> ...\n"
+        )
+        return head_text + notice + tail_text, meta
+    prefix = (
+        f"... <{stream_name} spilled {snapshot.total_bytes} bytes; full output: {snapshot.spill_path}> ...\n"
+        if snapshot.spill_path
+        else f"... <{stream_name} spilled {snapshot.total_bytes} bytes> ...\n"
+    )
+    return prefix + tail_text, meta
+
+
 def _resolve_command_cwd(agent) -> str | None:
     return resolve_agent_working_directory(agent)
 
@@ -257,7 +291,10 @@ def execute_console_command(
                 **process_options,
             )
             proc._agentpark_process_group = bool(process_options.get("start_new_session"))
-            stdout_reader, stderr_reader = start_process_pipe_readers(proc)
+            output_limit = _resolve_command_output_char_limit(agent)
+            stdout_reader, stderr_reader = start_process_pipe_readers(
+                proc, max_bytes_per_stream=max(output_limit * 2, 131072),
+            )
             started_at = time.monotonic()
             deadline = started_at + command_timeout if command_timeout is not None else None
             progress_watchdog = (
@@ -274,15 +311,18 @@ def execute_console_command(
                     raise_if_cancel_requested(cancel_source)
                 except CancellationRequested as e:
                     terminate_process(proc)
-                    stdout_raw, stderr_raw = collect_process_output(proc, stdout_reader, stderr_reader)
+                    stdout_snap, stderr_snap = collect_process_output_bounded(proc, stdout_reader, stderr_reader)
+                    stdout_text, out_meta = _decode_stream_snapshot(stdout_snap, stream_name="stdout", preserve_head=True)
+                    stderr_text, err_meta = _decode_stream_snapshot(stderr_snap, stream_name="stderr", preserve_head=True)
+                    stop_extra = {**out_meta, **err_meta, **({"cwd": cwd} if cwd else {})}
                     return _build_console_command_result(
                         command=command,
-                        stdout=_decode_output(stdout_raw),
-                        stderr=_decode_output(stderr_raw),
+                        stdout=stdout_text,
+                        stderr=stderr_text,
                         status="stopped",
                         agent=agent,
                         error=str(e),
-                        extra={"cwd": cwd} if cwd else None,
+                        extra=stop_extra or None,
                     )
                 now = time.monotonic()
                 report_due = deadline is not None and now >= deadline
@@ -303,10 +343,10 @@ def execute_console_command(
                 report_tool_progress(progress, request_report=report_due)
                 time.sleep(0.05)
 
-            stdout_raw, stderr_raw = collect_process_output(proc, stdout_reader, stderr_reader)
-            stdout = _decode_output(stdout_raw)
-            stderr = _decode_output(stderr_raw)
+            stdout_snap, stderr_snap = collect_process_output_bounded(proc, stdout_reader, stderr_reader)
             status = "success" if proc.returncode == 0 else "error"
+            stdout, out_meta = _decode_stream_snapshot(stdout_snap, stream_name="stdout", preserve_head=(status != "success"))
+            stderr, err_meta = _decode_stream_snapshot(stderr_snap, stream_name="stderr", preserve_head=(status != "success"))
             status, completion_error, extra = analyze_console_completion(stdout, stderr, status, profile)
 
             return _build_console_command_result(
@@ -317,7 +357,7 @@ def execute_console_command(
                 status=status,
                 agent=agent,
                 error=completion_error,
-                extra={**extra, **({"cwd": cwd} if cwd else {})},
+                extra={**extra, **out_meta, **err_meta, **({"cwd": cwd} if cwd else {})},
             )
 
         except CancellationRequested as e:

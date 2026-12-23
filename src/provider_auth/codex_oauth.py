@@ -20,7 +20,9 @@ from .codex_credential_sync import local_recovery_credential
 from .store import (
     AuthStoreError,
     get_account,
+    get_active_account_id,
     list_accounts,
+    list_custom_endpoints,
     provider_auth_dir,
 )
 
@@ -50,9 +52,15 @@ class CodexCredentials:
 def _read_auth(account_id: str | None = None) -> tuple[dict, str]:
     try:
         account = get_account("openai", account_id)
+        if account_id is None and (account is None or account.kind != "oauth"):
+            oauth_entry = next(
+                (item for item in list_accounts("openai") if item.get("kind") == "oauth"),
+                None,
+            )
+            account = get_account("openai", str(oauth_entry["id"])) if oauth_entry else None
     except AuthStoreError as exc:
         raise CodexOAuthError(str(exc)) from exc
-    if account is None:
+    if account is None or account.kind != "oauth":
         raise CodexOAuthError(f"OpenAI official authorization was not found in {auth_json_path()}.")
     payload = account.credential
     if not isinstance(payload, dict):
@@ -158,8 +166,11 @@ def refresh_authorization(
 
 
 def authorization_status() -> dict:
+    accounts = list_accounts("openai")
+    custom_endpoints = list_custom_endpoints("openai")
+    real_active_id = get_active_account_id("openai") or ""
     try:
-        payload, active_account_id = _read_auth()
+        payload, oauth_account_id = _read_auth()
         tokens, profile = _validate_auth(payload)
         expires_at = _expires_at(str(tokens["access_token"]))
         return {
@@ -170,12 +181,26 @@ def authorization_status() -> dict:
             "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc).isoformat().replace("+00:00", "Z") if expires_at else "",
             "needsRefresh": expires_at is not None and expires_at <= int(time.time()) + REFRESH_MARGIN_SECONDS,
             "authPath": auth_json_path(),
-            "activeAccountId": active_account_id,
-            "accounts": list_accounts("openai"),
+            "activeAccountId": real_active_id or oauth_account_id,
+            "accounts": accounts,
+            "customEndpoints": custom_endpoints,
             "error": "",
         }
     except CodexOAuthError as exc:
-        return {"authorized": False, "email": "", "planType": "", "accountIdSuffix": "", "expiresAt": "", "needsRefresh": False, "authPath": auth_json_path(), "activeAccountId": "", "accounts": list_accounts("openai"), "error": str(exc)}
+        has_oauth = any(item.get("kind") == "oauth" for item in accounts)
+        return {
+            "authorized": False,
+            "email": "",
+            "planType": "",
+            "accountIdSuffix": "",
+            "expiresAt": "",
+            "needsRefresh": False,
+            "authPath": auth_json_path(),
+            "activeAccountId": real_active_id,
+            "accounts": accounts,
+            "customEndpoints": custom_endpoints,
+            "error": str(exc) if has_oauth else "",
+        }
 
 
 class CodexOAuthLoginManager:

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +15,7 @@ from src.workspace_settings import get_workspace_root
 
 AUTH_DIRECTORY = ".auth"
 _SAFE_PROVIDER = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_HEX_ID = re.compile(r"^[a-f0-9]{12}$")
 
 
 class AuthStoreError(RuntimeError):
@@ -30,6 +32,8 @@ class StoredAccount:
     identity: str = ""
     added_at: int = 0
     needs_reauth: bool = False
+    endpoint_id: str = ""
+    base_url: str = ""
 
 
 def auth_root() -> str:
@@ -70,14 +74,39 @@ def _write_json(path: str, value: Any) -> None:
 
 
 def _load_index(provider: str) -> dict[str, Any]:
-    payload = _read_json(_index_path(provider), missing={"version": 1, "activeAccountId": "", "accounts": []})
+    payload = _read_json(
+        _index_path(provider),
+        missing={"version": 1, "activeAccountId": "", "accounts": [], "customEndpoints": []},
+    )
     if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("accounts"), list):
         raise AuthStoreError(f"Invalid account index for provider '{provider}'.")
+    raw_endpoints = payload.get("customEndpoints")
+    if raw_endpoints is None:
+        payload["customEndpoints"] = []
+    elif not isinstance(raw_endpoints, list):
+        raise AuthStoreError(f"Invalid custom endpoint index for provider '{provider}'.")
     return payload
 
 
 def _stable_account_id(provider: str, identity: str) -> str:
     return hashlib.sha256(f"{provider.lower()}\0{identity}".encode("utf-8")).hexdigest()[:12]
+
+
+def _normalize_base_url(base_url: str) -> str:
+    raw = str(base_url or "").strip()
+    if not raw:
+        raise AuthStoreError("Custom endpoint URL is required.")
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise AuthStoreError("Custom endpoint URL must start with http:// or https:// and include a host.")
+    return raw.rstrip("/")
+
+
+def _validate_endpoint_id(endpoint_id: str) -> str:
+    normalized = str(endpoint_id or "").strip()
+    if not _HEX_ID.fullmatch(normalized):
+        raise AuthStoreError("Invalid custom endpoint id.")
+    return normalized
 
 
 def save_account(
@@ -89,6 +118,8 @@ def save_account(
     alias: str = "",
     activate: bool = True,
     create_only: bool = False,
+    endpoint_id: str = "",
+    base_url: str = "",
 ) -> StoredAccount:
     if kind not in {"oauth", "api_key"}:
         raise AuthStoreError(f"Unsupported credential kind: {kind}")
@@ -97,16 +128,40 @@ def save_account(
     normalized_identity = str(identity or "").strip()
     if not normalized_identity:
         raise AuthStoreError("A stable account identity is required.")
-    account_id = _stable_account_id(provider, normalized_identity)
+    normalized_endpoint_id = str(endpoint_id or "").strip()
+    if normalized_endpoint_id:
+        if kind != "api_key":
+            raise AuthStoreError("Only API-key accounts can belong to a custom endpoint.")
+        normalized_endpoint_id = _validate_endpoint_id(normalized_endpoint_id)
     index_path = _index_path(provider)
 
     def mutate() -> StoredAccount:
         index = _load_index(provider)
-        existing = next((item for item in index["accounts"] if item.get("id") == account_id), None)
+        resolved_base_url = ""
+        if normalized_endpoint_id:
+            endpoint = next(
+                (item for item in index["customEndpoints"] if item.get("id") == normalized_endpoint_id),
+                None,
+            )
+            if endpoint is None:
+                raise AuthStoreError(
+                    f"Unknown custom endpoint '{normalized_endpoint_id}' for provider '{provider}'."
+                )
+            resolved_base_url = str(endpoint.get("baseUrl") or "").rstrip("/")
+            account_id = _stable_account_id(provider, f"endpoint:{normalized_endpoint_id}\0{normalized_identity}")
+            existing = next((item for item in index["accounts"] if item.get("id") == account_id), None)
+        else:
+            if base_url:
+                resolved_base_url = _normalize_base_url(base_url)
+            account_id = _stable_account_id(provider, normalized_identity)
+            existing = next((item for item in index["accounts"] if item.get("id") == account_id), None)
+            if existing and (existing.get("kind") != kind or str(existing.get("endpointId") or "")):
+                account_id = _stable_account_id(provider, f"{kind}\0{normalized_identity}")
+                existing = next((item for item in index["accounts"] if item.get("id") == account_id), None)
         if existing and create_only:
             raise AuthStoreError("An authorization account already uses this identity.")
         added_at = int(existing.get("addedAt") or time.time() * 1000) if existing else int(time.time() * 1000)
-        metadata = {
+        metadata: dict[str, Any] = {
             "id": account_id,
             "alias": str(alias or existing.get("alias") if existing else alias).strip(),
             "identity": normalized_identity,
@@ -114,6 +169,10 @@ def save_account(
             "addedAt": added_at,
             "needsReauth": False,
         }
+        if normalized_endpoint_id:
+            metadata["endpointId"] = normalized_endpoint_id
+        if resolved_base_url:
+            metadata["baseUrl"] = resolved_base_url
         if existing:
             existing.clear()
             existing.update(metadata)
@@ -123,7 +182,18 @@ def save_account(
             index["activeAccountId"] = account_id
         _write_json(_account_path(provider, account_id), {"version": 1, "kind": kind, "credential": credential})
         _write_json(index_path, index)
-        return StoredAccount(account_id, provider, kind, dict(credential), metadata["alias"], normalized_identity, added_at)
+        return StoredAccount(
+            account_id,
+            provider,
+            kind,
+            dict(credential),
+            metadata["alias"],
+            normalized_identity,
+            added_at,
+            False,
+            normalized_endpoint_id,
+            resolved_base_url,
+        )
 
     return run_with_interprocess_lock(f"{index_path}.lock", mutate)
 
@@ -137,6 +207,8 @@ def list_accounts(provider: str) -> list[dict[str, Any]]:
             "alias": str(item.get("alias") or ""),
             "identity": str(item.get("identity") or ""),
             "kind": str(item.get("kind") or ""),
+            "endpointId": str(item.get("endpointId") or ""),
+            "baseUrl": str(item.get("baseUrl") or ""),
             "addedAt": int(item.get("addedAt") or 0),
             "needsReauth": item.get("needsReauth") is True,
             "active": item.get("id") == active,
@@ -171,6 +243,8 @@ def get_account(provider: str, account_id: str | None = None) -> StoredAccount |
         str(metadata.get("identity") or ""),
         int(metadata.get("addedAt") or 0),
         metadata.get("needsReauth") is True,
+        str(metadata.get("endpointId") or ""),
+        str(metadata.get("baseUrl") or ""),
     )
 
 
@@ -220,8 +294,17 @@ def update_account_credential(provider: str, account_id: str, credential: dict[s
         identity=current.identity,
         alias=current.alias,
         activate=False,
+        endpoint_id=current.endpoint_id,
+        base_url=current.base_url,
     )
 
+
+from .custom_endpoints_store import (
+    list_custom_endpoints,
+    remove_custom_endpoint,
+    save_custom_endpoint,
+    update_custom_endpoint,
+)
 
 __all__ = [
     "AUTH_DIRECTORY",
@@ -229,10 +312,15 @@ __all__ = [
     "StoredAccount",
     "auth_root",
     "get_account",
+    "get_active_account_id",
     "list_accounts",
+    "list_custom_endpoints",
     "provider_auth_dir",
     "remove_account",
+    "remove_custom_endpoint",
     "save_account",
+    "save_custom_endpoint",
     "set_active_account",
     "update_account_credential",
+    "update_custom_endpoint",
 ]

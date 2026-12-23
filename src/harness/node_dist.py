@@ -1,6 +1,7 @@
 """Official Node.js LTS platform mapping, HTTPS download, and SHA-256 verification."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import os
@@ -151,6 +152,8 @@ def select_lts_release(
     platform_spec: NodePlatform,
     *,
     min_version: tuple[int, int, int],
+    version_predicate: Callable[[str], bool] | None = None,
+    requirement_label: str = "",
 ) -> tuple[str, str]:
     if not isinstance(index_entries, list):
         raise ValueError("Node.js distribution index must be a JSON array.")
@@ -172,11 +175,14 @@ def select_lts_release(
         except ValueError:
             continue
         if parsed >= min_version:
-            candidates.append((parsed, ".".join(str(part) for part in parsed)))
+            text = ".".join(str(part) for part in parsed)
+            if version_predicate is None or version_predicate(text):
+                candidates.append((parsed, text))
     if not candidates:
         min_text = ".".join(str(part) for part in min_version)
+        req = f" matching {requirement_label}" if requirement_label else f" (>={min_text})"
         raise RuntimeError(
-            f"No Node.js LTS release (>={min_text}) with npm was found for {platform_spec.key}."
+            f"No Node.js LTS release{req} with npm was found for {platform_spec.key}."
         )
     _, version = max(candidates, key=lambda item: item[0])
     return version, platform_spec.archive_name(version)
@@ -205,6 +211,8 @@ def download_and_extract_lts(
     min_version: tuple[int, int, int],
     dist_base_url: str | None = None,
     transport: CurlHttpTransport | None = None,
+    version_predicate: Callable[[str], bool] | None = None,
+    requirement_label: str = "",
 ) -> tuple[str, str]:
     """Fetch official Node.js LTS metadata, verify SHA-256, and extract into destination."""
     base = resolve_dist_base_url(dist_base_url)
@@ -214,7 +222,13 @@ def download_and_extract_lts(
         client, f"{base}/index.json", headers={"Accept": "application/json"},
         timeout_sec=30, max_response_bytes=MAX_INDEX_BYTES,
     )
-    version, filename = select_lts_release(index_resp.json(), platform_spec, min_version=min_version)
+    version, filename = select_lts_release(
+        index_resp.json(),
+        platform_spec,
+        min_version=min_version,
+        version_predicate=version_predicate,
+        requirement_label=requirement_label,
+    )
 
     shasums_resp = _https_get(
         client, f"{base}/v{version}/SHASUMS256.txt",

@@ -13,6 +13,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/GShenLin/AgentPark/stargazers"><img src="https://img.shields.io/github/stars/GShenLin/AgentPark?style=for-the-badge" alt="GitHub Stars" /></a>
+  <a href="https://github.com/GShenLin/AgentPark/releases"><img src="https://img.shields.io/github/v/release/GShenLin/AgentPark?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-7C3AED?style=for-the-badge" alt="Supported Platforms" />
+</p>
+
+<p align="center">
   <a href="docs/GettingStart.md">Quick Start</a> ·
   <a href="docs/platform-concepts.md">Core Concepts</a> ·
   <a href="docs/workflows.md">Workflows</a> ·
@@ -211,3 +218,10 @@ Deep dive: [Model Providers &amp; Harness Settings](docs/settings/models.md) · 
 - **Mobile:** Android (Java · Chaquopy Embedded Python 3.12 · Native WebRTC)
 - **Engineering Guidelines:** [AGENTS.md](AGENTS.md)
 - **License:** [MIT](LICENSE)
+
+---
+
+<p align="center">
+  <strong>Building with AgentPark or finding it useful?</strong><br />
+  <a href="https://github.com/GShenLin/AgentPark/stargazers">Give the project a ⭐ on GitHub</a> — it helps developers discover the platform.
+</p>

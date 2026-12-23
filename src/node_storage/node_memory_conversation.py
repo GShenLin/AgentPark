@@ -18,6 +18,7 @@ from src.native import jsonl as _native_jsonl
 from .node_memory_paths import active_paths, iter_archive_date_dirs, node_memory_dir
 from .node_memory_records import parse_record_line
 from .node_conversation_usage import with_conversation_token_usage
+from .session_tree import filter_locations_for_active_branch
 
 
 USER_ROLES = {"user", "human"}
@@ -191,7 +192,7 @@ def _locations(memory_path: str, messages_path: str) -> list[RecordLocation]:
         if hashlib.sha256(text.encode("utf-8")).digest() == copies[item.record_id]:
             body = {**item.body, "parts": [{**parts[0], "text": ""}, *parts[1:]]}
             result[i] = replace(item, body=body)
-    return result
+    return filter_locations_for_active_branch(node_dir, result)
 
 
 def _read_records(locations: list[RecordLocation]) -> list[dict]:

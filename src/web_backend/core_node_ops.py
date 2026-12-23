@@ -9,6 +9,7 @@ from .node_instance_config_query import NodeInstanceConfigQuery
 from .node_instance_queue import NodeInstanceQueue
 from .node_message_queue import NodeMessageQueue
 from .node_sessions_api import NodeSessionsApi
+from .node_session_tree_api import NodeSessionTreeApi
 from .node_skill_selection import NodeSkillSelection
 from .node_file_mentions import NodeFileMentions
 from .node_git_api import NodeGitApi
@@ -39,6 +40,7 @@ class NodeOpsDomain(DomainBase):
                 NodeInstanceQueue(self),
                 NodeMessageQueue(self),
                 NodeSessionsApi(self),
+                NodeSessionTreeApi(self),
                 NodeSkillSelection(self),
                 NodeFileMentions(self),
                 NodeGitApi(self),

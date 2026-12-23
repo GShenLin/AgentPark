@@ -18,6 +18,7 @@ from ..node_memory_records import (
     read_jsonl_records_reversed as _read_jsonl_records_reversed,
 )
 from ..node_memory_transaction import run_memory_transaction as _run_node_memory_transaction
+from ..session_tree import filter_records_for_active_branch, has_session_tree
 
 
 def load_node_conversation(memory_path: str, messages_path: str, *, running: bool, turn_id: str = "") -> list[dict]:
@@ -252,8 +253,9 @@ def _load_recent_node_memory_records_unlocked(
                     target="messages", path=path, error=f"{type(exc).__name__}: {exc}",
                 ))
         _raise_if_failures(failures)
-        return records
+        return filter_records_for_active_branch(node_dir, records)
 
+    tree_active = has_session_tree(node_dir)
     if limit is None:
         remaining = None
     else:
@@ -263,6 +265,27 @@ def _load_recent_node_memory_records_unlocked(
             remaining = 0
         if remaining <= 0:
             return []
+
+    if tree_active:
+        all_paths = [
+            os.path.join(directory, MESSAGES_FILENAME)
+            for directory in _iter_archive_date_dirs(node_dir, reverse=False)
+        ]
+        all_paths.append(current_messages_path)
+        all_recs: list[dict[str, Any]] = []
+        for path in all_paths:
+            if not path or not os.path.exists(path):
+                continue
+            try:
+                for rec in reversed(list(_read_jsonl_records_reversed(path))):
+                    if roles is not None and str(rec.get("role") or "").strip().lower() not in roles:
+                        continue
+                    all_recs.append(rec)
+            except Exception as exc:
+                failures.append(NodeMemoryPersistenceFailure(target="messages", path=path, error=f"{type(exc).__name__}: {exc}"))
+        _raise_if_failures(failures)
+        projected = filter_records_for_active_branch(node_dir, all_recs)
+        return projected[-remaining:] if remaining is not None else projected
 
     output_reversed: list[dict[str, Any]] = []
     if current_messages_path and os.path.exists(current_messages_path):

@@ -27,6 +27,7 @@ from ..node_memory_records import (
 )
 from ..node_memory_transaction import run_memory_transaction as _run_node_memory_transaction, wait_for_memory_transaction
 from ..node_tool_history import build_tool_call_history_envelope, build_tool_image_history_envelope
+from ..session_tree import append_message_to_tree_unlocked
 from .deletion import _clear_node_memory_unlocked
 
 
@@ -110,6 +111,7 @@ def _append_node_memory_record_unlocked(memory_path: str, messages_path: str, re
     _append_markdown_record(paths["memory_path"], record, failures)
     rotated = False
     if not failures:
+        append_message_to_tree_unlocked(_node_memory_dir(memory_path, messages_path), record)
         active_state = advance_active_memory_state(active_state, record, paths["messages_path"])
         rotated = _enforce_active_memory_limit(memory_path, messages_path, failures, active_state=active_state)
     _raise_if_failures(failures)

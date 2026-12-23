@@ -6,6 +6,7 @@ from typing import Any
 
 from src.harness.user_inputs import take_user_inputs
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
+from .dynamic_tools import cancel_completed_dynamic_tool, clear_active_turn_tools, sync_active_turn_scope
 from .turn_collector import CodexTurnCollector
 
 
@@ -185,25 +186,24 @@ def run_active_turn(
     consume_user_inputs,
     on_turn_started=None,
 ):
-    result = client.request("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout=30.0)
-    turn = result.get("turn")
-    turn_id = turn.get("id") if isinstance(turn, dict) else None
-    if not isinstance(turn_id, str) or not turn_id:
-        raise error_type("Codex app-server did not return a turn id.")
-    if callable(on_turn_started):
-        on_turn_started(turn_id)
-    collector = CodexTurnCollector(thread_id, turn_id, error_type)
-    return _drive_turn_loop(
-        client,
-        thread_id,
-        collector,
-        initial_pending=[],
-        event_handler=event_handler,
-        cancel_source=cancel_source,
-        consume_user_inputs=consume_user_inputs,
-        error_type=error_type,
-        on_turn_started=on_turn_started,
-    )
+    sync_active_turn_scope(client, thread_id, None)
+    try:
+        result = client.request("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout=30.0)
+        turn = result.get("turn")
+        turn_id = turn.get("id") if isinstance(turn, dict) else None
+        if not isinstance(turn_id, str) or not turn_id:
+            raise error_type("Codex app-server did not return a turn id.")
+        if callable(on_turn_started):
+            on_turn_started(turn_id)
+        collector = CodexTurnCollector(thread_id, turn_id, error_type)
+        return _drive_turn_loop(
+            client, thread_id, collector, initial_pending=[], event_handler=event_handler,
+            cancel_source=cancel_source, consume_user_inputs=consume_user_inputs,
+            error_type=error_type, on_turn_started=on_turn_started,
+        )
+    except BaseException:
+        clear_active_turn_tools(client)
+        raise
 
 
 def reattach_active_turn(
@@ -323,38 +323,51 @@ def _drive_turn_loop(
             _notify_turn_bound(expected)
             pending.clear()
 
-    while True:
-        try:
-            raise_if_cancel_requested(cancel_source)
-        except CancellationRequested:
+    sync_active_turn_scope(client, thread_id, collector.turns)
+    try:
+        while True:
+            try:
+                raise_if_cancel_requested(cancel_source)
+            except CancellationRequested:
+                if not interrupted:
+                    collector.interrupt(client)
+                    interrupted = True
+                    if collector.active_turn is None:
+                        raise CancellationRequested("Codex background work cancelled.")
+            client._raise_if_exited()
             if not interrupted:
-                collector.interrupt(client)
-                interrupted = True
-                if collector.active_turn is None:
-                    raise CancellationRequested("Codex background work cancelled.")
-        client._raise_if_exited()
-        if not interrupted:
-            poll()
-        try:
-            event = client._notifications.get(timeout=0.1)
-        except queue.Empty:
-            continue
-        if not isinstance(event, dict) or not collector.accepts(event):
-            continue
-        if callable(event_handler):
-            event_handler(event)
-        final_text = collector.handle(event, interrupted=interrupted)
-        if final_text is not None:
-            pending.extend(take_user_inputs(consume_user_inputs))
-            if not pending:
-                return final_text
-            collector.start_user_turn(client, "\n\n".join(pending))
-            _notify_turn_bound(collector.active_turn)
-            pending.clear()
-        prev_active = collector.active_turn
-        collector.resume_ready(client)
-        if collector.active_turn and collector.active_turn != prev_active:
-            _notify_turn_bound(collector.active_turn)
+                poll()
+                sync_active_turn_scope(client, thread_id, collector.turns)
+            try:
+                event = client._notifications.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if not isinstance(event, dict) or not collector.accepts(event):
+                continue
+            sync_active_turn_scope(client, thread_id, collector.turns)
+            cancel_completed_dynamic_tool(client, event)
+            if callable(event_handler):
+                event_handler(event)
+            final_text = collector.handle(event, interrupted=interrupted)
+            if event.get("method") == "turn/completed":
+                cancel_all = getattr(client, "cancel_all_dynamic_tool_calls", None)
+                if callable(cancel_all):
+                    cancel_all()
+            if final_text is not None:
+                pending.extend(take_user_inputs(consume_user_inputs))
+                if not pending:
+                    return final_text
+                collector.start_user_turn(client, "\n\n".join(pending))
+                sync_active_turn_scope(client, thread_id, collector.turns)
+                _notify_turn_bound(collector.active_turn)
+                pending.clear()
+            prev_active = collector.active_turn
+            collector.resume_ready(client)
+            if collector.active_turn and collector.active_turn != prev_active:
+                sync_active_turn_scope(client, thread_id, collector.turns)
+                _notify_turn_bound(collector.active_turn)
+    finally:
+        clear_active_turn_tools(client)
 
 
 __all__ = [

@@ -3,9 +3,15 @@ import os
 import tempfile
 
 from functions.file_change_details import build_file_change_hunks
+from functions.file_mutation_lock import lock_file_paths
 from functions.patch_diff_artifacts import maybe_use_full_model_file_changes
 from functions.patch_diff_artifacts import summarize_file_changes
 from functions.patch_diff_artifacts import write_patch_diff_artifact
+from functions.patch_matching import (
+    find_block_with_fuzzy_fallback,
+    join_lines_preserving_format,
+    split_text_preserving_format,
+)
 from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 from src.tool.tool_json_response import tool_json_error
 
@@ -131,7 +137,7 @@ def _parse_patch(patch):
 
 
 def _read_text_file(file_path, encoding):
-    with open(file_path, "r", encoding=encoding, errors="replace") as handle:
+    with open(file_path, "r", encoding=encoding, errors="replace", newline="") as handle:
         return handle.read()
 
 
@@ -153,26 +159,7 @@ def _load_text_from_state(file_path, state, encoding):
 
 
 def _lines_to_text(lines, trailing_newline=True):
-    if not lines:
-        return ""
-    text = "\n".join(lines)
-    if trailing_newline:
-        text += "\n"
-    return text
-
-
-def _text_to_lines(text):
-    return text.splitlines(), text.endswith(("\n", "\r"))
-
-
-def _find_block(lines, block, start):
-    if not block:
-        return start
-    last_start = len(lines) - len(block)
-    for index in range(max(0, start), last_start + 1):
-        if lines[index:index + len(block)] == block:
-            return index
-    return None
+    return join_lines_preserving_format(lines, trailing_newline=trailing_newline)
 
 
 def _format_hunk_header(hunk):
@@ -181,21 +168,28 @@ def _format_hunk_header(hunk):
 
 
 def _apply_hunks(file_path, original_text, hunks):
-    lines, trailing_newline = _text_to_lines(original_text)
+    lines, trailing_newline, newline, has_bom = split_text_preserving_format(original_text)
     cursor = 0
 
     for hunk in hunks:
         old_block = [text for prefix, text in hunk["lines"] if prefix in {" ", "-"}]
         new_block = [text for prefix, text in hunk["lines"] if prefix in {" ", "+"}]
-        position = _find_block(lines, old_block, cursor)
+        position, _used_fuzzy, ambiguous = find_block_with_fuzzy_fallback(lines, old_block, cursor)
         if position is None:
+            if ambiguous:
+                raise PatchApplyError(
+                    f"Ambiguous fuzzy match for update hunk in {file_path!r}{_format_hunk_header(hunk)}; "
+                    "provide more surrounding context lines."
+                )
             raise PatchApplyError(
                 f"Could not locate update hunk in {file_path!r}{_format_hunk_header(hunk)}."
             )
         lines[position:position + len(old_block)] = new_block
         cursor = position + len(new_block)
 
-    return _lines_to_text(lines, trailing_newline=trailing_newline)
+    return join_lines_preserving_format(
+        lines, trailing_newline=trailing_newline, newline=newline, has_bom=has_bom
+    )
 
 
 def _simulate_operations(operations, encoding, *, agent=None):
@@ -291,7 +285,7 @@ def _atomic_write(file_path, content, encoding):
     temp_path = None
     try:
         fd, temp_path = tempfile.mkstemp(prefix=".agentpark_patch_", dir=parent)
-        with os.fdopen(fd, "w", encoding=encoding, errors="replace") as handle:
+        with os.fdopen(fd, "w", encoding=encoding, errors="replace", newline="") as handle:
             handle.write(content)
             handle.flush()
             try:
@@ -328,17 +322,23 @@ def apply_patch(patch, encoding="utf-8", return_mode="summary", agent=None):
         if return_mode not in {"summary", "full"}:
             raise PatchApplyError("return_mode must be either 'summary' or 'full'.")
         operations = _parse_patch(patch)
-        state, changed_paths, summaries = _simulate_operations(operations, encoding.strip(), agent=agent)
-        file_changes = _snapshot_changed_files(state, summaries, encoding.strip())
-        model_file_changes, stats = summarize_file_changes(file_changes)
-        diff_descriptor = write_patch_diff_artifact(
-            operations=summaries,
-            changed_paths=changed_paths,
-            file_changes=file_changes,
-            stats=stats,
-            agent=agent,
-        )
-        _commit_state(state, encoding.strip())
+        lock_targets = []
+        for op in operations:
+            lock_targets.append(_resolve_path(op["path"], agent=agent))
+            if op.get("move_to"):
+                lock_targets.append(_resolve_path(op["move_to"], agent=agent))
+        with lock_file_paths(lock_targets):
+            state, changed_paths, summaries = _simulate_operations(operations, encoding.strip(), agent=agent)
+            file_changes = _snapshot_changed_files(state, summaries, encoding.strip())
+            model_file_changes, stats = summarize_file_changes(file_changes)
+            diff_descriptor = write_patch_diff_artifact(
+                operations=summaries,
+                changed_paths=changed_paths,
+                file_changes=file_changes,
+                stats=stats,
+                agent=agent,
+            )
+            _commit_state(state, encoding.strip())
         payload = {
             "status": "success",
             "operations": summaries,

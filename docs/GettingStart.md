@@ -144,7 +144,7 @@ python -m src.fast_api --host 127.0.0.1 --port 8766
 | --- | --- |
 | 用连线把多个步骤串成可重复流水线 | [工作流与事件](workflows.md)（先练 `BasicTrigger → Append → Echo`） |
 | 让多个不同模型/运行时的智能体组队分工 | [协作组指南](agent-groups-guide.md)（在画板框选成员按 **`G`** 建组） |
-| 接入 Codex / Claude / Gemini / OpenClaw 或原生 ACP | [Harness 与 ACP 指南](harness.md)（系统设置 → Agent 管理） |
+| 接入 Codex / Claude / Gemini / OpenClaw 或原生 ACP | [Harness 与 ACP 指南](harness.md)（系统设置 → Harness与工具包管理） |
 | 挂载本地 PDF / Office / Markdown 知识库 | [Knowledge 手册](settings/knowledge.md) |
 | 组合工具集合、管理技能与 MCP 服务器 | [Toolset](settings/toolsets.md) · [技能管理](settings/skills.md) · [MCP 服务器](settings/defaults.md#mcp-服务器) |
 | 调整界面皮肤、字体与语音/队列偏好 | [偏好设置与主题](settings/events-theme.md#preferences) |
@@ -173,7 +173,7 @@ python -m src.fast_api --host 127.0.0.1 --port 8766
 | 看不到系统设置或高权限工具 | 确认是否从本机回环地址访问，或当前个人账号/远程账号是否具有 Developer / 拥有者权限 |
 | Provider 报 401 / Key missing | 检查密钥别名是否存在、账号绑定是否正确保存、OAuth 是否需重新登录 |
 | 模型调用正常但后台压缩/记忆报错 | 分别检查 **上下文压缩** 与 **智能体长期记忆** 所引用的推理预设模型是否已授权 |
-| Harness / ACP 智能体无法执行 | 在 **系统设置 → Agent 管理** 检查 CLI 版本、安装输出、原生登录状态与权限模式 |
+| Harness / ACP 智能体无法执行 | 在 **系统设置 → Harness与工具包管理** 检查 CLI 版本、安装输出、原生登录状态与权限模式 |
 | 知识库检索不到内容 | 检查是否已完成扫描并有已发布文档，确认智能体已勾选该知识库并保存 |
 
 离线健康检查：

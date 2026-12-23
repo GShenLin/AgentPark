@@ -7,8 +7,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .contracts import Source, encode
+from .fts_index import act_r_activation, ensure_fts_indexes
 from .privacy import redact
 from .artifacts import prune_generations
+from .sources import history_stat_signature, load_sources
 from src.conversation_import.store import SCHEMA as IMPORTED_CONVERSATIONS_SCHEMA
 from src.memory_contracts import register_memory_store_factory
 from src.sqlite_runtime import connect_sqlite
@@ -27,9 +29,11 @@ class MemoryStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / "state.sqlite3"
         self.graph_id, self.node_id = graph_id, node_id
+        self._last_synced_sig: str | None = None
         with self.connect() as db:
             db.executescript(SCHEMA)
             db.executescript(IMPORTED_CONVERSATIONS_SCHEMA)
+            ensure_fts_indexes(db)
             db.execute("INSERT OR IGNORE INTO owner VALUES(1,?,?,1,0,NULL)", (graph_id, node_id))
             owner = db.execute("SELECT graph_id,node_id,schema_version FROM owner").fetchone()
             if tuple(owner) != (graph_id, node_id, 1):
@@ -44,7 +48,7 @@ class MemoryStore:
         finally:
             db.close()
 
-    def sync(self, sources: list[Source]) -> None:
+    def sync(self, sources: list[Source], *, history_sig: str | None = None) -> None:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             old = {r["id"]: r["fingerprint"] for r in db.execute("SELECT id,fingerprint FROM sources")}
@@ -64,6 +68,24 @@ class MemoryStore:
             if removed or changed:
                 db.execute("UPDATE owner SET publication=NULL")
                 prune_generations(self.root, None)
+            if history_sig is not None:
+                db.execute("INSERT OR REPLACE INTO sync_meta(key,value) VALUES('history_sig',?)", (history_sig,))
+        if history_sig is not None:
+            self._last_synced_sig = history_sig
+
+    def sync_if_changed(self, *, force: bool = False) -> bool:
+        """Stat-gated history sync: zero disk reads or write locks when history files are unchanged."""
+        sig = history_stat_signature(self.node_dir)
+        if not force:
+            if self._last_synced_sig is not None and self._last_synced_sig == sig:
+                return False
+            with self.connect() as db:
+                row = db.execute("SELECT value FROM sync_meta WHERE key='history_sig'").fetchone()
+            if row is not None and row[0] == sig:
+                self._last_synced_sig = sig
+                return False
+        self.sync(load_sources(self.node_dir), history_sig=sig)
+        return True
 
     def state(self) -> dict:
         with self.connect() as db:
@@ -71,11 +93,22 @@ class MemoryStore:
 
     def selected(self, *, limit: int, cutoff: float, byte_budget: int) -> list[dict]:
         with self.connect() as db:
-            rows = db.execute("""SELECT * FROM sources WHERE status='succeeded' AND summary<>'' AND id NOT IN (SELECT id FROM suppressed)
-                AND COALESCE(last_used,updated_at)>=? ORDER BY usage_count DESC,
-                COALESCE(last_used,updated_at) DESC, id LIMIT ?""", (cutoff, limit)).fetchall()
+            rows = db.execute("""SELECT id,trace_id,fingerprint,updated_at,last_used,usage_count,summary
+                FROM sources WHERE status='succeeded' AND summary<>'' AND id NOT IN (SELECT id FROM suppressed)
+                AND COALESCE(last_used,updated_at)>=? ORDER BY COALESCE(last_used,updated_at) DESC, id LIMIT ?""",
+                (cutoff, max(limit * 4, 256))).fetchall()
+        now = time.time()
+        ranked = sorted(
+            rows,
+            key=lambda row: (
+                act_r_activation(row["updated_at"], row["last_used"], row["usage_count"], now),
+                row["updated_at"],
+                row["id"],
+            ),
+            reverse=True,
+        )[:limit]
         selected, size = [], 0
-        for row in rows:
+        for row in ranked:
             entry = {k: row[k] for k in ("id", "trace_id", "fingerprint", "updated_at", "summary")}
             size += len(encode(entry).encode("utf-8"))
             if size > byte_budget:
@@ -132,6 +165,8 @@ class MemoryStore:
             if reset:
                 db.execute("DELETE FROM sources")
                 db.execute("DELETE FROM notes")
+                db.execute("DELETE FROM sync_meta WHERE key='history_sig'")
+                self._last_synced_sig = None
             prune_generations(self.root, None)
 
 
@@ -146,6 +181,8 @@ def invalidate_node_memory(node_dir: str, *, reset: bool = False) -> None:
             if reset:
                 db.execute("DELETE FROM sources")
                 db.execute("DELETE FROM notes")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'").fetchone():
+                    db.execute("DELETE FROM sync_meta WHERE key='history_sig'")
             prune_generations(path.parent, None)
     finally:
         db.close()

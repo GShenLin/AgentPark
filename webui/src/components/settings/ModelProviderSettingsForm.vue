@@ -18,8 +18,14 @@ import ProviderAuthFields from './ProviderAuthFields.vue'
 import ProviderAccountModels from './ProviderAccountModels.vue'
 import { accountModelDiscoveryBinding, providersInDocument } from './useAccountModelDiscovery'
 import DoubaoSpeechManagementPanel from './DoubaoSpeechManagementPanel.vue'
-import { BUILTIN_NATIVE_ACCOUNTS, findNativeAccountForOAuthProvider } from '../../nativeAccountApi'
+import { BUILTIN_NATIVE_ACCOUNTS } from '../../nativeAccountApi'
 import { applyResponsesApiDefaults, createProviderTypeDrafts } from './providerConfigDefaults'
+import {
+  normalizeProviderAuthId,
+  oauthProviderForType,
+  officialOAuthBaseUrl,
+  type ProviderCredentialActivation,
+} from './providerOfficialEndpoints'
 import SupportModeMultiSelect from './SupportModeMultiSelect.vue'
 import { useCodexOfficialAuth } from './useCodexOfficialAuth'
 import { t } from '../../i18n'
@@ -44,6 +50,7 @@ const emit = defineEmits<{
   'provider-deleted': [providerId: string]
   'refresh-models': [providerId: string]
   'provider-model-added': [providerId: string, modelId: string]
+  'accounts-changed': []
   openNode: [target: { graphId: string; nodeId: string }]
 }>()
 
@@ -131,18 +138,9 @@ const isOpenAIProvider = computed(() => stringValue('type').trim().toLowerCase()
 const serviceTier = computed(() => (
   stringValue('serviceTier') || (booleanValue('fastMode') ? 'fast' : 'auto')
 ))
-const oauthProviderType = computed(() => {
-  const providerType = stringValue('type').trim().toLowerCase()
-  if (providerType === 'claude') return 'anthropic'
-  if (providerType === 'grok') return 'xai'
-  return ['openai', 'kimi', 'deepseek', 'doubao'].includes(providerType) ? providerType : ''
-})
+const oauthProviderType = computed(() => oauthProviderForType(stringValue('type')))
 const officialAuthEnabled = computed(() => ['codex', 'oauth'].includes(stringValue('authMode')))
-const providerAuthId = computed(() => (
-  stringValue('authProvider').trim().toLowerCase()
-  || oauthProviderType.value
-  || stringValue('type').trim().toLowerCase()
-))
+const providerAuthId = computed(() => normalizeProviderAuthId(stringValue('type'), stringValue('authProvider')))
 
 watch(
   providerIds,
@@ -329,48 +327,43 @@ function setField(key: string, value: unknown) {
   emitProvider(selectedProviderId.value, provider)
 }
 
-function setOfficialAuthEnabled(enabled: boolean) {
-  if (!selectedProviderId.value || !selectedProvider.value || !oauthProviderType.value) return
+function activateCredential(selection: ProviderCredentialActivation) {
+  if (!selectedProviderId.value || !selectedProvider.value) return
   const provider = { ...selectedProvider.value }
-  delete provider.authAccountId
-  if (enabled) {
-    provider.authMode = oauthProviderType.value === 'openai'
-      ? 'codex'
-      : 'oauth'
-    provider.authProvider = oauthProviderType.value
-    delete provider.apiKey
-    if (oauthProviderType.value === 'openai') {
+  const providerType = stringValue('type').trim().toLowerCase()
+  delete provider.apiKey
+  provider.authProvider = selection.authProvider
+  provider.authAccountId = selection.accountId
+  if (selection.kind === 'oauth') {
+    provider.authMode = providerType === 'openai' ? 'codex' : 'oauth'
+    const oauthBaseUrl = officialOAuthBaseUrl(providerType || selection.authProvider)
+    if (oauthBaseUrl) provider.baseUrl = oauthBaseUrl
+    if (providerType === 'openai') {
       provider.responsesApi = true
-      delete provider.baseUrl
       applyResponsesApiDefaults(provider)
-    } else if (oauthProviderType.value === 'anthropic') {
-      provider.baseUrl = 'https://api.anthropic.com/v1'
-    } else if (oauthProviderType.value === 'kimi') {
-      provider.baseUrl ||= 'https://api.kimi.com/coding/v1'
-    } else if (oauthProviderType.value === 'xai') {
-      provider.baseUrl ||= 'https://api.x.ai/v1'
-    } else if (oauthProviderType.value === 'deepseek') {
-      provider.baseUrl ||= 'https://api.deepseek.com'
-    } else if (oauthProviderType.value === 'doubao') {
-      provider.baseUrl = 'https://ark.cn-beijing.volces.com/api/v3'
     }
   } else {
     provider.authMode = 'api_key'
-    delete provider.authProvider
-    if (oauthProviderType.value === 'openai') delete provider.baseUrl
+    if (selection.baseUrl) provider.baseUrl = selection.baseUrl
   }
   emitProvider(selectedProviderId.value, provider)
-  if (enabled) {
-    if (findNativeAccountForOAuthProvider(oauthProviderType.value)) {
-      void loadCodexAuthStatus(oauthProviderType.value)
-    } else {
-      void beginOfficialLogin(oauthProviderType.value)
-    }
-  }
 }
 
-function triggerOfficialAuth() {
-  setOfficialAuthEnabled(!officialAuthEnabled.value)
+function clearActiveAccount() {
+  if (!selectedProviderId.value || !selectedProvider.value) return
+  const provider = { ...selectedProvider.value }
+  delete provider.authAccountId
+  emitProvider(selectedProviderId.value, provider)
+}
+
+function disableOfficialAuthOnAndroid() {
+  if (!selectedProviderId.value || !selectedProvider.value) return
+  const provider = { ...selectedProvider.value }
+  delete provider.authAccountId
+  provider.authMode = 'api_key'
+  delete provider.authProvider
+  if (stringValue('type').trim().toLowerCase() === 'openai') delete provider.baseUrl
+  emitProvider(selectedProviderId.value, provider)
 }
 
 function setNumberField(key: string, raw: string) {
@@ -621,6 +614,7 @@ onMounted(() => {
     <LocalNativeAccountDetail
       v-if="selectedNativeAccountId"
       :account-id="selectedNativeAccountId"
+      @accounts-changed="emit('accounts-changed')"
       @open-node="emit('openNode', $event)"
     />
 
@@ -639,17 +633,7 @@ onMounted(() => {
           <small v-if="providerIdError" class="field-error">{{ appErrorMessage(providerIdError) }}</small>
         </label>
         <div class="form-head-actions">
-          <ActionButton
-            v-if="!embeddedAndroid"
-            class="oauth-button"
-            :class="{ active: oauthProviderType && officialAuthEnabled }"
-            :disabled="codexAuthBusy || !oauthProviderType"
-            :title="oauthProviderType ? `切换当前 Provider 的 ${oauthProviderType} 官方授权` : '该 Provider 暂无官方授权协议实现，可使用 API Key 多账号'"
-            @click="triggerOfficialAuth"
-          >
-            {{ officialAuthEnabled ? 'OAuth ✓' : 'OAuth' }}
-          </ActionButton>
-          <ActionButton v-if="embeddedAndroid && officialAuthEnabled" compact @click="setOfficialAuthEnabled(false)">{{ t('mobile.useApiKey') }}</ActionButton>
+          <ActionButton v-if="embeddedAndroid && officialAuthEnabled" compact @click="disableOfficialAuthOnAndroid">{{ t('mobile.useApiKey') }}</ActionButton>
           <ActionButton compact @click="duplicateProvider">{{ t('provider.duplicate') }}</ActionButton>
           <DangerButton @click="deleteProvider">{{ t('common.delete') }}</DangerButton>
         </div>
@@ -664,7 +648,7 @@ onMounted(() => {
         <div class="form-grid">
           <ProviderAuthFields
             :embedded-android="embeddedAndroid"
-            :key="JSON.stringify([selectedProviderId, providerAuthId, stringValue('authMode')])"
+            :key="JSON.stringify([selectedProviderId, providerAuthId])"
             :provider-type="stringValue('type')"
             :provider-auth-id="providerAuthId"
             :auth-mode="stringValue('authMode') || 'api_key'"
@@ -688,7 +672,9 @@ onMounted(() => {
             @login="beginOfficialLogin(oauthProviderType || 'openai')"
             @submit-login-code="submitOfficialLoginCode(oauthProviderType || 'openai')"
             @status="setProviderAuthStatus"
-            @account="setField('authAccountId', $event)"
+            @activate="activateCredential"
+            @clear-account="clearActiveAccount"
+            @sync-base-url="setField('baseUrl', $event)"
             @manage-accounts="selectNativeAccount"
           />
         </div>

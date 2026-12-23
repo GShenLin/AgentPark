@@ -152,9 +152,9 @@ Step ledger 记录工具副作用边界。如果工具开始后进程退出且�
 | 等待很久 | Pressure 的排队与限流 → 请求空闲超时 → 上游生成状态 |
 
 <a id="harness"></a>
-## Agent 管理（Harness 与 ACP）
+## Harness与工具包管理（Harness 与 ACP）
 
-入口：**系统设置 → Agent 管理（`harness`）**。这里管理外部原生 Agent 运行时的检查、安装、原地升级与卸载，分为 **10 个 Provider 绑定 Harness** 与 **通用 ACP Agent（10 个托管目标）** 两类。Kit 由用户自行安装，不在此处管理。
+入口：**系统设置 → Harness与工具包管理（`harness`）**。这里管理外部原生 Agent 运行时的检查、安装、原地升级与卸载，分为 **10 个 Provider 绑定 Harness** 与 **通用 ACP Agent（10 个托管目标）** 两类。Kit 由用户自行安装，不在此处管理。
 
 ### 10 个 Provider 绑定 Harness
 

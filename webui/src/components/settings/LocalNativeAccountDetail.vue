@@ -15,11 +15,11 @@ import {
   type LocalCodexQuotaResult,
   type LocalCodexQuotaWindow,
 } from '../../nativeAccountApi'
-import type { CodexAuthStatus } from '../../settingsApi'
+import { activateProviderAccount, type CodexAuthStatus, type ProviderStoredAccount } from '../../settingsApi'
 import ActionButton from '../ActionButton.vue'
 import AccountCliManagementSection from './AccountCliManagementSection.vue'
 import AntigravityNativeAccount from './AntigravityNativeAccount.vue'
-import ProviderOfficialAuthControl from './ProviderOfficialAuthControl.vue'
+import ProviderCredentialsManager from './ProviderCredentialsManager.vue'
 import SettingsFieldGroup from './SettingsFieldGroup.vue'
 import { useCodexOfficialAuth } from './useCodexOfficialAuth'
 
@@ -29,6 +29,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openNode: [target: { graphId: string; nodeId: string }]
+  'accounts-changed': []
 }>()
 
 const descriptor = computed(() =>
@@ -40,6 +41,7 @@ const isWorkBuddy = computed(() => props.accountId === 'workbuddy_cli')
 const storeProviderId = computed(() => descriptor.value.storeProviderId || '')
 const oauthSupported = computed(() => Boolean(descriptor.value.oauthProviderId))
 const cliLoginSupported = computed(() => Boolean(descriptor.value.cliLoginSupported))
+const localCliSyncSupported = computed(() => Boolean(descriptor.value.localCliSyncSupported))
 const poolHint = computed(() => {
   if (props.accountId === 'codex') return t('settingsDetail.codexPoolHint')
   if (props.accountId === 'ark_cli') return t('settingsDetail.arkPoolHint')
@@ -144,6 +146,7 @@ async function queryCodexQuota() {
 
 function handleOAuthStatus(next: CodexAuthStatus) {
   setOAuthStatus(next)
+  emit('accounts-changed')
 }
 
 function consumeLocalSyncResult(result: LocalCliSyncResult): CodexAuthStatus {
@@ -166,6 +169,13 @@ async function syncCurrentTarget(accountId?: string): Promise<CodexAuthStatus> {
 
 async function applyCurrentTarget(targetAccountId: string): Promise<CodexAuthStatus> {
   return consumeLocalSyncResult(await applyLocalCliAccount(props.accountId, targetAccountId))
+}
+
+async function activatePoolAccount(account: ProviderStoredAccount): Promise<CodexAuthStatus> {
+  if (account.kind === 'oauth' && localCliSyncSupported.value) {
+    return applyCurrentTarget(account.id)
+  }
+  return activateProviderAccount(storeProviderId.value, account.id)
 }
 
 async function writeActiveAccountToLocal() {
@@ -266,36 +276,33 @@ onBeforeUnmount(() => {
       />
     </SettingsFieldGroup>
 
-    <template v-if="!isAntigravity">
-      <SettingsFieldGroup
-        v-if="storeProviderId"
-        :title="t('settingsDetail.oauthAccountPoolTitle')"
-        expanded
-      >
-        <ProviderOfficialAuthControl
-          :key="storeProviderId"
-          oauth-enabled
-          :oauth-supported="oauthSupported"
-          pool-only
-          :provider-auth-id="storeProviderId"
-          :busy="oauthBusy || applyBusy"
-          :status="oauthStatus"
-          :error="oauthError"
-          :login-link="oauthSupported && oauthLoginLink?.provider === storeProviderId ? oauthLoginLink : null"
-          :sync-handler="syncCurrentTarget"
-          :import-handler="importCurrentTarget"
-          :sync-label="t('settingsDetail.syncLocalCli')"
-          :import-label="t('settingsDetail.importLocalCli')"
-          :activate-handler="applyCurrentTarget"
-          :activate-label="t('settingsDetail.setDefaultAndApplyLocal')"
-          :activate-message="t('settingsDetail.appliedToLocalCli')"
-          :hint-text="poolHint"
-          @login="beginOAuthLogin(storeProviderId)"
-          @submit-login-code="submitOAuthLoginCode(storeProviderId)"
-          @status="handleOAuthStatus"
-        />
-      </SettingsFieldGroup>
+    <SettingsFieldGroup
+      v-if="storeProviderId"
+      :title="t('settingsDetail.oauthAccountPoolTitle')"
+      expanded
+    >
+      <ProviderCredentialsManager
+        :key="storeProviderId"
+        pool-only
+        :oauth-supported="oauthSupported"
+        :provider-auth-id="storeProviderId"
+        :busy="oauthBusy || applyBusy"
+        :status="oauthStatus"
+        :error="oauthError"
+        :login-link="oauthSupported && oauthLoginLink?.provider === storeProviderId ? oauthLoginLink : null"
+        :sync-handler="localCliSyncSupported ? syncCurrentTarget : undefined"
+        :import-handler="localCliSyncSupported ? importCurrentTarget : undefined"
+        :sync-label="t('settingsDetail.syncLocalCli')"
+        :import-label="t('settingsDetail.importLocalCli')"
+        :pool-activate-handler="activatePoolAccount"
+        :hint-text="localCliSyncSupported ? poolHint : undefined"
+        @login="beginOAuthLogin(storeProviderId)"
+        @submit-login-code="submitOAuthLoginCode(storeProviderId)"
+        @status="handleOAuthStatus"
+      />
+    </SettingsFieldGroup>
 
+    <template v-if="!isAntigravity">
       <SettingsFieldGroup
         :title="t('settingsDetail.nativeAccountStatus')"
         :expanded="!storeProviderId || Boolean(status?.loggedIn)"
@@ -315,7 +322,7 @@ onBeforeUnmount(() => {
               {{ t(isWorkBuddy ? 'settingsDetail.workbuddyOpenLogin' : 'settingsDetail.launchLocalCliLogin') }}
             </ActionButton>
             <ActionButton
-              v-if="storeProviderId && activeStoredAccountId"
+              v-if="localCliSyncSupported && storeProviderId && activeStoredAccountId"
               compact
               type="button"
               :disabled="loading || applyBusy || cliLoginBusy || oauthBusy"

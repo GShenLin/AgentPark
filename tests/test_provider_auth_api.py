@@ -49,3 +49,35 @@ def test_provider_auth_api_rejects_empty_alias_fields(monkeypatch, tmp_path):
 
     assert exc.value.status_code == 400
     assert "name is required" in str(exc.value.detail)
+
+
+def test_provider_auth_api_manages_custom_endpoints_and_keys(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.provider_auth.store.get_workspace_root", lambda: str(tmp_path))
+    domain = ProviderAuthApiDomain(SimpleNamespace())
+
+    status = domain.add_provider_custom_endpoint("openai", {"baseUrl": "https://relay.example.com/v1/", "label": "Relay"})
+    assert len(status["customEndpoints"]) == 1
+    endpoint = status["customEndpoints"][0]
+    assert endpoint["baseUrl"] == "https://relay.example.com/v1"
+    assert endpoint["label"] == "Relay"
+
+    status = domain.add_provider_api_key("openai", {
+        "apiKey": "relay-secret-1",
+        "alias": "Primary",
+        "endpointId": endpoint["id"],
+    })
+    assert "relay-secret-1" not in repr(status)
+    assert len(status["accounts"]) == 1
+    assert status["accounts"][0]["endpointId"] == endpoint["id"]
+    assert status["accounts"][0]["baseUrl"] == "https://relay.example.com/v1"
+
+    status = domain.update_provider_custom_endpoint("openai", endpoint["id"], {
+        "baseUrl": "https://relay.example.com/v2",
+        "label": "Relay v2",
+    })
+    assert status["customEndpoints"][0]["baseUrl"] == "https://relay.example.com/v2"
+    assert status["accounts"][0]["baseUrl"] == "https://relay.example.com/v2"
+
+    status = domain.delete_provider_custom_endpoint("openai", endpoint["id"])
+    assert status["customEndpoints"] == []
+    assert status["accounts"] == []

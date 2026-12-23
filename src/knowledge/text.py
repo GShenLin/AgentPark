@@ -27,3 +27,14 @@ def match_query(query: str) -> str:
     if not terms:
         raise ValueError("查询必须包含可检索的文字")
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
+
+
+def match_queries(query: str) -> tuple[str, str | None]:
+    """Return (strict AND FTS5 query, optional OR widening query for multi-term inputs)."""
+    terms = list(dict.fromkeys(tokens(query).split()))[:64]
+    if not terms:
+        raise ValueError("查询必须包含可检索的文字")
+    quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
+    if len(quoted) == 1:
+        return quoted[0], None
+    return " AND ".join(quoted), " OR ".join(quoted)

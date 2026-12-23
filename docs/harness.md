@@ -23,7 +23,7 @@ flowchart LR
 
 ## 1. 10 个 Provider 绑定 Harness
 
-在 **系统设置 → Agent 管理（Harness）** 中检查、安装、升级或卸载以下注册在 `src/harness/registry.py` 中的 10 个运行时。它们统一路由到智能体所选的 **AgentPark Provider / Model**，同时保留各自的原生工具、会话与权限语义：
+在 **系统设置 → Harness与工具包管理** 中检查、安装、升级或卸载以下注册在 `src/harness/registry.py` 中的 10 个运行时。它们统一路由到智能体所选的 **AgentPark Provider / Model**，同时保留各自的原生工具、会话与权限语义：
 
 | Harness | 智能体类型 | 传输协议 | 安装源 | 会话存储方式 |
 | --- | --- | --- | --- | --- |
@@ -40,7 +40,7 @@ flowchart LR
 
 ### 使用方式与凭据隔离
 
-1. 打开 **系统设置 → Agent 管理（Harness）**，检查或安装目标运行时（也支持自动识别并原地升级外部 npm 安装）。
+1. 打开 **系统设置 → Harness与工具包管理**，检查或安装目标运行时（也支持自动识别并原地升级外部 npm 安装）。
 2. 在画板创建对应类型智能体，选择具备对话能力的 AgentPark Provider 与该 Provider 白名单内的明确 Model。
 3. 设置工作目录与权限模式后即可对话。
 

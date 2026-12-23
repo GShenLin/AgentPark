@@ -54,7 +54,9 @@ const loginCopyMessage = ref('')
 const quotaRevision = ref(0)
 const codexOAuth = computed(() => props.oauthEnabled && props.providerAuthId === 'openai')
 const matchingAccounts = computed(() =>
-  (props.status?.accounts ?? []).filter(account => account.kind === (props.oauthEnabled ? 'oauth' : 'api_key')),
+  (props.status?.accounts ?? []).filter(account => (
+    account.kind === (props.oauthEnabled ? 'oauth' : 'api_key') && !account.endpointId
+  )),
 )
 
 const addingKey = ref(false)

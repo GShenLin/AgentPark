@@ -22,6 +22,7 @@ from .node_runtime import (NodeRuntime, NodeRuntimeSecurityError, can_auto_insta
 from .installation import (NpmInstallation, close_persistent_native_clients,
                            empty_installation_status, external_npm_installation,
                            package_entry, upgrade_installation)
+from .node_engine_range import extract_required_node_engine, node_version_satisfies
 from .updates import check_updates, installed_version, latest_version, version_key
 
 _LOCK = threading.RLock()
@@ -368,7 +369,24 @@ def _run_npm_mutation(harness_id: str, installation: NpmInstallation, action: st
         args += [installation.package]
     env = active.process_env()
     kwargs = {"env": env} if env is not None else {}
-    output = run_process(args, cwd=str(installation.prefix), timeout=900, **kwargs)
+    try:
+        output = run_process(args, cwd=str(installation.prefix), timeout=900, **kwargs)
+    except RuntimeError as exc:
+        required_node = extract_required_node_engine(str(exc)) if action in {"install", "upgrade"} else ""
+        if not required_node or node_version_satisfies(active.version, required_node):
+            raise
+        upgraded_runtime, upgraded_note = resolve_node_runtime(
+            auto_install=True, node_engine_range=required_node,
+        )
+        retry_args = [
+            *upgraded_runtime.npm_argv, "install",
+            *installation.scope_args(), "--no-audit", "--no-fund",
+            "--save-exact", "--engine-strict", *install_args, installation.package + "@" + target,
+        ]
+        retry_env = upgraded_runtime.process_env()
+        retry_kwargs = {"env": retry_env} if retry_env is not None else {}
+        retry_output = run_process(retry_args, cwd=str(installation.prefix), timeout=900, **retry_kwargs)
+        output = f"{upgraded_note}\n{retry_output}".strip() if upgraded_note else retry_output
     if action == "upgrade":
         actual = installed_version(harness_id, installation.package_base, "", package=installation.package)
         if actual != target:

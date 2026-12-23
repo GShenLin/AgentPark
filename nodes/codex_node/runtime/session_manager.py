@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 import threading
-from dataclasses import dataclass
-from typing import Callable
+from dataclasses import dataclass, replace
+from collections.abc import Callable, Sequence
 
 from .active_turn import CodexRestartVerificationError, find_in_progress_turn, reconcile_restart_recovery
 from .app_server_client import CodexAppServerClient, CodexAppServerError
 from .capabilities import CodexCapabilityCache, CodexRuntimeCapabilities, probe_codex_capabilities
+from .dynamic_tools import CodexDynamicTool, DynamicToolRegistry
 from .model_catalog import resolve_codex_runtime_model
 from .server_requests import CodexServerRequestHandlers
 from src.harness.responses_gateway import HarnessResponsesGateway
@@ -79,6 +80,7 @@ class _ManagedSession:
     thread_id: str
     turn_lock: threading.Lock
     pending_resume_thread: dict | None = None
+    registered_dynamic_tools: tuple[dict, ...] | None = None
 
 
 class CodexSessionManager:
@@ -115,20 +117,17 @@ class CodexSessionManager:
         return session is not None and session.client.is_alive()
 
     def run_turn(
-        self,
-        spec: CodexSessionSpec,
-        text: str,
-        *,
-        event_handler=None,
-        cancel_source: object = None,
-        consume_user_inputs=None,
-        server_request_handlers: CodexServerRequestHandlers | None = None,
-        restart_recovery: object = None,
-        trace_id: str = "",
+        self, spec: CodexSessionSpec, text: str, *, event_handler=None, cancel_source: object = None,
+        consume_user_inputs=None, server_request_handlers: CodexServerRequestHandlers | None = None,
+        dynamic_tools: Sequence[CodexDynamicTool] | None = None, restart_recovery: object = None, trace_id: str = "",
     ) -> str:
+        initial_registry = DynamicToolRegistry(dynamic_tools) if dynamic_tools is not None else None
         with self._lock:
             try:
-                session = self._session_for(spec, server_request_handlers=server_request_handlers)
+                session = self._session_for(
+                    spec, server_request_handlers=server_request_handlers,
+                    initial_dynamic_tools=initial_registry,
+                )
             except Exception as exc:
                 if restart_recovery is not None:
                     raise CodexRestartVerificationError(
@@ -136,10 +135,20 @@ class CodexSessionManager:
                         evidence={"stage": "session_resume", "error": f"{type(exc).__name__}: {exc}"},
                     ) from exc
                 raise
+            turn_registry = (
+                DynamicToolRegistry(dynamic_tools or (), registered_definitions=session.registered_dynamic_tools)
+                if (dynamic_tools is not None or bool(session.registered_dynamic_tools))
+                else None
+            )
+            effective_handlers = (
+                replace(server_request_handlers or CodexServerRequestHandlers(), dynamic_tools=turn_registry)
+                if turn_registry is not None
+                else server_request_handlers
+            )
             session.turn_lock.acquire()
         set_handlers = getattr(session.client, "set_server_request_handlers", None)
         if callable(set_handlers):
-            set_handlers(server_request_handlers)
+            set_handlers(effective_handlers)
         started_turn_id: list[str] = []
         try:
             with self._gateway.observe_requests(session.lease.token, event_handler):
@@ -261,10 +270,8 @@ class CodexSessionManager:
                 self._catalog_clients.pop(key)
 
     def _session_for(
-        self,
-        spec: CodexSessionSpec,
-        *,
-        server_request_handlers: CodexServerRequestHandlers | None = None,
+        self, spec: CodexSessionSpec, *, server_request_handlers: CodexServerRequestHandlers | None = None,
+        initial_dynamic_tools: DynamicToolRegistry | None = None,
     ) -> _ManagedSession:
         self._validate_spec(spec)
         signature = spec.signature()
@@ -276,19 +283,18 @@ class CodexSessionManager:
                 with current.turn_lock:
                     self._close_session_resources(current)
                 self._sessions.pop(spec.session_key, None)
+            create_kwargs: dict[str, object] = {}
             if server_request_handlers is not None:
-                session = self._create_session(spec, signature, server_request_handlers=server_request_handlers)
-            else:
-                session = self._create_session(spec, signature)
+                create_kwargs["server_request_handlers"] = server_request_handlers
+            if initial_dynamic_tools is not None:
+                create_kwargs["initial_dynamic_tools"] = initial_dynamic_tools
+            session = self._create_session(spec, signature, **create_kwargs)
             self._sessions[spec.session_key] = session
             return session
 
     def _create_session(
-        self,
-        spec: CodexSessionSpec,
-        signature: str,
-        *,
-        server_request_handlers: CodexServerRequestHandlers | None = None,
+        self, spec: CodexSessionSpec, signature: str, *, server_request_handlers: CodexServerRequestHandlers | None = None,
+        initial_dynamic_tools: DynamicToolRegistry | None = None,
     ) -> _ManagedSession:
         lease = self._gateway.register(spec.provider_id, model=spec.model)
         client: CodexAppServerClient | None = None
@@ -331,6 +337,11 @@ class CodexSessionManager:
                 start_kwargs["approvals_reviewer"] = spec.approvals_reviewer
             if spec.service_tier:
                 start_kwargs["service_tier"] = spec.service_tier
+            registered_tools: tuple[dict, ...] | None = None
+            if not resume_thread_id:
+                if initial_dynamic_tools is not None and initial_dynamic_tools.definitions:
+                    start_kwargs["dynamic_tools"] = list(initial_dynamic_tools.definitions)
+                registered_tools = initial_dynamic_tools.mark_registered() if initial_dynamic_tools is not None else ()
             start_with_result = getattr(client, "start_thread_with_result", None)
             pending_resume_thread: dict | None = None
             if callable(start_with_result):
@@ -342,12 +353,9 @@ class CodexSessionManager:
                 thread_id = client.start_thread(**start_kwargs)
             write_selected_thread_id(spec.state_path, thread_id)
             return _ManagedSession(
-                signature=signature,
-                client=client,
-                lease=lease,
-                thread_id=thread_id,
-                turn_lock=threading.Lock(),
-                pending_resume_thread=pending_resume_thread,
+                signature=signature, client=client, lease=lease, thread_id=thread_id,
+                turn_lock=threading.Lock(), pending_resume_thread=pending_resume_thread,
+                registered_dynamic_tools=registered_tools,
             )
         except Exception:
             if client is not None:

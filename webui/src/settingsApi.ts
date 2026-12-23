@@ -443,6 +443,24 @@ export type ClearLongTermMemoryResponse = {
   stdout: string
 }
 
+export type ProviderCustomEndpoint = {
+  id: string
+  baseUrl: string
+  label: string
+  addedAt?: number
+}
+
+export type ProviderStoredAccount = {
+  id: string
+  alias: string
+  identity: string
+  kind: 'oauth' | 'api_key'
+  endpointId?: string
+  baseUrl?: string
+  active: boolean
+  needsReauth: boolean
+}
+
 export type CodexAuthStatus = {
   provider?: string
   authorized: boolean
@@ -456,14 +474,8 @@ export type CodexAuthStatus = {
   activeAccountId?: string
   loginPending?: boolean
   authModes?: string[]
-  accounts?: Array<{
-    id: string
-    alias: string
-    identity: string
-    kind: 'oauth' | 'api_key'
-    active: boolean
-    needsReauth: boolean
-  }>
+  accounts?: ProviderStoredAccount[]
+  customEndpoints?: ProviderCustomEndpoint[]
 }
 
 export type CodexLoginStart = {
@@ -663,11 +675,41 @@ export async function startProviderLogin(provider: string): Promise<CodexLoginSt
 
 export async function addProviderApiKeyAccount(
   provider: string,
-  payload: { apiKey: string; alias: string; identity: string },
+  payload: { apiKey: string; alias?: string; identity?: string; endpointId?: string; activate?: boolean },
 ): Promise<CodexAuthStatus> {
   return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/api-key`, {
     method: 'POST',
     body: JSON.stringify(payload),
+  }) as Promise<CodexAuthStatus>
+}
+
+export async function addProviderCustomEndpoint(
+  provider: string,
+  payload: { baseUrl: string; label?: string },
+): Promise<CodexAuthStatus> {
+  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/endpoints`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }) as Promise<CodexAuthStatus>
+}
+
+export async function updateProviderCustomEndpoint(
+  provider: string,
+  endpointId: string,
+  payload: { baseUrl: string; label?: string },
+): Promise<CodexAuthStatus> {
+  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/endpoints/${encodeURIComponent(endpointId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  }) as Promise<CodexAuthStatus>
+}
+
+export async function deleteProviderCustomEndpoint(
+  provider: string,
+  endpointId: string,
+): Promise<CodexAuthStatus> {
+  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/endpoints/${encodeURIComponent(endpointId)}`, {
+    method: 'DELETE',
   }) as Promise<CodexAuthStatus>
 }
 
