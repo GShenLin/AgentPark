@@ -17,6 +17,7 @@ from src.provider_auth.ark_oidc_credentials import resolve_doubao_oauth_api_key
 from src.responses_provider_config import validate_responses_provider_config
 from src.provider_order import provider_ids_in_display_order
 from src.provider_models import provider_model_ids
+from src.official_providers import build_official_provider_config, build_official_providers, get_official_provider_spec
 from src.alpha_matting_contract import (
     ALPHA_MATTING_PROVIDER_TYPE,
     validate_alpha_matting_provider_config,
@@ -373,7 +374,8 @@ class ConfigLoader:
             if str(provider.get("apiKey") or "").strip():
                 raise ValueError(f"Provider '{provider_name}' with authMode '{auth_mode}' must not contain apiKey.")
             provider["authMode"] = auth_mode
-            provider["authProvider"] = str(provider.get("authProvider") or provider_type).strip().lower()
+            default_auth_provider = {"claude": "anthropic", "grok": "xai"}.get(provider_type, provider_type)
+            provider["authProvider"] = str(provider.get("authProvider") or default_auth_provider).strip().lower()
             account_id = str(provider.get("authAccountId") or "").strip() or get_active_account_id(provider["authProvider"])
             if account_id:
                 provider["authAccountId"] = account_id
@@ -389,7 +391,8 @@ class ConfigLoader:
         else:
             provider["authMode"] = "api_key"
             provider["apiKey"] = str(provider.get("apiKey") or "").strip()
-            auth_provider_id = str(provider.get("authProvider") or provider_type).strip().lower()
+            default_auth_provider = {"claude": "anthropic", "grok": "xai"}.get(provider_type, provider_type)
+            auth_provider_id = str(provider.get("authProvider") or default_auth_provider).strip().lower()
             stored_account = get_account(
                 auth_provider_id,
                 str(provider.get("authAccountId") or "").strip() or None,
@@ -398,6 +401,8 @@ class ConfigLoader:
                 provider["apiKey"] = str(stored_account.credential.get("apiKey") or "").strip()
                 provider["authAccountId"] = stored_account.id
                 provider["resolvedAuthAccountId"] = stored_account.id
+                if stored_account.base_url and not str(provider.get("baseUrl") or "").strip():
+                    provider["baseUrl"] = stored_account.base_url
         if require_api_key and auth_mode == "oauth" and provider_type == "kimi":
             oauth_credential = refresh_kimi_authorization(
                 account_id=str(provider.get("authAccountId") or "").strip() or None
@@ -468,8 +473,25 @@ class ConfigLoader:
         provider_ids = provider_ids_in_display_order(payload, providers)
         return provider_config_path, payload, {provider_id: providers[provider_id] for provider_id in provider_ids}
 
+    def _should_include_official_providers(self, provider_config_path: str) -> bool:
+        explicit_path = str(os.environ.get(self.CONFIG_PATH_ENV) or "").strip()
+        if not explicit_path:
+            return True
+        config_dir = os.path.dirname(os.path.abspath(provider_config_path))
+        workspace_root = os.path.abspath(get_workspace_root())
+        return config_dir == workspace_root or config_dir == os.path.join(workspace_root, "config")
+
+    def _merge_official_providers(self, provider_config_path: str, providers: dict) -> dict:
+        if not self._should_include_official_providers(provider_config_path):
+            return providers
+        official = build_official_providers(existing_providers=providers)
+        if not official:
+            return providers
+        return {**official, **providers}
+
     def _load_config(self):
         provider_config_path, _, providers = self._load_provider_document()
+        providers = self._merge_official_providers(provider_config_path, providers)
         providers = resolve_provider_credential_references(
             providers,
             store_path=api_key_store_path(get_workspace_root()),
@@ -499,12 +521,21 @@ class ConfigLoader:
         if not provider_id:
             raise ValueError("provider_name is required")
 
-        _, _, providers = self._load_provider_document()
-        if provider_id not in providers:
-            raise ProviderNotFoundError(provider_id)
+        provider_config_path, _, providers = self._load_provider_document()
+        if provider_id in providers:
+            selected_payload = providers[provider_id]
+        else:
+            spec = get_official_provider_spec(provider_id)
+            selected_payload = (
+                build_official_provider_config(spec, existing_providers=providers)
+                if spec is not None and self._should_include_official_providers(provider_config_path)
+                else None
+            )
+            if selected_payload is None:
+                raise ProviderNotFoundError(provider_id)
 
         resolved_providers = resolve_provider_credential_references(
-            {provider_id: providers[provider_id]},
+            {provider_id: selected_payload},
             store_path=api_key_store_path(get_workspace_root()),
         )
 
@@ -519,7 +550,8 @@ class ConfigLoader:
         from src.provider_models import account_discovery_binding
         from src.providers.voice_registry import provider_voice_catalog
         from src.voice_settings import gateway_voice_candidate
-        _, _, providers = self._load_provider_document()
+        provider_config_path, _, providers = self._load_provider_document()
+        providers = self._merge_official_providers(provider_config_path, providers)
         catalog = {}
         for raw_provider_name, provider_payload in providers.items():
             provider_name = str(raw_provider_name)
@@ -543,6 +575,12 @@ class ConfigLoader:
                 "features": copy.deepcopy(provider.get("features") or {}),
                 "voice": provider_voice_catalog(provider),
             }
+            if str(provider.get("description") or "").strip():
+                catalog_entry["description"] = str(provider.get("description") or "").strip()
+            if str(provider.get("label") or "").strip():
+                catalog_entry["label"] = str(provider.get("label") or "").strip()
+            if provider.get("official") is True:
+                catalog_entry["official"] = True
             if gateway_voice_candidate(provider):
                 catalog_entry["gateway_voice_candidate"] = True
             if declares_model_allowlist:

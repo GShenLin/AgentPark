@@ -669,6 +669,7 @@ onMounted(async () => {
               @provider-id-changed="handleProviderIdChanged"
               @provider-deleted="handleProviderDeleted"
               @provider-model-added="handleProviderModelAdded"
+              @accounts-changed="loadCatalog(); emit('providersUpdated')"
               @open-node="confirmLeave() && emit('openNode', $event)"
             />
             <ToolSettingsForm

@@ -78,6 +78,8 @@ export type RunInfo = {
 
 export type ProviderInfo = {
   id: string
+  label?: string
+  official?: boolean
   type?: string
   description?: string
   model?: string

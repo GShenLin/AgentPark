@@ -30,10 +30,13 @@ from src.provider_auth.service import (
     ProviderAuthorizationError,
     activate_account,
     add_api_key_account,
+    add_custom_endpoint,
     delete_account,
+    delete_custom_endpoint,
     provider_status,
     start_login,
     submit_login_code,
+    update_custom_endpoint,
 )
 from src.provider_api_key_store import (
     ApiKeyAliasValidationError,
@@ -270,14 +273,44 @@ class ProviderAuthApiDomain(DomainBase):
 
     def add_provider_api_key(self, provider_id: str, payload: dict) -> dict:
         try:
+            activate = payload.get("activate")
             return add_api_key_account(
                 provider_id,
                 api_key=str(payload.get("apiKey") or ""),
                 alias=str(payload.get("alias") or ""),
                 identity=str(payload.get("identity") or ""),
+                endpoint_id=str(payload.get("endpointId") or ""),
+                activate=bool(activate) if isinstance(activate, bool) else False,
             )
         except ProviderAuthorizationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def add_provider_custom_endpoint(self, provider_id: str, payload: dict) -> dict:
+        try:
+            return add_custom_endpoint(
+                provider_id,
+                base_url=str(payload.get("baseUrl") or ""),
+                label=str(payload.get("label") or ""),
+            )
+        except ProviderAuthorizationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def update_provider_custom_endpoint(self, provider_id: str, endpoint_id: str, payload: dict) -> dict:
+        try:
+            return update_custom_endpoint(
+                provider_id,
+                endpoint_id,
+                base_url=str(payload.get("baseUrl") or ""),
+                label=str(payload.get("label") or ""),
+            )
+        except ProviderAuthorizationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def delete_provider_custom_endpoint(self, provider_id: str, endpoint_id: str) -> dict:
+        try:
+            return delete_custom_endpoint(provider_id, endpoint_id)
+        except ProviderAuthorizationError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     def submit_provider_login_code(self, provider_id: str, payload: dict) -> dict:
         try:

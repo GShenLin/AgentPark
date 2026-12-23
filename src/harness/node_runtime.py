@@ -22,6 +22,7 @@ from .node_dist import (
     download_and_extract_lts,
     parse_node_version,
 )
+from .node_engine_range import node_version_satisfies
 from .process import run_process
 
 MIN_NODE_VERSION: tuple[int, int, int] = (22, 12, 0)
@@ -292,9 +293,11 @@ def _publish_pointer(root: Path, *, version: str, platform_key: str, directory: 
 
 
 def ensure_managed_runtime(root: Path | None = None, *, dist_base_url: str | None = None,
-                           transport: CurlHttpTransport | None = None) -> tuple[NodeRuntime, str]:
+                           transport: CurlHttpTransport | None = None,
+                           node_engine_range: str | None = None) -> tuple[NodeRuntime, str]:
     platform_spec = current_node_platform()
     anchor, target_root = _anchor_for_root(root)
+    predicate = (lambda ver: node_version_satisfies(ver, node_engine_range)) if node_engine_range else None
     with _INSTALL_LOCK:
         _ensure_workspace_owned_path(target_root, anchor, "managed Node.js root")
         target_root.mkdir(parents=True, exist_ok=True)
@@ -302,7 +305,7 @@ def ensure_managed_runtime(root: Path | None = None, *, dist_base_url: str | Non
         _ensure_workspace_owned_path(lock_path, anchor, "managed Node.js lock")
         with file_lease(lock_path, exclusive=True, timeout=_NODE_LOCK_TIMEOUT_SEC):
             existing = managed_runtime(root, allow_repair=True)
-            if existing is not None:
+            if existing is not None and (predicate is None or predicate(existing.version)):
                 return existing, ""
             versions_dir = target_root / "versions"
             _ensure_workspace_owned_path(versions_dir, anchor, "managed Node.js versions")
@@ -312,6 +315,7 @@ def ensure_managed_runtime(root: Path | None = None, *, dist_base_url: str | Non
                 version, sha256 = download_and_extract_lts(
                     staged, platform_spec=platform_spec, min_version=MIN_NODE_VERSION,
                     dist_base_url=dist_base_url, transport=transport,
+                    version_predicate=predicate, requirement_label=str(node_engine_range or ""),
                 )
                 staged_rt = _runtime_from_managed_dir(staged, version=version, windows=platform_spec.windows)
                 _verify_runtime(staged_rt, expected_version=version)
@@ -346,7 +350,9 @@ def find_node_runtime(root: Path | None = None) -> NodeRuntime | None:
 
 def resolve_node_runtime(*, auto_install: bool = False, root: Path | None = None,
                          dist_base_url: str | None = None,
-                         transport: CurlHttpTransport | None = None) -> tuple[NodeRuntime, str]:
+                         transport: CurlHttpTransport | None = None,
+                         node_engine_range: str | None = None) -> tuple[NodeRuntime, str]:
+    required_range = str(node_engine_range or "").strip()
     try:
         managed_rt = managed_runtime(root)
     except (CancellationRequested, NodeRuntimeSecurityError):
@@ -354,21 +360,33 @@ def resolve_node_runtime(*, auto_install: bool = False, root: Path | None = None
     except (OSError, ValueError, RuntimeError, TimeoutError):
         if not auto_install:
             raise
-        return ensure_managed_runtime(root, dist_base_url=dist_base_url, transport=transport)
+        return ensure_managed_runtime(root, dist_base_url=dist_base_url, transport=transport,
+                                      node_engine_range=required_range or None)
     if managed_rt is not None:
-        return managed_rt, ""
+        if not required_range or node_version_satisfies(managed_rt.version, required_range):
+            return managed_rt, ""
+        if auto_install:
+            return ensure_managed_runtime(root, dist_base_url=dist_base_url, transport=transport,
+                                          node_engine_range=required_range)
+        raise RuntimeError(
+            f"Node.js {required_range} is required (workspace-managed Node.js is v{managed_rt.version})."
+        )
     system_rt, system_issue = _system_runtime()
     if system_rt is not None:
-        return system_rt, ""
+        if not required_range or node_version_satisfies(system_rt.version, required_range):
+            return system_rt, ""
+        system_issue = f"system Node.js is v{system_rt.version} (requires {required_range})"
     if auto_install:
-        return ensure_managed_runtime(root, dist_base_url=dist_base_url, transport=transport)
+        return ensure_managed_runtime(root, dist_base_url=dist_base_url, transport=transport,
+                                      node_engine_range=required_range or None)
     detail = f" ({system_issue})" if system_issue else ""
+    req_label = required_range or f"{MIN_NODE_VERSION_TEXT}+"
     try:
         current_node_platform()
     except RuntimeError as platform_exc:
-        raise RuntimeError(f"Node.js {MIN_NODE_VERSION_TEXT}+ and npm are required{detail}. {platform_exc}") from platform_exc
+        raise RuntimeError(f"Node.js {req_label} and npm are required{detail}. {platform_exc}") from platform_exc
     raise RuntimeError(
-        f"Node.js {MIN_NODE_VERSION_TEXT}+ and npm are required{detail}. "
+        f"Node.js {req_label} and npm are required{detail}. "
         "Click Install in Settings -> Harness to install a workspace-managed Node.js LTS runtime automatically."
     )
 

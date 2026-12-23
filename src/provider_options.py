@@ -52,7 +52,8 @@ def build_provider_options_for_support_modes(
             continue
         text = str(provider_id or "").strip()
         if text:
-            options.append({"value": text, "label": text})
+            label = str(config.get("label") or "").strip() or text
+            options.append({"value": text, "label": label})
 
     return options
 
@@ -107,6 +108,11 @@ def build_provider_support_list(
             "features": features,
         }
         if isinstance(config, dict):
+            label = str(config.get("label") or "").strip()
+            if label:
+                item["label"] = label
+            if config.get("official") is True:
+                item["official"] = True
             model_ids = provider_model_ids(config)
             if model_ids:
                 item["model"] = model_ids[0]

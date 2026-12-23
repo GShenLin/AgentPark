@@ -1,10 +1,23 @@
 from __future__ import annotations
 
+import secrets
 import time
 
 from . import anthropic_oauth, ark_oauth, ark_oidc_credentials, codex_oauth, deepseek_oauth, kimi_oauth, xai_oauth
 from .ark_cli import ArkOAuthError
-from .store import AuthStoreError, get_account, list_accounts, provider_auth_dir, remove_account, save_account, set_active_account
+from .store import (
+    AuthStoreError,
+    get_account,
+    list_accounts,
+    list_custom_endpoints,
+    provider_auth_dir,
+    remove_account,
+    remove_custom_endpoint,
+    save_account,
+    save_custom_endpoint,
+    set_active_account,
+    update_custom_endpoint as store_update_custom_endpoint,
+)
 
 
 SUPPORTED_OAUTH_PROVIDERS = ("openai", "anthropic", "kimi", "xai", "deepseek", "doubao")
@@ -23,6 +36,7 @@ def provider_status(provider: str) -> dict:
             "loginPending": pending, **codex_oauth.authorization_status(),
         }
     accounts = list_accounts(provider_id)
+    custom_endpoints = list_custom_endpoints(provider_id)
     active = next((item for item in accounts if item["active"]), None)
     error = ""
     if active and active["kind"] == "oauth":
@@ -53,6 +67,7 @@ def provider_status(provider: str) -> dict:
         "authModes": ["oauth", "api_key"] if provider_id in SUPPORTED_OAUTH_PROVIDERS else ["api_key"],
         "activeAccountId": str(active["id"] if active else ""),
         "accounts": accounts,
+        "customEndpoints": custom_endpoints,
         "authPath": provider_auth_dir(provider_id),
         "error": error,
     }
@@ -100,21 +115,65 @@ def submit_login_code(provider: str, code: str) -> dict:
     raise ProviderAuthorizationError(f"Provider '{provider_id}' does not accept manual authorization codes.")
 
 
-def add_api_key_account(provider: str, *, api_key: str, alias: str = "", identity: str = "") -> dict:
+def add_api_key_account(
+    provider: str,
+    *,
+    api_key: str,
+    alias: str = "",
+    identity: str = "",
+    endpoint_id: str = "",
+    activate: bool = True,
+) -> dict:
     provider_id = str(provider or "").strip().lower()
     key = str(api_key or "").strip()
     if not key:
         raise ProviderAuthorizationError("apiKey must be a non-empty string.")
-    stable_identity = str(identity or alias).strip()
+    safe_alias = str(alias or "").strip()
+    stable_identity = str(identity or safe_alias).strip()
     if not stable_identity:
-        raise ProviderAuthorizationError("identity or alias is required for a multi-account API key.")
-    save_account(
-        provider_id,
-        kind="api_key",
-        credential={"apiKey": key},
-        identity=stable_identity,
-        alias=alias,
-    )
+        stable_identity = f"key-{secrets.token_hex(3)}"
+        safe_alias = stable_identity
+    try:
+        save_account(
+            provider_id,
+            kind="api_key",
+            credential={"apiKey": key},
+            identity=stable_identity,
+            alias=safe_alias,
+            activate=activate,
+            endpoint_id=str(endpoint_id or "").strip(),
+        )
+    except AuthStoreError as exc:
+        raise ProviderAuthorizationError(str(exc)) from exc
+    return provider_status(provider_id)
+
+
+def add_custom_endpoint(provider: str, *, base_url: str, label: str = "") -> dict:
+    provider_id = str(provider or "").strip().lower()
+    try:
+        save_custom_endpoint(provider_id, base_url=base_url, label=label)
+    except AuthStoreError as exc:
+        raise ProviderAuthorizationError(str(exc)) from exc
+    return provider_status(provider_id)
+
+
+def update_custom_endpoint(provider: str, endpoint_id: str, *, base_url: str, label: str = "") -> dict:
+    provider_id = str(provider or "").strip().lower()
+    try:
+        store_update_custom_endpoint(provider_id, endpoint_id, base_url=base_url, label=label)
+    except AuthStoreError as exc:
+        raise ProviderAuthorizationError(str(exc)) from exc
+    return provider_status(provider_id)
+
+
+def delete_custom_endpoint(provider: str, endpoint_id: str) -> dict:
+    provider_id = str(provider or "").strip().lower()
+    try:
+        removed = remove_custom_endpoint(provider_id, endpoint_id)
+    except AuthStoreError as exc:
+        raise ProviderAuthorizationError(str(exc)) from exc
+    if not removed:
+        raise ProviderAuthorizationError(f"Unknown custom endpoint '{endpoint_id}' for provider '{provider}'.")
     return provider_status(provider_id)
 
 
@@ -135,8 +194,11 @@ __all__ = [
     "SUPPORTED_OAUTH_PROVIDERS",
     "activate_account",
     "add_api_key_account",
+    "add_custom_endpoint",
     "delete_account",
+    "delete_custom_endpoint",
     "provider_status",
     "start_login",
     "submit_login_code",
+    "update_custom_endpoint",
 ]

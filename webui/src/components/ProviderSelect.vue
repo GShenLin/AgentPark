@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { ProviderInfo } from '../api'
+import { t } from '../i18n'
 
 const props = withDefaults(defineProps<{
   modelValue: string
@@ -24,9 +25,15 @@ const options = computed(() => {
   const allowed = Array.isArray(props.optionIds) ? new Set(props.optionIds) : null
   return props.providers.filter(provider => !allowed || allowed.has(String(provider.id || '').trim()))
 })
+const officialOptions = computed(() => options.value.filter(provider => provider.official === true))
+const customOptions = computed(() => options.value.filter(provider => provider.official !== true))
 const selectedProvider = computed(() => (
   props.providers.find((provider) => String(provider.id || '').trim() === props.modelValue) || null
 ))
+
+function providerDisplayName(provider: ProviderInfo): string {
+  return String(provider.label || provider.id || '').trim()
+}
 
 function toggle() {
   if (!props.disabled) open.value = !open.value
@@ -73,29 +80,55 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
       @click="toggle"
       @keydown="handleTriggerKeydown"
     >
-      <span :class="{ placeholder: !selectedProvider }">
-        {{ selectedProvider?.id || modelValue || placeholder }}
+      <span class="provider-select__trigger-label" :class="{ placeholder: !selectedProvider }">
+        <span>{{ selectedProvider ? providerDisplayName(selectedProvider) : (modelValue || placeholder) }}</span>
+        <span v-if="selectedProvider?.official" class="provider-select__badge">{{ t('provider.officialBadge') }}</span>
       </span>
       <span class="provider-select__chevron" aria-hidden="true">▾</span>
     </button>
 
     <div v-if="open" class="provider-select__menu" role="listbox">
-      <button
-        v-for="provider in options"
-        :key="provider.id"
-        class="provider-select__option"
-        :class="{ selected: provider.id === modelValue }"
-        type="button"
-        role="option"
-        :aria-selected="provider.id === modelValue"
-        @click="select(provider.id)"
-        @keydown.esc.prevent="open = false"
-      >
-        <span class="provider-select__id">{{ provider.id }}</span>
-        <span v-if="provider.description" class="provider-select__description">
-          {{ provider.description }}
-        </span>
-      </button>
+      <template v-if="officialOptions.length">
+        <div class="provider-select__group-title">{{ t('provider.officialGroup') }}</div>
+        <button
+          v-for="provider in officialOptions"
+          :key="provider.id"
+          class="provider-select__option provider-select__option--official"
+          :class="{ selected: provider.id === modelValue }"
+          type="button"
+          role="option"
+          :aria-selected="provider.id === modelValue"
+          @click="select(provider.id)"
+          @keydown.esc.prevent="open = false"
+        >
+          <span class="provider-select__title-row">
+            <span class="provider-select__id">{{ providerDisplayName(provider) }}</span>
+            <span class="provider-select__badge">{{ t('provider.officialBadge') }}</span>
+          </span>
+          <span v-if="provider.description" class="provider-select__subtitle">
+            {{ provider.description }}
+          </span>
+        </button>
+      </template>
+      <template v-if="customOptions.length">
+        <div v-if="officialOptions.length" class="provider-select__group-title">{{ t('provider.customGroup') }}</div>
+        <button
+          v-for="provider in customOptions"
+          :key="provider.id"
+          class="provider-select__option"
+          :class="{ selected: provider.id === modelValue }"
+          type="button"
+          role="option"
+          :aria-selected="provider.id === modelValue"
+          @click="select(provider.id)"
+          @keydown.esc.prevent="open = false"
+        >
+          <span class="provider-select__id">{{ providerDisplayName(provider) }}</span>
+          <span v-if="provider.description" class="provider-select__description">
+            {{ provider.description }}
+          </span>
+        </button>
+      </template>
       <div v-if="options.length === 0" class="provider-select__empty">No providers</div>
     </div>
   </div>
@@ -123,6 +156,13 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.provider-select__trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .provider-select__trigger:focus-visible {
@@ -155,6 +195,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
 }
 
+.provider-select__group-title {
+  padding: 6px 9px 4px;
+  color: var(--ui-muted-text, #94a3b8);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 .provider-select__option {
   width: 100%;
   display: flex;
@@ -183,8 +231,34 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
   background: var(--ui-selection-active-background, rgba(59, 130, 246, 0.14));
 }
 
+.provider-select__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
 .provider-select__id {
   font-weight: 600;
+}
+
+.provider-select__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ui-selection-active-text, var(--text-accent, #38bdf8));
+  background: color-mix(in srgb, var(--text-accent, #38bdf8) 14%, transparent);
+}
+
+.provider-select__subtitle {
+  margin-top: 2px;
+  color: var(--ui-muted-text, #94a3b8);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .provider-select__description {

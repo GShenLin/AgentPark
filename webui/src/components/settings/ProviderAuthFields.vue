@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { t } from '../../i18n'
 import { computed } from 'vue'
-import { findNativeAccountForOAuthProvider } from '../../nativeAccountApi'
 import type { CodexAuthStatus } from '../../settingsApi'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 import ApiKeyAliasField from './ApiKeyAliasField.vue'
-import ProviderOAuthAccountBinding from './ProviderOAuthAccountBinding.vue'
-import ProviderOfficialAuthControl from './ProviderOfficialAuthControl.vue'
+import ProviderCredentialsManager from './ProviderCredentialsManager.vue'
+import type { ProviderCredentialActivation } from './providerOfficialEndpoints'
 
 const props = defineProps<{
   embeddedAndroid?: boolean
@@ -38,9 +37,20 @@ const rtc = computed(() => {
   catch { return false }
 })
 
-const oauthEnabled = computed(() => ['codex', 'oauth'].includes(props.authMode))
-const managedOAuthAccount = computed(() => (
-  oauthEnabled.value ? findNativeAccountForOAuthProvider(props.providerAuthId) ?? null : null
+const usesUnifiedCredentials = computed(() => (
+  !props.embeddedAndroid
+  && Boolean(props.providerAuthId)
+  && !['none', 'vertex_adc'].includes(props.authMode)
+))
+
+const showManualBaseUrl = computed(() => (
+  !usesUnifiedCredentials.value
+  && !['codex', 'oauth', 'chatgpt_plan'].includes(props.authMode)
+))
+
+const showManualApiKeyAlias = computed(() => (
+  !usesUnifiedCredentials.value
+  && !['codex', 'oauth', 'chatgpt_plan', 'none', 'vertex_adc'].includes(props.authMode)
 ))
 
 const emit = defineEmits<{
@@ -48,7 +58,9 @@ const emit = defineEmits<{
   login: []
   submitLoginCode: []
   status: [value: CodexAuthStatus]
-  account: [accountId: string]
+  activate: [selection: ProviderCredentialActivation]
+  clearAccount: []
+  syncBaseUrl: [baseUrl: string]
   'manage-accounts': [accountId: string]
 }>()
 </script>
@@ -71,33 +83,6 @@ const emit = defineEmits<{
       <option value="hyper3d">hyper3d</option>
     </FormSelect>
   </label>
-  <div v-if="!embeddedAndroid && providerAuthId && !['none', 'vertex_adc'].includes(authMode)" class="provider-accounts">
-    <ProviderOAuthAccountBinding
-      v-if="managedOAuthAccount"
-      :target-label="managedOAuthAccount.label"
-      :selected-account-id="authAccountId"
-      :busy="busy"
-      :status="status"
-      :error="error"
-      @account="emit('account', $event)"
-      @manage="emit('manage-accounts', managedOAuthAccount.id)"
-    />
-    <ProviderOfficialAuthControl
-      v-else
-      :oauth-enabled="['codex', 'oauth'].includes(authMode)"
-      :oauth-supported="oauthSupported"
-      :provider-auth-id="providerAuthId"
-      :selected-account-id="authAccountId"
-      :busy="busy"
-      :status="status"
-      :error="error"
-      :login-link="loginLink?.provider === providerAuthId ? loginLink : null"
-      @login="emit('login')"
-      @submit-login-code="emit('submitLoginCode')"
-      @status="emit('status', $event)"
-      @account="emit('account', $event)"
-    />
-  </div>
   <label v-if="providerType === 'gemini'">
     <span>{{ t('settingsDetail.geminiAuthMode') }}</span>
     <FormSelect
@@ -108,6 +93,28 @@ const emit = defineEmits<{
       <option v-if="!embeddedAndroid || authMode === 'vertex_adc'" value="vertex_adc">{{ t('settingsDetail.geminiAuthVertexAdc') }}</option>
     </FormSelect>
   </label>
+  <div v-if="usesUnifiedCredentials" class="provider-accounts">
+    <ProviderCredentialsManager
+      :provider-type="providerType"
+      :provider-auth-id="providerAuthId"
+      :auth-mode="authMode"
+      :auth-account-id="authAccountId"
+      :base-url="baseUrl"
+      :legacy-api-key="apiKey"
+      :oauth-supported="oauthSupported"
+      :busy="busy"
+      :status="status"
+      :error="error"
+      :login-link="loginLink?.provider === providerAuthId ? loginLink : null"
+      @login="emit('login')"
+      @submit-login-code="emit('submitLoginCode')"
+      @status="emit('status', $event)"
+      @activate="emit('activate', $event)"
+      @clear-account="emit('clearAccount')"
+      @sync-base-url="emit('syncBaseUrl', $event)"
+      @manage-accounts="emit('manage-accounts', $event)"
+    />
+  </div>
   <label v-if="providerType === 'gemini' && authMode === 'vertex_adc'">
     <span>{{ t('settingsDetail.vertexProject') }}</span>
     <FormTextInput :model-value="vertexProject || ''" placeholder="my-gcp-project" @update:model-value="emit('field', 'vertexProject', $event)" />
@@ -121,14 +128,14 @@ const emit = defineEmits<{
     <FormTextInput :model-value="googleCredentialsPath || ''" @update:model-value="emit('field', 'googleCredentialsPath', $event)" />
     <small>{{ t('settingsDetail.googleCredentialsHint') }}</small>
   </label>
-  <label v-if="!['codex', 'oauth', 'chatgpt_plan'].includes(authMode)">
+  <label v-if="showManualBaseUrl">
     <span>{{ t('settingsDetail.baseUrl') }}</span>
     <FormTextInput :model-value="baseUrl" @update:model-value="emit('field', 'baseUrl', $event)" />
     <small v-if="authMode === 'none'">{{ t('settingsDetail.loopbackOnly') }}</small>
     <small v-else-if="providerType === 'gemini' && authMode === 'vertex_adc'">{{ t('settingsDetail.vertexBaseUrlHint') }}</small>
   </label>
   <ApiKeyAliasField
-    v-if="!['codex', 'oauth', 'chatgpt_plan', 'none', 'vertex_adc'].includes(authMode)"
+    v-if="showManualApiKeyAlias"
     :model-value="apiKey"
     @update:model-value="emit('field', 'apiKey', $event)"
   />

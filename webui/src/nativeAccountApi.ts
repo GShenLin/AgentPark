@@ -9,6 +9,7 @@ export type NativeAccountDirectoryItem = {
   storeProviderId?: string
   oauthProviderId?: string
   cliLoginSupported?: boolean
+  localCliSyncSupported?: boolean
 }
 
 export type AntigravityQuotaItem = {
@@ -79,23 +80,23 @@ export type LocalCliLoginResult = {
 } | { kind: 'terminal' } | { kind: 'manual'; command: string }
 
 export const BUILTIN_NATIVE_ACCOUNTS: readonly NativeAccountDirectoryItem[] = [
-  { id: 'antigravity', label: 'GoogleAntigravity', summary: 'Antigravity CLI', harnesses: [{ id: 'antigravity' }] },
+  { id: 'antigravity', label: 'GoogleAntigravity', summary: 'Antigravity CLI', harnesses: [{ id: 'antigravity' }], storeProviderId: 'antigravity' },
   {
     id: 'codex', label: 'OpenAI Codex', summary: 'Codex CLI / Codex ACP adapter',
     harnesses: [
       { id: 'codex', titleKey: 'settingsDetail.codexNativeCli' },
       { id: 'codex_acp', titleKey: 'settingsDetail.codexAcpAdapter' },
     ],
-    storeProviderId: 'openai', oauthProviderId: 'openai',
+    storeProviderId: 'openai', oauthProviderId: 'openai', localCliSyncSupported: true,
   },
-  { id: 'claude', label: 'Claude Code', summary: 'Claude CLI', harnesses: [{ id: 'claude' }], storeProviderId: 'anthropic', oauthProviderId: 'anthropic' },
-  { id: 'gemini_cli', label: 'Gemini CLI', summary: 'Gemini CLI', harnesses: [{ id: 'gemini_cli' }], storeProviderId: 'gemini-cli' },
-  { id: 'qwen_code', label: 'Qwen Code', summary: 'Qwen CLI', harnesses: [{ id: 'qwen_code' }], storeProviderId: 'qwen-code' },
-  { id: 'kimi_cli', label: 'Kimi Code CLI', summary: 'Kimi CLI', harnesses: [{ id: 'kimi_cli' }], storeProviderId: 'kimi', oauthProviderId: 'kimi' },
-  { id: 'deepseek_harness', label: 'DeepSeek', summary: 'DeepSeek Harness', harnesses: [{ id: 'deepseek_harness' }], storeProviderId: 'deepseek', oauthProviderId: 'deepseek' },
-  { id: 'ark_cli', label: '火山方舟 Ark', summary: 'Ark CLI / Volc SSO', harnesses: [{ id: 'ark_cli' }], storeProviderId: 'doubao', oauthProviderId: 'doubao' },
-  { id: 'doubao_cli', label: '豆包 CLI', summary: 'Doubao CLI', harnesses: [{ id: 'doubao_cli' }], storeProviderId: 'doubao-cli', cliLoginSupported: true },
-  { id: 'workbuddy_cli', label: 'WorkBuddy Code CLI', summary: 'WorkBuddy CLI / ACP', harnesses: [{ id: 'workbuddy_cli' }], cliLoginSupported: true },
+  { id: 'claude', label: 'Claude Code', summary: 'Claude CLI', harnesses: [{ id: 'claude' }], storeProviderId: 'anthropic', oauthProviderId: 'anthropic', localCliSyncSupported: true },
+  { id: 'gemini_cli', label: 'Gemini CLI', summary: 'Gemini CLI', harnesses: [{ id: 'gemini_cli' }], storeProviderId: 'gemini-cli', localCliSyncSupported: true },
+  { id: 'qwen_code', label: 'Qwen Code', summary: 'Qwen CLI', harnesses: [{ id: 'qwen_code' }], storeProviderId: 'qwen-code', localCliSyncSupported: true },
+  { id: 'kimi_cli', label: 'Kimi Code CLI', summary: 'Kimi CLI', harnesses: [{ id: 'kimi_cli' }], storeProviderId: 'kimi', oauthProviderId: 'kimi', localCliSyncSupported: true },
+  { id: 'deepseek_harness', label: 'DeepSeek', summary: 'DeepSeek Harness', harnesses: [{ id: 'deepseek_harness' }], storeProviderId: 'deepseek', oauthProviderId: 'deepseek', localCliSyncSupported: true },
+  { id: 'ark_cli', label: '火山方舟 Ark', summary: 'Ark CLI / Volc SSO', harnesses: [{ id: 'ark_cli' }], storeProviderId: 'doubao', oauthProviderId: 'doubao', localCliSyncSupported: true },
+  { id: 'doubao_cli', label: '豆包 CLI', summary: 'Doubao CLI', harnesses: [{ id: 'doubao_cli' }], storeProviderId: 'doubao-cli', cliLoginSupported: true, localCliSyncSupported: true },
+  { id: 'workbuddy_cli', label: 'WorkBuddy Code CLI', summary: 'WorkBuddy CLI / ACP', harnesses: [{ id: 'workbuddy_cli' }], storeProviderId: 'workbuddy-cli', cliLoginSupported: true },
 ]
 
 export const ACCOUNT_MANAGED_HARNESS_IDS: ReadonlySet<string> = new Set(

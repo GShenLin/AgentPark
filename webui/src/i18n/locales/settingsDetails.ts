@@ -167,7 +167,7 @@ const settingsDetails = {
   "agySynced": ["Saved credentials updated.", "已更新该账号保存的凭据。"],
   "agyImported": ["Local account saved.", "已保存本机账号。"],
   "agyCurrent": ["Current native login", "本机当前账号"],
-  "selectAccount": ["Select", "选择"],
+  "selectAccount": ["Activate", "Activate"],
   "agyRefresh": ["Refresh account", "刷新账号"],
   "geminiAuthApiKey": ["Google AI Studio / API Key", "Google AI Studio / API Key"],
   "geminiAuthVertexAdc": ["Vertex AI (Google Cloud ADC / OAuth)", "Vertex AI（Google Cloud ADC / OAuth）"],
