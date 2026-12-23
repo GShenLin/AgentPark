@@ -1,9 +1,14 @@
 import json
+import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from src.file_transaction import run_with_interprocess_lock
 from src.sqlite_runtime import connect_sqlite
+
+_SCHEMA_LOCK = threading.Lock()
+_VERIFIED_SCHEMAS: dict[str, tuple[int, int]] = {}
 
 
 SCHEMA = """
@@ -83,7 +88,32 @@ class Database:
 
     def initialize(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        return run_with_interprocess_lock(str(self.directory / 'index.schema.lock'), self._initialize)
+        result = run_with_interprocess_lock(str(self.directory / 'index.schema.lock'), self._initialize)
+        self._mark_schema_verified()
+        return result
+
+    def ensure_initialized_fast(self) -> None:
+        """Skip inter-process lock and schema DDL on read paths once this DB inode is verified."""
+        key = os.path.normcase(os.path.abspath(str(self.path)))
+        try:
+            st = os.stat(self.path)
+            ident = (st.st_dev, st.st_ino)
+        except OSError:
+            self.initialize()
+            return
+        with _SCHEMA_LOCK:
+            if _VERIFIED_SCHEMAS.get(key) == ident:
+                return
+        self.initialize()
+
+    def _mark_schema_verified(self) -> None:
+        key = os.path.normcase(os.path.abspath(str(self.path)))
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return
+        with _SCHEMA_LOCK:
+            _VERIFIED_SCHEMAS[key] = (st.st_dev, st.st_ino)
 
     def _initialize(self):
         with self.connect() as db:

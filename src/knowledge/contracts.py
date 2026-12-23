@@ -96,6 +96,7 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=10, ge=1, le=30)
     mode: Literal["hybrid", "semantic", "keyword"] | None = None
+    max_tokens: int | None = Field(default=None, ge=128, le=32000)
 
 
 class Operation(BaseModel):
