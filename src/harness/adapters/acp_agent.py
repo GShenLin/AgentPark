@@ -21,7 +21,7 @@ from ..acp_broker_attach import (
 )
 from ..contracts import AcpStatePersistError
 from ..acp_client import AcpClient
-from ..acp_mux import AcpMuxSessionClient
+from ..acp_mux_session import AcpMuxSessionClient
 from ..acp_mux_pool import AcpSharedProcessPool
 from ..acp_controls import apply_control_value, configure, initialize, supports_steering
 from ..acp_events import AcpEvents
@@ -120,11 +120,19 @@ class Adapter(ResidentCliAdapter):
                 client_capabilities=client_capabilities,
                 cancel_source=request.cancel_source,
             )
+            ctx_vals = pending_ctx.values if pending_ctx is not None else {}
+            display_node_id = (
+                ctx_vals.get("node_instance_id")
+                or ctx_vals.get("node_id")
+                or (Path(pending_ctx.node_directory).name if pending_ctx is not None else "")
+                or getattr(request, 'node_instance_id', '')
+            )
+            display_graph_id = ctx_vals.get("graph_id") or getattr(request, 'graph_id', 'default')
             self.client = client = AcpMuxSessionClient(
                 shared,
                 node_directory=node_directory,
-                graph_id=getattr(request, 'graph_id', 'default'),
-                node_id=getattr(request, 'node_instance_id', ''),
+                graph_id=display_graph_id,
+                node_id=display_node_id,
                 session_id=getattr(request, 'session_id', 'default'),
                 on_update=parser.handle,
                 on_client_request=self.host.handle_request,

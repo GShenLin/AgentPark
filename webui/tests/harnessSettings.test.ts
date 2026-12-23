@@ -9,6 +9,7 @@ import type { HarnessInfo } from '../src/harnessApi'
 const api = vi.hoisted(() => ({
   listHarnesses: vi.fn(), checkHarness: vi.fn(), operateHarness: vi.fn(), getHarnessJob: vi.fn(),
   listHarnessProcesses: vi.fn(), controlHarnessProcess: vi.fn(),
+  stopHarnessProcess: vi.fn(), cleanupIdleHarnessProcesses: vi.fn(),
   listHarnessPlugins: vi.fn(), operateHarnessPlugin: vi.fn(), launchHarnessTerminal: vi.fn(),
 }))
 vi.mock('../src/harnessApi', () => api)
@@ -231,10 +232,39 @@ it('lists the processes of its Harness and stops the selected graph/node', async
   expect(api.listHarnessProcesses).toHaveBeenCalledWith('pi')
   expect(content(root)).toContain('Pi worker')
   expect(content(root)).toContain('other-graph')
-  api.controlHarnessProcess.mockResolvedValue({ state: 'stopped', error: '' })
+  api.stopHarnessProcess.mockResolvedValue({ harness_id: 'pi', stopped: true, processes: [] })
   await click(root, 'process.stop')
-  expect(api.controlHarnessProcess).toHaveBeenCalledWith('Pi worker', 'other-graph', 'stop')
+  expect(api.stopHarnessProcess).toHaveBeenCalledWith('pi', { graph_id: 'other-graph', node_id: 'Pi worker', session_id: '' })
   expect(content(root)).not.toContain('Pi worker')
+})
+
+it('renders shared multiplexed processes with nested sessions and supports idle cleanup', async () => {
+  api.listHarnessProcesses.mockResolvedValue({
+    processes: [{
+      harness_id: 'pi',
+      graph_id: 'shared',
+      node_id: 'antigravity',
+      state: 'ready',
+      error: '',
+      pid: 9999,
+      process_id: 'proc-shared-1',
+      shared: true,
+      attached: true,
+      idle_seconds: 180,
+      sessions: [
+        { graph_id: 'default', node_id: 'Antigravity1', session_id: 'sess-11112222', session_title: 'Main Task', state: 'ready', idle_seconds: 180 },
+      ],
+    }],
+  })
+  const root = await mount(info())
+  expect(content(root)).toContain('harness.process.sharedHost')
+  expect(content(root)).toContain('Antigravity1')
+  expect(content(root)).toContain('Main Task')
+  expect(content(root)).toContain('PID 9999')
+  api.cleanupIdleHarnessProcesses.mockResolvedValue({ harness_id: 'pi', closed_count: 1, processes: [] })
+  await click(root, 'process.cleanupIdle')
+  expect(api.cleanupIdleHarnessProcesses).toHaveBeenCalledWith('pi')
+  expect(content(root)).not.toContain('Antigravity1')
 })
 
 it('reports restoration failures separately from a completed installation', async () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import secrets
 import socketserver
+import threading
 from typing import Any
 
 from .managed_child import ManagedChild, peer_disconnected

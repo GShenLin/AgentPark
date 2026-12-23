@@ -129,10 +129,15 @@ def broker_list_rows(
         attached = int(proc.get("subscriber_count") or 0) > 0
         idle_seconds = _idle_seconds_for(proc, busy=busy, now=now)
         if meta.get("acp_shared") is True:
+            sessions_payload = _enrich_shared_sessions(meta.get("shared_sessions"), now=now)
+            unique_nodes = {item["node_id"] for item in sessions_payload if item.get("node_id")}
+            unique_graphs = {item["graph_id"] for item in sessions_payload if item.get("graph_id")}
+            display_node = next(iter(unique_nodes)) if len(unique_nodes) == 1 else str(meta.get("acp_target_id") or installation)
+            display_graph = next(iter(unique_graphs)) if len(unique_graphs) == 1 else "shared"
             rows.append({
                 "harness_id": installation,
-                "graph_id": "shared",
-                "node_id": str(meta.get("acp_target_id") or installation),
+                "graph_id": display_graph,
+                "node_id": display_node,
                 "state": "running" if busy else "ready",
                 "error": "",
                 "pid": proc.get("pid"),
@@ -140,7 +145,7 @@ def broker_list_rows(
                 "shared": True,
                 "attached": attached,
                 "idle_seconds": idle_seconds,
-                "sessions": _enrich_shared_sessions(meta.get("shared_sessions"), now=now),
+                "sessions": sessions_payload,
             })
             continue
         path = broker_node_directory(proc)
