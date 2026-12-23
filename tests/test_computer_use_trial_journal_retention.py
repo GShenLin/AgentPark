@@ -149,6 +149,23 @@ def test_latest_response_frame_handles_non_response_tail_future_press_and_same_f
     assert tj.latest_response_frame(140, through_ms=1300, after_frame=130, reasons=reasons) == 140
 
 
+@pytest.mark.parametrize('frames', [(10, 20), (20, 10)])
+def test_trim_prunes_pressed_responses_and_keeps_first_retained_frame(frames):
+    journal = TrialEventJournal()
+    trials = [
+        dict(frame=frame, reason='timed_guard', state='finished', presses={'j': 1})
+        for frame in frames
+    ]
+    assert journal.record_execution(1000, trials)
+    query = dict(through_ms=1000, after_frame=0, reasons=frozenset({'timed_guard'}))
+    assert journal.latest_response_frame(10, **query) == 10
+    assert journal.trim(20) == 1
+    assert journal.latest_response_frame(10, **query) is None
+    assert journal.latest_response_frame(20, **query) == 20
+    assert journal.trim(21) == 1
+    assert journal.latest_response_frame(20, **query) is None
+
+
 def test_trial_journal_version_eviction_max_entries_weakref_non_pinning_and_clear():
     class Row(dict):
         pass

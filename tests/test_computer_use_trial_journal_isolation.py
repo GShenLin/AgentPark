@@ -187,6 +187,8 @@ def test_trial_journal_cow_inplace_mutation_bars_and_no_writer_contract():
         bars_before={0: 0.9},
     )
     assert journal.record_execution(12950, [t0, t1]) is True
+    frozen_t0 = journal._records[0].version_at(12950)
+    assert frozen_t0 is not None
     # Unchanged tick is an O(1) no-op even with nested dicts/lists populated.
     assert journal.record_execution(13000, [t0, t1]) is False
 
@@ -205,8 +207,9 @@ def test_trial_journal_cow_inplace_mutation_bars_and_no_writer_contract():
     t1['shared_presses']['e'] = 1
     assert journal.record_execution(13050, [t0, t1]) is True
 
-    # Verify COW reuse: unchanged t0 dict in internal history is reused by identity.
-    assert journal._exec_history[-1][1][0][1] is journal._exec_history[-2][1][0][1]
+    # Updating t1 must reuse t0's frozen data without adding a redundant version.
+    assert len(journal._records[0].versions) == 1
+    assert journal._records[0].version_at(13050) is frozen_t0
 
     # Historical 13000ms snapshot remains completely frozen at beat 0.
     hist_13000 = journal.at(20, through_ms=13000)

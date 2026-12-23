@@ -336,7 +336,7 @@ class TrialEventJournal:
             if removed:
                 self._evicted = True
                 if need_pressed_rebuild:
-                    self._rebuild_pressed_index_locked()
+                    self._pressed.prune_missing(self._by_token)
             return removed
 
     def latest_response_frame(self, last_frame: int, *, through_ms: int,

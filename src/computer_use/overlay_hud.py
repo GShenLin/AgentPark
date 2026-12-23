@@ -366,8 +366,12 @@ class DesktopOverlayHud:
         if host is not None:
             _rt.close_host(host, 'Desktop HUD host shutdown failed')
 
-    def on_action_start(self, payload: dict) -> None: self.update_status(*_rt.format_action_start(payload))
-    def on_sequence_step(self, payload: dict) -> None: self.update_status(*_rt.format_sequence_step(payload))
+    def on_action_start(self, payload: dict) -> None:
+        text, step = _rt.format_action_start(payload)
+        self.update_status(text, step=step)
+    def on_sequence_step(self, payload: dict) -> None:
+        text, step = _rt.format_sequence_step(payload)
+        self.update_status(text, step=step)
     def on_action_end(self, _payload: dict) -> None: pass
 
 

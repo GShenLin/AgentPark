@@ -14,6 +14,19 @@ from src.computer_use.session_hud import DirectDesktopSessionManager
 from src.desktop_annotations.host import AnnotationHost
 
 
+def test_live_action_and_sequence_callbacks_publish_text_and_step():
+    hud = DesktopOverlayHud()
+    hud._visible = True
+    hud.on_action_start({'method': 'live', 'window': {'title': 'Demo'}, 'total_steps': 3})
+    assert hud._pending['text'] == '正在操作 Demo (live)'
+    assert hud._pending['step'] == '0/3'
+    hud.on_sequence_step({'step_index': 1, 'total_steps': 3, 'step': {'action': 'wait'}})
+    assert hud._pending['text'] == '正在执行桌面序列 · wait'
+    assert hud._pending['step'] == '2/3'
+    hud.on_action_start({'method': 'live'})
+    assert hud._pending['step'] == ''
+
+
 def _make_closed_host(mailbox):
     host = AnnotationHost.__new__(AnnotationHost)
     host.mailbox = mailbox
