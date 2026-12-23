@@ -9,6 +9,7 @@ from pathlib import Path
 from .contracts import Source, encode
 from .fts_index import act_r_activation, ensure_fts_indexes
 from .privacy import redact
+from src.permissions.threat_scanner import first_threat_message
 from .artifacts import prune_generations
 from .sources import history_stat_signature, load_sources
 from src.conversation_import.store import SCHEMA as IMPORTED_CONVERSATIONS_SCHEMA
@@ -124,6 +125,9 @@ class MemoryStore:
         import uuid
         if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > 6000:
             raise ValueError("memory note must contain 1..6000 UTF-8 bytes")
+        threat = first_threat_message(content, scope="strict")
+        if threat:
+            raise ValueError(f"Rejected unsafe memory note: {threat}")
         key = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("INSERT INTO notes VALUES(?,?,?)", (key, redact(content.strip()), time.time()))

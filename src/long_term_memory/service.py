@@ -87,7 +87,7 @@ def prepare_node_memory(agent, *, node_dir: str, graph_id: str, node_id: str,
         return
     reader = MemoryReader(store, settings.max_unused_days)
     agent._agentpark_memory_reader = reader
-    summary = reader.published_summary() if settings.enabled else ''
+    summary = reader.frozen_summary() if settings.enabled else ''
     if retrieval_tools:
         install_tools(agent, reader)
         context = READ_INSTRUCTIONS.format(summary=summary or "No consolidated memory yet. Search can find extracted sources.")

@@ -207,6 +207,7 @@ Deep dive: [Model Providers &amp; Harness Settings](docs/settings/models.md) · 
 | Device interconnection, Device Chat &amp; accounts | [Connectivity &amp; Sync](docs/settings/connectivity.md) · [Device Chat](docs/device-chat.md) · [Personal Accounts](docs/personal-accounts.md) |
 | Complete Settings reference | [Settings Manual](docs/settings/README.md) |
 | Architecture, extending &amp; troubleshooting | [Architecture](docs/architecture/agentpark-architecture-overview.md) · [Development](docs/development.md) · [Troubleshooting](docs/troubleshooting.md) |
+| Open-source acknowledgments &amp; inspirations | [Acknowledgments](docs/ACKNOWLEDGMENTS.md) |
 | Full documentation catalog | [Docs Index](docs/README.md) |
 
 ---

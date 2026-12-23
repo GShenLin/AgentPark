@@ -35,12 +35,44 @@ def read_node_memory(
 
 
 def add_node_memory_note(content: str, agent=None):
-    return encode({"note_id": _reader(agent).store.add_note(content), "status": "pending_consolidation"})
+    reader = _reader(agent)
+    if reader.write_circuit_open:
+        return encode({
+            "status": "circuit_open",
+            "done": True,
+            "error": "Memory write circuit breaker is open after repeated failures; stop retrying and answer the user.",
+        })
+    try:
+        note_id = reader.store.add_note(content)
+    except ValueError as exc:
+        if reader.record_write_failure():
+            return encode({
+                "status": "circuit_open",
+                "done": True,
+                "error": f"{exc} (circuit breaker tripped; stop retrying and answer the user)",
+            })
+        raise
+    return encode({"note_id": note_id, "status": "pending_consolidation"})
 
 
 def forget_node_memory(source_id: str, agent=None):
     reader = _reader(agent)
-    reader.read(source_id)
+    if reader.write_circuit_open:
+        return encode({
+            "status": "circuit_open",
+            "done": True,
+            "error": "Memory write circuit breaker is open after repeated failures; stop retrying and answer the user.",
+        })
+    try:
+        reader.read(source_id)
+    except ValueError as exc:
+        if reader.record_write_failure():
+            return encode({
+                "status": "circuit_open",
+                "done": True,
+                "error": f"{exc} (circuit breaker tripped; stop retrying and answer the user)",
+            })
+        raise
     if not ImportedConversations(reader.store).forget(source_id):
         reader.store.forget_source(source_id)
     return encode({"status": "forgotten", "source_id": source_id})

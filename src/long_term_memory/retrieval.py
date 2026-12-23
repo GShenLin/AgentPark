@@ -7,8 +7,10 @@ import time
 from .fts_index import estimate_tokens, search_imported_hybrid, search_sources_hybrid
 from .store import MemoryStore
 from src.conversation_import.store import ImportedConversations
+from src.permissions.threat_scanner import sanitize_for_prompt
 
 _HEX64_RE = re.compile(r"[a-f0-9]{64}")
+MAX_WRITE_FAILURES_PER_TURN = 3
 
 
 def _validate_source_id(source_id: object) -> str:
@@ -20,6 +22,8 @@ def _validate_source_id(source_id: object) -> str:
 class MemoryReader:
     def __init__(self, store: MemoryStore, max_unused_days: int = 30):
         self.store, self.max_unused_days = store, max_unused_days
+        self._frozen_summary: str | None = None
+        self._write_failures: int = 0
 
     def refresh(self, *, force: bool = False):
         self.store.sync_if_changed(force=force)
@@ -27,6 +31,24 @@ class MemoryReader:
     def summary(self) -> str:
         self.refresh()
         return self.published_summary()
+
+    def frozen_summary(self) -> str:
+        """Return a prompt-cache-invariant, threat-sanitized summary frozen at first session read."""
+        if self._frozen_summary is None:
+            self._frozen_summary = sanitize_for_prompt(self.published_summary(), scope="strict")
+        return self._frozen_summary
+
+    def reset_write_failures(self) -> None:
+        self._write_failures = 0
+
+    def record_write_failure(self) -> bool:
+        """Increment failure counter; return True once the per-turn circuit breaker trips."""
+        self._write_failures += 1
+        return self._write_failures >= MAX_WRITE_FAILURES_PER_TURN
+
+    @property
+    def write_circuit_open(self) -> bool:
+        return self._write_failures >= MAX_WRITE_FAILURES_PER_TURN
 
     def published_summary(self) -> str:
         """Read the last valid publication without re-indexing conversation files."""
