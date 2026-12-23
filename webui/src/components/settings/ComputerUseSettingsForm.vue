@@ -21,6 +21,7 @@ const minimum: Record<string, number> = { round_sec: 5, review_grace_sec: 0 }
 const binding = (key: Role) => props.data[key] as Binding
 const models = (key: Role) => providerModelIds(props.providers.find(p => p.id === binding(key).provider_id))
 const missing = (key: Role) => !!binding(key).provider_id && !props.providers.some(p => p.id === binding(key).provider_id)
+const missingModel = (key: Role) => !!binding(key).model && !models(key).includes(binding(key).model)
 const conflict = computed(() => props.data.assistance === 'off' && (props.data.auto_learn || props.data.progress_timeout_sec != null))
 const msg = (key: string) => t('computerUse.' + key)
 function update(key: string, value: unknown) {
@@ -35,7 +36,7 @@ function followActor() {
 }
 function selectProvider(role: Role, provider_id: string) {
   const provider = props.providers.find(p => p.id === provider_id)
-  edit(role, { provider_id, model: provider?.model || '' })
+  edit(role, { provider_id, model: providerModelIds(provider)[0] || '' })
 }
 </script>
 
@@ -79,9 +80,21 @@ function selectProvider(role: Role, provider_id: string) {
               </FormSelect>
             </label>
             <label>{{ msg('model') }}
-              <FormTextInput :list="'cu-models-' + key" :model-value="binding(key).model"
-                :disabled="!binding(key).provider_id" @update:model-value="edit(key, { model: $event })" />
-              <datalist :id="'cu-models-' + key"><option v-for="id in models(key)" :key="id" :value="id" /></datalist>
+              <FormTextInput
+                v-if="binding(key).provider_id && models(key).length === 0"
+                :model-value="binding(key).model"
+                @update:model-value="edit(key, { model: $event })"
+              />
+              <FormSelect
+                v-else
+                :model-value="binding(key).model"
+                :disabled="!binding(key).provider_id"
+                @change="edit(key, { model: $event })"
+              >
+                <option v-if="!binding(key).model" value="">{{ msg('choose') }}</option>
+                <option v-if="missingModel(key)" :value="binding(key).model" disabled>{{ binding(key).model }}</option>
+                <option v-for="id in models(key)" :key="id" :value="id">{{ id }}</option>
+              </FormSelect>
             </label>
           </template>
         </div>

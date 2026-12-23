@@ -543,7 +543,7 @@ onMounted(async () => {
   try {
     if (!props.focusedSection) await loadSections()
     await loadSection(activeSection.value)
-    if (!props.focusedSection || isNodePresetEditor.value || activeSection.value === 'defaults') await loadCatalogForForms()
+    if (!props.focusedSection || isNodePresetEditor.value || activeSection.value === 'defaults' || activeSection.value === 'computer-use') await loadCatalogForForms()
   } catch (e: any) {
     error.value = String(e?.message || e)
   }
