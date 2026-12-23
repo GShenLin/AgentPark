@@ -277,3 +277,89 @@ def test_paired_board_previews_shared_node_files_while_blocking_secrets_and_unsh
     finally:
         if outside_secret.exists():
             outside_secret.unlink()
+
+
+def test_paired_board_git_workspace_and_graph_scoped_operations(monkeypatch, tmp_path):
+    import subprocess
+
+    app, service = paired_backend(monkeypatch, tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234))
+
+    repo = tmp_path / "git_workspace"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True, capture_output=True)
+    tracked = repo / "hello.txt"
+    tracked.write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "hello.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo, check=True, capture_output=True)
+    tracked.write_text("v2\n", encoding="utf-8")
+
+    for graph in ("default", "shared"):
+        assert client.post(f"/api/graphs/{graph}", json={
+            "graph": {"id": graph, "name": graph, "output_routes": {}},
+        }).status_code == 200
+    assert client.post("/api/nodes/instances", json={
+        "node_id": "target", "type_id": "agent_node", "name": "Target", "graph_id": "shared",
+    }).status_code == 200
+    assert client.post("/api/nodes/instances/target/config?graph_id=shared", json={
+        "fields": {"working_path": str(repo)},
+    }).status_code == 200
+    assert client.post("/api/nodes/instances", json={
+        "node_id": "other", "type_id": "agent_node", "name": "Other", "graph_id": "default",
+    }).status_code == 200
+
+    def board_json(path, method="GET", payload=None, expected=200):
+        http = {"method": method, "path": path}
+        if payload is not None:
+            http["headers"] = {"content-type": "application/json"}
+            http["body"] = base64.b64encode(json.dumps(payload).encode()).decode()
+        response = client.post(f"/api/peers/{PEER}/call", json={"operation": "board_http", "http": http})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        body = base64.b64decode(reply["body"])
+        assert reply["status"] == expected, (method, path, reply["status"], body)
+        return json.loads(body)
+
+    service.store.grants[PEER] = PeerGrant(peer_id=PEER, name="Scoped", graph_ids=["shared"])
+
+    status = board_json("/api/nodes/instances/target/git/status?graph_id=shared")
+    assert status["is_repo"] is True
+    assert any(entry["path"] == "hello.txt" for entry in status["entries"])
+
+    diff = board_json("/api/nodes/instances/target/git/diff?graph_id=shared&path=hello.txt&scope=unstaged")
+    assert "+v2" in diff["patch"]
+
+    file_data = board_json("/api/nodes/instances/target/git/file?graph_id=shared&path=hello.txt")
+    assert file_data["content"] == "v2\n"
+
+    updated = board_json(
+        "/api/nodes/instances/target/git/file?graph_id=shared",
+        method="PUT",
+        payload={"path": "hello.txt", "content": "v3\n", "expected_sha256": file_data["sha256"]},
+    )
+    assert updated["content"] == "v3\n"
+
+    staged = board_json(
+        "/api/nodes/instances/target/git/action?graph_id=shared",
+        method="POST",
+        payload={"action": "stage", "paths": ["hello.txt"]},
+    )
+    assert staged["ok"] is True
+
+    # Other node/graph-scoped workspace APIs work on the shared graph and are isolated from unshared graphs.
+    assert "jobs" in board_json("/api/nodes/instances/target/schedules?graph_id=shared")
+    assert "processes" in board_json("/api/graphs/shared/harness-processes")
+    board_json("/api/nodes/instances/other/git/status?graph_id=default", expected=404)
+    board_json("/api/graphs/default/harness-processes", expected=404)
+
+    # Read-only paired peers cannot access Git workspace operations.
+    service.store.grants[PEER] = PeerGrant(peer_id=PEER, name="Viewer", graph_ids=["shared"], read_only=True)
+    board_json("/api/nodes/instances/target/git/status?graph_id=shared", expected=403)
+    board_json(
+        "/api/nodes/instances/target/git/action?graph_id=shared",
+        method="POST",
+        payload={"action": "stage", "path": "hello.txt"},
+        expected=403,
+    )
