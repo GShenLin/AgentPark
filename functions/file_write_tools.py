@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 
+from functions.file_mutation_lock import lock_file_paths
 from src.runtime_context.agent_environment_context import resolve_agent_relative_path
 
 
@@ -107,42 +108,43 @@ def write_file(
         atomic = bool(atomic)
         skip_if_unchanged = bool(skip_if_unchanged)
 
-        _ensure_parent_dir(target, ensure_dir=bool(ensure_dir))
+        with lock_file_paths((target,)):
+            _ensure_parent_dir(target, ensure_dir=bool(ensure_dir))
 
-        if skip_if_unchanged and _is_noop_write(target, content, encoding, append):
-            return json.dumps(
-                {
-                    "status": "success",
-                    "file_path": target,
-                    "append": append,
-                    "unchanged": True,
-                    "chars_written": 0,
-                    "bytes_written": 0,
-                    "message": "Skipped write because file content is unchanged.",
-                },
-                ensure_ascii=False,
-            )
+            if skip_if_unchanged and _is_noop_write(target, content, encoding, append):
+                return json.dumps(
+                    {
+                        "status": "success",
+                        "file_path": target,
+                        "append": append,
+                        "unchanged": True,
+                        "chars_written": 0,
+                        "bytes_written": 0,
+                        "message": "Skipped write because file content is unchanged.",
+                    },
+                    ensure_ascii=False,
+                )
 
-        chars_written = 0
-        if append:
-            with open(target, "a", encoding=encoding, errors="replace") as f:
-                chars_written = f.write(content)
-        else:
-            if atomic:
-                parent = os.path.dirname(target) or "."
-                fd, temp_path = tempfile.mkstemp(prefix=".agentpark_tmp_", dir=parent)
-                with os.fdopen(fd, "w", encoding=encoding, errors="replace") as f:
+            chars_written = 0
+            if append:
+                with open(target, "a", encoding=encoding, errors="replace") as f:
                     chars_written = f.write(content)
-                    f.flush()
-                    try:
-                        os.fsync(f.fileno())
-                    except Exception:
-                        pass
-                os.replace(temp_path, target)
-                temp_path = None
             else:
-                with open(target, "w", encoding=encoding, errors="replace") as f:
-                    chars_written = f.write(content)
+                if atomic:
+                    parent = os.path.dirname(target) or "."
+                    fd, temp_path = tempfile.mkstemp(prefix=".agentpark_tmp_", dir=parent)
+                    with os.fdopen(fd, "w", encoding=encoding, errors="replace") as f:
+                        chars_written = f.write(content)
+                        f.flush()
+                        try:
+                            os.fsync(f.fileno())
+                        except Exception:
+                            pass
+                    os.replace(temp_path, target)
+                    temp_path = None
+                else:
+                    with open(target, "w", encoding=encoding, errors="replace") as f:
+                        chars_written = f.write(content)
 
         try:
             bytes_written = len(content.encode(encoding, errors="replace"))
