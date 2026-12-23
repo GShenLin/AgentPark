@@ -96,12 +96,28 @@ export type HarnessJob = {
 }
 
 export type HarnessProcessState = 'stopped' | 'starting' | 'ready' | 'running' | 'stopping' | 'error'
+export type HarnessSharedSession = {
+  graph_id: string
+  node_id: string
+  session_id: string
+  session_title?: string
+  state: HarnessProcessState
+  idle_seconds?: number
+}
 export type HarnessProcess = {
   harness_id: string
   graph_id: string
   node_id: string
   state: HarnessProcessState
   error: string
+  session_id?: string
+  session_title?: string
+  pid?: number | null
+  process_id?: string
+  shared?: boolean
+  attached?: boolean
+  idle_seconds?: number
+  sessions?: HarnessSharedSession[]
 }
 export const harnessNodeTypes = new Set([
   'codex_node', 'claude_node', 'openclaw_node', 'deepseek_harness_node', 'minimax_code_node',
@@ -131,6 +147,21 @@ export function discoverAcp(config: AcpConfig, change?: [string, string | boolea
 }
 export function listHarnessProcesses(id: string): Promise<{ processes: HarnessProcess[] }> {
   return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/processes`)
+}
+export function stopHarnessProcess(
+  id: string,
+  payload: { process_id?: string; graph_id?: string; node_id?: string; session_id?: string },
+): Promise<{ harness_id: string; stopped: boolean; processes: HarnessProcess[] }> {
+  return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/processes/stop`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  })
+}
+export function cleanupIdleHarnessProcesses(
+  id: string,
+): Promise<{ harness_id: string; closed_count: number; processes: HarnessProcess[] }> {
+  return requestApiJson(getActiveApiBase(), `/api/harnesses/${encodeURIComponent(id)}/processes/cleanup-idle`, {
+    method: 'POST',
+  })
 }
 export function listGraphHarnessProcesses(
   graphId: string,

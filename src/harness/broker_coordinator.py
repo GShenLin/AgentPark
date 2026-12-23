@@ -1,7 +1,9 @@
 """Process Broker discovery, exact/subtree stop, and status reconciliation for HarnessProcesses."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import time
 from typing import Any
 
 from src.process_broker import (
@@ -59,17 +61,63 @@ def broker_status_entries(snapshot: list[dict[str, Any]] | None = None) -> list[
     return entries
 
 
+def read_session_title(directory: Path) -> str:
+    """Read a short human-readable title from session.json if present."""
+    try:
+        sf = Path(directory) / "session.json"
+        if not sf.is_file():
+            return ""
+        data = json.loads(sf.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return ""
+        raw = " ".join(str(data.get("title") or "").split())
+        return raw[:80]
+    except Exception:
+        return ""
+
+
+def _idle_seconds_for(proc: dict[str, Any], *, busy: bool, now: float) -> int:
+    if busy:
+        return 0
+    ts = float(proc.get("last_used_at") or proc.get("created_at") or now)
+    return max(0, int(now - ts))
+
+
+def _enrich_shared_sessions(raw_sessions: Any, *, now: float) -> list[dict[str, Any]]:
+    if not isinstance(raw_sessions, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in raw_sessions:
+        if not isinstance(item, dict):
+            continue
+        nd = str(item.get("node_directory") or "").strip()
+        state = str(item.get("state") or "ready")
+        last_used = float(item.get("last_used_at") or now)
+        result.append({
+            "graph_id": str(item.get("graph_id") or "default"),
+            "node_id": str(item.get("node_id") or ""),
+            "session_id": str(item.get("session_id") or ""),
+            "session_title": read_session_title(Path(nd)) if nd else "",
+            "state": state,
+            "idle_seconds": 0 if state in {"running", "starting"} else max(0, int(now - last_used)),
+        })
+    return result
+
+
 def broker_list_rows(
     *,
     tracked_paths: set[Path],
+    tracked_broker_ids: set[str] | None = None,
     harness_id: str | None = None,
     snapshot: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     procs = list_alive_broker_processes() if snapshot is None else snapshot
+    tracked_ids = tracked_broker_ids or set()
+    now = time.time()
     rows: list[dict[str, Any]] = []
     for proc in procs:
-        path = broker_node_directory(proc)
-        if path is None or path in tracked_paths:
+        proc_id = str(proc.get("process_id") or "")
+        if proc_id and proc_id in tracked_ids:
             continue
         meta = proc.get("metadata")
         if not isinstance(meta, dict):
@@ -77,17 +125,86 @@ def broker_list_rows(
         installation = str(meta.get("installation") or meta.get("harness_id") or "").strip()
         if harness_id is not None and installation != harness_id:
             continue
+        busy = _broker_proc_is_busy(proc)
+        attached = int(proc.get("subscriber_count") or 0) > 0
+        idle_seconds = _idle_seconds_for(proc, busy=busy, now=now)
+        if meta.get("acp_shared") is True:
+            rows.append({
+                "harness_id": installation,
+                "graph_id": "shared",
+                "node_id": str(meta.get("acp_target_id") or installation),
+                "state": "running" if busy else "ready",
+                "error": "",
+                "pid": proc.get("pid"),
+                "process_id": proc_id,
+                "shared": True,
+                "attached": attached,
+                "idle_seconds": idle_seconds,
+                "sessions": _enrich_shared_sessions(meta.get("shared_sessions"), now=now),
+            })
+            continue
+        path = broker_node_directory(proc)
+        if path is None or path in tracked_paths:
+            continue
         row: dict[str, Any] = {
             "harness_id": installation,
             "graph_id": str(meta.get("graph_id") or "default"),
             "node_id": str(meta.get("node_id") or path.name),
-            "state": "running" if _broker_proc_is_busy(proc) else "ready",
+            "state": "running" if busy else "ready",
             "error": "",
+            "pid": proc.get("pid"),
+            "process_id": proc_id,
+            "shared": False,
+            "attached": attached,
+            "idle_seconds": idle_seconds,
         }
         if path.parent.name == "sessions":
             row["session_id"] = path.name
+            title = read_session_title(path)
+            if title:
+                row["session_title"] = title
         rows.append(row)
     return rows
+
+
+def close_broker_process_by_id(process_id: str) -> bool:
+    target = str(process_id or "").strip()
+    if not target:
+        return False
+    broker = peek_running_process_broker(allow_draining=True)
+    if broker is None:
+        return False
+    return broker.close_process(process_id=target, force_admin=True)
+
+
+def close_idle_broker_processes(harness_id: str | None = None) -> int:
+    broker = peek_running_process_broker()
+    if broker is None:
+        return 0
+    closed = 0
+    for proc in list_alive_broker_processes():
+        meta = proc.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        if harness_id is not None:
+            installation = str(meta.get("installation") or meta.get("harness_id") or "").strip()
+            installs = meta.get("installations")
+            matches = installation == harness_id or (isinstance(installs, list) and harness_id in installs)
+            if not matches:
+                continue
+        if _broker_proc_is_busy(proc):
+            continue
+        proc_id = str(proc.get("process_id") or "")
+        gen = int(proc.get("writer_generation") or 1)
+        if proc_id and broker.close_process(
+            process_id=proc_id,
+            writer_generation=gen,
+            force_admin=True,
+            require_idle=True,
+            require_unattached=False,
+        ):
+            closed += 1
+    return closed
 
 
 def close_broker_process_exact(directory: Path) -> int:

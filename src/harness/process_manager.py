@@ -18,15 +18,19 @@ from src.process_broker import (
     BrokerUnavailableError,
 )
 from src.runtime_cancellation import CancellationSignal, CombinedCancellationSource, raise_if_cancel_requested
+from .acp_mux_pool import AcpSharedProcessPool
 from .broker_coordinator import (
     broker_list_rows,
     broker_status_entries,
+    close_broker_process_by_id,
     close_broker_process_exact,
     close_broker_process_if_idle,
     close_broker_processes_for_installation,
     close_broker_processes_under,
+    close_idle_broker_processes,
     inspect_broker_process_liveness,
     list_alive_broker_processes,
+    read_session_title,
     select_sibling_eviction_victim,
 )
 from .contracts import AcpStatePersistError, HarnessAdapter, HarnessContext, HarnessDetachRequested, HarnessTurnError
@@ -461,6 +465,7 @@ class HarnessProcesses:
                      if harness_id is None or entry.installation == harness_id]
         for path in paths:
             self.detach(path)
+        AcpSharedProcessPool.instance().detach_all(harness_id)
 
     def close_all(self, harness_id=None):
         with self.lock:
@@ -468,28 +473,169 @@ class HarnessProcesses:
                      if harness_id is None or entry.installation == harness_id]
         for path in paths:
             self.stop(path)
+        AcpSharedProcessPool.instance().close_all(harness_id)
 
     def list(self, harness_id=None):
         with self.lock:
             entries = list(self.processes.items())
+        now = time.time()
+        broker_snapshot = list_alive_broker_processes()
+        broker_by_id = {
+            str(proc.get("process_id") or ""): proc
+            for proc in broker_snapshot
+            if proc.get("process_id")
+        }
         rows = []
         tracked_active: set[Path] = set()
+        tracked_broker_ids: set[str] = set()
+
+        for shared in AcpSharedProcessPool.instance().snapshot_processes(harness_id):
+            bproc = broker_by_id.get(shared.broker_process_id) if shared.broker_process_id else None
+            if shared.broker_process_id:
+                tracked_broker_ids.add(shared.broker_process_id)
+            busy = shared.has_running_session()
+            sessions_payload = []
+            for snap in shared.session_snapshots():
+                nd = str(snap.get("node_directory") or "").strip()
+                if nd:
+                    try:
+                        tracked_active.add(Path(nd).resolve())
+                    except OSError:
+                        pass
+                s_state = str(snap.get("state") or "ready")
+                s_used = float(snap.get("last_used_at") or now)
+                sessions_payload.append({
+                    "graph_id": str(snap.get("graph_id") or "default"),
+                    "node_id": str(snap.get("node_id") or ""),
+                    "session_id": str(snap.get("session_id") or ""),
+                    "session_title": read_session_title(Path(nd)) if nd else "",
+                    "state": s_state,
+                    "idle_seconds": 0 if s_state in {"running", "starting"} else max(0, int(now - s_used)),
+                })
+            last_used = max(
+                float(shared.last_used_at or now),
+                float(bproc.get("last_used_at") or 0.0) if isinstance(bproc, dict) else 0.0,
+            )
+            rows.append({
+                "harness_id": shared.installation,
+                "graph_id": "shared",
+                "node_id": shared.target_id,
+                "state": "running" if busy else "ready",
+                "error": "",
+                "pid": bproc.get("pid") if isinstance(bproc, dict) else shared.pid,
+                "process_id": shared.broker_process_id or shared.pool_key,
+                "shared": True,
+                "attached": True,
+                "idle_seconds": 0 if busy else max(0, int(now - last_used)),
+                "sessions": sessions_payload,
+            })
+
         for path, entry in entries:
             if harness_id is not None and entry.installation != harness_id:
+                continue
+            if path in tracked_active:
                 continue
             status = self.status(path)
             if status["state"] == "stopped" or entry.context is None:
                 continue
             tracked_active.add(path)
+            client = getattr(entry.adapter, "client", None)
+            proc_id = str(getattr(client, "broker_process_id", "") or "")
+            if proc_id:
+                tracked_broker_ids.add(proc_id)
+            bproc = broker_by_id.get(proc_id) if proc_id else None
+            pid = bproc.get("pid") if isinstance(bproc, dict) else None
+            if pid is None:
+                raw_proc = getattr(client, "process", None)
+                if raw_proc is not None and getattr(raw_proc, "pid", None):
+                    pid = int(raw_proc.pid)
+            with entry.guard:
+                used_at = float(entry.last_used_at or now)
             values = entry.context.values
-            row = {"harness_id": entry.installation, "graph_id": values.get("graph_id", "default"),
-                   "node_id": values.get("node_instance_id") or values.get("node_id") or path.name,
-                   **status}
+            row = {
+                "harness_id": entry.installation,
+                "graph_id": values.get("graph_id", "default"),
+                "node_id": values.get("node_instance_id") or values.get("node_id") or path.name,
+                **status,
+                "pid": pid,
+                "process_id": proc_id,
+                "shared": False,
+                "attached": True,
+                "idle_seconds": 0 if status["state"] in {"running", "starting"} else max(0, int(now - used_at)),
+            }
             if path.parent.name == "sessions":
                 row["session_id"] = path.name
+                title = read_session_title(path)
+                if title:
+                    row["session_title"] = title
             rows.append(row)
-        rows.extend(broker_list_rows(tracked_paths=tracked_active, harness_id=harness_id, snapshot=list_alive_broker_processes()))
+        rows.extend(
+            broker_list_rows(
+                tracked_paths=tracked_active,
+                tracked_broker_ids=tracked_broker_ids,
+                harness_id=harness_id,
+                snapshot=broker_snapshot,
+            )
+        )
         return rows
+
+    def stop_process_by_id(self, process_id: str) -> bool:
+        target = str(process_id or "").strip()
+        if not target:
+            return False
+        if AcpSharedProcessPool.instance().close_by_process_id(target):
+            with self.lock:
+                dead_paths = [
+                    path for path, entry in self.processes.items()
+                    if getattr(getattr(entry.adapter, "client", None), "broker_process_id", "") == target
+                    or getattr(getattr(getattr(entry.adapter, "client", None), "shared", None), "pool_key", "") == target
+                ]
+            for path in dead_paths:
+                self.stop(path)
+            return True
+        with self.lock:
+            matched_paths = [
+                path for path, entry in self.processes.items()
+                if getattr(getattr(entry.adapter, "client", None), "broker_process_id", "") == target
+            ]
+        if matched_paths:
+            for path in matched_paths:
+                self.stop(path)
+            return True
+        return close_broker_process_by_id(target)
+
+    def cleanup_idle(self, harness_id: str | None = None) -> int:
+        closed = 0
+        with self.lock:
+            candidates = list(self.processes.items())
+        for path, entry in candidates:
+            if harness_id is not None and entry.installation != harness_id:
+                continue
+            client = getattr(entry.adapter, "client", None)
+            if getattr(client, "is_multiplexed", False):
+                continue
+            with entry.guard:
+                state = entry.state
+                stopping = entry.stopping
+            if stopping or state in {"running", "starting", "stopping", "stopped"}:
+                continue
+            self.stop(path)
+            closed += 1
+
+        closed_shared = AcpSharedProcessPool.instance().close_idle(harness_id)
+        if closed_shared:
+            closed += closed_shared
+            with self.lock:
+                stale_mux = [
+                    path for path, entry in self.processes.items()
+                    if getattr(getattr(entry.adapter, "client", None), "is_multiplexed", False)
+                    and not entry.adapter.is_alive()
+                ]
+            for path in stale_mux:
+                self.stop(path)
+
+        closed += close_idle_broker_processes(harness_id)
+        return closed
 
     def suspend_type(self, harness_id):
         with self.lock:
@@ -497,6 +643,7 @@ class HarnessProcesses:
                      and entry.context is not None and entry.wanted]
         for path in paths:
             self.stop(path, for_update=True)
+        AcpSharedProcessPool.instance().close_installation(harness_id)
         close_broker_processes_for_installation(harness_id)
         return paths
 

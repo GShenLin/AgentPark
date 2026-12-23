@@ -50,6 +50,14 @@ class HarnessProcessOperation(BaseModel):
     action: Literal["start", "stop"]
 
 
+class HarnessProcessStopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    process_id: str = ""
+    graph_id: str = ""
+    node_id: str = ""
+    session_id: str = ""
+
+
 class HarnessPluginOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["install", "uninstall", "enable", "disable", "update"]
@@ -195,6 +203,56 @@ class HarnessApiDomain(DomainBase):
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
         return {"processes": HarnessProcesses.instance().list(harness_id)}
+
+    def stop_process(self, harness_id: str, payload: HarnessProcessStopRequest, request: Request):
+        self._require_owner(request)
+        try:
+            descriptor(harness_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        manager = HarnessProcesses.instance()
+        stopped = False
+        try:
+            if payload.process_id.strip():
+                stopped = manager.stop_process_by_id(payload.process_id.strip())
+            elif payload.node_id.strip():
+                _, context = self._process_target(payload.node_id.strip(), payload.graph_id.strip())
+                session_id = payload.session_id.strip()
+                if session_id and session_id != "default":
+                    from src.node_storage.node_session_store import session_directory
+                    sess_dir = session_directory(context.config_path, session_id)
+                    manager.stop(sess_dir)
+                else:
+                    manager.stop_under(context.node_directory)
+                stopped = True
+            else:
+                raise HTTPException(400, "Specify process_id or node_id to stop.")
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {
+            "harness_id": harness_id,
+            "stopped": stopped,
+            "processes": manager.list(harness_id),
+        }
+
+    def cleanup_idle_processes(self, harness_id: str, request: Request):
+        self._require_owner(request)
+        try:
+            descriptor(harness_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        manager = HarnessProcesses.instance()
+        try:
+            closed_count = manager.cleanup_idle(harness_id)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {
+            "harness_id": harness_id,
+            "closed_count": closed_count,
+            "processes": manager.list(harness_id),
+        }
 
     def _process_target(self, node_id, graph_id):
         graph = self.graph_runtime._sanitize_graph_id(graph_id)

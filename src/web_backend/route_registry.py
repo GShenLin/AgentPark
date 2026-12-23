@@ -40,6 +40,8 @@ class ApiRouteRegistry:
         ("get", "/api/harnesses", lambda core: core.harness_api.list_harnesses),
         ("get", "/api/harnesses/{harness_id}", lambda core: core.harness_api.check_harness),
         ("get", "/api/harnesses/{harness_id}/processes", lambda core: core.harness_api.list_processes),
+        ("post", "/api/harnesses/{harness_id}/processes/stop", lambda core: core.harness_api.stop_process),
+        ("post", "/api/harnesses/{harness_id}/processes/cleanup-idle", lambda core: core.harness_api.cleanup_idle_processes),
         ("get", "/api/graphs/{graph_id}/harness-processes", lambda core: core.harness_api.graph_processes),
         ("get", "/api/nodes/instances/{node_id}/harness-process", lambda core: core.harness_api.process_status),
         ("post", "/api/nodes/instances/{node_id}/harness-process", lambda core: core.harness_api.control_process),

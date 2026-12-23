@@ -18,7 +18,7 @@ from src.tool.tool_call_protocol import ToolCallEnvelope, ToolCallExecution
 
 
 def _call(cid: str, name: str, args: dict) -> ToolCallEnvelope:
-    return ToolCallEnvelope(call_id=cid, name=name, arguments=args, provider="test")
+    return ToolCallEnvelope(call_id=cid, name=name, arguments=args, arguments_json=json.dumps(args), provider="test")
 
 
 def _exec(cid: str, name: str, *, status: str = "success", error: str = "", result: str = "{}") -> ToolCallExecution:
