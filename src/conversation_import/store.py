@@ -72,24 +72,9 @@ class ImportedConversations:
         return [dict(row) for row in rows]
 
     def search(self, query: str) -> list[dict]:
-        query = query.casefold()
-        hits = []
+        from src.long_term_memory.fts_index import search_imported_hybrid
         with self.store.connect() as db:
-            sources = db.execute("""SELECT id,provider,conversation_id,title FROM imported_conversations
-                WHERE forgotten=0 ORDER BY imported_at DESC,id""").fetchall()
-            for source in sources:
-                rows = db.execute("""SELECT ordinal,message_id,mapping_id,role,record,search_text FROM imported_messages
-                    WHERE source_id=? AND instr(search_text,?)>0 ORDER BY ordinal LIMIT 3""", (source['id'], query)).fetchall()
-                if rows or query in source['title'].casefold():
-                    matches = []
-                    for row in rows:
-                        text = searchable_text(json.loads(row['record']))
-                        start = max(0, row['search_text'].find(query) - 120)
-                        matches.append({"line": row['ordinal'] + 1, "message_id": row['message_id'],
-                                        "mapping_id": row['mapping_id'], "role": row['role'], "text": text[start:start + 500]})
-                    hits.append({"source_id": source['id'], "trace_id": source['provider'] + ':' + source['conversation_id'],
-                                 "title": source['title'], "kind": "imported_conversation", "matches": matches})
-        return hits
+            return search_imported_hybrid(db, query, candidate_limit=500)
 
     def read(self, source_id: str, offset: int, limit: int, evidence: bool) -> dict | None:
         if source_id == self.catalog_id:
