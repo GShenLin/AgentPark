@@ -15,6 +15,7 @@ from src.user_interaction_store import (
     create_node_interaction,
     read_interaction_request,
 )
+from .dynamic_tools import DynamicToolRegistry
 
 _DECISION_LABELS = {
     "accept": "允许本次",
@@ -30,6 +31,7 @@ class CodexServerRequestHandlers:
     on_permissions: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     on_elicitation: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     on_dynamic_tool_call: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    dynamic_tools: DynamicToolRegistry | None = None
 
 
 def _allowed_decisions_from_params(params: dict[str, Any]) -> list[str]:
@@ -56,6 +58,10 @@ class ServerRequestRouter:
         self._handlers = handlers or CodexServerRequestHandlers()
         self._claimed_approval_ids: set[str] = set()
         self._claimed_request_keys: set[tuple[int, int]] = set()
+        self._turn_scope_armed = False
+        self._active_thread_id: str | None = None
+        self._active_turn_ids: frozenset[str] = frozenset()
+        self._active_tool_cancels: dict[str, threading.Event] = {}
 
     def set_handlers(self, handlers: CodexServerRequestHandlers | None) -> None:
         with self._lock:
@@ -64,6 +70,38 @@ class ServerRequestRouter:
     def snapshot_handlers(self) -> CodexServerRequestHandlers:
         with self._lock:
             return self._handlers
+
+    def set_active_turn(self, thread_id: str | None, turn_ids: set[str] | frozenset[str] | None = None) -> None:
+        with self._lock:
+            self._turn_scope_armed = True
+            self._active_thread_id = str(thread_id or "").strip() or None
+            self._active_turn_ids = frozenset(
+                str(tid).strip() for tid in (turn_ids or ()) if isinstance(tid, str) and tid.strip()
+            )
+
+    def clear_active_turn(self) -> None:
+        with self._lock:
+            self._active_thread_id = None
+            self._active_turn_ids = frozenset()
+
+    def cancel_tool_call(self, call_id: str) -> bool:
+        key = str(call_id or "").strip()
+        if not key:
+            return False
+        with self._lock:
+            event = self._active_tool_cancels.pop(key, None)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+    def cancel_all_tool_calls(self) -> int:
+        with self._lock:
+            events = list(self._active_tool_cancels.values())
+            self._active_tool_cancels.clear()
+        for event in events:
+            event.set()
+        return len(events)
 
     def has_custom_handler(self, method: str, handlers: CodexServerRequestHandlers | None = None) -> bool:
         active = handlers if handlers is not None else self.snapshot_handlers()
@@ -74,7 +112,7 @@ class ServerRequestRouter:
         if method == "mcpServer/elicitation/request":
             return active.on_elicitation is not None
         if method in {"item/tool/call", "dynamicTool/call"}:
-            return active.on_dynamic_tool_call is not None
+            return active.dynamic_tools is not None or active.on_dynamic_tool_call is not None
         return False
 
     def claim_request(self, generation: int, request_id: int) -> bool:
@@ -129,6 +167,8 @@ class ServerRequestRouter:
             return result, None, False
 
         if method in {"item/tool/call", "dynamicTool/call"}:
+            if active.dynamic_tools is not None:
+                return active.dynamic_tools.execute_call(dict(params), threading.Event()), None, False
             if active.on_dynamic_tool_call is None:
                 return None, {
                     "code": -32601,
@@ -147,6 +187,30 @@ class ServerRequestRouter:
             "message": f"AgentPark Codex Node does not implement server request {method!r}.",
         }, True
 
+    def _begin_dynamic_tool_call(
+        self, params: dict[str, Any], *, fallback_key: str
+    ) -> tuple[str, threading.Event | None, dict[str, Any] | None]:
+        call_id = str(params.get("callId") or "").strip()
+        tracking_key = call_id or fallback_key
+        req_thread = str(params.get("threadId") or "").strip()
+        req_turn = str(params.get("turnId") or "").strip()
+        with self._lock:
+            if self._turn_scope_armed:
+                if not self._active_thread_id or req_thread != self._active_thread_id:
+                    return tracking_key, None, {"code": -32602, "message": "Tool request outside the active turn"}
+                if self._active_turn_ids and req_turn not in self._active_turn_ids:
+                    return tracking_key, None, {"code": -32602, "message": "Tool request outside the active turn"}
+            if call_id and call_id in self._active_tool_cancels:
+                return tracking_key, None, {"code": -32602, "message": "Duplicate tool call ID"}
+            cancel_event = threading.Event()
+            self._active_tool_cancels[tracking_key] = cancel_event
+            return tracking_key, cancel_event, None
+
+    def _finish_dynamic_tool_call(self, tracking_key: str, cancel_event: threading.Event) -> None:
+        with self._lock:
+            if self._active_tool_cancels.get(tracking_key) is cancel_event:
+                self._active_tool_cancels.pop(tracking_key, None)
+
     def dispatch(
         self,
         *,
@@ -161,6 +225,27 @@ class ServerRequestRouter:
         if not self.claim_request(generation, request_id):
             return None
         bound_handlers = self.snapshot_handlers()
+
+        if method in {"item/tool/call", "dynamicTool/call"} and bound_handlers.dynamic_tools is not None:
+            registry = bound_handlers.dynamic_tools
+            tracking_key, cancel_event, scope_error = self._begin_dynamic_tool_call(
+                params, fallback_key=f"__anon:{generation}:{request_id}"
+            )
+            if scope_error is not None or cancel_event is None:
+                on_reply({"id": request_id, "error": scope_error})
+                return None
+
+            def run_tool() -> None:
+                try:
+                    result = registry.execute_call(dict(params), cancel_event)
+                finally:
+                    self._finish_dynamic_tool_call(tracking_key, cancel_event)
+                if not cancel_event.is_set():
+                    on_reply({"id": request_id, "result": result})
+
+            worker = threading.Thread(target=run_tool, name=f"codex-tool-{generation}-{request_id}", daemon=True)
+            worker.start()
+            return worker
 
         def run() -> None:
             try:

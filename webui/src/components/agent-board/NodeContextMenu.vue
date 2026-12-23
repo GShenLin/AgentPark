@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   getNodeInstanceConfig,
+  openNodeInstanceNodeFolder,
   setNodeInstanceVisibility, updateNodeInstanceConfig, type NodeInstanceConfig,
 } from '../../api'
 import { getNodeInstancePath } from '../../nodePathsApi'
@@ -17,7 +18,6 @@ import NodeProfileSaveDialog from './NodeProfileSaveDialog.vue'
 import NodeKnowledgeDepositDialog from '../NodeKnowledgeDepositDialog.vue'
 import type { RegisteredRemoteWorker } from '../../remoteWorkerApi'
 const NodeGitDialog = defineAsyncComponent(() => import('../git/NodeGitDialog.vue'))
-const NodeFolderDialog = defineAsyncComponent(() => import('../NodeFolderDialog.vue'))
 
 type MenuTarget = { graphId: string; nodeId: string; nodeName?: string }
 const props = defineProps<{ activateBoard?: (graphId: string) => Promise<boolean> }>()
@@ -49,7 +49,6 @@ const changingPrivacy = ref(false)
 const remoteTarget = ref<(MenuTarget & { workerId: string; workingPath: string }) | null>(null)
 const profileTarget = ref<{ graphId: string; nodeId: string; nodeName: string } | null>(null)
 const gitTarget = ref<{ graphId: string; nodeId: string; nodeName: string } | null>(null)
-const folderTarget = ref<{ graphId: string; nodeId: string; nodeName: string; rootPath: string } | null>(null)
 const depositNodeId = ref('')
 const depositGraphId = ref('')
 function depositKnowledge() {
@@ -203,9 +202,7 @@ async function openFolder(kind: 'node' | 'work') {
   ctx.lastError.value = null
   try {
     if (kind === 'node') {
-      const { path } = await getNodeInstancePath(node.nodeId, node.graphId)
-      const nodeName = node.nodeName || ctx.nodes?.value.find(item => item.id === node.nodeId)?.name || node.nodeId
-      folderTarget.value = { graphId: node.graphId, nodeId: node.nodeId, nodeName, rootPath: path }
+      await openNodeInstanceNodeFolder(node.nodeId, node.graphId)
     } else {
       await ctx.openWorkFolder(node.nodeId)
     }
@@ -389,7 +386,6 @@ defineExpose({
   </Teleport>
   <NodeProfileSaveDialog v-if="profileTarget" v-bind="profileTarget" @close="profileTarget = null" />
   <NodeGitDialog v-if="gitTarget" v-bind="gitTarget" @close="gitTarget = null" />
-  <NodeFolderDialog v-if="folderTarget" v-bind="folderTarget" @close="folderTarget = null" />
   <RemoteWorkerPicker v-if="remoteTarget"
     :worker-id="remoteTarget.workerId" :working-path="remoteTarget.workingPath"
     @close="remoteTarget = null" @select="selectRemote" @disconnect="unlinkRemote(remoteTarget)" />

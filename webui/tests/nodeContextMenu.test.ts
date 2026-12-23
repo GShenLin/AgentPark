@@ -7,21 +7,8 @@ import { getNodeInstancePath } from '../src/nodePathsApi'
 import { copyText } from '../src/clipboard'
 import { getNodeInstanceConfig, openNodeInstanceNodeFolder } from '../src/api'
 
-const folderDialogProps: Array<Record<string, unknown>> = []
-
 vi.mock('../src/nodePathsApi', () => ({ getNodeInstancePath: vi.fn() }))
 vi.mock('../src/clipboard', () => ({ copyText: vi.fn() }))
-vi.mock('../src/components/NodeFolderDialog.vue', () => ({
-  __esModule: true,
-  default: {
-    props: ['graphId', 'nodeId', 'nodeName', 'rootPath'],
-    emits: ['close'],
-    setup(props: Record<string, unknown>) {
-      folderDialogProps.push({ ...props })
-      return () => h('div', { 'data-node-folder-dialog': 'true', 'data-root-path': props.rootPath })
-    },
-  },
-}))
 vi.mock('../src/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api')>(),
   getNodeInstanceConfig: vi.fn(),
@@ -64,7 +51,6 @@ let unmount: (() => void) | undefined
 afterEach(() => {
   unmount?.()
   unmount = undefined
-  folderDialogProps.length = 0
   vi.unstubAllGlobals()
   vi.resetAllMocks()
   setLocale('en-US')
@@ -123,7 +109,7 @@ test.each([
     vi.mocked(getNodeInstancePath).mockResolvedValue({ node_id: 'agent', graph_id: 'graph', path: 'nodes/agent' })
     vi.mocked(copyText).mockReturnValue(promise)
   } else if (action === 'openNodeFolder') {
-    vi.mocked(getNodeInstancePath).mockReturnValue(promise)
+    vi.mocked(openNodeInstanceNodeFolder).mockReturnValue(promise)
   } else {
     board[action].mockReturnValue(promise)
   }
@@ -135,32 +121,30 @@ test.each([
   await nextTick()
   expect(labels()).toContain(pendingZh)
 
-  resolve(action === 'openNodeFolder' ? { node_id: 'agent', graph_id: 'graph', path: 'E:/memories/graph/agent' } : undefined)
+  resolve(action === 'openNodeFolder'
+    ? { ok: true, node_id: 'agent', graph_id: 'graph', path: 'E:/memories/graph/agent', source: 'node_folder' }
+    : undefined)
   await promise
   await nextTick()
   expect(labels()).toEqual([])
   if (action === 'openNodeFolder') {
-    await vi.waitFor(() => expect(folderDialogProps).toEqual([
-      { graphId: 'graph', nodeId: 'agent', nodeName: 'Agent One', rootPath: 'E:/memories/graph/agent' },
-    ]))
-    expect(openNodeInstanceNodeFolder).not.toHaveBeenCalled()
+    expect(openNodeInstanceNodeFolder).toHaveBeenCalledExactlyOnceWith('agent', 'graph')
+    expect(getNodeInstancePath).not.toHaveBeenCalled()
   }
 })
 
-test('opens the in-app folder view from the sidebar without navigating or launching system explorer', async () => {
+test('opens the agent folder in the system explorer from the sidebar without navigating', async () => {
   vi.mocked(getNodeInstanceConfig).mockResolvedValue({
     node: { node_id: 'agent', type_id: 'agent_node', graph_id: 'other' }, version: 1,
   })
-  vi.mocked(getNodeInstancePath).mockResolvedValue({
-    node_id: 'agent', graph_id: 'other', path: 'E:/memories/other/agent',
+  vi.mocked(openNodeInstanceNodeFolder).mockResolvedValue({
+    ok: true, node_id: 'agent', graph_id: 'other', path: 'E:/memories/other/agent', source: 'node_folder',
   })
   const board = await openMenu({ graphId: 'other', nodeName: 'Other agent' })
   click('Open agent folder')
-  await vi.waitFor(() => expect(folderDialogProps).toEqual([
-    { graphId: 'other', nodeId: 'agent', nodeName: 'Other agent', rootPath: 'E:/memories/other/agent' },
-  ]))
-  expect(getNodeInstancePath).toHaveBeenCalledExactlyOnceWith('agent', 'other')
-  expect(openNodeInstanceNodeFolder).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(labels()).toEqual([]))
+  expect(openNodeInstanceNodeFolder).toHaveBeenCalledExactlyOnceWith('agent', 'other')
+  expect(getNodeInstancePath).not.toHaveBeenCalled()
   expect(board.activateBoard).not.toHaveBeenCalled()
 })
 
@@ -168,11 +152,10 @@ test('localizes open-node-folder errors without losing the underlying detail', a
   const board = await openMenu()
   setLocale('zh-CN')
   await nextTick()
-  vi.mocked(getNodeInstancePath).mockRejectedValue(new Error('folder missing'))
+  vi.mocked(openNodeInstanceNodeFolder).mockRejectedValue(new Error('folder missing'))
 
   click('打开智能体目录')
   await vi.waitFor(() => expect(board.lastError.value).toBe('打开智能体目录失败：folder missing'))
-  expect(folderDialogProps).toEqual([])
 })
 
 test('localizes the copy-path error without losing the underlying detail', async () => {

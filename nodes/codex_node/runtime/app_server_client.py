@@ -9,14 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from src.harness.codex_executable import resolve_executable
+from .dynamic_tools import serialize_app_server_message
 from .server_process import ServerProcess
 from .server_requests import CodexServerRequestHandlers, ServerRequestRouter
 from .thread_params import (
-    CodexThreadStartResult,
-    build_thread_start_params,
-    list_threads_paginated,
-    parse_thread_start_result,
-    read_thread_snapshot,
+    CodexThreadStartResult, build_thread_start_params, list_threads_paginated,
+    parse_thread_start_result, read_thread_snapshot,
 )
 from .active_turn import reattach_active_turn, run_active_turn
 
@@ -116,6 +114,18 @@ class CodexAppServerClient:
     def set_server_request_handlers(self, handlers: CodexServerRequestHandlers | None) -> None:
         self._request_router.set_handlers(handlers)
 
+    def set_active_turn(self, thread_id: str | None, turn_ids: set[str] | frozenset[str] | None = None) -> None:
+        self._request_router.set_active_turn(thread_id, turn_ids)
+
+    def clear_active_turn(self) -> None:
+        self._request_router.clear_active_turn()
+
+    def cancel_dynamic_tool_call(self, call_id: str) -> None:
+        self._request_router.cancel_tool_call(call_id)
+
+    def cancel_all_dynamic_tool_calls(self) -> None:
+        self._request_router.cancel_all_tool_calls()
+
     def start_thread_with_result(
         self,
         *,
@@ -192,47 +202,22 @@ class CodexAppServerClient:
         return read_thread_snapshot(self.request, thread_id, error_type=CodexAppServerError)
 
     def run_turn(
-        self,
-        thread_id: str,
-        text: str,
-        *,
-        event_handler: Callable[[dict[str, Any]], None] | None = None,
-        cancel_source: object = None,
-        consume_user_inputs=None,
-        on_turn_started: Callable[[str], None] | None = None,
+        self, thread_id: str, text: str, *, event_handler: Callable[[dict[str, Any]], None] | None = None,
+        cancel_source: object = None, consume_user_inputs=None, on_turn_started: Callable[[str], None] | None = None,
     ) -> str:
         return run_active_turn(
-            self,
-            thread_id,
-            text,
-            error_type=CodexAppServerError,
-            event_handler=event_handler,
-            cancel_source=cancel_source,
-            consume_user_inputs=consume_user_inputs,
-            on_turn_started=on_turn_started,
+            self, thread_id, text, error_type=CodexAppServerError, event_handler=event_handler,
+            cancel_source=cancel_source, consume_user_inputs=consume_user_inputs, on_turn_started=on_turn_started,
         )
 
     def reattach_turn(
-        self,
-        thread_id: str,
-        thread_snapshot: dict[str, Any],
-        text: str = "",
-        *,
-        event_handler: Callable[[dict[str, Any]], None] | None = None,
-        cancel_source: object = None,
-        consume_user_inputs=None,
-        on_turn_started: Callable[[str], None] | None = None,
+        self, thread_id: str, thread_snapshot: dict[str, Any], text: str = "", *,
+        event_handler: Callable[[dict[str, Any]], None] | None = None, cancel_source: object = None,
+        consume_user_inputs=None, on_turn_started: Callable[[str], None] | None = None,
     ) -> str:
         return reattach_active_turn(
-            self,
-            thread_id,
-            thread_snapshot,
-            text=text,
-            error_type=CodexAppServerError,
-            event_handler=event_handler,
-            cancel_source=cancel_source,
-            consume_user_inputs=consume_user_inputs,
-            on_turn_started=on_turn_started,
+            self, thread_id, thread_snapshot, text=text, error_type=CodexAppServerError, event_handler=event_handler,
+            cancel_source=cancel_source, consume_user_inputs=consume_user_inputs, on_turn_started=on_turn_started,
         )
 
     def is_alive(self) -> bool:
@@ -244,6 +229,7 @@ class CodexAppServerClient:
                 return
             self._closed = True
             self._generation += 1
+        self._request_router.cancel_all_tool_calls()
         self._server_process.close()
         self._fail_pending("Codex app-server closed.")
         for worker in (self._stdout_thread, self._stderr_thread):
@@ -365,8 +351,10 @@ class CodexAppServerClient:
         stdin = self._proc.stdin
         if stdin is None or self._proc.poll() is not None:
             raise CodexAppServerError(f"Codex app-server is not running. {self._stderr_summary()}")
-        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-        encoded = line.encode("utf-8")
+        try:
+            encoded = serialize_app_server_message(payload)
+        except ValueError as exc:
+            raise CodexAppServerError(str(exc)) from exc
         with self._write_lock:
             stdin.write(encoded)
             stdin.flush()
