@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.file_transaction import atomic_write_text
@@ -27,6 +27,41 @@ DEFAULT_SESSION_ID = "default"
 UNTITLED_SESSION = "新会话"
 AUTO_TITLE_LIMIT = 48
 SESSION_NODE_TYPES = frozenset({"agent_node", "codex_node", "acp_agent_node"})
+SessionCategory = Literal["default", "group"]
+GROUP_SESSION_SOURCES = frozenset({
+    "group_task", "group_notice", "group_task_feedback", "group_task_help",
+})
+GROUP_SESSION_TITLE_PREFIXES = (
+    "组任务：", "组任务:",
+    "组汇报：", "组汇报:",
+    "组求助：", "组求助:",
+    "组异常：", "组异常:",
+    "[组长任务指派]",
+    "[组员任务结果反馈]",
+    "[组员中途求助]",
+    "[组长协助回复]",
+)
+
+
+def session_category_for_source(source: str | None) -> SessionCategory:
+    return "group" if source in GROUP_SESSION_SOURCES else "default"
+
+
+def session_category(session: dict) -> SessionCategory:
+    explicit = session.get("category")
+    if explicit in ("default", "group"):
+        return explicit
+    if session.get("id") != DEFAULT_SESSION_ID:
+        title = str(session.get("title") or "").strip()
+        if title.startswith(GROUP_SESSION_TITLE_PREFIXES):
+            return "group"
+    return "default"
+
+
+def _session_partition(session: dict) -> str:
+    if session["archived"]:
+        return "archived"
+    return session_category(session)
 
 
 class SessionCompletionCursor(TypedDict):
@@ -88,7 +123,8 @@ def write_session(config_path: str, document: dict) -> dict:
 
 
 def create_session(config_path: str, title: str | None, *, accepts_implicit: bool = False,
-                   session_id: str | None = None, group_chat_id: str | None = None) -> dict:
+                   session_id: str | None = None, group_chat_id: str | None = None,
+                   category: SessionCategory | None = None) -> dict:
     document = {
         "id": session_id or uuid4().hex,
         "title": UNTITLED_SESSION if title is None else title,
@@ -100,6 +136,8 @@ def create_session(config_path: str, title: str | None, *, accepts_implicit: boo
         document["accepts_implicit"] = True
     if group_chat_id is not None:
         document["group_chat_id"] = group_chat_id
+    if category is not None:
+        document["category"] = category
     return write_session(config_path, document)
 
 
@@ -122,16 +160,18 @@ def has_unread_session(config_path: str, state: dict | None = None) -> bool:
 
 
 def admit_task_session(config_path: str, title: str, idempotency_key: str,
-                       *, group_chat_id: str | None = None) -> dict:
+                       *, group_chat_id: str | None = None,
+                       category: SessionCategory | None = None) -> dict:
     """Called under the queue lock for a new delivery or a replay of a durable task."""
     session_key = f"agentpark:group-chat:{group_chat_id}" if group_chat_id is not None else idempotency_key
     if not session_key:
-        return create_session(config_path, title)
+        return create_session(config_path, title, category=category)
     session_id = uuid5(NAMESPACE_URL, session_key).hex
     try:
         document = _read_document(config_path, session_id)
     except SessionNotFound:
-        return create_session(config_path, title, session_id=session_id, group_chat_id=group_chat_id)
+        return create_session(config_path, title, session_id=session_id,
+                              group_chat_id=group_chat_id, category=category)
     if document["archived"]:
         raise SessionArchived("node session is archived")
     return document
@@ -230,7 +270,7 @@ def move_session(config_path: str, session_id: str, anchor_id: str, after: bool)
     by_id = {row["id"]: row for row in rows}
     if session_id not in by_id or anchor_id not in by_id:
         raise SessionNotFound("node session not found")
-    if session_id == anchor_id or by_id[session_id]["archived"] != by_id[anchor_id]["archived"]:
+    if session_id == anchor_id or _session_partition(by_id[session_id]) != _session_partition(by_id[anchor_id]):
         raise ValueError("请选择同一分区内的另一条会话")
     order = [key for key in by_id if key != session_id]
     order.insert(order.index(anchor_id) + int(after), session_id)

@@ -3,9 +3,12 @@ import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
 
+from src.node_storage.node_session_store import create_session
+from src.node_storage.runtime_paths import _get_graphs_dir, _get_uploads_dir
 from src.peer_network.connections import Link
 from src.peer_network.contracts import PeerGrant
 from src.web_backend import WebBackendFacade
@@ -140,3 +143,137 @@ def test_native_window_requires_direct_local_origin_and_a_working_peer_board(mon
         assert result.status_code == 409
         assert "对方电脑更新并重启" in result.json()["detail"]
     launch.assert_not_called()
+
+
+def test_paired_board_previews_shared_node_files_while_blocking_secrets_and_unshared_paths(monkeypatch, tmp_path):
+    app, service = paired_backend(monkeypatch, tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234))
+
+    project_dir = tmp_path / "game_project"
+    project_dir.mkdir()
+    design_doc = project_dir / "Docs" / "spec.md"
+    design_doc.parent.mkdir(parents=True)
+    design_doc.write_text("# Spec\nhello", encoding="utf-8")
+
+    outside_secret = tmp_path.parent / f"outside_secret_{tmp_path.name}.txt"
+    outside_secret.write_text("top-secret", encoding="utf-8")
+    auth_secret = tmp_path / ".auth" / "peer-network" / "identity.json"
+    auth_secret.parent.mkdir(parents=True, exist_ok=True)
+    auth_secret.write_text('{"private_key": "secret"}', encoding="utf-8")
+    provider_secret = tmp_path / "config" / "modelProvider.json"
+    provider_secret.parent.mkdir(parents=True, exist_ok=True)
+    provider_secret.write_text('{"api_key": "secret"}', encoding="utf-8")
+
+    try:
+        for graph in ("default", "shared"):
+            assert client.post(f"/api/graphs/{graph}", json={
+                "graph": {"id": graph, "name": graph, "output_routes": {}},
+            }).status_code == 200
+        assert client.post("/api/nodes/instances", json={
+            "node_id": "target", "type_id": "agent_node", "name": "Target",
+            "graph_id": "shared",
+        }).status_code == 200
+        assert client.post("/api/nodes/instances/target/config?graph_id=shared", json={
+            "fields": {"working_path": str(project_dir)},
+        }).status_code == 200
+        assert client.post("/api/nodes/instances", json={
+            "node_id": "private_node", "type_id": "agent_node", "name": "Private",
+            "graph_id": "shared",
+        }).status_code == 200
+        assert client.patch("/api/nodes/instances/private_node/visibility?graph_id=shared",
+                            json={"private": True}).status_code == 200
+        assert client.post("/api/nodes/instances", json={
+            "node_id": "unshared_node", "type_id": "agent_node", "name": "Unshared",
+            "graph_id": "default",
+        }).status_code == 200
+
+        graphs_dir = _get_graphs_dir()
+        node_config = f"{graphs_dir}/shared/target/config.json"
+        regular_session = create_session(node_config, "Visible Session")
+        group_session = create_session(node_config, "Group Session", group_chat_id="g1")
+
+        tool_image_bytes = b"\xff\xd8\xff\xe0test-jpeg"
+        tool_image = (
+            f"{graphs_dir}/shared/target/sessions/{regular_session['id']}/tool_images/shot.jpg"
+        )
+        group_image = (
+            f"{graphs_dir}/shared/target/sessions/{group_session['id']}/tool_images/group.jpg"
+        )
+        private_node_file = f"{graphs_dir}/shared/private_node/note.md"
+        unshared_file = f"{graphs_dir}/default/unshared_node/note.md"
+        upload_file = f"{_get_uploads_dir()}/message-composer/photo.png"
+        groups_db = f"{graphs_dir}/shared/groups.sqlite3"
+        draft_file = f"{graphs_dir}/shared/target/composer-draft.json"
+
+        for file_path, payload in (
+            (tool_image, tool_image_bytes),
+            (group_image, tool_image_bytes),
+            (private_node_file, b"private-note"),
+            (unshared_file, b"unshared-note"),
+            (upload_file, b"\x89PNGupload"),
+            (groups_db, b"sqlite"),
+            (draft_file, b'{"draft":"secret"}'),
+        ):
+            from pathlib import Path
+            p = Path(file_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(payload)
+
+        def board_raw(full_path, expected=200):
+            response = client.post(f"/api/peers/{PEER}/call", json={
+                "operation": "board_http", "http": {"method": "GET", "path": full_path},
+            })
+            assert response.status_code == 200, response.text
+            reply = response.json()
+            body = base64.b64decode(reply["body"])
+            assert reply["status"] == expected, (full_path, reply["status"], body)
+            return body, reply["headers"]
+
+        def file_url(endpoint, **params):
+            return f"/api/files/{endpoint}?{urlencode(params)}"
+
+        # Writable paired peer scoped to graph_ids=["shared"].
+        service.store.grants[PEER] = PeerGrant(peer_id=PEER, name="Scoped", graph_ids=["shared"])
+
+        preview_body, _ = board_raw(file_url("preview", path=tool_image, node_id="target", graph_id="shared"))
+        preview = json.loads(preview_body)
+        assert preview["kind"] == "image" and preview["can_open_containing_folder"] is False
+
+        raw_body, raw_headers = board_raw(file_url("raw", path=tool_image, node_id="target", graph_id="shared"))
+        assert raw_body == tool_image_bytes and raw_headers["content-type"] == "image/jpeg"
+
+        upload_body, _ = board_raw(file_url("raw", path=upload_file, node_id="target", graph_id="shared"))
+        assert upload_body == b"\x89PNGupload"
+        assert board_raw("/memories/uploads/message-composer/photo.png")[0] == b"\x89PNGupload"
+        assert board_raw(f"/memories/shared/target/sessions/{regular_session['id']}/tool_images/shot.jpg")[0] == tool_image_bytes
+        board_raw("/memories/default/unshared_node/note.md", expected=404)
+
+        spec_preview = json.loads(board_raw(file_url("preview", path="Docs/spec.md", node_id="target", graph_id="shared"))[0])
+        assert spec_preview["kind"] == "text" and spec_preview["content"] == "# Spec\nhello"
+        spec_abs = json.loads(board_raw(file_url("preview", path=str(design_doc), node_id="target", graph_id="shared"))[0])
+        assert spec_abs["content"] == "# Spec\nhello"
+        spec_read = json.loads(board_raw(file_url("read", path="Docs/spec.md", node_id="target", graph_id="shared"))[0])
+        assert spec_read["content"] == "# Spec\nhello"
+
+        # Secrets, arbitrary host files, traversal, private stores, drafts, and unshared graphs are rejected.
+        board_raw(file_url("read", path=".auth/peer-network/identity.json"), expected=403)
+        board_raw(file_url("raw", path=str(auth_secret), node_id="target", graph_id="shared"), expected=403)
+        board_raw(file_url("raw", path=str(provider_secret), node_id="target", graph_id="shared"), expected=403)
+        board_raw(file_url("raw", path=str(outside_secret), node_id="target", graph_id="shared"), expected=403)
+        board_raw(file_url("preview", path=f"../../{outside_secret.name}", node_id="target", graph_id="shared"), expected=403)
+        board_raw(file_url("raw", path=unshared_file, node_id="target", graph_id="shared"), expected=404)
+        board_raw(file_url("raw", path=groups_db, node_id="target", graph_id="shared"), expected=404)
+        board_raw(file_url("raw", path=draft_file, node_id="target", graph_id="shared"), expected=404)
+
+        # Read-only paired peer can still preview/load visible session tool images & uploads,
+        # but cannot read private nodes or group-chat sessions.
+        service.store.grants[PEER] = PeerGrant(peer_id=PEER, name="Viewer", graph_ids=["shared"], read_only=True)
+        ro_preview = json.loads(board_raw(file_url("preview", path=tool_image, node_id="target", graph_id="shared"))[0])
+        assert ro_preview["kind"] == "image"
+        assert board_raw(file_url("raw", path=tool_image, node_id="target", graph_id="shared"))[0] == tool_image_bytes
+        assert board_raw(file_url("raw", path=upload_file, node_id="target", graph_id="shared"))[0] == b"\x89PNGupload"
+        board_raw(file_url("raw", path=group_image, node_id="target", graph_id="shared"), expected=404)
+        board_raw(file_url("raw", path=private_node_file, node_id="target", graph_id="shared"), expected=404)
+    finally:
+        if outside_secret.exists():
+            outside_secret.unlink()

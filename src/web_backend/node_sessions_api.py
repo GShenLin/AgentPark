@@ -21,7 +21,7 @@ from src.node_storage.node_session_drafts import DraftConflict, DraftSnapshot, S
 from src.node_storage.node_session_turns import inflight_sessions, session_state
 from src.node_storage.node_session_store import (
     DEFAULT_SESSION_ID, SESSION_NODE_TYPES, SessionArchived, SessionNotFound, create_session,
-    list_sessions, live_target, move_session, read_session, session_directory,
+    list_sessions, live_target, move_session, read_session, session_category, session_directory,
     session_id_for_item, title_session_from_history, unread_completion, write_session,
 )
 from .request_access import has_owner_access
@@ -72,6 +72,7 @@ def _active_turn(state: dict, session_id: str) -> str:
 
 def _session_view(document: dict, processing: bool) -> dict:
     return {**{key: document[key] for key in ("id", "title", "created_at", "archived")},
+            "category": session_category(document),
             "title_source": document.get("title_source"), "processing": processing,
             "unread_completion_id": unread_completion(document),
             "read_completion_cursor": document.get("read_completion_cursor")}
@@ -123,7 +124,7 @@ class NodeSessionsApi(HostBoundService):
 
     def create_node_session(self, node_id: str, payload: dict, graph_id: str = "", request: Request = None):
         graph, node, path = self._session_context(node_id, graph_id, request)
-        session = create_session(path, _title(payload["title"]) if "title" in payload else None)
+        session = create_session(path, _title(payload["title"]) if "title" in payload else None, category="default")
         self._sessions_changed(graph, node)
         return _session_view(session, False)
 
@@ -191,6 +192,7 @@ class NodeSessionsApi(HostBoundService):
             nonlocal result
             document = _session(path, session_id)
             if "title" in payload:
+                document["category"] = session_category(document)
                 document["title"] = _title(payload["title"])
                 document["title_source"] = "manual"
             if "archived" in payload:

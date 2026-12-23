@@ -203,3 +203,77 @@ def test_session_deposit_and_archive_clear_are_isolated_and_retryable(queue_app,
     assert after["body"] == snapshot["body"] and after["live_source"] is None
     assert client.post("/api/graphs/work/emit", json={"from_id": "node", "payload": "new input"}).is_success
     assert runtime_state_memory_store.snapshot(path)["pending"][0]["session_id"] not in {"default", first}
+
+
+def test_group_session_category_partitioning_rename_copy_and_move(queue_app):
+    from src.node_storage.node_session_store import create_session, read_session, write_session
+
+    client, app, path = queue_app
+    core = app.state.test_core
+    runtime_state_memory_store.replace(path, {"state": "idle"})
+
+    manual_prefixed = create(client, "组任务：手动创建的普通会话")
+    regular = create(client, "普通对话")
+
+    enqueued_task = core.node_ops.enqueue_session_task(
+        "node",
+        {"payload": "执行任务", "source": "group_task", "idempotency_key": "gt-1"},
+        graph_id="work",
+        title="组任务：代码复核",
+    )["session_id"]
+    enqueued_help = core.node_ops.enqueue_session_task(
+        "node",
+        {"payload": "组员求助", "source": "group_task_help", "idempotency_key": "gh-1"},
+        graph_id="work",
+        title="组求助：实机卡点",
+    )["session_id"]
+    legacy_report = create_session(path, "组汇报：旧版本遗留汇报")["id"]
+    legacy_error = create_session(path, "组异常：旧版本遗留异常")["id"]
+    legacy_bracket = create_session(path, "[组长任务指派] 任务 ID: abc")["id"]
+    # Default session must stay default even if its title begins with a group prefix.
+    default_doc = read_session(path, "default")
+    default_doc["title"] = "组任务：默认会话测试"
+    write_session(path, default_doc)
+
+    def by_id():
+        rows = client.get(URL, params=GRAPH).raise_for_status().json()["sessions"]
+        return {row["id"]: row for row in rows}
+
+    rows = by_id()
+    assert rows["default"]["category"] == "default"
+    assert rows[manual_prefixed]["category"] == "default"
+    assert rows[regular]["category"] == "default"
+    assert rows[enqueued_task]["category"] == "group"
+    assert rows[enqueued_help]["category"] == "group"
+    assert rows[legacy_report]["category"] == "group"
+    assert rows[legacy_error]["category"] == "group"
+    assert rows[legacy_bracket]["category"] == "group"
+
+    # Renaming preserves each session's category rather than reclassifying by new title.
+    renamed_group = client.patch(f"{URL}/{legacy_report}", params=GRAPH, json={"title": "武轩复盘"}).raise_for_status().json()
+    assert renamed_group["category"] == "group"
+    renamed_regular = client.patch(f"{URL}/{regular}", params=GRAPH, json={"title": "组汇报：个人笔记"}).raise_for_status().json()
+    assert renamed_regular["category"] == "default"
+
+    # Copying a group session creates a regular interactive session.
+    runtime_state_memory_store.replace(path, {"state": "idle"})
+    copied = client.post(f"{URL}/{enqueued_task}/copy", params=GRAPH).raise_for_status().json()
+    assert copied["category"] == "default"
+
+    # Drag/reorder is allowed within group sessions, blocked across regular <-> group partitions.
+    assert client.post(
+        f"{URL}/{enqueued_task}/move", params=GRAPH, json={"anchor_id": legacy_report, "position": "after"},
+    ).status_code == 200
+    assert client.post(
+        f"{URL}/{enqueued_task}/move", params=GRAPH, json={"anchor_id": regular, "position": "before"},
+    ).status_code == 409
+
+    # Archiving moves a group session into the archived partition; restoring brings it back to group.
+    archive(client, enqueued_task)
+    archive(client, regular)
+    assert client.post(
+        f"{URL}/{enqueued_task}/move", params=GRAPH, json={"anchor_id": regular, "position": "after"},
+    ).status_code == 200
+    restored = client.patch(f"{URL}/{enqueued_task}", params=GRAPH, json={"archived": False}).raise_for_status().json()
+    assert restored["archived"] is False and restored["category"] == "group"
+

@@ -3,8 +3,10 @@ import type { MessageResource } from './composables/messageAttachments'
 import type { LiveResponseState } from './liveResponses'
 
 export type SessionCompletionCursor = { generation: string; sequence: number }
+export type SessionCategory = 'default' | 'group'
 export type NodeSession = {
   id: string; title: string; created_at: string; archived: boolean
+  category?: SessionCategory
   title_source: 'pending' | 'automatic' | 'manual' | null
   processing: boolean
   unread_completion_id: string | null
