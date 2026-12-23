@@ -243,6 +243,84 @@ def test_ark_login_requires_cli_without_creating_an_unlinked_account(isolated_en
     assert list_accounts("doubao") == []
 
 
+def test_ark_legacy_expired_oidc_account_reports_clear_reauth_error_without_network(isolated_env, monkeypatch):
+    from src.providers.curl_transport import CurlHttpTransport
+
+    monkeypatch.setattr(
+        CurlHttpTransport,
+        "request",
+        lambda *args, **kwargs: pytest.fail("Legacy Volcengine OIDC refresh endpoint must not be called"),
+    )
+    identity = "trn:iam::2102879424:root"
+    save_account(
+        "doubao",
+        kind="oauth",
+        credential={
+            "accessToken": "expired-access",
+            "idToken": "expired-id",
+            "refreshToken": "invalid-refresh",
+            "clientId": "trn:signin:::devtools/same-device",
+            "expiresAt": 1,
+            "identity": identity,
+            "name": "FireChicken",
+            "accountId": "2102879424",
+            "trn": identity,
+            "authMethod": "sso",
+        },
+        identity=identity,
+        alias="FireChicken",
+    )
+
+    status = service.provider_status("doubao")
+    assert status["authorized"] is False
+    assert "未关联本机 Ark CLI 配置" in status["error"]
+    assert "refresh_token" not in status["error"]
+
+    with pytest.raises(ark_cli.ArkOAuthError, match="未关联本机 Ark CLI 配置"):
+        resolve_provider_request_credentials({
+            "type": "doubao",
+            "authMode": "oauth",
+            "authProvider": "doubao",
+            "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+        })
+
+
+def test_ark_oauth_account_with_api_key_ignores_stale_oidc_fields(isolated_env, monkeypatch):
+    from src.providers.curl_transport import CurlHttpTransport
+
+    monkeypatch.setattr(
+        CurlHttpTransport,
+        "request",
+        lambda *args, **kwargs: pytest.fail("Volcengine OIDC refresh endpoint must not be called"),
+    )
+    identity = "trn:iam::2102879424:root"
+    save_account(
+        "doubao",
+        kind="oauth",
+        credential={
+            "refreshToken": "stale-refresh",
+            "expiresAt": 1,
+            "identity": identity,
+            "trn": identity,
+            "apiKey": "ark-direct-key-123",
+        },
+        identity=identity,
+        alias="FireChicken",
+    )
+
+    status = service.provider_status("doubao")
+    assert status["authorized"] is True
+    assert status["error"] == ""
+
+    creds = resolve_provider_request_credentials({
+        "type": "doubao",
+        "authMode": "oauth",
+        "authProvider": "doubao",
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/v3/",
+    })
+    assert creds.headers == {"Authorization": "Bearer ark-direct-key-123"}
+
+
 def test_ark_and_doubao_clis_registered_in_harness_registry_and_managed_argv_preferred(monkeypatch):
     from src.harness.registry import DESCRIPTORS, INSTALLATIONS, descriptor
 

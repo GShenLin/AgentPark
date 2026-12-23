@@ -13,7 +13,7 @@ from src.provider_auth.kimi_oauth import refresh_authorization as refresh_kimi_a
 from src.provider_auth.xai_oauth import refresh_authorization as refresh_xai_authorization
 from src.provider_auth.anthropic_oauth import refresh_authorization as refresh_anthropic_authorization
 from src.provider_auth.deepseek_oauth import read_account_credential as read_deepseek_account_credential
-from src.provider_auth.ark_oidc_credentials import resolve_doubao_oauth_api_key
+from src.provider_auth.ark_oauth import resolve_doubao_oauth_api_key
 from src.responses_provider_config import validate_responses_provider_config
 from src.provider_order import provider_ids_in_display_order
 from src.provider_models import provider_model_ids

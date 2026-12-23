@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from src.provider_auth_contracts import register_credentials_resolver
 
 from .codex_oauth import RESPONSES_BASE_URL, refresh_authorization as refresh_openai
-from .ark_oidc_credentials import resolve_doubao_oauth_api_key
+from .ark_oauth import resolve_doubao_oauth_api_key
 from .deepseek_oauth import read_account_credential as read_deepseek_account
 from .google_adc import resolve_vertex_adc_request
 from .kimi_oauth import refresh_authorization as refresh_kimi

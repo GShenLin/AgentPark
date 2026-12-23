@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 import time
 
-from . import anthropic_oauth, ark_oauth, ark_oidc_credentials, codex_oauth, deepseek_oauth, kimi_oauth, xai_oauth
+from . import anthropic_oauth, ark_oauth, codex_oauth, deepseek_oauth, kimi_oauth, xai_oauth
 from .ark_cli import ArkOAuthError
 from .store import (
     AuthStoreError,
@@ -42,16 +42,17 @@ def provider_status(provider: str) -> dict:
     if active and active["kind"] == "oauth":
         try:
             credential = get_account(provider_id, active["id"])
-            expires_at = int((credential.credential if credential else {}).get("expiresAt") or 0)
-            if expires_at and expires_at <= int(time.time()) + 300:
-                if provider_id == "kimi":
-                    kimi_oauth.refresh_authorization(account_id=active["id"])
-                elif provider_id == "xai":
-                    xai_oauth.refresh_authorization(account_id=active["id"])
-                elif provider_id == "anthropic":
-                    anthropic_oauth.refresh_authorization(account_id=active["id"])
-                elif provider_id == "doubao":
-                    ark_oidc_credentials.refresh_authorization(account_id=active["id"])
+            if provider_id == "doubao":
+                ark_oauth.validate_ark_oauth_account(credential)
+            else:
+                expires_at = int((credential.credential if credential else {}).get("expiresAt") or 0)
+                if expires_at and expires_at <= int(time.time()) + 300:
+                    if provider_id == "kimi":
+                        kimi_oauth.refresh_authorization(account_id=active["id"])
+                    elif provider_id == "xai":
+                        xai_oauth.refresh_authorization(account_id=active["id"])
+                    elif provider_id == "anthropic":
+                        anthropic_oauth.refresh_authorization(account_id=active["id"])
         except (
             AuthStoreError,
             anthropic_oauth.AnthropicOAuthError,
