@@ -127,20 +127,20 @@ def test_pan_attack_aligns_only_after_camera_turn():
 
 def test_track_runaway_guard_catches_non_converging_spin_and_resets_on_center():
     acc = 0.0
-    for _ in range(10):
+    for _ in range((int(MAX_TRACK_RUNAWAY_COUNTS) - 1) // 180):
         acc, aborted = update_track_runaway(acc, 180, 0.45)
         assert not aborted
-    # Target converges near center -> resets runaway accumulator.
-    acc, aborted = update_track_runaway(acc, 80, 0.12)
+    # Inside the hysteresis band, tracking neither adds to nor resets the turn.
+    assert acc > 0
+    assert update_track_runaway(acc, 80, 0.12) == (acc, False)
+    acc, aborted = update_track_runaway(acc, 80, 0.11)
     assert acc == 0.0 and not aborted
 
-    # Screen-locked target that never converges past 0.24 aborts at threshold.
-    aborted = False
-    for _ in range(25):
-        acc, aborted = update_track_runaway(acc, 120, 0.40)
-        if aborted:
-            break
-    assert aborted and abs(acc) >= MAX_TRACK_RUNAWAY_COUNTS
+    # A screen-locked target aborts exactly at the configured threshold.
+    acc, aborted = update_track_runaway(acc, int(MAX_TRACK_RUNAWAY_COUNTS) - 1, 0.40)
+    assert not aborted
+    acc, aborted = update_track_runaway(acc, 1, 0.14)
+    assert aborted and acc == MAX_TRACK_RUNAWAY_COUNTS
 
 
 def test_full_profession_controls_authorized_in_gameplay_and_live_schema():

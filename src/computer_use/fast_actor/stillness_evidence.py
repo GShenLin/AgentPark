@@ -145,6 +145,8 @@ def stillness_record(event: dict, *, interval: str, controls: list[str],
             record['yielded'] = dict(interval_yielded)
     if event.get('yaw'):
         record['stillness_yaw'] = event['yaw']
+    if event.get('inspection'):
+        record['inspection'] = True
     if event.get('sector_flow_px') is not None:
         record['sector_flow_px'] = list(event['sector_flow_px'])
     elif state.get('sector_flow_px') is not None:

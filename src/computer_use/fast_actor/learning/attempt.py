@@ -83,8 +83,16 @@ class Attempt:
 
     def bind(self, scope):
         self.episode = self.strategy.begin((scope.area.width, scope.area.height), scope.controls, self.options.resource)
-        if self.strategy.default_guard is not None:
-            self.episode.short.standby_guard = self.strategy.default_guard
+        saved_guard = self.strategy.default_guard
+        if saved_guard is not None:
+            missing = saved_guard.controls.difference(scope.controls)
+            if missing:
+                self.instructions += (
+                    f'\nSaved guard inactive for this run. Missing controls: {sorted(missing)}. '
+                    'Choose a supported response using the current bindings.'
+                )
+            else:
+                self.episode.short.standby_guard = saved_guard
         if self.archive:
             self.episode.damage.persist = self.archive.record_impacts
             refuted = frozenset(self.strategy.detectors.motor.refuted_impacts)
@@ -392,7 +400,7 @@ class Attempt:
             args['in_combat'] = False
         return prompt, args
 
-    def resolve(self, decision, drive, scope, advisor, advice_scope):
+    def resolve(self, decision, drive, scope, advisor, advice_scope, *, local_obstruction=False):
         if decision.arm_now:
             if not set(decision.arm_now).issubset(self.signals):
                 raise LiveDecisionError('Unavailable archived signal ID.')
@@ -435,7 +443,7 @@ class Attempt:
                                              context={'directions': self.directions})
             alternate.authorize(scope)
             branch = (perf_counter()-self.current.captured <= 10
-                      and advisor.obstruction_ready(receipt, advice_scope))
+                      and (local_obstruction or advisor.obstruction_ready(receipt, advice_scope)))
             if branch:
                 drive = alternate
         return drive, branch
@@ -465,7 +473,7 @@ class Attempt:
                 carried_guard = decision.guard
                 allow_experiment = True
                 combat_active = True
-            elif decision and not decision.defer_guard and not in_traversal:
+            elif decision and not decision.menu_control and not decision.defer_guard and not in_traversal:
                 if measuring or combat_intent or combat_continuation:
                     carried_guard = short.guard or short.standby_guard
                     carried_standby = carried_guard is not None
@@ -481,7 +489,8 @@ class Attempt:
             short.publish(generation, decision.trial if decision else None,
                           guard=carried_guard,
                           allow_experiment=allow_experiment,
-                          allow_prompt=bool(decision and not decision.defer_prompt and not in_traversal),
+                          allow_prompt=bool(decision and not decision.menu_control
+                                            and not decision.defer_prompt and not in_traversal),
                           intercept=decision.intercept if decision else None,
                           on_loss=decision.on_loss if decision else None,
                           captured_ms=self.last_view_ms, measuring=measuring,

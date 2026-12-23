@@ -10,6 +10,9 @@ from src.runtime_cancellation import CancellationRequested
 from ..realtime.drive import LIVE_FRAME_GAP_TOLERANCE
 from ..realtime.player_evidence import compact_actions
 from ..realtime.travel import timing_hint
+from ..realtime.scene_expansion import matches_view
+from .navigation_evidence import repeated_obstruction
+from .navigation_recovery import NavigationRecovery
 from .progress import Image
 from .stillness_evidence import (
     STILLNESS_HISTORY_WINDOW,
@@ -46,6 +49,8 @@ class ObservationHistory:
         self.previous = None
         self.previous_seq = None
         self._prev_gray: np.ndarray | None = None
+        self.blocked_keys: tuple[str, ...] = ()
+        self.recovery = NavigationRecovery()
         self._intervals: deque[dict] = deque(maxlen=STILLNESS_HISTORY_WINDOW)
         self._stillness_by_key: dict[tuple[int | None, int], dict] = {}
         self._aligned_stillness_keys: set[tuple[int | None, int]] = set()
@@ -159,6 +164,7 @@ class ObservationHistory:
         else:
             curr_gray = sample_small_gray(frame, raw_image, self.view)
             diff_gt8 = frame_diff_gt8(self._prev_gray, curr_gray)
+        same_background = not measuring and matches_view(self._prev_gray, curr_gray)
         self._prev_gray = curr_gray
         controls = state['dispatched']
         relative_counts = state['relative_counts']
@@ -206,6 +212,7 @@ class ObservationHistory:
             interval=_frame_interval(prev_seq, frame.seq),
             from_frame=prev_seq,
             to_frame=frame.seq,
+            same_background=same_background,
             controls=list(controls),
             move_ms=move_ms,
             dx=int(relative_counts[0]),
@@ -221,6 +228,12 @@ class ObservationHistory:
             withheld=withheld_now,
             interrupted=state['interrupted_policy'].get('reason') if state.get('interrupted_policy') else None,
         ))
+        self.blocked_keys = repeated_obstruction(self._intervals)
+        self.recovery.observe(self._intervals[-1], curr_gray, raw_image,
+                              combat=measuring or state.get('combat_active'), state=state)
+        if self.recovery.reference and not sweep and motion is None:
+            # Keep the consecutive comparison pair intact and the current view last.
+            images.insert(0, self.recovery.reference)
         retained_keys = {stillness_key(ev) for row in self._intervals for ev in row['stillness']}
         if len(self._stillness_by_key) > len(retained_keys):
             self._stillness_by_key = {k: v for k, v in self._stillness_by_key.items() if k in retained_keys}
@@ -242,6 +255,16 @@ class ObservationHistory:
                 attempt['stillness'] = new_stillness
             self.attempts.append(attempt)
         return LiveObservation(images, sample, measuring, controls)
+
+    def same_view(self, frame, *, menu_frame=None) -> bool:
+        if (frame is None or perf_counter() - frame.captured > LIVE_FRAME_GAP_TOLERANCE
+                or not isinstance(frame.pixels, np.ndarray)):
+            return False
+        # During active measurement the ordinary traversal thumbnail is absent.
+        previous = (self._prev_gray if menu_frame is None
+                    else sample_small_gray(menu_frame, ('', '', ''), self.view))
+        current = sample_small_gray(frame, ('', '', ''), self.view)
+        return matches_view(previous, current, menu=menu_frame is not None)
 
     def describe(self, frame, state, inference_ms):
         active = {k: v for k, v in state.items() if k in ('held', 'view', 'keys_remaining_ms')
@@ -285,6 +308,21 @@ class ObservationHistory:
             )
         measuring = bool(state.get('gauge_triggered') and 'lowest_verified_fill' in state)
         stillness_summary = format_observation_context(list(self._intervals), frame.seq, measuring=measuring)
+        if current_row and current_row['same_background'] and not measuring:
+            if self.blocked_keys:
+                stillness_summary += (
+                    f' Local repeated obstruction for {list(self.blocked_keys)} with matching background. '
+                    'Check for a menu first. In the world, pick a visible side opening, back out or turn. '
+                    'If using if_obstructed, choose a finite directional detour for this picture. '
+                    'Sector flow measures motion, not which side is clear.'
+                )
+            elif not self.recovery.guidance and current_row['controls'] and not current_row['player_assisted']:
+                stillness_summary += (
+                    ' Background still matches the prior view. Check for a menu, selection or dialog. '
+                    'If visible, use one confirmed menu control and verify the next frame before travel.'
+                )
+        if self.recovery.guidance:
+            stillness_summary += ' ' + self.recovery.guidance
         return (f'Current frame {frame.seq}, live controls: {json.dumps(active, separators=(",", ":"))}. '
                 f'{inputs_summary}{stillness_summary}{prior}')
 

@@ -149,7 +149,18 @@ class Drive(Contract):
         if self.review_ms is not None:
             return self.review_ms
         if self.travel:
-            return max(500, self.turn_end_ms + 250)
+            delay = max(500, self.turn_end_ms + 250)
+            # A finite turn around an obstacle can still be on its first
+            # leg at 500 ms. Observe the final change in direction before
+            # planning from the result. Do not wait out the last long hold.
+            if (self.view == 'pan' and self.chunk and self.chunk.preempt_movement
+                    and not self.chunk.repeat and not (self.button or self.watch or self.icon_watch
+                                                       or self.cues or self.on_gauge or self.on_no_depletion)):
+                controls = self.chunk.controls_used()
+                if len(controls) > 1 and controls <= self._movement:
+                    last_start = max(step.at_ms for step in self.chunk.steps)
+                    delay = max(delay, last_start + 220)
+            return delay
         sample = self.motion_sample_ms
         turn = self.turn_end_ms
         if sample is not None:
@@ -417,3 +428,4 @@ class DriveMatch(Match):
     panorama_matches: int = 0
     gauge: GaugeReading | None = None
     prompt_gate: PromptGateReading | None = None
+    inspection_yaw: int = 0

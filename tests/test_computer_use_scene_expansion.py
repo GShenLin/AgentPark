@@ -7,6 +7,7 @@ import pytest
 
 from src.computer_use.fast_actor.live_observation import ObservationHistory
 from src.computer_use.fast_actor.live import live_tool
+from src.computer_use.realtime.camera_servo import CombatTelemetryAnalyzer
 from src.computer_use.realtime.drive import Drive
 from src.computer_use.realtime.drive_vision import DriveDetector
 from src.computer_use.realtime.policy import Box, Signal, Tuning
@@ -24,7 +25,8 @@ def zoom(base, amount):
     return cv2.warpAffine(base, cv2.getRotationMatrix2D((96, 52), 0, amount), (192, 108))
 
 
-def test_visual_progress_keeps_forward_held_then_releases_at_wall():
+@pytest.mark.parametrize('turn', [False, True])
+def test_visual_progress_keeps_forward_held_then_releases_at_wall(turn):
     writer, edges, _ = scheduler_fixture()
     base = texture()
     pixels = cv2.cvtColor(base, cv2.COLOR_GRAY2BGRA)
@@ -38,21 +40,45 @@ def test_visual_progress_keeps_forward_held_then_releases_at_wall():
     def tick(i):
         now = 1 + i * .03
         writer.clock = writer.feedback.clock = lambda: now
-        image = cv2.cvtColor(zoom(base, 1 + min(i, 19) * .01), cv2.COLOR_GRAY2BGRA)
+        if turn and i == 9:
+            writer.detector.record_motion({'w'}, True, now)
+        image = cv2.cvtColor(zoom(base, 1 + min(i, 31) * .01), cv2.COLOR_GRAY2BGRA)
         match, _ = writer.detector.detect(image)
         sig = Signal(revision=1, seq=i + 1, captured=now, arrived=now,
                      since=1., streak=2, match=match, controls=())
         writer.tick(sig, 1, Tuning(), lambda: False)
         return match
 
-    for i in range(20):
+    for i in range(32):
         match = tick(i)
+        assert edges == [('w', True)]
     assert max(match.sector_flow_px) < .38  # dense flow alone suggests a stall
     assert not match.stuck and edges == [('w', True)] and not writer.travel.stopped
-    for i in range(20, 39):
+    for i in range(32, 51):
         tick(i)
     assert edges == [('w', True), ('w', False)]
     assert writer.travel.stopped and writer.travel.stops == 1
+
+
+@pytest.mark.parametrize('change', ['turn', 'switch', 'gap', 'backwards'])
+def test_wall_requires_a_complete_motion_window_after_discontinuity(change):
+    image = cv2.cvtColor(texture(), cv2.COLOR_GRAY2BGR)
+    analyzer = CombatTelemetryAnalyzer(clock=lambda: now)
+    for i in range(44):
+        now = 1 + i * .03
+        reading = analyzer.observe_frame(image, moving=True, motion_epoch=1)
+    assert reading.stuck
+    epoch = 2 if change == 'switch' else 1
+    if change == 'turn':
+        now += .03
+        assert not analyzer.observe_frame(image, moving=True, motion_epoch=None).stuck
+    now += {'gap': .2, 'backwards': -.06}.get(change, .03)
+    for _ in range(15):
+        reading = analyzer.observe_frame(image, moving=True, motion_epoch=epoch)
+        assert not reading.stuck and reading.sector_flow_px is None
+        now += .03
+    now += .01
+    assert analyzer.observe_frame(image, moving=True, motion_epoch=epoch).stuck
 
 
 def test_geometry_rejects_pan_bob_flash_untextured_and_moving_foreground():
@@ -84,8 +110,8 @@ def test_requires_one_continuous_epoch(break_kind):
             now += .2
         if break_kind == 'backwards' and i == 9:
             now -= .06
-        result = tracker.observe(zoom(base, 1 + i * .01), now, epoch, candidate=i == 16)
-    assert result == (break_kind == 'none')
+        tracker.record(zoom(base, 1 + i * .01), now, epoch)
+    assert tracker.expanding() == (break_kind == 'none')
 
 
 def test_review_highlights_multiple_measured_stops_only_while_relevant():

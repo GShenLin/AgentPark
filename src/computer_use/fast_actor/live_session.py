@@ -20,6 +20,7 @@ from .live_prompt import runtime_prompt
 from .live import Decision, LiveDecisionError
 from .live_diagnostics import LiveFrameRecorder
 from .live_observation import ObservationHistory, entry_context
+from .navigation_evidence import local_detour_applies
 from .route_memory import RouteView
 from .spatial import MapMemory
 from .vision_response import VisualResponseError, VisualStreamError, can_review_new_frame, transport_label
@@ -125,6 +126,8 @@ class LivePlan:
                     or (short is not None and (short.combat_active or short.guard is not None))
                     or (writer.pending_source is not None and writer.pending_source[1])
                 )
+            if captured_in_combat:
+                state['combat_active'] = True
             observed = self.observations.observe(frame, state, motion, self.observations.sweep)
             images, sample = observed.images, observed.motion
             measuring, controls = observed.measuring, observed.controls
@@ -160,6 +163,7 @@ class LivePlan:
                                                    'gauge_region', 'anchored_fill', 'additional_gauges', 'recent_icons',
                                                    'previous_gauge_loss', 'visual_events', 'priority_skips') if k in state})
             decision = drive = patch = branch = None
+            local_obstruction = False
             learning = {}
             if self.attempt:
                 extra, learning = self.attempt.prompt(frame, engine, self.advisor, images[-1], location=location,
@@ -168,8 +172,16 @@ class LivePlan:
                                                       actor_actions=state.get('actor_actions'),
                                                       withheld=state.get('withheld'))
                 prompt += extra
-            prompt = runtime_prompt(prompt, traversal=state.get('stillness_detection') and not measuring,
+            navigating = state.get('stillness_detection') and not (captured_in_combat or measuring)
+            recovery = self.observations.recovery if navigating else None
+            can_inspect = bool(recovery and recovery.retries and self.attempt and not armed
+                               and self.view.scope.area and 'move_relative' in self.view.scope.controls)
+            if can_inspect:
+                prompt += ('\nA centered aim_x on another plain forward hold may trigger one stationary side look on '
+                           'another collision. Use a specific detour or turn to choose the view yourself.')
+            prompt = runtime_prompt(prompt, traversal=bool(recovery and not recovery.guidance),
                                     schema_hint=schema_hint, schema_retries=schema_retries)
+            inspection = 0
             try:
                 decision = self.client.decide_live(prompt_text=prompt, images=images,
                                                    controls=self.view.scope.controls, cancel=cancel,
@@ -190,7 +202,13 @@ class LivePlan:
                     drive = decision.resolve(self.records, self.available_cues, self.reserved_cues,
                                              armed=armed, prior_watch=prior_watch)
                     if self.attempt:
-                        drive, branch = self.attempt.resolve(decision, drive, self.view.scope, self.advisor, self.advice_scope)
+                        if (decision.if_obstructed and not captured_in_combat and not measuring
+                                and local_detour_applies(self.observations.blocked_keys, decision, drive,
+                                                        self.attempt.directions)):
+                            local_obstruction = self.observations.same_view(engine.latest_frame)
+                        drive, branch = self.attempt.resolve(
+                            decision, drive, self.view.scope, self.advisor, self.advice_scope,
+                            local_obstruction=local_obstruction)
                     elif (decision.kind == 'debrief' or decision.lesson or decision.used_advice
                           or decision.guard or decision.move_counters or decision.adopt_counters
                           or decision.trial or decision.intercept or decision.on_loss or decision.arm_now
@@ -263,7 +281,19 @@ class LivePlan:
                 catalog = detector.learn_icons(frame, catalog, decision.remember_icons)
             if drive and not invalidated.is_set():
                 drive.authorize(self.view.scope)
-                patch = detector.prepare(frame, drive, catalog=catalog)
+                if can_inspect and decision:
+                    area = self.view.scope.area
+                    width = area['width'] if isinstance(area, dict) else area.width
+                    yaw = recovery.inspection_yaw(decision, drive, state,
+                                                  directions=self.attempt.directions, width=width)
+                    if yaw and self.observations.same_view(engine.latest_frame):
+                        inspection = yaw
+                if decision and decision.menu_control:
+                    if not self.observations.same_view(engine.latest_frame, menu_frame=frame):
+                        self.trace.append(f'frame {frame.seq} menu view changed, discarding tap')
+                        continue
+                patch = detector.prepare(frame, drive, catalog=catalog,
+                                         **(dict(inspection_yaw=inspection) if inspection else {}))
             if decision and decision.map_view and not invalidated.is_set() and not engine.cancel.is_set():
                 event = self.maps.observe(decision.map_view, images[-1][2])
                 self.map_observations.append(dict(event, frame=frame.seq))
@@ -304,6 +334,8 @@ class LivePlan:
                         self.trace.append(f'frame {frame.seq} proposal expired: {cause}, reobserve now')
                         continue
                 if decision is not None:
+                    if local_obstruction and branch:
+                        self.trace.append(f'frame {frame.seq} local obstruction: selected if_obstructed')
                     self.trace.append(f'frame {frame.seq} {decision.kind}: {decision.summary}')
                     if self.recorder is not None:
                         area = getattr(self.view.scope, 'area', None)
@@ -386,6 +418,8 @@ class LivePlan:
                     or (captured_in_combat and not drive.travel)
                 )
                 engine.scheduler.pending = generation, drive
+                if inspection:
+                    self.trace.append(f'frame {frame.seq} repeated obstruction: inspect on next stop yaw={inspection}')
                 engine.scheduler.pending_source = (frame.seq, published_combat)
                 engine.scheduler.pending_observed_ms = round((frame.captured - engine.origin) * 1000)
                 engine.scheduler.pending_obs_dependency = (

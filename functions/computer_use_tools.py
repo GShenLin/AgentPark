@@ -219,7 +219,7 @@ inspect_region_declaration = _declaration('inspect_region',
      'coordinate_space': _COORD_SPACE, 'screenshotId': _IMAGE_ID},
     ['observation_id', 'x', 'y'])
 act_sequence_declaration = _declaration('act_sequence',
-    'Single fixed-timeline batch ONLY. Do NOT call act_sequence in a loop for 3D walking/turning or multi-step dialogue/UI — use start_desktop_task (with controls=[...] for 3D games) for 100x smoother continuous 125Hz control. Supports dx/dy up to ±2400 for fast full turns and optional area on hold_mouse. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
+    'Single fixed-timeline batch ONLY. Do NOT call act_sequence in a loop for 3D walking/turning or multi-step dialogue/UI — use start_desktop_task (with controls="all" for live games) for continuous control. Supports dx/dy up to ±2400 for fast full turns and optional area on hold_mouse. Send observation_id and steps. ' + TIMED_HELP + _VERIFY,
     {**_INPUT,
      'steps': batch_schema(allow_elements=True),
      'include_history': {'type': 'boolean', 'default': False,
@@ -261,17 +261,19 @@ _GAMEPLAY['properties'].pop('tracker')  # Local tracker choice belongs to projec
 _GAMEPLAY['properties']['window'] = _WINDOW
 _GAMEPLAY['description'] = (
     'Optional explicit gameplay envelope for calibrated E/F cues or custom thresholds. '
-    'For normal live 3D/action games simply pass top-level controls=[...] instead.')
+    'For live games use top-level controls="all".')
 start_desktop_task_declaration = _declaration('start_desktop_task',
     'PRIMARY high-speed asynchronous controller for BOTH live 3D/action games and multi-step Free Desktop/UI tasks (always prefer this over slow turn-by-turn click/act_sequence loops!). '
     'Delegate the entire authorized goal immediately. The actor owns input while a read-only strategy worker can assist concurrently. Use the task_id for independent work, steering, stop or wait_tool_task when ready. Double-Esc stops input. '
     'Zero-overhead rule: when window_hint is known, call start_desktop_task directly WITHOUT calling list_windows/get_window_state first; when it finishes, use its returned final screenshot directly WITHOUT calling get_window_state again! '
-    '1) LIVE 3D GAMES (movement, camera turning, combat, defense, dodge, skills, gathering): ALWAYS pass authorized controls (e.g. controls=["w","a","s","d","space","shift","c","f","e","r","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the zero-pause 60fps vision-tracking + 125Hz high-speed PID camera & movement engine — NEVER omit controls for 3D walking/turning! '
-    '2) MULTI-STEP FREE DESKTOP / IN-GAME UI (dialogue progression, character creator, menus, taskbar, cross-window workflows): omit controls (default scope="desktop") for unrestricted full-screen streaming batched UI execution (pass scope="window" or mode="background" only when single-window isolation is desired).',
+    '1) LIVE GAMES: use controls="all" for the complete game control set, including movement, camera, combat and menus. Keep it across rounds and phases. Supply a key list only for explicit user restrictions. '
+    '2) MULTI-STEP FREE DESKTOP (taskbar, desktop menus, cross-window workflows): omit controls (default scope="desktop") for unrestricted full-screen streaming batched UI execution (pass scope="window" or mode="background" only when single-window isolation is desired).',
     {'goal': {'type': 'string', 'minLength': 1, 'maxLength': 1000, 'description': 'Concrete visual goal and completion condition.'},
-     'controls': {'type': 'array', 'minItems': 1, 'maxItems': len(LIVE_ALL_CONTROLS), 'uniqueItems': True,
-                  'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)},
-                  'description': 'For live games, pass authorized controls (e.g. ["w","a","s","d","space","shift","e","f","1","2","3","4","move_relative","mouse_left","mouse_right"]) to launch the 125Hz async game controller in one step. Omit for free desktop / UI tasks.'},
+     'controls': {'anyOf': [
+         {'type': 'string', 'enum': ['all']},
+         {'type': 'array', 'minItems': 1, 'maxItems': len(LIVE_ALL_CONTROLS), 'uniqueItems': True,
+          'items': {'type': 'string', 'enum': list(LIVE_ALL_CONTROLS)}}],
+         'description': 'Use "all" for live gameplay. A list explicitly restricts controls. Omit for desktop tasks.'},
      'window_hint': {'type': 'string', 'default': '', 'description': 'Optional window title or executable substring to bring to front first (still stays in Free Desktop Mode unless scope="window" or controls is set).'},
      'scope': {'type': 'string', 'enum': ['desktop', 'window'], 'default': 'desktop',
                'description': 'desktop=default Free Desktop Mode (full screen, unrestricted cross-window switching); window=restrict to a single window.'},

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from src.native import computer_use as native_cu
-from .scene_expansion import SceneExpansion
+from .scene_expansion import SceneExpansion, similar_background
 from .travel import STILLNESS_SECONDS
 
 
@@ -284,9 +284,12 @@ class CombatTelemetryAnalyzer:
                 flow_dx_norm = float(np.median(fx[bg_mask])) / 48.0
                 flow_mag = float(np.median(np.hypot(fx, fy)[bg_mask]))
             self._prev_small = small
-            if not moving:
+            # A turn, direction change or capture gap invalidates both flow
+            # baselines, even when no intermediate frame saw the keys released.
+            epoch = motion_epoch if moving else None
+            if not self._expansion.record(gray, now, epoch):
                 self._motion_frames.clear()
-            else:
+            if epoch is not None:
                 if not self._motion_frames or (now - self._motion_frames[-1][0]) >= 0.03:
                     self._motion_frames.append((now, small))
                 macro_window = max(STILLNESS_SECONDS, 1.2)
@@ -307,7 +310,8 @@ class CombatTelemetryAnalyzer:
                     p75_span = float(np.percentile(span_hypot[bg_mask], 75))
                     ux, uy = self._radial_u
                     radial_exp = float(np.median((sx * ux + sy * uy)[bg_mask]))
-                    uniform_pan = abs(float(np.median(sx[bg_mask])))
+                    shift_x = float(np.median(sx[bg_mask]))
+                    uniform_pan = abs(shift_x)
                     sector_flow_px = (
                         round(float(np.median(span_hypot[6:40, 4:32])), 2),
                         round(float(np.median(span_hypot[6:40, 32:64])), 2),
@@ -321,24 +325,27 @@ class CombatTelemetryAnalyzer:
                         and abs(radial_exp) < 0.10
                         and uniform_pan < 0.55
                     )
-                    short_still = (
+                    # A dark foreground obstruction can dominate the flow
+                    # median even as visible scenery moves through the gaps.
+                    low_motion = (
                         span_mag < 0.38
                         or flat_wall_drift
                         or (span_mag < 0.90 and abs(radial_exp) < 0.10 and uniform_pan < 0.35)
                     )
+                    short_still = low_motion and similar_background(short_origin, small, bg_mask)
+                    if flat_wall_drift and not short_still:
+                        # Even subpixel translation decorrelates fine texture.
+                        # Compare the same landmarks after the measured uniform shift.
+                        shift_y = float(np.median(sy[bg_mask]))
+                        aligned = cv2.warpAffine(short_origin, np.float32(
+                            [[1, 0, shift_x], [0, 1, shift_y]]), small.shape[::-1])
+                        short_still = similar_background(aligned, small, bg_mask)
                     if (now - self._motion_frames[0][0]) >= macro_window:
                         # Catch oscillatory rock/corner snags where 0.45s bobbed back and forth
                         # yet net 1.2s coherent translation and radial expansion cancel near zero.
                         # Guard against Farneback aliasing on fast open-stair/corridor travel by
                         # requiring high actual background frame similarity over the 1.2s span.
-                        anchor_bg = self._motion_frames[0][1][bg_mask].astype(np.float32)
-                        curr_bg = small[bg_mask].astype(np.float32)
-                        macro_mad = float(np.mean(np.abs(curr_bg - anchor_bg)))
-                        a_zero = anchor_bg - float(np.mean(anchor_bg))
-                        c_zero = curr_bg - float(np.mean(curr_bg))
-                        denom = float(np.linalg.norm(a_zero) * np.linalg.norm(c_zero))
-                        macro_corr = float(np.dot(a_zero, c_zero) / denom) if denom > 1e-6 else 1.0
-                        if macro_mad < 13.0 and macro_corr >= 0.85:
+                        if similar_background(self._motion_frames[0][1], small, bg_mask):
                             macro = cv2.calcOpticalFlowFarneback(
                                 self._motion_frames[0][1], small, None, 0.5, 2, 11, 2, 5, 1.1, 0
                             )
@@ -352,10 +359,7 @@ class CombatTelemetryAnalyzer:
                                 stuck = True
             # Repeated textures can alias in a direct 450 ms comparison.
             # Never overrule the long-window oscillation detector.
-            expanding = self._expansion.observe(
-                gray, now, motion_epoch if moving else None, candidate=short_still and not stuck,
-            )
-            stuck = stuck or (short_still and not expanding)
+            stuck = stuck or (short_still and not self._expansion.expanding())
 
         threat_flash = False
         threat_score = 0.0

@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import lru_cache
 
 from ..realtime.drive import Drive
+from ..realtime.action_space import LIVE_ALL_KEYS
 from ..realtime.key_prompt import LETTERS
 from ..realtime.policy import inline_schema
 from ..realtime.short_horizon import Trial
@@ -224,6 +225,12 @@ def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool,
             props['observe_motion']['description'] = 'Sample a one-shot action during timed movement.'
     chunk_allowed = [c for c in controls if c != 'move_relative']
     fields = schema['properties']
+    menu_keys = [key for key in controls if key in LIVE_ALL_KEYS]
+    if menu_keys:
+        fields['menu_control'] = dict(type='string', enum=menu_keys,
+                                      description=fields['menu_control']['description'])
+    else:
+        fields.pop('menu_control')
     if not learning:
         fields['kind']['enum'].remove('debrief')
         fields.pop('used_advice')
@@ -260,7 +267,8 @@ def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool,
                 'Finite detour (repeat=false); steps for the same control or opposing movement directions MUST NOT '
                 'overlap in [at_ms, at_ms + duration_ms). Place stillness_yaw/stillness_resume directly on drive, '
                 'NOT inside on_stillness. Choose a brief, visibly safe alternate approach. '
-                'Avoid replaying just the blocked keys with no steering. Omit if no safe detour is visible.'
+                'After consecutive stops in pan view an identical unsteered hold of blocked keys is skipped. '
+                'Omit if no safe detour is visible.'
             ),
         )
         props['travel']['description'] = (

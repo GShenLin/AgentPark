@@ -18,6 +18,30 @@ _MASK[36:, 56:136] = 0  # Same central foreground exclusion as the dense motion 
 _LK = dict(winSize=(13, 13), maxLevel=2, criteria=(cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 14, .03))
 
 
+_BACKGROUND = np.ones((54, 96), dtype=bool)
+_BACKGROUND[18:51, 28:68] = False
+
+
+def matches_view(previous: np.ndarray | None, current: np.ndarray | None, *, menu=False) -> bool:
+    if previous is None or current is None:
+        return False
+    # A blank transition has no landmarks to compare.
+    regions = (_BACKGROUND, ~_BACKGROUND) if menu else (_BACKGROUND,)
+    return all(np.ptp(previous[region]) and np.ptp(current[region])
+               and similar_background(previous, current, region) for region in regions)
+
+
+def similar_background(before: np.ndarray, after: np.ndarray, mask: np.ndarray) -> bool:
+    """Compare aligned grayscale views outside the animated avatar."""
+    a, b = (image[mask].astype(np.float32) for image in (before, after))
+    if np.mean(np.abs(b - a)) >= 13.0:
+        return False
+    a -= np.mean(a)
+    b -= np.mean(b)
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    return denom <= 1e-6 or float(np.dot(a, b) / denom) >= .85
+
+
 def _track(before: np.ndarray, after: np.ndarray, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     end, seen, _ = cv2.calcOpticalFlowPyrLK(before, after, points, None, **_LK)
     back, returned, _ = cv2.calcOpticalFlowPyrLK(after, before, end, None, **_LK)
@@ -82,7 +106,8 @@ class SceneExpansion:
         self._samples: deque[tuple[float, np.ndarray]] = deque(maxlen=120)
         self._epoch: int | None = None
 
-    def observe(self, gray: np.ndarray, now: float, epoch: int | None, *, candidate: bool) -> bool:
+    def record(self, gray: np.ndarray, now: float, epoch: int | None) -> bool:
+        """Return whether dense flow can keep its anchors from the previous sample."""
         samples = self._samples
         if epoch != self._epoch or (samples and not 0 < now - samples[-1][0] <= _MAX_GAP):
             samples.clear()
@@ -93,8 +118,14 @@ class SceneExpansion:
         samples.append((now, current))
         while len(samples) > 1 and now - samples[1][0] >= STILLNESS_SECONDS:
             samples.popleft()
-        if not candidate or now - samples[0][0] < STILLNESS_SECONDS:
+        return len(samples) > 1
+
+    def expanding(self) -> bool:
+        """Run feature tracking only for a short-window stall candidate."""
+        samples = self._samples
+        if not samples or samples[-1][0] - samples[0][0] < STILLNESS_SECONDS:
             return False
+        now, current = samples[-1]
         center = (samples[0][0] + now) / 2
         _, middle = min(samples, key=lambda s: abs(s[0] - center))
         return expanding_background(samples[0][1], middle, current)

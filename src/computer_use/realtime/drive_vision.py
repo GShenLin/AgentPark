@@ -20,9 +20,14 @@ from .motion_evidence import MotionEvidence
 from .neural_tracker import VisualTargetTracker
 from .panorama import Panorama
 from .prompt_gate import PromptGateDetector
+from .scene_expansion import matches_view
 from .vision import Reference
 
 TRACK_SCALES = (0.80, 1.0, 1.25)
+
+
+def _review_gray(bgr):
+    return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA)
 
 
 class StatusMonitor:
@@ -105,6 +110,7 @@ class PreparedTarget:
     gauge: GaugeDetector | None = None
     icons: IconDetector | None = None
     prompt_gate: PromptGateDetector | None = None
+    inspection: tuple[np.ndarray, int] | None = None
 
 
 class DriveDetector(Reference):
@@ -205,7 +211,8 @@ class DriveDetector(Reference):
             sample.region.check(self.area.width, self.area.height)
         return catalog.updated(samples, self.viewport(frame.pixels), self.scale)
 
-    def prepare(self, frame, drive, *, catalog: IconCatalog | None = None) -> PreparedTarget | None:
+    def prepare(self, frame, drive, *, catalog: IconCatalog | None = None,
+                inspection_yaw: int = 0) -> PreparedTarget | None:
         icons = IconDetector(catalog or IconCatalog(), drive.icon_watch, self.scale) if drive.icon_watch else None
         cues = ColorOnsets(drive.cues, self.scale) if drive.cues else None
         bgr = self.viewport(frame.pixels) if drive.on_gauge is not None or drive.view == 'track' else None
@@ -233,9 +240,12 @@ class DriveDetector(Reference):
         if drive.view != 'track' or drive.target is None:
             # Explicit search/pan clears any stale tracker so it cannot hijack camera search onto a wrong object.
             survey = drive.survey and not drive.pitch
+            inspection = None
+            if inspection_yaw:
+                inspection = _review_gray(self.viewport(frame.pixels)), inspection_yaw
             if (watcher is not None or cues is not None or survey or gauge is not None
-                    or icons is not None or prompt_gate is not None):
-                return PreparedTarget(None, 0, watcher, cues, survey, gauge, icons, prompt_gate)
+                    or icons is not None or prompt_gate is not None or inspection is not None):
+                return PreparedTarget(None, 0, watcher, cues, survey, gauge, icons, prompt_gate, inspection)
             return None
         target = drive.target
         box = (
@@ -393,6 +403,11 @@ class DriveDetector(Reference):
         )
         flow_dx = reading.flow_dx_norm
         stuck = reading.stuck
+        inspection_yaw = 0
+        if stuck and moving and prepared is not None and prepared.inspection is not None:
+            before, rate = prepared.inspection
+            if matches_view(before, _review_gray(bgr)):
+                inspection_yaw = rate
         sector_flow_px = reading.sector_flow_px
         threat_flash = reading.threat_flash
 
@@ -413,6 +428,7 @@ class DriveDetector(Reference):
             motion_sample=motion_sample,
             flow_dx_norm=flow_dx,
             stuck=stuck,
+            inspection_yaw=inspection_yaw,
             sector_flow_px=sector_flow_px,
             threat_flash=threat_flash,
             hit_detected=hit_detected,

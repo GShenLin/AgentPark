@@ -26,6 +26,7 @@ from ...realtime.learned_state import StateMonitor
 from ...realtime.key_prompt import PromptReader
 from .damage_replay import DamageReplay
 from .detector_handover import DetectorHandover
+from .guard_observation import GuardObservation
 from .impact_evidence import capture_intervention
 from .signal_discovery import discover_loss_bursts
 from ..route_trail import TrailRecorder
@@ -380,7 +381,8 @@ class Episode:
     def sample(self, seq: int, ms: int, frame, policy: int, *, jpeg: bytes | None = None,
                resources: tuple[BarReading, ...] = (), record_trace: bool = True,
                combat_context: bool | None = None,
-               experiment_allowed: bool | None = None) -> SceneState:
+               experiment_allowed: bool | None = None,
+               guard_observation: GuardObservation | None = None) -> SceneState:
         started = perf_counter()
         if self.frames:
             last = self.frames[-1]
@@ -419,7 +421,11 @@ class Episode:
             if experiment_allowed is not None
             else (self.short.guard is not None or self.short.allow_experiment)
         )
-        experimenting = not observation_lost and can_experiment
+        standby_traversal = guard_observation is not None and guard_observation.standby(
+            self.observation_validity, self.segment, visible=level is not None or obscured,
+            loss_detected=loss is not None,
+        )
+        experimenting = not observation_lost and can_experiment and not standby_traversal
         objects, hits = {}, []
         snapshot = self._handover.begin_frame()
         clock = snapshot.clock
@@ -575,31 +581,20 @@ class Episode:
                 self._writer = writer
                 if self.trace_recorder is not None:
                     self._trace_writer = writer
-                writer_gen = getattr(writer, 'generation', generation)
-                pending = getattr(writer, 'pending', None)
-                pending_for_signal = bool(
-                    pending is not None and pending[0] == generation and writer_gen != generation
-                )
+                writer_gen = writer.generation
+                guard_observation = GuardObservation.capture(writer, self.short, signal.match)
+                gauge_active = guard_observation.gauge_active
                 active_reflex = getattr(getattr(writer, 'chunks', None), 'reflex', None)
                 reflex_obs_dep = bool(active_reflex is not None and active_reflex.reason != 'stillness')
-                reactions = getattr(writer, 'reactions', None)
-                gauge_fired = bool(reactions is not None and reactions.gauge_fired)
-                release_armed = bool(reactions is not None and reactions.release_armed)
-                gauge_reading = getattr(signal.match, 'gauge', None)
-                gauge_lost_now = bool(gauge_reading is not None and gauge_reading.lost)
                 short_combat = self.short.policy_combat_for(generation)
                 experiment_allowed = self.short.policy_experiment_for(generation)
-                if pending_for_signal:
+                if guard_observation.pending:
                     pending_source = getattr(writer, 'pending_source', None)
                     pending_dep = getattr(writer, 'pending_obs_dependency', None)
-                    pending_resets_gauge = bool(pending[1].on_gauge and not release_armed)
-                    gauge_active = bool(
-                        gauge_fired and not gauge_lost_now and not pending_resets_gauge
-                    )
                     combat_context = bool(
                         short_combat
                         or (pending_source is not None and pending_source[1])
-                        or explicit_combat_intent(pending[1])
+                        or explicit_combat_intent(guard_observation.drive)
                     )
                     obs_dependent = bool(
                         (pending_dep is not None and pending_dep[0] == generation)
@@ -608,14 +603,11 @@ class Episode:
                     )
                     policy_source_frame = pending_source[0] if pending_source is not None else -1
                 else:
-                    gauge_active = bool(
-                        writer_gen == generation and gauge_fired and not gauge_lost_now
-                    )
                     combat_context = bool(
                         short_combat
                         or (writer_gen == generation and (
                             getattr(writer, 'policy_combat', False)
-                            or explicit_combat_intent(getattr(writer, 'drive', None))
+                            or explicit_combat_intent(guard_observation.drive)
                         ))
                     )
                     active_obs_dep = getattr(writer, 'policy_obs_dependency', None)
@@ -644,7 +636,8 @@ class Episode:
             state = self.sample(frame.seq, round((frame.captured-engine.origin)*1000), bgr, generation,
                                 resources=signal.match.resources, record_trace=False,
                                 combat_context=combat_context or obs_dependent,
-                                experiment_allowed=experiment_allowed)
+                                experiment_allowed=experiment_allowed,
+                                guard_observation=guard_observation)
             watch = self.tactics.watch if (self.tactics and self.tactics.armed_epoch is epoch
                                             and self.short.allow_prompt) else None
             prompt_image = detector.prompt_viewport(frame.pixels) if watch else bgr
@@ -722,8 +715,18 @@ class Episode:
                         move = (self.clock.proposals.get(state.forecast.impact_key) if state.forecast.impact_key
                                 else self.clock.moves.get(state.forecast.move))
                         if move:
-                            self.short.offer_contact(state.forecast, move, generation, frame.captured, epoch,
-                                                     age_ms=max(0, round((perf_counter()-frame.captured)*1000)))
+                            # The writer can activate a pending policy while the image is sampled.
+                            current = GuardObservation.capture(writer, self.short, signal.match)
+                            offer_standby = current.standby(
+                                self.observation_validity, state.sample.segment,
+                                visible=state.sample.level is not None or state.sample.obscured,
+                                loss_detected=state.sample.loss is not None,
+                            )
+                            self.short.offer_contact(
+                                state.forecast, move, generation, frame.captured, epoch,
+                                age_ms=max(0, round((perf_counter()-frame.captured)*1000)),
+                                speculative_allowed=not offer_standby,
+                            )
                     if not observation_lost:
                         for hit in state.predictions:
                             if hit.frame >= last_terminal:

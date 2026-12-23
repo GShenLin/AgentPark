@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import partial
 import json
 import threading
-from typing import Any
+from typing import Any, Literal
 
 from src.config_loader import ConfigLoader
 from src.player_teaching import TeachingInbox
@@ -13,6 +13,7 @@ from src.computer_use_settings import load_computer_use_settings
 from src.runtime_cancellation import cancel_source_from_agent, combine_cancel_sources
 from src.tool_contracts import current_tool_task, report_tool_progress
 from ..contracts import ComputerUseError
+from ..realtime.action_space import LIVE_ALL_CONTROLS, LiveControl, TrackerConfig
 from ..human_guard import HumanInterruptToken
 from ..runtime import get_service, owner_for_agent, suspend_direct_session
 from .advisory import ParallelAdvisor
@@ -33,7 +34,6 @@ from .model_routing import actor_endpoint, auxiliary, goal_verifier_role, learni
 from .gameplay import Gameplay, select_live_area, select_static_anchor
 from .prompt import _match_window
 from ..realtime.policy import Box
-from ..realtime.action_space import TrackerConfig
 from .vision_client import OpenAIResponsesFastVisionClient
 
 
@@ -99,7 +99,7 @@ def _resolve_gameplay(
     cancel,
     window_hint: str,
     gameplay: dict | None,
-    controls: list[str] | None,
+    controls: Literal['all'] | list[LiveControl] | None,
     observation_id: str | None,
     area: dict | None,
     anchor: dict | None,
@@ -112,6 +112,10 @@ def _resolve_gameplay(
     if gameplay is None and controls is None:
         return None, window_hint
 
+    if controls == 'all':
+        controls = list(LIVE_ALL_CONTROLS)
+    elif controls is not None and not isinstance(controls, list):
+        raise ComputerUseError('Live controls must be "all" or a list of game controls.')
     raw = dict(gameplay) if gameplay is not None else {
         'observation_id': observation_id,
         'area': area,
@@ -121,7 +125,7 @@ def _resolve_gameplay(
         'status_region': status_region,
     }
     if raw.get('observation_id') and gameplay is None:
-        # Top-level controls=[...] shortcut tolerates stale/non-foreground observation_id or co-passed window_hint
+        # The top-level controls shortcut tolerates stale/non-foreground observation_id or co-passed window_hint
         # by gracefully refreshing the target window instead of aborting on startup.
         try:
             service.actor_reference(owner, raw, cancel)
@@ -223,7 +227,7 @@ def create_advisor(agent, cfg: FastActorConfig, assistance: str, *, progress_tim
 def dispatch_fast_task(
     *,
     goal: str,
-    controls: list[str] | None = None,
+    controls: Literal['all'] | list[LiveControl] | None = None,
     window_hint: str = '',
     observation_id: str | None = None,
     area: dict | None = None,
@@ -396,6 +400,7 @@ def dispatch_fast_task(
                                        max_steps=cfg.max_steps,
                                        assistance=assistance, learning=bool(options))
         if gameplay_scope and gameplay_scope.live:
+            payload['computer_use']['game_controls'] = list(gameplay_scope.controls)
             payload['computer_use']['tracking'] = gameplay_scope.tracker.model_dump(exclude={'temporal_frames'})
         if campaign:
             payload['learning'] = campaign.payload()

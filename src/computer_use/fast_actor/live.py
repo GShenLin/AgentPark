@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ..contracts import ComputerUseError
-from ..realtime.action_space import ActionChunk
+from ..realtime.action_space import ActionChunk, ChunkAction, LiveKey
 from ..realtime.drive import Drive
 from ..realtime.icon_watch import IconSample, IconWatch
 from ..realtime.interception import Intercept
@@ -26,6 +26,9 @@ class LiveDecisionError(ComputerUseError):
 class Decision(Contract):
     kind: Literal['drive', 'maintain', 'recall', 'done', 'debrief', 'blocked', 'needs_confirmation']
     summary: str = Field(min_length=1, max_length=240)
+    menu_control: LiveKey | None = Field(default=None, description=(
+        'For a visible in-game menu use kind=drive with menu_control INSTEAD of drive. '
+        'One confirmed key tap, then observe. Never combine a menu exit with travel.'))
     drive: Drive | None = Field(default=None, description=(
         'Drive controls ONLY (view/keys/drive-local fields). '
         'NEVER nest top-level decision options inside drive — place them at TOP LEVEL alongside kind and drive.'))
@@ -64,7 +67,8 @@ class Decision(Contract):
         'This reacts after a measured loss, it does not predict the first hit.'))
     if_obstructed: ActionChunk | None = Field(default=None, description=(
         'Top-level (sibling of drive): alternative finite chunk you choose for this drive ONLY if the concurrent '
-        'verifier already confirms obstruction in THIS frame. Replaces drive.chunk. No waiting.'))
+        'verifier confirms obstruction or local repeated obstruction matches this same unsteered '
+        'approach and a directional detour. Replaces drive.chunk. No waiting.'))
     remember_icons: list[IconSample] = Field(default_factory=list, max_length=8, description=(
         'Save distinct visible symbols from this review by new name for icon_watch. Local to this viewport.'))
     take_over: bool = Field(default=False, description=(
@@ -90,6 +94,11 @@ class Decision(Contract):
 
     @model_validator(mode='after')
     def check(self):
+        if self.menu_control is not None:
+            allowed = {'kind', 'summary', 'menu_control', 'used_advice', 'lesson', 'study_controls'}
+            if self.kind != 'drive' or set(self.model_dump(exclude_defaults=True)) - allowed:
+                raise ValueError('Use kind=drive with menu_control alone. Omit drive and all other action fields.')
+            return self
         if self.independent_chunk and self.kind not in ('drive', 'recall'):
             raise ValueError('An independent chunk requires a drive or recall.')
         if self.defer_guard and (self.guard or self.kind not in ('drive', 'recall')):
@@ -128,6 +137,9 @@ class Decision(Contract):
         return self
 
     def resolve(self, records, available, reserved, *, armed=None, prior_watch: IconWatch | None = None):
+        if self.menu_control is not None:
+            return Drive(view='pan', keys=[], chunk_wait_ms=0, chunk_requires_unchanged=True,
+                         chunk=ActionChunk(steps=[ChunkAction(control=self.menu_control)]))
         base = self.drive
         if self.reuse_icons:
             if prior_watch is None:

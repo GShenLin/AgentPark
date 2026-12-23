@@ -585,7 +585,8 @@ def test_tool_declarations_expose_free_desktop_defaults():
     start_props = cu_tools.start_desktop_task_declaration['function']['parameters']['properties']
     assert start_props['scope']['enum'] == ['desktop', 'window']
     assert start_props['scope']['default'] == 'desktop'
-    controls = start_props['controls']
+    all_controls, controls = start_props['controls']['anyOf']
+    assert all_controls == {'type': 'string', 'enum': ['all']}
     allowed = controls['items']['enum']
     assert controls['maxItems'] == len(set(allowed)) == len(allowed)
     assert {'enter', 'up', 'down', 'left', 'right'} <= set(allowed)

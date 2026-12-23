@@ -128,7 +128,8 @@ def advance_drive(writer: DriveScheduler, d: Drive, signal, now: float, cancelle
             (writer.chunks.reflex is not None and writer.chunks.reflex.reason != 'stillness')
             or writer.stillness_preempted_by_combat()
         )
-        if in_combat or detour_preempted:
+        if in_combat or detour_preempted or match.hit_detected:
+            writer.camera.cancel_stillness_turn()
             writer.clear_stillness_wait()
         elif writer._stillness_wake_at is not None and now >= writer._stillness_wake_at:
             if writer._stillness_resume_pending:
@@ -154,19 +155,23 @@ def advance_drive(writer: DriveScheduler, d: Drive, signal, now: float, cancelle
                 chunk_controls, suppress_move = writer.chunks.active_controls(now)
             if stopped_now:
                 first_stop = not writer.travel.resumed
-                if planned_d.stillness_yaw and first_stop:
+                inspect = match.inspection_yaw if not detour_preempted and not match.hit_detected else 0
+                yaw = (planned_d.stillness_yaw or inspect) if first_stop else 0
+                if yaw:
                     writer.camera.trigger_stillness_turn(
-                        planned_d.stillness_yaw, elapsed=now-writer._policy_started_at, pan_ms=450,
+                        yaw, elapsed=now-writer._policy_started_at, pan_ms=450,
                     )
                     writer._stillness_turn_end = now + 0.45
                     if writer.travel.interruptions:
-                        writer.travel.interruptions[-1]['yaw'] = planned_d.stillness_yaw
-                detour_ms = 0
-                if started_reflex and planned_d.on_stillness:
-                    detour_ms = max(detour_ms, min(planned_d.on_stillness.duration_ms, 550))
-                if planned_d.stillness_yaw and first_stop:
-                    detour_ms = max(detour_ms, 450)
-                effect = 'stillness_response' if (started_reflex or (planned_d.stillness_yaw and first_stop)) else 'stopped_on_stillness'
+                        writer.travel.interruptions[-1]['yaw'] = yaw
+                        if inspect:
+                            writer.travel.interruptions[-1]['inspection'] = True
+                # The entire response owns movement, including gaps between steps.
+                detour_ms = planned_d.on_stillness.duration_ms if started_reflex else 0
+                if yaw:
+                    # Wait for the first settled side view, as in a stationary pan.
+                    detour_ms = max(detour_ms, 450 + (220 if inspect else 0))
+                effect = 'stillness_response' if started_reflex or yaw else 'stopped_on_stillness'
                 # Issue at most one stillness invalidation per policy so braking on a second wall stop
                 # never aborts an already-fresh post-detour VLM review mid-flight.
                 should_refresh = writer._stillness_refreshed_gen != writer.generation

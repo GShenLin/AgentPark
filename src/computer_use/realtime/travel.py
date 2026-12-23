@@ -58,6 +58,19 @@ def _partition_reflex_edges(edges: list[dict], prev_cutoff: float, limit: float)
     )
 
 
+def _continues_blocked_hold(drive, held_keys: tuple[str, ...]) -> bool:
+    """An immediate identical hold produces no input edge or change of direction."""
+    response = drive.on_stillness
+    if drive.view != 'pan' or drive.turn_end_ms or drive.stillness_yaw or not held_keys:
+        return False
+    held = set(held_keys)
+    if set(drive.keys) != held or response.controls_used() != held:
+        return False
+    duration = response.duration_ms
+    return all(step.at_ms == 0 and step.count == 1 and step.duration_ms == duration
+               for step in response.steps)
+
+
 class Travel:
     """Count actual gaps only between successive movement requests. No synthetic presses."""
 
@@ -205,9 +218,21 @@ class Travel:
                          held_ms=round((signal.captured-self.held_since)*1000))
             if getattr(signal.match, 'sector_flow_px', None) is not None:
                 event['sector_flow_px'] = list(signal.match.sector_flow_px)
+            previous = self.interruptions[-1] if self.interruptions else None
+            # A first contact may slide past an edge under the planned hold.
+            # Only suppress an identical retry after the preceding policy
+            # already stopped on these keys and the new drive did not turn.
+            repeated = bool(
+                previous and self.prior is not None and previous['policy'] == self.prior
+                and previous['keys'] == keys and not previous.get('yielded')
+                and not previous.get('yaw') and previous['state'] in ('stopped', 'skipped_unchanged_hold')
+            )
             self.interruptions.append(event)
             if response := drive.on_stillness:
                 if not self.resumed:
+                    if repeated and _continues_blocked_hold(drive, self.held_keys):
+                        event['state'] = 'skipped_unchanged_hold'
+                        return True, False
                     event.update(control=response.steps[0].control, state='active')
                     if chunks.trigger_reflex(response, 'stillness', now, cooldown_ms=0, event=event):
                         return True, True

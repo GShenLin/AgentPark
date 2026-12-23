@@ -254,7 +254,8 @@ class ShortHorizon:
         if plan is None:
             self._cancel_appointment('tactical_guard_cleared', policy=self.generation, frame=frame)
 
-    def offer_contact(self, f: Forecast, move: Move | TimingProposal, generation, captured, epoch, *, age_ms=0):
+    def offer_contact(self, f: Forecast, move: Move | TimingProposal, generation, captured, epoch, *,
+                      age_ms=0, speculative_allowed: bool = True):
         custom = getattr(move, 'counter', None)
         use_custom = bool(
             self.combat_active and isinstance(custom, MoveCounter)
@@ -277,6 +278,9 @@ class ShortHorizon:
         if not plan:
             entry['status'] = ('no_policy' if not generation
                                else 'unarmed' if (self.allow_experiment and self.combat_active) else 'declined')
+            return
+        if not speculative_allowed and not f.validated:
+            entry['status'] = 'standby_unconfirmed'
             return
         available = horizon-age_ms
         entry['available_ms'] = available

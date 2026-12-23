@@ -138,8 +138,7 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
 
     monkeypatch.setattr(ConfigLoader, 'get_provider_config', lambda _, key: dict(identity=key))
     monkeypatch.setattr(runtime, 'current_tool_task', lambda: object())
-    monkeypatch.setattr(runtime, 'get_service', lambda: object())
-    monkeypatch.setattr(runtime, '_resolve_gameplay', lambda **kw: (NS(live=True, tracker=kw['tracker']), ''))
+    monkeypatch.setattr(runtime, 'get_service', lambda: NS(actor_reference=lambda *a: (None, NS())))
     monkeypatch.setattr(runtime, 'owner_for_agent', lambda _: 'test')
     monkeypatch.setattr(runtime, 'FastDesktopActor', Actor)
     monkeypatch.setattr(runtime, 'Campaign', Campaign)
@@ -147,8 +146,11 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
     monkeypatch.setattr(runtime, 'report_tool_progress', lambda *a, **kw: None)
     agent = NS(provider_name='outer', config={'model': 'chat'})
     def run(**kw):
-        result = json.loads(start_desktop_task('test', controls=['w'], agent=agent, **kw))
+        from src.computer_use.realtime.action_space import LIVE_ALL_CONTROLS
+        result = json.loads(start_desktop_task('test', controls='all', observation_id='test',
+                                               area=dict(x=0, y=0, width=1280, height=720), agent=agent, **kw))
         assert result['status'] == 'completed', result
+        assert result['computer_use']['game_controls'] == list(LIVE_ALL_CONTROLS)
         return result['computer_use']
     result = run()
     assert seen['timing_actor'].config.model == seen['actor'].config.model == 'actor-model'

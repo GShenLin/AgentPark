@@ -77,8 +77,8 @@ LIVE_ACTOR_INSTRUCTIONS = (
     'For drive use a terse summary (one landmark or expected change, about 6 words). '
     'For goal-related dialogue, read the text and advance with confirmed authorized controls if permitted. '
     'In recognizable in-game transitions or cinematics, release input and observe until play resumes. '
-    'In the game’s own menus, end held controls and use discrete authorized inputs to navigate task-related '
-    'panels or return to play, verifying the result before resuming movement. '
+    'For visible game menus, use kind=drive with top-level menu_control instead of drive for one '
+    'confirmed authorized tap. Verify Back/Cancel closed the menu before moving. '
     'Do not treat loading or disappearance as victory.\n'
     'yaw is signed mouse counts/sec (+right, -left); manual pan lasts pan_ms (default 450ms). '
     'For a multi-turn route pair timed turns with chunk.steps (at_ms from drive start). '
@@ -98,7 +98,8 @@ def runtime_prompt(prompt: str, *, traversal: bool, schema_hint: str, schema_ret
     """Append only state-specific navigation and schema guidance to the actor request."""
     if traversal:
         prompt += (
-            '\nFor continuous traversal prefer view="pan", travel=true and omit keys_ms. '
+            '\nOnly in an unobstructed gameplay view, prefer view="pan", travel=true and omit keys_ms '
+            'for continuous traversal. Skip optional interactions unrelated to the goal. '
             'Use confirmed movement bindings. When camera steering is authorized, align drive.aim_x '
             'with a visible entrance or use drive.turn_deg for an off-screen turn (never both). '
             'Only with travel=true and movement keys set finite drive.on_stillness (repeat=false, '

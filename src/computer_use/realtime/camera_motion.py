@@ -105,6 +105,10 @@ class CameraMotion:
         self._stillness_sent = 0
         self._stillness_step_active = False
 
+    def cancel_stillness_turn(self) -> None:
+        self._stillness_turn = None
+        self._stillness_step_active = False
+
     def trigger_stillness_turn(self, yaw: int, *, elapsed: float, pan_ms: int = 450) -> None:
         if not yaw:
             return

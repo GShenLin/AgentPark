@@ -152,7 +152,8 @@ def test_trace_frames_tool_schema_and_per_task_settings_merge(tmp_path, monkeypa
     monkeypatch.setattr(ConfigLoader, 'get_provider_config', lambda _, key: {'identity': key})
     monkeypatch.setattr(runtime, 'current_tool_task', lambda: object())
     monkeypatch.setattr(runtime, 'get_service', lambda: object())
-    monkeypatch.setattr(runtime, '_resolve_gameplay', lambda **kw: (NS(live=True, tracker=kw['tracker']), ''))
+    monkeypatch.setattr(runtime, '_resolve_gameplay', lambda **kw: (
+        NS(live=True, tracker=kw['tracker'], controls=kw['controls']), ''))
     monkeypatch.setattr(runtime, 'owner_for_agent', lambda _: 'test')
     monkeypatch.setattr(runtime, 'FastDesktopActor', FakeActor)
     monkeypatch.setattr(runtime, 'Campaign', FakeCampaign)
@@ -162,6 +163,7 @@ def test_trace_frames_tool_schema_and_per_task_settings_merge(tmp_path, monkeypa
 
     res_default = json.loads(start_desktop_task('test', controls=['w'], agent=agent))
     assert res_default['status'] == 'completed', res_default
+    assert res_default['computer_use']['game_controls'] == ['w']
     assert seen_options[-1].rounds == 5 and seen_options[-1].trace_frames is False
 
     res_opt_in = json.loads(start_desktop_task('test', controls=['w'], learning={'trace_frames': True}, agent=agent))
@@ -679,6 +681,7 @@ def test_episode_observe_traces_normal_and_stale_epoch_frames_without_losing_sam
         player.sample({'available': True, 'truncated': False, 'events': []}, stamp=500)
         writer = NS(
             control_epoch=epoch1, paused_at=None, partner=NS(timeline=player),
+            generation=1, pending=None, drive=None,
             reactions=NS(meters=(), gauge_fired=False, release_armed=False), chunks=NS(cue_events=()), visual=NS(last_gauge_loss=0),
             record_trial_bars_evidence=lambda obs_ms: None,
             cue_events_at=lambda seq, *, through_ms, limit=None: (),
@@ -689,7 +692,7 @@ def test_episode_observe_traces_normal_and_stale_epoch_frames_without_losing_sam
         engine = NS(
             condition=cond, cancel=cancel, origin=100.0,
             latest_frame=NS(seq=1, captured=100.10, pixels=frame_img),
-            signal=NS(seq=1, match=NS(generation=1, resources=(), cue_diagnostics=())),
+            signal=NS(seq=1, match=NS(generation=1, gauge=None, resources=(), cue_diagnostics=())),
             scheduler=writer,
         )
         detector = NS(viewport=lambda px: px, prompt_viewport=lambda px: px)
@@ -706,7 +709,7 @@ def test_episode_observe_traces_normal_and_stale_epoch_frames_without_losing_sam
                 epoch2.set()
                 writer.control_epoch = epoch2
                 engine.latest_frame = NS(seq=2, captured=100.20, pixels=frame_img)
-                engine.signal = NS(seq=2, match=NS(generation=2, resources=(), cue_diagnostics=()))
+                engine.signal = NS(seq=2, match=NS(generation=2, gauge=None, resources=(), cue_diagnostics=()))
                 cond.notify_all()
             _wait_until(lambda: episode.stale >= 1)
         finally:
