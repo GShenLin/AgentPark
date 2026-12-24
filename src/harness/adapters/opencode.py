@@ -5,15 +5,12 @@ import json
 
 from src.harness.acp_client import AcpClient
 from src.harness.acp_events import AcpEvents
-from src.harness.acp_turn import run_acp_turn
 from .cli_session import string_field, write_json
 from .opencode_config import agent_mode, runtime_config, RUNTIME_MODEL, select_option
+from .resident_acp import ResidentAcpAdapter
 
 
-from .resident import ResidentCliAdapter
-
-
-class Adapter(ResidentCliAdapter):
+class Adapter(ResidentAcpAdapter):
     harness_id = "opencode"
 
     def options(self, context):
@@ -50,6 +47,3 @@ class Adapter(ResidentCliAdapter):
             control = client.request("session/set_config_option", {"sessionId": parser.session_id,
                 "configId": key, "value": select_option(control, key, value)})
         self.session_id = parser.session_id
-
-    def turn(self, text, request, events):
-        return run_acp_turn(self.client, self.session_id, text, request, events)

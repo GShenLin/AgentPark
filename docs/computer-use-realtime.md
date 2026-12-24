@@ -154,3 +154,71 @@ The review counts against `max_steps`. Reserve calls for visual confirmation. In
 `turn_timings[].reflex` for frame rate, stop reason, `carried` directions, `headroom_ms`
 (time remaining at proposal arrival) and continuation outcome. Request time can exceed the
 available motion budget. Never infer completion from a dispatched plan.
+
+## Exploring unfamiliar passages
+
+In live drive mode, the visual actor identifies reachable passages using the task and the current
+view. It can use a single forward movement key with `travel=true`, `view="track"` and a textured
+`drive.target`. At a fork, the actor may also offer up to four disjoint boxes in the top-level
+`alternate_exits` array. Only offer branches that are equally safe for the same movement policy.
+Omit alternatives when the destination requires a particular branch.
+
+The session remembers up to 16 junctions and approaches, including single tracked openings.
+Recording a departure requires movement evidence. On a visual revisit the planner projects old
+landmarks into the current view and ranks matching current proposals by their stop and return
+counts. Ties preserve proposal order. Entries in the trace identify the source frame and selected
+index (zero for the primary target). The selected box must still pass the live alignment check.
+An ambiguous match gives the actor no automatic redirect. A dead end can bring a historical
+fork image back into the next review to help the actor retrace its approach.
+
+Straight travel without a tracked landmark also contributes approach evidence. On the first
+confirmed stillness stop, the next review can compare the obstacle with a distinct earlier
+approach image and check whether a bounded retreat is needed. That stop alone does not prove
+a loop. The controller does not synthesize a turn or reverse input from a stop count.
+
+The last 64 distinct movement samples can also provide an ordered passage reminder. Four
+successive structural signatures must agree more strongly in chronological order than in
+any permutation and each must beat the competing views outside the matched window. This can
+suggest a loop when the perspective has changed too much to project a landmark. It cannot
+select a branch, position the camera, or change stop counts.
+
+This memory is local to the live session. Combat, intervention and interrupted control can clear it.
+It requires no saved route. A repeated view can also be intentional, and visually identical corridors
+can be ambiguous. Inspect the final scene separately when checking goal completion.
+
+## Optional local terrain observations
+
+To provision the two ONNX assets from the project root, run
+`python -c "from src.computer_use.realtime.model_assets import TERRAIN_DEPTH, TERRAIN_SEGMENTATION, ensure_model_asset; [print(ensure_model_asset(s, timeout_sec=120)) for s in (TERRAIN_DEPTH, TERRAIN_SEGMENTATION)]"`.
+The existing model cache verifies the pinned digests. No download runs during gameplay. Missing
+both files leaves terrain inference off. A partial installation or a checksum failure is an error.
+
+Live navigation with stillness detection, relative movement and auto or ViTTrack tracking uses
+the current viewport at review time. SegFormer ADE labels and Depth Anything V2 Small relative
+depth run on CPU, separate from the real-time tracker. The guide removes narrow connections and
+depth discontinuities, then searches upward from the foreground with bounded lateral displacement.
+It reports supported cross sections and nearby solid regions to the decision model. It reports
+possible elevation changes separately, since seeing stairs from the side does not establish a
+route onto them. A receding patch of ground at one edge beside a near face is an inspection
+candidate only. A tracked landmark arrival and a stillness stop have distinct travel states.
+These cues assume a perspective view over ground. They cannot establish collision geometry, jump feasibility,
+or success. The model must check the current view and task before choosing an action.
+Inspect `turn_timings[].reflex.terrain` for providers, sample count and the last twelve observations.
+
+### Forward-motion reference and route decisions
+
+With terrain models installed, a separate worker samples the idle scene and the first straight
+forward hold issued by the Actor. It never sends a test key. It measures bidirectional feature
+tracks on opposite sides of the view and uses the zero crossing of horizontal background flow
+as an apparent forward axis. Coordinates are normalized to viewport width and height, with the
+origin at the top left. Three consistent expanding pairs are required. A pan, lack of texture or
+insufficient motion leaves the estimate unavailable. No pose, metric distance or axis from a
+previous session is assumed.
+
+During plain forward pan travel the worker checks current terrain independently of the Actor.
+Two consecutive samples must support a split around a solid, a side path off the calibrated axis,
+or a transition onto a landing. Only the same uninterrupted hold can be stopped. The writer
+releases the hold, invalidates pre-event decisions and requests a new view after release.
+The Actor chooses the next heading. A local check indicates a possible decision point, not proof
+that either branch is traversable. Inspect `turn_timings[].reflex.route_watch` for measured
+velocity, axis, number of samples, discarded observations and the source and brake frame IDs.

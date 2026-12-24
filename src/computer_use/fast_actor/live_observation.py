@@ -13,6 +13,7 @@ from ..realtime.travel import timing_hint
 from ..realtime.scene_expansion import matches_view
 from .navigation_evidence import repeated_obstruction
 from .navigation_recovery import NavigationRecovery
+from .exploration import Exploration
 from .progress import Image
 from .stillness_evidence import (
     STILLNESS_HISTORY_WINDOW,
@@ -25,6 +26,7 @@ from .stillness_evidence import (
     stillness_record,
     summarize_movement_ms,
     update_stillness_record,
+    viewport_gray,
 )
 
 
@@ -51,6 +53,8 @@ class ObservationHistory:
         self._prev_gray: np.ndarray | None = None
         self.blocked_keys: tuple[str, ...] = ()
         self.recovery = NavigationRecovery()
+        self.exploration = Exploration()
+        self.observed_policy = None
         self._intervals: deque[dict] = deque(maxlen=STILLNESS_HISTORY_WINDOW)
         self._stillness_by_key: dict[tuple[int | None, int], dict] = {}
         self._aligned_stillness_keys: set[tuple[int | None, int]] = set()
@@ -90,6 +94,8 @@ class ObservationHistory:
                             if review is not sweep_scope:
                                 self.sweep.clear()
                             snapshot = writer.review_snapshot(frame.captured)
+                            if self.exploration.stack or self.exploration.pending:
+                                self.observed_policy = self.exploration.observed_policy(writer, frame.captured)
                             accepted = True
                             return frame, review, snapshot, sample
                         finally:
@@ -231,9 +237,16 @@ class ObservationHistory:
         self.blocked_keys = repeated_obstruction(self._intervals)
         self.recovery.observe(self._intervals[-1], curr_gray, raw_image,
                               combat=measuring or state.get('combat_active'), state=state)
-        if self.recovery.reference and not sweep and motion is None:
+        self.exploration.observe(self.observed_policy, self._intervals[-1], raw_image,
+                                 combat=measuring or state.get('combat_active'), state=state)
+        pixels = getattr(frame, 'pixels', None)
+        if (not self.exploration.suspended and isinstance(pixels, np.ndarray)
+                and pixels.size and (prev_seq is None or (move_ms and not same_background))):
+            self.exploration.observe_passage(frame.seq, viewport_gray(pixels, self.view))
+        reference = self.exploration.reference or self.recovery.reference
+        if reference and not sweep and motion is None and not any(i[2] == reference[2] for i in images):
             # Keep the consecutive comparison pair intact and the current view last.
-            images.insert(0, self.recovery.reference)
+            images.insert(0, reference)
         retained_keys = {stillness_key(ev) for row in self._intervals for ev in row['stillness']}
         if len(self._stillness_by_key) > len(retained_keys):
             self._stillness_by_key = {k: v for k, v in self._stillness_by_key.items() if k in retained_keys}
@@ -323,6 +336,8 @@ class ObservationHistory:
                 )
         if self.recovery.guidance:
             stillness_summary += ' ' + self.recovery.guidance
+        if self.exploration.hint:
+            stillness_summary += ' ' + self.exploration.hint
         return (f'Current frame {frame.seq}, live controls: {json.dumps(active, separators=(",", ":"))}. '
                 f'{inputs_summary}{stillness_summary}{prior}')
 

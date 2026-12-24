@@ -23,7 +23,7 @@ def extract_acp_questions(suspended_tools: dict[str, dict[str, Any]]) -> list[di
     if not isinstance(suspended_tools, dict):
         return questions
     for info in suspended_tools.values():
-        if not isinstance(info, dict):
+        if not isinstance(info, dict) or info.get("background") is True:
             continue
         arguments = info.get("arguments")
         if not isinstance(arguments, dict):

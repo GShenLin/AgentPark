@@ -75,6 +75,7 @@ flowchart LR
 
 ### ACP 核心能力
 
+- **跨轮终端跟踪**。当目标返回 `end_turn` 和有效答复时，AgentPark 保留仍处于 `in_progress` 且已关联有效 `terminalId` 的工具，以及明确声明为后台运行的工具。后续更新按 `toolCallId` 匹配，收到 `completed` 或 `failed` 后记录结果并移出待处理列表。终端 ID 可以与调用 ID 不同。此规则适用于所有 ACP 目标，不依赖工具名。没有终端绑定或后台标记的普通执行中工具仍会触发未完成错误。
 - **完整多会话支持**：`acp_agent_node` 与 `agent_node`、`codex_node` 共同构成多会话智能体家族，完整支持 ACP `session/new`、`session/resume`、`session/load`（历史回放）、`session/list`（最多 50 条）与复制会话时的 `session/fork`，并由进程管理器按会话目录常驻最多 6 个活跃子进程（空闲自动 LRU 回收）。
 - **实时配置项与斜杠命令**：从实时 ACP 会话动态发现 `configOptions`（下拉、开关、文本）与 `modes`、`availableCommands` 斜杠命令，支持在会话内即时切换模式或模型（需拥有者权限且当前无进行中轮次）。
 - **宿主反向能力**：通过 `src/harness/acp_host.py` 向 ACP 子进程提供受工作目录约束的 `fs/read_text_file`、`fs/write_text_file` 及 `terminal/*` 能力；勾选 `connect_agentpark_mcp` 后还可桥接 AgentPark 自身 MCP 服务。

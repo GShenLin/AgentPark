@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .acp_controls import controls as parse_controls, normalize_available_commands
+from .acp_tool_state import validate_terminal_ids
 from .adapters.cli_session import write_json
 from .registry import AGENTPARK_ACP
 
@@ -31,6 +32,8 @@ def normalize_pending_tools(raw_tools: object) -> dict[str, dict[str, Any]]:
             entry["arguments"] = raw_info["arguments"]
         if raw_info.get("background") is True:
             entry["background"] = True
+        if "terminal_ids" in raw_info:
+            entry["terminal_ids"] = validate_terminal_ids(raw_info["terminal_ids"])
         normalized[raw_call_id.strip()] = entry
     return normalized
 

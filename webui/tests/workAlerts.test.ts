@@ -155,6 +155,18 @@ describe('Tips shared work alert channel', () => {
     expect(state.visibleAlerts.value.map(alert => alert.id)).toEqual(['newer', 'other-thread'])
   })
 
+  it('applies group task read receipts from another window without clearing newer alerts', () => {
+    const cursor = { generation: 'batch', sequence: 1 }
+    notifyWorkAlertGraphEvent(persisted('batch-a', 'a', cursor))
+    notifyWorkAlertGraphEvent(persisted('batch-b', 'b', cursor))
+    notifyWorkAlertGraphEvent(persisted('batch-new', 'a', { ...cursor, sequence: 2 }))
+    notifyWorkAlertGraphEvent({
+      event: 'node_sessions_changed', graph_id: 'graph-a', node_instance_id: 'node-a',
+      read_completion_cursors: { a: cursor, b: cursor },
+    })
+    expect(state.visibleAlerts.value.map(alert => alert.id)).toEqual(['batch-new'])
+  })
+
   it('clears completion alerts read while the event stream was disconnected', async () => {
     const cursor = { generation: 'missed-read', sequence: 1 }
     notifyWorkAlertGraphEvent(persisted('missed-read', 'thread', cursor))

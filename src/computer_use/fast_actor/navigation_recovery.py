@@ -41,14 +41,23 @@ class NavigationRecovery:
         self.guidance = ''
         self.reference = None
 
+    def _show_approach(self, gray):
+        for seq, old, shot in reversed(self.approach):
+            if not matches_view(old, gray):
+                self.reference = (f'Approach frame {seq} (historical, before stops, route unverified)',
+                                  shot[1], shot[2])
+                break
+
     def observe(self, row, gray, image, *, combat, state):
         self.retries = ()
         self.guidance = ''
         self.reference = None
         events = row['stillness']
+        travel_stopped = state.get('travel') == 'stopped_on_stillness'
         if (combat or gray is None or not np.ptp(gray) or row['player_assisted']
                 or row['withheld'] or row['interrupted'] or state.get('gauge_triggered')
-                or state.get('tracking') or state.get('watch_triggered') or state.get('interval_blocked_controls')
+                or (state.get('tracking') and not travel_stopped and state.get('travel') != 'requested')
+                or state.get('watch_triggered') or state.get('interval_blocked_controls')
                 or any(e.get('yielded') for e in events + row['stillness_reflex'])):
             self.reset()
             return
@@ -99,6 +108,16 @@ class NavigationRecovery:
                 self.approach.append((frame, gray, image))
             return
         if len(matches) < 2:
+            if (travel_stopped and event and event['state'] == 'stopped'
+                    and not row['stillness_reflex'] and not state.get('held')):
+                self.guidance = (
+                    f'Travel stopped at frame {frame} using {list(keys)}. Check for a menu first. '
+                    'In the world, check the nearest obstacle at foot level before aiming farther away. '
+                    'If pressed against it, regain clearance on known ground with a bounded reverse '
+                    'or sideways move alone. Verify separation before turning toward an opening. '
+                    'An opening behind the obstacle does not establish a connected path.'
+                )
+                self._show_approach(gray)
             return
         counts = Counter(s.keys for s in matches)
         evidence = ', '.join(f'{"+".join(k)} x{n}' for k, n in counts.most_common(5))
@@ -112,11 +131,7 @@ class NavigationRecovery:
             'before advancing again. If the approach is hidden, inspect side and rear views while '
             'stationary. Verify displacement against nearby landmarks after the camera settles.'
         )
-        for seq, old, shot in reversed(self.approach):
-            if not matches_view(old, gray):
-                self.reference = (f'Approach frame {seq} (historical, before stops, route unverified)',
-                                  shot[1], shot[2])
-                break
+        self._show_approach(gray)
         if (event and counts[keys] >= 2 and event['state'] == 'stopped'
                 and set(row['controls']) == set(keys)
                 and not (row['dx'] or row['dy'] or row['stillness_reflex'] or state.get('held'))

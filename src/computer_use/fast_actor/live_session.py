@@ -14,6 +14,7 @@ from ..realtime.combat_observation import explicit_combat_intent
 from ..realtime.drive import Drive, DriveScheduler, LIVE_FRAME_GAP_TOLERANCE
 from ..realtime.engine import ReflexEngine
 from ..realtime.icon_watch import IconCatalog
+from ..realtime.neural_tracker import UntrackableTarget, warm_cached_tracker
 from ..realtime.policy import Tuning
 from . import reflex
 from .live_prompt import runtime_prompt
@@ -21,7 +22,10 @@ from .live import Decision, LiveDecisionError
 from .live_diagnostics import LiveFrameRecorder
 from .live_observation import ObservationHistory, entry_context
 from .navigation_evidence import local_detour_applies
+from .route_alignment import align_route, suspend_open_loop_travel
 from .route_memory import RouteView
+from .terrain import TerrainGuide
+from .route_watch import RouteWatch
 from .spatial import MapMemory
 from .vision_response import VisualResponseError, VisualStreamError, can_review_new_frame, transport_label
 
@@ -43,6 +47,8 @@ class LivePlan:
         self.status, self.summary = 'blocked', 'Continuous control stopped before visual confirmation.'
         self.inference_ms = []
         self.observations = ObservationHistory(view)
+        self.terrain = None
+        self.route_watch = None
         self.policy_ready_ms = []
         self.expired_plans = []
         self.records = ()
@@ -105,7 +111,9 @@ class LivePlan:
         retrying = False
         schema_retries = 0
         schema_hint = ''
+        rejected_target = ''
         prior_watch = None
+        tracker_warmed = False
         while self.calls < self.budget:
             if self._active_review is not None and engine.scheduler is not None:
                 with engine.condition:
@@ -154,6 +162,7 @@ class LivePlan:
                 route = RouteView.capture(frame.pixels, state) if self.routes and not measuring else None
                 prompt += self.advisor.consult(scope=self.advice_scope, goal=self.goal, steering=self.steering, route=route,
                                                trace=self.trace, images=images, cancel=cancel, live=True,
+                                               frame_stamp=(frame.seq, round((frame.captured-engine.origin)*1000)),
                                                controls=controls, motion=sample, attempts=list(self.observations.attempts)[-5:],
                                                player_assisted=state.get('player_assisted', False),
                                                player_actions=state.get('player_actions'),
@@ -173,15 +182,42 @@ class LivePlan:
                                                       withheld=state.get('withheld'))
                 prompt += extra
             navigating = state.get('stillness_detection') and not (captured_in_combat or measuring)
+            terrain_hint = ''
+            if (self.terrain and navigating and not state.get('player_assisted')
+                    and not state.get('active_reaction') and not state.get('interrupted_policy')):
+                terrain_hint = self.terrain.review(frame.seq, images[-1], state,
+                                                   directions=engine.scheduler.directions,
+                                                   controls=self.view.scope.controls)
+                prompt += terrain_hint
+                prompt += self.route_watch.guidance(state, self.view.scope.area.width)
+            if (not captured_in_combat and not measuring and 'move_relative' in self.view.scope.controls
+                    and len(self.view.scope.controls) > 1):
+                prompt += ('\nCheck near-field clearance before choosing a distant landmark. If already '
+                           'against a barrier, first create space with a bounded move on safe ground. '
+                           'When exploring a fork, track one opening with plain forward travel. '
+                           'Offer other equally safe passages as top-level alternate_exits. '
+                           'Use distinct textured boxes in this image. Omit alternatives for a required route. '
+                           'If a path ends, retrace to the last fork with untried exits and verify it visually.')
             recovery = self.observations.recovery if navigating else None
             can_inspect = bool(recovery and recovery.retries and self.attempt and not armed
                                and self.view.scope.area and 'move_relative' in self.view.scope.controls)
             if can_inspect:
                 prompt += ('\nA centered aim_x on another plain forward hold may trigger one stationary side look on '
                            'another collision. Use a specific detour or turn to choose the view yourself.')
-            prompt = runtime_prompt(prompt, traversal=bool(recovery and not recovery.guidance),
+            prompt = runtime_prompt(prompt, traversal=bool(recovery and not recovery.guidance
+                                    and not (terrain_hint and state.get('travel') == 'stopped_on_stillness')),
                                     schema_hint=schema_hint, schema_retries=schema_retries)
+            if rejected_target:
+                prompt += rejected_target
+            director = getattr(self.advisor, 'director', None)
+            if director:
+                if self.attempt and director.settings.ov25_observer:
+                    from .ov25 import scene_context
+                    prompt += scene_context(director, self.attempt.episode)
+                prompt += director.operator_checkpoint(persistent=bool(self.attempt))
             inspection = 0
+            alignment = None
+            choice = None
             try:
                 decision = self.client.decide_live(prompt_text=prompt, images=images,
                                                    controls=self.view.scope.controls, cancel=cancel,
@@ -216,6 +252,9 @@ class LivePlan:
                         raise LiveDecisionError('No learning attempt is active.')
                     if drive and drive.on_no_depletion and not drive.on_gauge and not measuring:
                         raise LiveDecisionError('An existing measured goal or on_gauge.depletion_step is required.')
+                    if drive and drive.travel and drive.view == 'track' and not (captured_in_combat or measuring):
+                        drive, choice = self.observations.exploration.plan(
+                            decision, drive, frame, images[-1], detector, engine.scheduler.directions.forward)
             except CancellationRequested:
                 raise_if_cancel_requested(engine.cancel)
                 if not invalidated.is_set():
@@ -292,9 +331,34 @@ class LivePlan:
                     if not self.observations.same_view(engine.latest_frame, menu_frame=frame):
                         self.trace.append(f'frame {frame.seq} menu view changed, discarding tap')
                         continue
-                patch = detector.prepare(frame, drive, catalog=catalog,
-                                         **(dict(inspection_yaw=inspection) if inspection else {}))
+                if decision and not (inspection or branch or state.get('player_assisted')):
+                    if drive.view == 'track' and drive.travel and not tracker_warmed:
+                        warm_cached_tracker(detector.tracker_cfg.backend)
+                        tracker_warmed = True
+                    alignment = align_route(frame, engine.latest_frame, detector, drive, decision,
+                                            in_combat=captured_in_combat or measuring)
+                if not alignment or not alignment.expired(perf_counter()):
+                    if alignment:
+                        drive = alignment.drive
+                    try:
+                        patch = detector.prepare(alignment.frame if alignment else frame, drive, catalog=catalog,
+                                                 **(dict(inspection_yaw=inspection) if inspection else {}))
+                    except UntrackableTarget as exc:
+                        raise_if_cancel_requested(engine.cancel)
+                        if self.calls >= self.budget:
+                            raise
+                        self.trace.append(f'frame {frame.seq} rejected before dispatch: {exc}')
+                        rejected_target = (
+                            f'\nPrevious proposal was not dispatched. {exc} '
+                            'Recheck the current surface, including any open panel. Select another feature '
+                            'or a safe action that needs no tracking. Do not assume the previous move happened.'
+                        )
+                        continue
+                    rejected_target = ''
+                    if alignment and drive.target:
+                        patch = alignment.preserve_approach_scale(patch)
             if decision and decision.map_view and not invalidated.is_set() and not engine.cancel.is_set():
+                self.observations.exploration.reset()
                 event = self.maps.observe(decision.map_view, images[-1][2])
                 self.map_observations.append(dict(event, frame=frame.seq))
             with engine.condition:
@@ -324,19 +388,28 @@ class LivePlan:
                     cause = engine.scheduler.visual.expired(frame.seq, measuring=measuring,
                                                             tracking=drive.view == 'track',
                                                             combat=obs_dependent)
+                    if not cause and alignment:
+                        cause = alignment.expired(perf_counter())
+                        if cause and suspend_open_loop_travel(engine.scheduler):
+                            self.trace.append(f'frame {frame.seq} suspended prior untracked travel')
                     if cause:
                         engine.scheduler.visual.clear_review(invalidated)
                         self._active_review = None
                         engine.scheduler.reviews_discarded += 1
                         age = round((perf_counter()-frame.captured)*1000)
                         self.expired_plans.append(dict(frame=frame.seq, age_ms=age, reason=cause,
-                                                       latest_frame=engine.latest_frame.seq))
+                                                       latest_frame=engine.latest_frame.seq if engine.latest_frame else None))
                         self.trace.append(f'frame {frame.seq} proposal expired: {cause}, reobserve now')
                         continue
                 if decision is not None:
+                    if alignment and drive.target:
+                        self.trace.append(f'frame {frame.seq} waypoint rechecked at {alignment.frame.seq}: '
+                                          f'{drive.target.model_dump_json()}')
                     if local_obstruction and branch:
                         self.trace.append(f'frame {frame.seq} local obstruction: selected if_obstructed')
                     self.trace.append(f'frame {frame.seq} {decision.kind}: {decision.summary}')
+                    if director:
+                        director.acknowledge(frame.seq, decision)
                     if self.recorder is not None:
                         area = getattr(self.view.scope, 'area', None)
                         self.recorder.record(
@@ -426,6 +499,10 @@ class LivePlan:
                     (generation, frame.seq) if published_obs_dependent else None
                 )
                 detector.publish(generation, patch)
+                if choice and not published_combat:
+                    self.observations.exploration.publish(generation, choice)
+                    self.trace.append(f'frame {frame.seq} junction {choice.junction.frame} '
+                                      f'selected exit {choice.index} from current view')
                 if decision is not None:
                     self._trace_decision(frame, engine, images, decision, drive, state,
                                          policy=generation, disposition='queued_pending')
@@ -454,6 +531,9 @@ class LivePlan:
 
         scope = self.view.scope
         detector = DriveDetector(observation, scope)
+        if (scope.tracker.stuck_detection and scope.tracker.backend != 'correlation'
+                and 'move_relative' in scope.controls and len(scope.controls) > 1):
+            self.terrain = TerrainGuide.installed()
         if self.attempt and self.attempt.strategy.counts_per_revolution:
             detector.panorama.estimate = self.attempt.strategy.counts_per_revolution
         ledger = self.advisor.progress if self.advisor else None
@@ -491,6 +571,9 @@ class LivePlan:
                 self.recorder = LiveFrameRecorder(run_root, label=f'r{self.attempt.strategy.number + 1}')
         episode = self.attempt.episode if self.attempt else None
         workers = [('game-review', lambda: self._worker(engine, detector))]
+        if self.terrain:
+            self.route_watch = RouteWatch(self.terrain.models)
+            workers.append(('route-watch', lambda: self.route_watch.run(engine, detector)))
         dedicated_terminal = bool(episode and episode.terminal_screens.has_references)
         if episode:
             episode._terminal_watcher_dedicated = dedicated_terminal
@@ -532,6 +615,9 @@ class LivePlan:
             if engine.scheduler:
                 stats = engine.scheduler.stats()
                 stats['expired_plans'] = self.expired_plans
+                if self.terrain:
+                    stats['terrain'] = self.terrain.stats()
+                    stats['route_watch'] = self.route_watch.stats()
                 self.completed = stats['policies']
                 feedback = engine.feedback.stats()
                 self.metrics = dict(stats, reason=engine.token.reason, review_ms=self.inference_ms,

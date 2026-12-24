@@ -1,28 +1,39 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import type { ProviderInfo } from '../../api'
+import type { SettingsDocument } from '../../settingsApi'
 import { providerModelIds } from '../../composables/useAgentNodeCreateSchema'
 import { t } from '../../i18n'
-import ComputerUseLibrary from './ComputerUseLibrary.vue'
+
 import ActionButton from '../ActionButton.vue'
 import FormCheckbox from '../FormCheckbox.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 
-const roles = ['actor', 'verifier', 'planner', 'review', 'research'] as const
+const ComputerUseLibrary = defineAsyncComponent(() => import('./ComputerUseLibrary.vue'))
+const roles = ['actor', 'director', 'verifier', 'planner', 'review', 'research'] as const
 type Role = typeof roles[number]
 type Binding = { source: string; provider_id: string; model: string; reasoning_effort: string }
-const props = defineProps<{ data: Record<string, unknown>; providers: ProviderInfo[]; automatic?: { provider_id: string; model: string } }>()
+const props = defineProps<{
+  data: Record<string, unknown>
+  providers: ProviderInfo[]
+  automatic?: SettingsDocument['automatic_actor']
+  directors?: SettingsDocument['director_profiles']
+}>()
+const selectedDirector = computed(() => props.directors?.find(item => item.id === props.data.director_profile))
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const limits = ['desktop_steps', 'game_steps', 'progress_timeout_sec']
+const complex = computed(() => props.data.complex_mission === true)
+const limits = computed(() => complex.value ? ['desktop_steps', 'game_steps', 'progress_timeout_sec'] : ['desktop_steps', 'game_steps'])
 const learning = ['rounds', 'round_sec', 'review_grace_sec']
 const minimum: Record<string, number> = { round_sec: 5, review_grace_sec: 0 }
 const binding = (key: Role) => props.data[key] as Binding
 const models = (key: Role) => providerModelIds(props.providers.find(p => p.id === binding(key).provider_id))
 const missing = (key: Role) => !!binding(key).provider_id && !props.providers.some(p => p.id === binding(key).provider_id)
 const missingModel = (key: Role) => !!binding(key).model && !models(key).includes(binding(key).model)
-const conflict = computed(() => props.data.assistance === 'off' && (props.data.auto_learn || props.data.progress_timeout_sec != null))
+function changeMode(enabled: boolean) {
+  emit('update:data', { ...props.data, complex_mission: enabled, auto_learn: enabled, assistance: enabled ? 'parallel' : 'auto' })
+}
 const msg = (key: string) => t('computerUse.' + key)
 function update(key: string, value: unknown) {
   emit('update:data', { ...props.data, [key]: value })
@@ -44,14 +55,47 @@ function selectProvider(role: Role, provider_id: string) {
   <div class="defaults-form computer-use">
     <p class="intro">{{ msg('intro') }}</p>
     <section class="settings-group">
+      <div class="toggles">
+        <label class="toggle-header">
+          <FormCheckbox name="complex_mission" :model-value="complex" @update:model-value="changeMode" />
+          ComplexMission (PlayGame)
+        </label>
+      </div>
+      <p>{{ msg(complex ? 'teamMode' : 'fastMode') }}</p>
+      <div v-if="complex" class="form-grid">
+        <label class="toggle-header">
+          <FormCheckbox name="ov25_observer" :model-value="data.ov25_observer === true" @update:model-value="update('ov25_observer', $event)" />
+          {{ msg('ov25_observer') }}
+        </label>
+        <label>{{ msg('director_profile') }}
+          <FormSelect name="director_profile" :model-value="String(data.director_profile)" @change="update('director_profile', $event)">
+            <option v-if="!selectedDirector" :value="String(data.director_profile)" disabled>{{ data.director_profile }}</option>
+            <option v-for="item in directors" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option>
+          </FormSelect>
+          <p v-if="!selectedDirector" role="alert">{{ msg('missingDirector') }}</p>
+        </label>
+        <label v-for="key in ['director_interval_sec', 'replay_frames', 'memory_depth']" :key="key">{{ msg(key) }}
+          <FormTextInput type="number" :name="key" :min="key === 'replay_frames' ? 2 : 1" :max="key === 'replay_frames' ? 32 : undefined"
+            :model-value="String(data[key])" @update:model-value="update(key, Number($event))" />
+        </label>
+      </div>
+      <p v-if="complex">{{ msg('teamPrivacy') }}</p>
+    </section>
+    <section class="settings-group">
       <header>
         <h2>{{ msg('models') }}</h2>
-        <ActionButton compact @click="followActor">{{ msg('unify') }}</ActionButton>
+        <ActionButton v-if="complex" compact @click="followActor">{{ msg('unify') }}</ActionButton>
       </header>
-      <article v-for="key in roles" :key="key" :data-role="key">
+      <article v-for="key in (complex ? roles : roles.slice(0, 1))" :key="key" :data-role="key">
         <div class="caption">
           <strong>{{ msg(key) }}</strong>
           <p>{{ msg(key + 'Info') }}</p>
+          <template v-if="key === 'director' && binding(key).source === 'auto' && selectedDirector">
+            <p v-if="selectedDirector.provider_id && selectedDirector.model" class="route">
+              {{ msg('resolved') }} · {{ selectedDirector.provider_id }} / {{ selectedDirector.model }}
+            </p>
+            <p v-else role="alert">{{ msg('missingBinding') }}</p>
+          </template>
           <p v-if="key === 'actor' && binding(key).source === 'auto' && automatic" class="route">
             {{ msg('resolved') }} · {{ automatic.provider_id }} / {{ automatic.model }}
           </p>
@@ -59,6 +103,7 @@ function selectProvider(role: Role, provider_id: string) {
         <div class="form-grid">
           <label>{{ msg('source') }}
             <FormSelect :model-value="binding(key).source" @change="edit(key, { source: $event, provider_id: '', model: '' })">
+              <option v-if="key === 'director'" value="auto">{{ msg('expertModel') }}</option>
               <option v-if="key === 'actor' || key === 'verifier'" value="auto">{{ msg('auto') }}</option>
               <option v-if="key !== 'actor'" value="actor">{{ msg('follow') }}</option>
               <option value="agent">{{ msg('agent') }}</option>
@@ -100,9 +145,9 @@ function selectProvider(role: Role, provider_id: string) {
         </div>
       </article>
       <p>{{ msg('effortHelp') }}</p>
-      <p>{{ msg('privacy') }}</p>
+      <p v-if="complex">{{ msg('privacy') }}</p>
     </section>
-    <section class="settings-group">
+    <section v-if="complex" class="settings-group">
       <h2>{{ msg('tracking') }}</h2>
       <div class="form-grid">
         <label>{{ msg('tracker_backend') }}
@@ -126,14 +171,9 @@ function selectProvider(role: Role, provider_id: string) {
       </div>
       <p>{{ msg('trackingHelp') }}</p>
     </section>
-    <section v-for="group in ['runtime', 'learn']" :key="group" class="settings-group">
+    <section v-for="group in (complex ? ['runtime', 'learn'] : ['runtime'])" :key="group" class="settings-group">
       <h2>{{ msg(group) }}</h2>
       <div class="form-grid">
-        <label v-if="group === 'runtime'">{{ msg('assistance') }}
-          <FormSelect :model-value="String(data.assistance)" @change="update('assistance', $event)">
-            <option v-for="id in ['auto', 'parallel', 'off']" :key="id" :value="id">{{ msg(id) }}</option>
-          </FormSelect>
-        </label>
         <label v-for="key in (group === 'runtime' ? limits : learning)" :key="key">{{ msg(key) }}
           <FormTextInput type="number" :name="key" :min="minimum[key] ?? 1" step="1"
             :placeholder="['game_steps', 'progress_timeout_sec', 'round_sec'].includes(key) ? msg('empty') : ''"
@@ -141,16 +181,15 @@ function selectProvider(role: Role, provider_id: string) {
         </label>
       </div>
       <div class="toggles">
-        <label v-for="key in (group === 'runtime' ? ['enable_hud', 'use_websocket', 'stream_steps'] : ['auto_learn'])"
+        <label v-for="key in (group === 'runtime' ? ['enable_hud', 'use_websocket', 'stream_steps'] : [])"
           :key="key" class="toggle-header">
           <FormCheckbox :name="key" :model-value="data[key] === true" @update:model-value="update(key, $event)" />
           {{ msg(key) }}
         </label>
       </div>
       <p v-if="group === 'learn'">{{ msg('note') }}</p>
-      <p v-if="group === 'runtime' && conflict" role="alert">{{ msg('conflict') }}</p>
     </section>
-    <section class="settings-group">
+    <section v-if="complex" class="settings-group">
       <h2>{{ msg('library') }}</h2>
       <label>{{ msg('space') }}
         <FormTextInput :model-value="String(data.memory_space ?? 'default')" name="memory_space"

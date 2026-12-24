@@ -48,14 +48,18 @@ def test_saved_project_api_is_local_and_rejects_invalid_changes(project, monkeyp
     url = '/api/settings/computer-use'
     catalog = client.get('/api/settings').json()['sections']
     assert next(s for s in catalog if s['id'] == 'computer-use')['filename'] == FILENAME
-    data = client.get(url).json()['data']
+    document = client.get(url).json()
+    data = document['data']
+    assert all(set(item) == {'provider_id', 'model', 'id', 'name'} for item in document['director_profiles'])
+    assert 'ComputerUseDirector' in {item['id'] for item in document['director_profiles']}
     assert data == ComputerUseSettings().model_dump() and not (project/FILENAME).exists()
-    data.update(auto_learn=True, rounds=7)
+    data.update(complex_mission=True, auto_learn=True, rounds=7, director_interval_sec=45, replay_frames=10)
+    data['director'].update(source='custom', provider_id='director', model='oversight')
     data['planner'].update(source='custom', provider_id='planner', model='long-range')
     def save(body):
         return client.post(url, json={'content': json.dumps(body)})
     assert save(data).json()['data'] == data
-    for invalid in (dict(rounds=0), dict(timeout_sec=800), dict(assistance='off'), dict(actor=dict(source='actor')),
+    for invalid in (dict(director_profile='../bad'), dict(replay_frames=1), dict(memory_depth=0), dict(rounds=0), dict(timeout_sec=800), dict(assistance='off'), dict(actor=dict(source='actor')),
                     dict(research=dict(source='custom', provider_id='empty')), dict(apiKey='secret')):
         assert save(dict(data, **invalid)).status_code == 400
     assert client.get(url).json()['data'] == data == load_computer_use_settings().model_dump()
@@ -105,9 +109,9 @@ def test_sources_and_optional_overrides_keep_provider_credentials_separate(monke
 def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(project, monkeypatch):
     from functions.computer_use_tools import start_desktop_task
 
-    settings = dict(rounds=7, auto_learn=True,
+    settings = dict(rounds=7, complex_mission=True, auto_learn=False,
                     use_websocket=False, enable_hud=False, coast_ms=250, game_steps=80, assistance='parallel')
-    for role in ('actor', 'verifier', 'planner', 'review', 'research'):
+    for role in ('actor', 'verifier', 'planner', 'review', 'research', 'director'):
         settings[role] = dict(source='custom', provider_id=role, model=f'{role}-model', reasoning_effort='medium')
     (project/FILENAME).write_text(json.dumps(settings), encoding='utf8')
     seen = {}
@@ -117,12 +121,17 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
             self.live_memory = object()
         def run(self, **kwargs):
             advisor = kwargs['advisor']
+            if advisor is None:
+                seen['solo'] = True
+                return NS(to_tool_payload=lambda: dict(status='completed'))
+            seen['director'] = advisor.director.endpoint.describe()
             seen['verifier'] = advisor.client
             assert advisor.share_image
-            return NS(to_tool_payload=lambda: dict(status='completed'))
+            return NS(interrupt_reason=None, to_tool_payload=lambda: dict(status='completed'))
     class Campaign:
         def __init__(self, options, *args):
             self.rounds = []
+            self.bindings = NS(application='app')
             self.cancel = None
             self.stop = None
             assert options.rounds == 7
@@ -153,6 +162,8 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
         assert result['computer_use']['game_controls'] == list(LIVE_ALL_CONTROLS)
         return result['computer_use']
     result = run()
+    assert result['complex_mission'] and result['learning']
+    assert seen['director']['model'] == 'director-model'
     assert seen['timing_actor'].config.model == seen['actor'].config.model == 'actor-model'
     assert result['tracking']['coast_ms'] == 250
     assert 'timeout_sec' not in result and result['max_steps'] == 80 and seen['search'] is None
@@ -165,3 +176,8 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
         assert not client.config.use_websocket and not client.config.enable_hud
         assert client.config.model == key+'-model' and client.config.reasoning_effort == 'medium'
     assert 'identity' not in json.dumps(result) and agent.config == {'model': 'chat'}
+    settings.update(complex_mission=False, auto_learn=True, director_profile='Missing')
+    (project/FILENAME).write_text(json.dumps(settings), encoding='utf8')
+    solo = run()
+    assert seen['solo'] and not solo['learning'] and not solo['complex_mission']
+    assert list(solo['models']) == ['actor'] and solo['assistance'] == 'off'

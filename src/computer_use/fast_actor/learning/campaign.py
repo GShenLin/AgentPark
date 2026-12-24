@@ -68,9 +68,15 @@ class Campaign:
 
     def prepare(self, actor, reviewer, search, *, planner=None, timing_actor=None, external_search=False):
         planner = planner or reviewer
+        director = getattr(self.run.advisor, 'director', None)
+        def assigned(role):
+            return self.run.goal + (director.assignment(role) if director else '')
         self.cancel.check()
         allowed = self.config.max_steps
         actor.config = replace(self.config, max_steps=None if allowed is None else allowed-self.calls)
+        self.director = director
+        if director:
+            director.maps = self.memory.maps(self.scene)
         self.run.advisor.bindings = self.bindings
         self.run.advisor.controls = self.scene.controls
         self.run.advisor.progress.include_landmarks(self.strategy.places)
@@ -86,7 +92,7 @@ class Campaign:
         if timing_actor:
             actor.attempt.tactics = TacticalActor(timing_actor, self.run.goal, self.run.advisor, self.bindings)
         actor.attempt.evidence = self.run.advisor.mission_evidence = MissionEvidence(self.strategy.tracked, self.strategy.markers)
-        actor.attempt.analyst = IncidentLearner(reviewer, self.cancel, self.run.goal)
+        actor.attempt.analyst = IncidentLearner(reviewer, self.cancel, assigned('review'))
         actor.attempt.tutor = Tutor(self.run.teaching, reviewer, self.cancel, self.run.goal,
                                     self.strategy.curriculum, self.teaching_cursor,
                                     preplay=self.options.teachings, inspect_brief=not self.rounds)

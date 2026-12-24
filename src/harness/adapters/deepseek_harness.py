@@ -3,17 +3,13 @@ from __future__ import annotations
 import json
 
 from src.harness.acp_client import AcpClient
+from src.harness.acp_events import AcpEvents
 from .cli_session import string_field, write_json
 from .deepseek_config import configure_runtime
-
-from src.harness.acp_events import AcpEvents
-from src.harness.acp_turn import run_acp_turn
+from .resident_acp import ResidentAcpAdapter
 
 
-from .resident import ResidentCliAdapter
-
-
-class Adapter(ResidentCliAdapter):
+class Adapter(ResidentAcpAdapter):
     harness_id = "deepseek_harness"
 
     def open(self, request, argv, env, options, events):
@@ -43,6 +39,3 @@ class Adapter(ResidentCliAdapter):
         client.request("session/set_config_option", {"sessionId": parser.session_id, "configId": "model",
                        "value": json.dumps(["agentpark", request.binding.model_id], separators=(",", ":"))})
         self.session_id = parser.session_id
-
-    def turn(self, text, request, events):
-        return run_acp_turn(self.client, self.session_id, text, request, events)

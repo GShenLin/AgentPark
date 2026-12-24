@@ -15,13 +15,16 @@ describe('Computer Use in project settings', () => {
   it('edits roles without copying secrets and supports no inactivity cutoff', async () => {
     const base = { source: 'actor', model: '', provider_id: '', reasoning_effort: '' }
     const data = ref<Record<string, any>>({
+      complex_mission: false, director: { ...base, source: 'auto' }, director_profile: 'ComputerUseDirector',
+      director_interval_sec: 30, replay_frames: 8, memory_depth: 5,
       actor: { ...base, source: 'auto' }, verifier: base, planner: base, review: base,
       research: { ...base, source: 'agent' }, assistance: 'auto',
       desktop_steps: 12, game_steps: null, progress_timeout_sec: 30, rounds: 2, round_sec: null,
     })
     const providers = [{ id: 'p', model: 'vision', models: ['vision', 'fast'], apiKey: 'private' }] as unknown as ProviderInfo[]
     const el = document.createElement('div')
-    const app = createApp(() => h(ComputerUseSettingsForm, { data: data.value, providers,
+    const directors = [{ id: 'ComputerUseDirector', name: 'Director', provider_id: 'local', model: 'director-vision' }]
+    const app = createApp(() => h(ComputerUseSettingsForm, { data: data.value, providers, directors,
       'onUpdate:data': (v: Record<string, unknown>) => { data.value = v } }))
     document.body.appendChild(el)
     app.mount(el)
@@ -37,6 +40,16 @@ describe('Computer Use in project settings', () => {
       await choose('actor', 1, 'low')
       expect(data.value.actor).toEqual({ source: 'custom', model: 'vision', provider_id: 'p', reasoning_effort: 'low' })
       expect(el.querySelector('option[value="fast"]')).toBeTruthy()
+      expect(el.querySelectorAll('[data-role]')).toHaveLength(1)
+      const toggle = el.querySelector<HTMLInputElement>('input[name="complex_mission"]')!
+      toggle.click()
+      await nextTick()
+      expect(data.value.complex_mission).toBe(true)
+      expect(el.querySelectorAll('[data-role]')).toHaveLength(6)
+      expect(el.querySelector('[data-role="director"]')?.textContent).toContain('local / director-vision')
+      await choose('director', 0, 'custom')
+      await choose('director', 2, 'p')
+      expect(data.value.director.model).toBe('vision')
       await choose('planner', 0, 'custom')
       await choose('planner', 2, 'p')
       el.querySelector('button')!.click()
@@ -53,6 +66,10 @@ describe('Computer Use in project settings', () => {
       expect(el.querySelector('input[name="cooperative"]')).toBeNull()
       expect(JSON.stringify(data.value)).not.toContain('private')
       expect(data.value).not.toHaveProperty('enabled')
+      toggle.click()
+      await nextTick()
+      expect(el.querySelector('input[name="replay_frames"]')).toBeNull()
+      expect(data.value.director.model).toBe('vision')
     } finally {
       app.unmount()
       el.remove()

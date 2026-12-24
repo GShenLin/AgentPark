@@ -20,6 +20,7 @@ from .motion_evidence import MotionEvidence
 from .neural_tracker import VisualTargetTracker
 from .panorama import Panorama
 from .prompt_gate import PromptGateDetector
+from .route_samples import RouteSamples
 from .scene_expansion import matches_view
 from .vision import Reference
 
@@ -111,6 +112,7 @@ class PreparedTarget:
     icons: IconDetector | None = None
     prompt_gate: PromptGateDetector | None = None
     inspection: tuple[np.ndarray, int] | None = None
+    approach_scale: float = 1.0
 
 
 class DriveDetector(Reference):
@@ -127,6 +129,7 @@ class DriveDetector(Reference):
         self.reference: tuple[int, PreparedTarget | None] = (0, None)
         self._last_cues: ColorOnsets | None = None
         self.motion = MotionEvidence()
+        self.route_samples = RouteSamples()
         self._direction = frozenset()
         self._movement_epoch = 0
         self._turn_until = 0.
@@ -316,7 +319,7 @@ class DriveDetector(Reference):
             self.reference = (generation, updated)
             return True
 
-    def detect(self, pixels, *, frame_seq: int | None = None):
+    def detect(self, pixels, *, frame_seq: int | None = None, frame_captured: float | None = None):
         with self.lock:
             generation, prepared = self.reference
             moving = bool(self._direction)
@@ -344,6 +347,8 @@ class DriveDetector(Reference):
         gauge = motion_sample = None
 
         bgr = self.viewport(pixels)
+        if frame_seq is not None and frame_captured is not None:
+            self.route_samples.observe(frame_seq, frame_captured, bgr)
         if prepared is not None and prepared.prompt_gate is not None:
             gate = prepared.prompt_gate
             if gate.settled and gate.last_reading is not None and gate.last_reading.generation == generation:
@@ -364,7 +369,7 @@ class DriveDetector(Reference):
             offset_y = obs.offset_y
             box_norm = obs.box_norm
             velocity = obs.velocity
-            scale_ratio = obs.scale_ratio
+            scale_ratio = obs.scale_ratio * prepared.approach_scale
             coasting = obs.coasting
             tracker_score = obs.score
             tracker_backend = obs.backend

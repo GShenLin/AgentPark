@@ -1,3 +1,8 @@
+mod connections;
+mod ownership;
+mod polling;
+
+use ownership::ChannelOwnership;
 use crate::contract::{stable_label, TrayTarget};
 use crate::tray_channel::{
     monitor_restart_failure, validate_snapshot, TrayChannel, TrayNodeSnapshot, TraySnapshot,
@@ -23,6 +28,7 @@ struct TrayState {
     target: TrayTarget,
     channel: TrayChannel,
     candidate: Option<TrayChannel>,
+    ownership: ChannelOwnership,
     tray: TrayIcon,
     disposed: bool,
     restarting: bool,
@@ -104,12 +110,15 @@ impl TrayManager {
         let poll_stop = Arc::new(AtomicBool::new(false));
         let origin_key = target.origin.clone();
         let entry_slot: Arc<Mutex<Option<Arc<Mutex<TrayState>>>>> = Arc::new(Mutex::new(None));
-        let channel = self.create_channel(app, &origin_key, &entry_slot, target.clone());
+        // Publish the entry before any channel callback can observe it.
+        let mut published = entry_slot.lock().unwrap();
+        let channel = self.create_channel(app, &origin_key, &entry_slot, target.clone(), 0);
 
         let state = Arc::new(Mutex::new(TrayState {
             target: target.clone(),
             channel: channel.clone(),
             candidate: None,
+            ownership: ChannelOwnership::default(),
             tray,
             disposed: false,
             restarting: false,
@@ -123,12 +132,13 @@ impl TrayManager {
             flash: None,
             poll_stop: poll_stop.clone(),
         }));
-        *entry_slot.lock().unwrap() = Some(state.clone());
+        *published = Some(state.clone());
 
         self.trays
             .lock()
             .unwrap()
             .insert(origin_key.clone(), state.clone());
+        drop(published);
 
         let mgr_ready = Arc::clone(self);
         let app_ready = app.clone();
@@ -137,8 +147,9 @@ impl TrayManager {
         tauri::async_runtime::spawn(async move {
             match channel.wait_ready().await {
                 Ok(()) => {
-                    if state_ready.lock().unwrap().disposed {
-                        return;
+                    {
+                        let g = state_ready.lock().unwrap();
+                        if g.disposed || !g.ownership.owns_events(0) { return; }
                     }
                     if open_ws {
                         mgr_ready.open_workspace_action(&app_ready, &origin_key);
@@ -155,142 +166,6 @@ impl TrayManager {
         });
 
         Ok(())
-    }
-
-    fn create_channel(
-        self: &Arc<Self>,
-        app: &AppHandle,
-        origin: &str,
-        entry_slot: &Arc<Mutex<Option<Arc<Mutex<TrayState>>>>>,
-        target: TrayTarget,
-    ) -> TrayChannel {
-        let mgr_disc = Arc::clone(self);
-        let app_disc = app.clone();
-        let origin_disc = origin.to_string();
-        let slot_disc = entry_slot.clone();
-
-        let mgr_state = Arc::clone(self);
-        let app_state = app.clone();
-        let slot_state = entry_slot.clone();
-
-        TrayChannel::spawn(
-            target,
-            Arc::new(move || {
-                if let Some(entry) = slot_disc.lock().unwrap().clone() {
-                    let should_remove = {
-                        let g = entry.lock().unwrap();
-                        !g.disposed && !g.restarting
-                    };
-                    if should_remove {
-                        mgr_disc.on_disconnect(&app_disc, &origin_disc, &entry);
-                    }
-                }
-            }),
-            Arc::new(move |connected| {
-                if let Some(entry) = slot_state.lock().unwrap().clone() {
-                    let mut g = entry.lock().unwrap();
-                    if g.disposed || g.restarting {
-                        return;
-                    }
-                    if !connected {
-                        mgr_state.set_unread_locked(&mut g, 0);
-                        g.working = None;
-                        let tid = stable_label("tray", &g.target.origin);
-                        if let Ok(menu) = build_connecting_menu(&app_state, &tid) {
-                            let _ = g.tray.set_menu(Some(menu));
-                        }
-                    }
-                    update_tooltip_locked(&g);
-                }
-            }),
-        )
-    }
-
-    fn on_disconnect(&self, app: &AppHandle, origin: &str, entry: &Arc<Mutex<TrayState>>) {
-        let should_quit = {
-            let mut trays = self.trays.lock().unwrap();
-            let matches = trays
-                .get(origin)
-                .map(|cur| Arc::ptr_eq(cur, entry))
-                .unwrap_or(false);
-            if matches {
-                trays.remove(origin);
-            }
-            trays.is_empty()
-        };
-        dispose_state(entry);
-        let _ = app.remove_tray_by_id(&stable_label("tray", origin));
-        if should_quit {
-            self.quitting.store(true, Ordering::SeqCst);
-            app.state::<WorkspaceManager>().hide_all_or_close(app);
-            app.exit(0);
-        }
-    }
-
-    pub fn dispose_all(&self) {
-        let all: Vec<Arc<Mutex<TrayState>>> = {
-            let mut trays = self.trays.lock().unwrap();
-            trays.drain().map(|(_, v)| v).collect()
-        };
-        for entry in all {
-            dispose_state(&entry);
-        }
-    }
-
-    fn take_over(
-        self: &Arc<Self>,
-        app: &AppHandle,
-        entry: Arc<Mutex<TrayState>>,
-        next: TrayTarget,
-    ) {
-        let slot = Arc::new(Mutex::new(Some(entry.clone())));
-        let link = self.create_channel(app, &next.origin, &slot, next.clone());
-        {
-            let mut g = entry.lock().unwrap();
-            if let Some(old_cand) = g.candidate.replace(link.clone()) {
-                old_cand.dispose();
-            }
-        }
-        let mgr = Arc::clone(self);
-        let app_c = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if link.wait_ready().await.is_err() {
-                let mut g = entry.lock().unwrap();
-                if g.candidate.as_ref().map(|c| c.is_closed()).unwrap_or(false) {
-                    g.candidate = None;
-                }
-                return;
-            }
-            let (origin, poll_stop) = {
-                let mut g = entry.lock().unwrap();
-                if g.disposed {
-                    link.dispose();
-                    return;
-                }
-                let was_restarting = g.restarting;
-                let prev = std::mem::replace(&mut g.channel, link.clone());
-                g.candidate = None;
-                g.target = next.clone();
-                prev.dispose();
-                g.poll_stop.store(true, Ordering::SeqCst);
-                let next_poll = Arc::new(AtomicBool::new(false));
-                g.poll_stop = next_poll.clone();
-                if was_restarting {
-                    finish_restart_locked(&app_c, &mut g, "succeeded");
-                } else {
-                    g.last_snapshot = None;
-                    update_tooltip_locked(&g);
-                }
-                (next.origin.clone(), next_poll)
-            };
-            if next.open_workspace {
-                let _ = app_c.state::<WorkspaceManager>().open(&app_c, &origin, None);
-            } else if let Err(err) = app_c.state::<WorkspaceManager>().refresh(&app_c, &origin) {
-                report_error(&entry, &err);
-            }
-            mgr.refresh_snapshot(&app_c, &entry).await;
-            mgr.spawn_poll_loop(app_c, entry, poll_stop);
-        });
     }
 
     fn open_workspace_action(&self, app: &AppHandle, origin: &str) {
@@ -427,97 +302,13 @@ impl TrayManager {
         });
     }
 
-    fn spawn_poll_loop(
-        self: &Arc<Self>,
-        app: AppHandle,
-        entry: Arc<Mutex<TrayState>>,
-        poll_stop: Arc<AtomicBool>,
-    ) {
-        let mgr = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            let mut tick: u64 = 0;
-            let mut poll_failed = false;
-            loop {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
-                if poll_stop.load(Ordering::SeqCst) { break; }
-                let (channel, disposed, restarting) = {
-                    let g = entry.lock().unwrap();
-                    (g.channel.clone(), g.disposed, g.restarting)
-                };
-                if disposed || channel.is_closed() { break; }
-                if !channel.is_connected() || restarting { continue; }
-                match channel.request("device-chat-unread", Value::Null).await {
-                    Ok(state) => {
-                        if let Some(count) = state.get("unread").and_then(|v| v.as_u64()) {
-                            let mut g = entry.lock().unwrap();
-                            if !g.disposed {
-                                mgr.set_unread_locked(&mut g, count);
-                            }
-                            poll_failed = false;
-                        }
-                    }
-                    Err(err) => {
-                        if !poll_failed {
-                            eprintln!("Desktop tray unread: {err}");
-                            poll_failed = true;
-                        }
-                    }
-                }
-                tick += 1;
-                if tick % 2 == 0 {
-                    mgr.refresh_snapshot(&app, &entry).await;
-                }
-            }
-        });
-    }
 
-    async fn refresh_snapshot(&self, app: &AppHandle, entry: &Arc<Mutex<TrayState>>) {
-        let channel = {
-            let g = entry.lock().unwrap();
-            if g.disposed || g.restarting || !g.channel.is_connected() { return; }
-            g.channel.clone()
-        };
-        let Ok(raw) = channel.request("snapshot", Value::Null).await else { return; };
-        let Ok(parsed) = serde_json::from_value::<TraySnapshot>(raw) else { return; };
-        let Ok(snapshot) = validate_snapshot(parsed) else { return; };
-        let mut g = entry.lock().unwrap();
-        if g.disposed || g.restarting { return; }
-        g.working = Some(snapshot.working.len());
-        update_tooltip_locked(&g);
-        let unchanged = g.last_snapshot.as_ref().map(|prev| {
-            serde_json::to_string(prev).ok() == serde_json::to_string(&snapshot).ok()
-        }) == Some(true);
-        if !unchanged {
-            let tray_id = stable_label("tray", &g.target.origin);
-            if let Ok((menu, node_map)) = build_snapshot_menu(app, &tray_id, &snapshot, &g.last_result) {
-                let _ = g.tray.set_menu(Some(menu));
-                g.menu_nodes = node_map;
-                g.last_snapshot = Some(snapshot);
-            }
-        }
-    }
-
-    fn set_unread_locked(&self, g: &mut TrayState, count: u64) {
-        if g.unread == count { return; }
-        g.unread = count;
-        update_tooltip_locked(g);
-        if count > 0 && g.flash.is_none() {
-            match TrayFlash::start(g.tray.clone(), self.normal_icon.clone()) {
-                Ok(flash) => g.flash = Some(flash),
-                Err(err) => eprintln!("Desktop tray flash: {err}"),
-            }
-        } else if count == 0 {
-            g.flash = None;
-            if let Err(err) = g.tray.set_icon(Some(self.normal_icon.clone())) {
-                eprintln!("Desktop tray restore: {err}");
-            }
-        }
-    }
 }
 
 fn finish_restart_locked(app: &AppHandle, g: &mut TrayState, state: &str) {
     if let Some(stop) = g.stop_monitor.take() { stop.store(true, Ordering::SeqCst); }
     g.restarting = false;
+    g.ownership.cancel_handoff();
     if let Some(cand) = g.candidate.take() { cand.dispose(); }
     let label = if state == "succeeded" { "重启成功" } else { "重启失败" };
     g.last_result = format!("{label} · {}", format_hms_local());
@@ -540,17 +331,6 @@ fn update_tooltip_locked(g: &TrayState) {
         s
     };
     let _ = g.tray.set_tooltip(Some(tip));
-}
-
-fn dispose_state(entry: &Arc<Mutex<TrayState>>) {
-    let mut g = entry.lock().unwrap();
-    g.disposed = true;
-    g.poll_stop.store(true, Ordering::SeqCst);
-    if let Some(stop) = g.stop_monitor.take() { stop.store(true, Ordering::SeqCst); }
-    g.flash = None;
-    if let Some(cand) = g.candidate.take() { cand.dispose(); }
-    g.channel.dispose();
-    let _ = g.tray.set_visible(false);
 }
 
 fn report_error(entry: &Arc<Mutex<TrayState>>, message: &str) {

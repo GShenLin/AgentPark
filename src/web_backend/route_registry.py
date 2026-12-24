@@ -115,6 +115,7 @@ class ApiRouteRegistry:
         ("post", "/api/nodes/instances/{node_id}/git/action", lambda core: core.node_ops.run_node_git_action),
         ("post", "/api/nodes/instances/{node_id}/sessions", lambda core: core.node_ops.create_node_session),
         ("post", "/api/nodes/instances/{node_id}/sessions/clear-archived", lambda core: core.node_ops.clear_archived_node_sessions),
+        ("post", "/api/nodes/instances/{node_id}/sessions/read-group-tasks", lambda core: core.node_ops.read_group_tasks),
         ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/copy", lambda core: core.node_ops.copy_node_session),
         ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/move", lambda core: core.node_ops.move_node_session),
         ("post", "/api/nodes/instances/{node_id}/sessions/{session_id}/knowledge-deposit", lambda core: core.node_ops.deposit_node_session),

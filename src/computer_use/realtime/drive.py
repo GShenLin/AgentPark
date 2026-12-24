@@ -488,6 +488,9 @@ class DriveScheduler:
     def awaiting_feedback_frame(self, captured: float) -> bool:
         if not self.drive or self.paused_at is not None or not self._policy_started_at:
             return False
+        if self.travel.route_check and not (self.short and (self.short.combat_active or self.short.guard)):
+            return self.travel.held_since is not None or (
+                self.travel.last_end is not None and captured <= self.travel.last_end)
         if self._stillness_wake_at is not None and not self.stillness_preempted_by_combat():
             return True
         if self.visual.urgent:

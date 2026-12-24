@@ -323,7 +323,8 @@ class Attempt:
             if facts.inspected_panels:
                 prompt += ('\nAlready inspected menus/panels with no actionable item or progress since last milestone '
                            '(DO NOT reopen these menus or inventory/backpack unless the current goal explicitly '
-                           'requires that panel, you gained new items/milestones, or a visible denial appeared): '
+                           'requires that panel, a new director checkpoint concerns an unexamined page, '
+                           'you gained new items/milestones, or a visible denial appeared): '
                            + json.dumps(facts.inspected_panels[-4:], ensure_ascii=False, separators=(',', ':')))
             if facts.markers:
                 prompt += ('\nPreviously visible location labels. These are historical, not proof of current '
@@ -368,7 +369,9 @@ class Attempt:
                    'Do NOT open inventory, backpack, or pause/status menus to "check equipment", "test a key", '
                    'or "gather evidence" unless the goal explicitly asks for that panel or the screen shows an '
                    'explicit missing-item/equipment denial. Once a key is known to open a menu or inventory, '
-                   'never probe it again during traversal or combat. '
+                   'do not probe it during traversal or combat. When stationary and safe, an outstanding '
+                   'objective or director request to read a specific page warrants targeted navigation. '
+                   'Navigate by visible tab labels and verify the requested content before backing out. '
                    'Act on available skills first. In contact prioritize immediate survival over menu study, '
                    'naming the app, or navigation. Use local conditional reactions and finite interruptible '
                    'actions when model latency exceeds the response window. Reassess when contact breaks. '

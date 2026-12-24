@@ -139,9 +139,12 @@ def run_campaign_review(
                     recorder.mark_phase('guide_prepare')
                     public = campaign.guide.choices(campaign.strategy.answers) if campaign.options.public_guide else None
                     recorder.mark_phase('prepare')
+                    director = getattr(campaign, 'director', None)
+                    review_goal = campaign.run.goal + (director.assignment('review') if director else '')
                     report = campaign.strategy.learn(
                         episode=actor.attempt.episode, result=result,
-                        assistance=metadata, options=campaign.options, goal=campaign.run.goal, client=client,
+                        assistance=metadata, options=campaign.options,
+                        goal=review_goal, client=client,
                         cancel=campaign.review_cancel, guide_choices=public,
                         round_index=len(campaign.rounds), round_budget=campaign.options.rounds,
                     )

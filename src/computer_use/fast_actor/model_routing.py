@@ -97,3 +97,49 @@ def learning_options(settings: ComputerUseSettings, requested, *, live):
         raise ComputerUseError('learning must be an object.')
     defaults = settings.model_dump(include={'rounds', 'round_sec'})
     return LearningOptions.model_validate({**defaults, **requested})
+
+
+@dataclass(frozen=True)
+class TaskRoute:
+    roles: dict[str, Endpoint]
+    learning: LearningOptions | None
+    progress_timeout_sec: int | None
+    instructions: str
+
+
+def route_task(settings, agent, *, mode, assistance, learning, controls, gameplay, reference_query,
+               progress_timeout_sec, provider_id, model, automatic) -> TaskRoute:
+    """Decide the complete team before acquiring the desktop or opening a model client."""
+    if assistance not in (None, 'auto', 'parallel', 'off'):
+        raise ComputerUseError('assistance must be auto, off or parallel.')
+    instructions = ''
+    complex_mode = settings.complex_mission and mode != 'guide'
+    if not complex_mode:
+        if learning is not None or reference_query or progress_timeout_sec or assistance == 'parallel':
+            raise ComputerUseError('Enable ComplexMission (PlayGame) in Computer Use for learning or parallel analysis.')
+        assistance = 'off'
+    else:
+        if assistance == 'off':
+            raise ComputerUseError('Disable ComplexMission in settings to run without the team.')
+        assistance = 'parallel'
+        if progress_timeout_sec is None:
+            progress_timeout_sec = settings.progress_timeout_sec
+    is_live = controls is not None or (isinstance(gameplay, dict) and (
+        gameplay.get('continuous') if gameplay.get('continuous') is not None else not gameplay.get('cue_id')))
+    if complex_mode and is_live and mode == 'drive' and learning is None:
+        learning = {}
+    options = learning_options(settings, learning, live=is_live and mode == 'drive') if complex_mode else None
+    primary = actor_endpoint(settings.actor, agent, provider_id.strip(), model.strip(), automatic)
+    roles = {'actor': primary}
+    if complex_mode:
+        from .mission import expert
+        roles['director'], instructions = expert(settings, agent, primary)
+        roles['verifier'] = auxiliary(settings.verifier, agent, primary, learning=bool(options))
+        if roles['verifier'] is None:
+            raise ComputerUseError('Select a verifier for ComplexMission.')
+    if options:
+        for name in ('planner', 'review'):
+            roles[name] = auxiliary(getattr(settings, name), agent, primary)
+    if reference_query or (options and options.public_questions):
+        roles['research'] = auxiliary(settings.research, agent, primary)
+    return TaskRoute(roles, options, progress_timeout_sec, instructions)

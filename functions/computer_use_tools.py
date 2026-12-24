@@ -285,7 +285,7 @@ start_desktop_task_declaration = _declaration('start_desktop_task',
               'description': 'drive=foreground input (default), background=UIA-only single-window without moving cursor or stealing focus, guide=read-only guidance.'},
      'gameplay': _GAMEPLAY,
      'assistance': {'type': 'string', 'enum': ['auto', 'off', 'parallel'],
-                    'description': 'Omit for project settings. Nonblocking checks with the configured verifier. Auto skips guide and single decisions. Off runs actor alone.'},
+                    'description': 'Omit to inherit Computer Use settings. Only ComplexMission runs a director and parallel checks. Guide stays actor-only.'},
      'progress_timeout_sec': {'type': 'integer', 'minimum': 1,
                               'description': 'Optional inactivity cutoff in seconds. Omit for continuous verification without an inactivity cutoff.'},
      'reference_notes': {'type': 'string',
@@ -293,7 +293,7 @@ start_desktop_task_declaration = _declaration('start_desktop_task',
      'reference_query': {'type': 'string',
                          'description': 'Optional public question for a single parallel web search via the owner Responses model. Send only public search terms. No screenshots, private details or credentials. Cited findings go to the advisor only.'},
      'learning': dict(inline_schema(LearningOptions), description=(
-         'Continuous gameplay with visual verification. Omit optional fields to use project defaults. '
+         'Only for ComplexMission live tasks. Omit learning entirely for automatic project settings. '
          'Submit the complete goal once. Live planning, verification and approved research run alongside '
          'the sole input actor. The actor can request a debrief based on observed events. '
          'Rounds share max_steps. Omit round_sec to avoid periodic stops.')),

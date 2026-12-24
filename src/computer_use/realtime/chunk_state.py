@@ -118,7 +118,12 @@ class ActiveChunkState:
 
     @property
     def recovery_end(self):
-        return self.action_end + (self.cue.recovery_ms / 1000 if self.cue else 0.)
+        if not self.cue:
+            return self.action_end
+        if self.cleared_at is not None:
+            return self.cleared_at + self.cue.recovery_ms / 1000
+        # One deadline from the original onset avoids rounding the hold and recovery separately.
+        return self.started_at + (self.chunk.duration_ms + self.cue.recovery_ms) / 1000
 
     def repeated_tail(self, now: float, exclude: str) -> bool:
         """Only cancel redundant repeats after the first dispatched pulse has ended, or a

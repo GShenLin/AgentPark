@@ -751,6 +751,7 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
     scope = select(service, 'owner', continuous=None, controls=['move_relative', 'w', 'a'])
 
     settings = ComputerUseSettings(
+        complex_mission=True, director=dict(source='actor'),
         auto_learn=True, rounds=3, game_steps=5, enable_hud=False, use_websocket=False, assistance='parallel',
         actor=dict(source='custom', provider_id='p_actor', model='actor-fast', reasoning_effort='low'),
         verifier=dict(source='custom', provider_id='p_verifier', model='verifier-dedicated', reasoning_effort='medium'),
@@ -763,6 +764,7 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
     monkeypatch.setattr(runtime, 'get_service', lambda: service)
     monkeypatch.setattr(runtime, 'owner_for_agent', lambda _: 'owner')
     monkeypatch.setattr(runtime, 'profile_folder', lambda _: tmp_path / 'bindings')
+    monkeypatch.setattr('src.computer_use.fast_actor.learning.library.project_root', lambda: tmp_path)
     monkeypatch.setattr(runtime, 'report_tool_progress', lambda *a, **kw: None)
     monkeypatch.setattr('src.computer_use.fast_actor.learning.goal_verification.report_tool_progress', lambda *a, **kw: None)
     monkeypatch.setattr('src.computer_use.fast_actor.learning.campaign.report_tool_progress', lambda *a, **kw: None)
@@ -782,6 +784,10 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
 
         def structured_review(self, name, result_type, instructions, description, *, prompt_text, images, cancel,
                               constrain=None, validate=None):
+            if name == 'coordinate_mission':
+                return result_type(action='revise', evidence='unconfirmed', actor='check', planner='test',
+                                   verifier='measure', review='compare', hypothesis='progress',
+                                   counterexample='same room', frames=json.loads(prompt_text)['available_frames'])
             if name == 'verify_goal_completion':
                 verifier_models.append((self.config.provider_id, self.config.model, self.config.reasoning_effort))
                 assert 'Actor falsely asserts stage cleared' not in prompt_text
@@ -823,7 +829,8 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
         agent=NS(provider_name='outer', config={'model': 'outer-model'}),
     )
     out = json.loads(raw)
-    assert out['status'] == 'unverified' and out['actor_status'] == 'completed'
+    assert out['status'] == 'unverified' and out['actor_status'] == 'completed', out
+    assert out['computer_use']['director']['replays'] == 1
     assert out['goal_verification']['status'] == 'rejected' and out['goal_verification']['verified'] is False
     assert verifier_models == [('p_verifier', 'verifier-dedicated', 'medium')]
     assert out['learning']['stop'] == 'goal_not_met' and out['learning']['round_count'] == 1

@@ -110,8 +110,10 @@ def test_completed_initial_tool_and_failed_tool_keep_outcomes():
     send(parser, "tool_call", toolCallId="t", title="read", status="failed", rawOutput={"error": "missing"})
     assert emitted[-1]["type"] == "tool_call_end"
     assert emitted[-1]["status"] == "failed"
-    with pytest.raises(ValueError, match="active call"):
+    with pytest.raises(ValueError, match="changed terminal status 'failed' to 'completed'"):
         send(parser, "tool_call_update", toolCallId="t", status="completed")
+    assert parser.events.tools["t"]["status"] == "failed"
+    assert sum(e["type"] == "tool_call_end" for e in emitted) == 1
 
 
 @pytest.mark.parametrize("kind,fields", [

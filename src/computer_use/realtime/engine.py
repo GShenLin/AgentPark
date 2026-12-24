@@ -194,7 +194,9 @@ class ReflexEngine:
                     max(0., started+probe_interval-perf_counter()))
 
     def _perceive(self, detector, tracker: Tracker | None):
-        accepts_seq = 'frame_seq' in inspect.signature(detector.detect).parameters
+        parameters = inspect.signature(detector.detect).parameters
+        accepts_seq = 'frame_seq' in parameters
+        accepts_capture = 'frame_captured' in parameters
         while not self.cancel.is_set():
             frame = self.stream.frames.take(.025)
             if frame is None:
@@ -206,10 +208,10 @@ class ReflexEngine:
                 revision, tuning = self.revision, self.tuning
             self._diag.note_frame(frame.seq)
             with self._diag.detect:
-                match, roi = (
-                    detector.detect(frame.pixels, frame_seq=frame.seq)
-                    if accepts_seq else detector.detect(frame.pixels)
-                )
+                kwargs = {'frame_seq': frame.seq} if accepts_seq else {}
+                if accepts_capture:
+                    kwargs['frame_captured'] = frame.captured
+                match, roi = detector.detect(frame.pixels, **kwargs)
             with self.condition:
                 if self.cancel.is_set() or revision != self.revision or self.awaiting_foreground or not self.context:
                     continue

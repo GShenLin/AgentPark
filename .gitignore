@@ -65,6 +65,7 @@ external/
 /openclaw/
 logs/
 *.lock
+!scripts/computer_use/ov25/requirements.lock
 *.pre-grid
 config/events.json
 tmp/

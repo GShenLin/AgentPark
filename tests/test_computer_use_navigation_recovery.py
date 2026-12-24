@@ -32,6 +32,28 @@ def history():
     return ObservationHistory(NS(live_image=lambda f: ('viewport', 'image/jpeg', str(f.seq))))
 
 
+@pytest.mark.parametrize('tracking', [True, False])
+def test_first_confirmed_travel_stop_shows_approach_without_assuming_a_loop(tracking):
+    h = history()
+    observe(h, 1, texture(1), travel='requested', tracking=tracking)
+    observe(h, 2, texture(2), keys=(), dispatched=['move_relative'], relative_counts=(100, 0))
+    obs = observe(h, 3, texture(3), stop=7, tracking=tracking, travel='stopped_on_stillness')
+    assert 'regain clearance' in h.recovery.guidance
+    assert 'Navigation loop' not in h.recovery.guidance and not h.recovery.retries
+    assert [i[2] for i in obs.images] == ['10', '20', '30']
+    observe(h, 4, texture(4), travel='requested', tracking=tracking)
+    assert not h.recovery.guidance
+
+
+def test_first_stop_does_not_duplicate_comparison_or_infer_unreported_travel():
+    h = history()
+    observe(h, 1, texture(1), travel='requested')
+    obs = observe(h, 2, texture(2), stop=1, travel='stopped_on_stillness')
+    assert [i[2] for i in obs.images] == ['10', '20']
+    observe(h, 3, texture(3), stop=2, travel='stopped_on_stillness', dispatched=[])
+    assert not h.recovery.guidance and h.recovery.reference is None
+
+
 def revisit():
     h = history()
     observe(h, 1, texture(1))

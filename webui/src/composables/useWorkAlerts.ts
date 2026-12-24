@@ -172,6 +172,16 @@ export function notifyWorkAlertGraphEvent(payload: Record<string, unknown>) {
     reconcileSessionWorkAlerts()
     return
   }
+  if (payload.event === 'node_sessions_changed') {
+    const { graph_id: graphId, node_instance_id: nodeId, read_completion_cursors: receipts } = payload
+    if (typeof graphId === 'string' && typeof nodeId === 'string' && receipts && typeof receipts === 'object') {
+      for (const [sessionId, value] of Object.entries(receipts)) {
+        const cursor = parseCompletionCursor(value)
+        if (cursor) acknowledgeSessionWorkAlerts({ graphId, nodeId }, sessionId, cursor)
+      }
+    }
+    return
+  }
   if (payload.event === 'node_session_read') {
     const { graph_id: graphId, node_instance_id: nodeId, session_id: sessionId } = payload
     const cursor = parseCompletionCursor(payload.completion_cursor)

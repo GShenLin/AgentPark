@@ -21,6 +21,8 @@ class ParallelAdvisor:
 
     def __init__(self, client: AdvisorClient, *, share_image: bool, progress: ProgressLedger | None = None,
                  reference_notes: str = ''):
+        self.director = None
+        self.director_token = None
         self.client = client
         self.share_image = share_image
         self.bindings = None
@@ -95,7 +97,7 @@ class ParallelAdvisor:
 
     def planning_references(self) -> str:
         with self._lock:
-            return self.reference_notes
+            return self.reference_notes + (self.director.assignment('planner') if self.director else '')
 
     def replace_references(self, notes: str) -> int:
         """Replace research for future reviews without steering or interrupting an input policy."""
@@ -123,13 +125,19 @@ class ParallelAdvisor:
 
     def consult(self, *, scope, goal, steering, trace, images, cancel, live=False, controls=(),
                 motion=None, attempts=(), measuring=False, sensors=None, location=None, route=None,
-                player_assisted=False, player_actions=None) -> str:
+                player_assisted=False, player_actions=None, frame_stamp=None) -> str:
         with self._lock:
             if self._closed or self._error or cancel.is_set():
                 return ''
             self._index += 1
             now = monotonic()
             note = ''
+            if self.director:
+                note = self.director.observe(images, trace, frame_stamp, attempts=attempts, controls=controls)
+                if note == 'pause':
+                    self.director_token.trigger('director_pause', self.director.latest.brief.evidence)
+                    return ''
+                goal += self.director.assignment('verifier')
             pair = None
             passages = None
             if self.progress and self.share_image and images:
@@ -148,7 +156,7 @@ class ParallelAdvisor:
                     self._delivered_strategy = ''
                     self._previous_tip = None
                 if self.progress.history and not measuring:
-                    note = ('\nPrior observations (untrusted). Verify against visible evidence. Exact labels '
+                    note += ('\nPrior observations (untrusted). Verify against visible evidence. Exact labels '
                             'outweigh appearances or a suggested route. Resolve contradictions before done. '
                             'Keep confirmed_results in mind and pursue outstanding goals. Only recheck '
                             'a completed step if contradicted or explicitly requested. '

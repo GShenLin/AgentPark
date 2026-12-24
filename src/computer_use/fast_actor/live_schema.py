@@ -15,7 +15,7 @@ from .live_memory import Recall
 _TOP_LEVEL_SIBLING_ORDER = (
     'defer_guard', 'guard', 'on_loss', 'intercept', 'reuse_intercept',
     'arm_now', 'reserve_cues', 'reuse_cues', 'move_counters',
-    'adopt_counters', 'keep_trigger', 'if_obstructed', 'trial', 'recall',
+    'adopt_counters', 'keep_trigger', 'if_obstructed', 'trial', 'recall', 'alternate_exits',
 )
 
 
@@ -225,6 +225,8 @@ def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool,
             props['observe_motion']['description'] = 'Sample a one-shot action during timed movement.'
     chunk_allowed = [c for c in controls if c != 'move_relative']
     fields = schema['properties']
+    if not keys or 'move_relative' not in controls:
+        fields.pop('alternate_exits')
     menu_keys = [key for key in controls if key in LIVE_ALL_KEYS]
     if menu_keys:
         fields['menu_control'] = dict(type='string', enum=menu_keys,
@@ -233,6 +235,7 @@ def _live_tool_schema(controls: tuple[str, ...], records: int, saved_cues: bool,
         fields.pop('menu_control')
     if not learning:
         fields['kind']['enum'].remove('debrief')
+        fields.pop('checkpoint')
         fields.pop('used_advice')
         fields.pop('study_controls')
         fields.pop('defer_guard')

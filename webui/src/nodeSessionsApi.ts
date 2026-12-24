@@ -7,6 +7,7 @@ export type SessionCategory = 'default' | 'group'
 export type NodeSession = {
   id: string; title: string; created_at: string; archived: boolean
   category?: SessionCategory
+  group_task?: boolean
   title_source: 'pending' | 'automatic' | 'manual' | null
   processing: boolean
   unread_completion_id: string | null
@@ -109,6 +110,11 @@ export function acknowledgeSessionCompletion(target: SessionTarget, id: string, 
   return sessionRequest<{ ok: boolean; read_completion_cursor: SessionCompletionCursor | null }>(target, `/${encodeURIComponent(id)}/read`, {
     ...jsonRequest('POST', { completion_id: completionId }), signal,
   })
+}
+
+export function markGroupTasksRead(target: SessionTarget, completions: Record<string, string>) {
+  return sessionRequest<{ read_completion_cursors: Record<string, SessionCompletionCursor | null> }>(
+    target, '/read-group-tasks', jsonRequest('POST', { completions }))
 }
 
 export function stopSessionTurn(target: SessionTarget, id: string, turnId: string) {

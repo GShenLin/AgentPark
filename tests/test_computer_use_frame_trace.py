@@ -122,7 +122,8 @@ def test_trace_frames_tool_schema_and_per_task_settings_merge(tmp_path, monkeypa
     provider.write_text('{"providers": {}}', encoding='utf-8')
     monkeypatch.setenv(ConfigLoader.CONFIG_PATH_ENV, str(provider))
     (config / FILENAME).write_text(
-        json.dumps({'auto_learn': True, 'rounds': 5, 'enable_hud': False, 'use_websocket': False}),
+        json.dumps({'complex_mission': True, 'director': {'source': 'actor'}, 'auto_learn': True,
+                    'rounds': 5, 'enable_hud': False, 'use_websocket': False}),
         encoding='utf-8',
     )
 
@@ -133,11 +134,12 @@ def test_trace_frames_tool_schema_and_per_task_settings_merge(tmp_path, monkeypa
             self.live_memory = object()
 
         def run(self, **kwargs):
-            return NS(to_tool_payload=lambda: {'status': 'completed'})
+            return NS(interrupt_reason=None, to_tool_payload=lambda: {'status': 'completed'})
 
     class FakeCampaign:
         def __init__(self, options, *args):
             seen_options.append(options)
+            self.bindings = NS(application='test')
             self.rounds, self.cancel, self.stop, self.archive = [], None, None, NS(path=None)
 
         def prepare(self, *args, **kwargs):
@@ -581,7 +583,9 @@ def test_live_session_wiring_default_off_enabled_handoff_and_exception_cleanup(t
     archive = Archive(profile, app_id)
     run_root = archive.path.parent.parent / 'runs' / app_id
 
-    scope = NS(area=Box(x=0, y=0, width=160, height=90), controls=('w', 'move_relative'), threshold=0.8)
+    from src.computer_use.realtime.action_space import TrackerConfig
+    scope = NS(area=Box(x=0, y=0, width=160, height=90), controls=('w', 'move_relative'),
+               threshold=0.8, tracker=TrackerConfig(backend='correlation'))
     view = NS(scope=scope, live_evidence=lambda *a: None)
     backend = NS(reflex_device=lambda w, o: NS(limit_pointer=lambda a: None, check=lambda: None))
     bindings = NS(updates=[], directions=lambda c: None, digest=lambda c: [], report=lambda *a: {'updates': []})

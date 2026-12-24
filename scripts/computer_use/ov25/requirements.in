@@ -1,0 +1,9 @@
+torch==2.10.0
+torchvision==0.25.0
+transformers>=5.7,<5.10
+accelerate
+numpy<2
+pillow
+av
+decord
+opencv-python-headless==4.11.0.86

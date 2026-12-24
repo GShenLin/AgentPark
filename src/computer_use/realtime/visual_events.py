@@ -7,7 +7,7 @@ from typing import Literal
 
 VisualKind = Literal['gauge', 'gauge_lost', 'observation_lost', 'prior_terminal_view', 'terminal_view_exited',
                      'cue', 'icon', 'status_changed', 'tracking_lost', 'tracking_diverged', 'reacquired',
-                     'stillness', 'arrived', 'damage', 'prompt_absent', 'prompt_changed']
+                     'stillness', 'arrived', 'route_check', 'damage', 'prompt_absent', 'prompt_changed']
 COMBAT_VISUAL_KINDS = frozenset({
     'damage', 'gauge', 'gauge_lost', 'observation_lost', 'cue', 'icon', 'status_changed',
 })
@@ -57,6 +57,7 @@ class VisualEvents:
         self.last_gauge_loss = -1
         self.last_observation_loss = -1
         self.last_stillness_invalidation = -1
+        self.last_route_check = -1
         self.last_terminal_view = -1
         self.last_terminal_exit = -1
         self.last_state_change_frame = -1
@@ -97,6 +98,8 @@ class VisualEvents:
             return 'prior_terminal_view'
         if self.last_stillness_invalidation > source_frame:
             return 'stillness'
+        if self.last_route_check > source_frame:
+            return 'route_check'
         if tracking:
             for row in reversed(self.history):
                 if row['frame'] <= source_frame:
@@ -111,6 +114,8 @@ class VisualEvents:
         # retire the old picture. The control epoch is never touched here.
         if kind == 'stillness' and frame is not None:
             self.last_stillness_invalidation = max(self.last_stillness_invalidation, frame)
+        elif kind == 'route_check' and frame is not None:
+            self.last_route_check = max(self.last_route_check, frame)
         elif kind == 'observation_lost' and frame is not None:
             self.last_observation_loss = max(self.last_observation_loss, frame)
         elif kind == 'prior_terminal_view' and frame is not None:
@@ -160,7 +165,7 @@ class VisualEvents:
             return ()
         return tuple(row for row in self.history if row['number'] > after and row['policy'] == policy
                      and row['frame'] <= frame and row['kind'] not in (
-                         'stillness', 'prior_terminal_view', 'terminal_view_exited',
+                         'stillness', 'route_check', 'prior_terminal_view', 'terminal_view_exited',
                          'prompt_absent', 'prompt_changed',
                      )
                      and (row['urgent'] or row['kind'] == 'gauge'))

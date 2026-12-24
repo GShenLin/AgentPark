@@ -8,7 +8,7 @@ from .workspace_account_api import is_standard_workspace_request
 
 # Node routes run the backend's require_node_visible dependency, including graph scope.
 _SESSION = re.compile(
-    r"/api/nodes/instances/[^/]+/sessions(?:/clear-archived|/(?:default|[0-9a-f]{32})"
+    r"/api/nodes/instances/[^/]+/sessions(?:/clear-archived|/read-group-tasks|/(?:default|[0-9a-f]{32})"
     r"(?:/(?:copy|move|history|history/delete|messages|draft|live|read|stop|acp-state|acp-controls|knowledge-deposit))?)?"
 )
 _NODE = re.compile(

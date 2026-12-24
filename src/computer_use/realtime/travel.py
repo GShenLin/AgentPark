@@ -75,6 +75,8 @@ class Travel:
     """Count actual gaps only between successive movement requests. No synthetic presses."""
 
     def __init__(self):
+        self.route_check = None
+        self.aligning_landmark = False
         self.history = deque(maxlen=256)
         self.keys = frozenset()
         self.held_keys: tuple[str, ...] = ()
@@ -98,6 +100,8 @@ class Travel:
         self._reflex_edges.setdefault(id(event), []).append(entry)
 
     def activate(self, generation, drive, movement, now):
+        self.route_check = None
+        self.aligning_landmark = False
         keys = frozenset(drive.keys).intersection(movement)
         if drive.travel and not keys:
             # The Actor can identify travel even before directional bindings are learned.
@@ -115,6 +119,8 @@ class Travel:
         self.stopped = self.resumed = False
 
     def reset(self):
+        self.route_check = None
+        self.aligning_landmark = False
         self.keys = frozenset()
         self.held_keys = ()
         self.held_since = self.last_end = None

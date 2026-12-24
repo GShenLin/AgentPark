@@ -7,14 +7,13 @@ import json
 from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.harness.acp_client import AcpClient
 from src.harness.acp_events import AcpEvents
-from src.harness.acp_turn import run_acp_turn
 from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
 from .cli_session import string_field, write_json
 from .gemini_cli_config import build_gemini_cli_env, gemini_cli_options
-from .resident import ResidentCliAdapter
+from .resident_acp import ResidentAcpAdapter
 
 
-class Adapter(ResidentCliAdapter):
+class Adapter(ResidentAcpAdapter):
     harness_id = "gemini_cli"
     uses_provider_gateway = False
 
@@ -108,4 +107,4 @@ class Adapter(ResidentCliAdapter):
         if group_directive:
             combined = "\n\n".join(filter(None, (group_directive, request.instruction)))
             effective_request = replace(request, instruction=combined)
-        return run_acp_turn(self.client, self.session_id, text, effective_request, events)
+        return super().turn(text, effective_request, events)

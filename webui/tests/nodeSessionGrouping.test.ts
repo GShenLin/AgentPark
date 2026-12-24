@@ -9,6 +9,7 @@ import {
 } from '../src/composables/nodeSessionPartitions'
 import {
   listNodeSessions,
+  markGroupTasksRead,
   readSessionDraft,
   readSessionHistory,
   readSessionLive,
@@ -21,6 +22,7 @@ vi.mock('../src/knowledgeSelection', () => ({ loadKnowledgeOptions: vi.fn() }))
 vi.mock('../src/nodeSessionsApi', () => ({
   acknowledgeSessionCompletion: vi.fn(),
   listNodeSessions: vi.fn(),
+  markGroupTasksRead: vi.fn(),
   readSessionHistory: vi.fn(),
   readSessionLive: vi.fn(),
   copyNodeSession: vi.fn(),
@@ -137,6 +139,59 @@ test('partitionNodeSessions separates regular, group, and archived sessions and 
     archivedGroup,
   ]
   expect(pickNextSessionAfterArchive(afterArchivingLastGroup, 2, { ...g2, archived: true })?.id).toBe('default')
+})
+
+test.each([false, true])('marks only completed group tasks read in one click (mobile=%s)', async mobile => {
+  const task: NodeSession = { ...base, category: 'group', group_task: true, title: '组任务：复核', id: 'a', unread_completion_id: '1' }
+  let rows: NodeSession[] = [
+    base, task, { ...task, id: 'b', title: '已改名', unread_completion_id: '2' },
+    { ...task, id: 'reading', processing: true }, { ...task, id: 'old', archived: true },
+    { ...task, id: 'done', unread_completion_id: null },
+    { ...task, id: 'help', group_task: false, title: '组求助：复核' },
+    { ...base, id: 'manual', title: task.title, unread_completion_id: '3' },
+  ]
+  vi.mocked(listNodeSessions).mockImplementation(async () => ({ sessions: [...rows] }))
+  vi.mocked(markGroupTasksRead).mockImplementationOnce(async () => {
+    rows = rows.map(row => ['a', 'b'].includes(row.id) ? { ...row, unread_completion_id: null } : row)
+    return { read_completion_cursors: { a: null, b: null } }
+  })
+  const root = element()
+  const app = renderer.createApp(NodeSessionsPanel, { ...target, mobile })
+  app.mount(root)
+  unmount = () => app.unmount()
+  await flush()
+  const buttons = () => walk(walk(root).find(node => node.type === 'header')!).filter(node => node.type === 'button')
+  expect(buttons().map(node => node.props['aria-label'])).toEqual(['将 2 个组任务标为已读', '新建会话'])
+  const selected = () => walk(root).find(node => node.props['aria-current'] === 'true')?.props['aria-label']
+  const before = selected()
+  ;(buttons()[0].props.onClick as () => void)()
+  await flush()
+  expect(markGroupTasksRead).toHaveBeenCalledExactlyOnceWith(target, { a: '1', b: '2' })
+  expect(buttons().map(node => node.props['aria-label'])).toEqual(['新建会话'])
+  expect(walk(root).filter(node => node.props.class === 'session-unread-dot')).toHaveLength(3)
+  expect(selected()).toBe(before)
+})
+
+test('keeps the task unread on failure and hides the action in read-only mode', async () => {
+  const task: NodeSession = { ...base, id: 'a', category: 'group', group_task: true, unread_completion_id: '1' }
+  vi.mocked(listNodeSessions).mockResolvedValue({ sessions: [task] })
+  vi.mocked(markGroupTasksRead).mockRejectedValueOnce(new Error('写入失败'))
+  const root = element()
+  const app = renderer.createApp(NodeSessionsPanel, { ...target, mobile: true })
+  app.mount(root)
+  await flush()
+  const read = () => walk(root).find(node => node.props['aria-label'] === '将 1 个组任务标为已读')
+  ;(read()!.props.onClick as () => void)()
+  await flush()
+  expect(textOf(root)).toContain('写入失败')
+  expect(read()?.props.disabled).toBe(false)
+  expect(walk(root).some(node => node.props.class === 'session-unread-dot')).toBe(true)
+  app.unmount()
+  const viewer = renderer.createApp(NodeSessionsPanel, { ...target, mobile: true, readOnly: true })
+  viewer.mount(root)
+  unmount = () => viewer.unmount()
+  await flush()
+  expect(read()).toBeUndefined()
 })
 
 test('NodeSessionsPanel collapses group sessions into 组消息 with unread/processing indicator and opens when selected', async () => {

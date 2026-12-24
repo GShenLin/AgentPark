@@ -32,6 +32,13 @@ class Role(SettingsModel):
 
 
 class ComputerUseSettings(SettingsModel):
+    complex_mission: bool = False
+    ov25_observer: bool = False
+    director_profile: str = Field(default='ComputerUseDirector', pattern=r'^[A-Za-z0-9_-]+$')
+    director: Role = Role(source='auto')
+    director_interval_sec: int = Field(default=30, ge=1)
+    replay_frames: int = Field(default=8, ge=2, le=32)
+    memory_depth: int = Field(default=5, ge=1)
     memory_space: str = Field(default='default', min_length=1, max_length=64, pattern=r'^[\w-]+$')
     review_grace_sec: int = Field(default=120, ge=0)
     actor: Role = Role(source='auto')
@@ -61,7 +68,7 @@ class ComputerUseSettings(SettingsModel):
         if self.actor.source == 'actor':
             raise ValueError('Actor cannot inherit itself.')
         if any(r.source == 'auto' for r in (self.planner, self.review, self.research)):
-            raise ValueError('Automatic selection is available for actor and verifier only.')
+            raise ValueError('Automatic selection is available for actor, director and verifier only.')
         if self.assistance == 'off' and (self.auto_learn or self.progress_timeout_sec is not None):
             raise ValueError('Learning and progress monitoring require parallel verification.')
         return self

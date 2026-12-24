@@ -1,7 +1,7 @@
 """Conversation history for visible nodes and owner-only session controls."""
 import os
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,9 +19,10 @@ from src.node_storage.node_event_sequence import bump_node_event_seq
 from src.node_storage.node_memory_store import clear_conversation_history
 from src.node_storage.node_session_drafts import DraftConflict, DraftSnapshot, SessionDraftStore, publish_draft_change
 from src.node_storage.node_session_turns import inflight_sessions, session_state
+from src.node_storage.node_session_receipts import acknowledge_completion, acknowledge_group_tasks
 from src.node_storage.node_session_store import (
     DEFAULT_SESSION_ID, SESSION_NODE_TYPES, SessionArchived, SessionNotFound, create_session,
-    list_sessions, live_target, move_session, read_session, session_category, session_directory,
+    is_group_task_session, list_sessions, live_target, move_session, read_session, session_category, session_directory,
     session_id_for_item, title_session_from_history, unread_completion, write_session,
 )
 from .request_access import has_owner_access
@@ -41,6 +42,14 @@ class SessionMove(BaseModel):
 class ArchivedSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     session_ids: list[str] = Field(min_length=1)
+
+
+HexId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+class GroupTaskReads(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    completions: dict[HexId, HexId] = Field(min_length=1)
 
 
 class SessionDeposit(BaseModel):
@@ -73,14 +82,17 @@ def _active_turn(state: dict, session_id: str) -> str:
 def _session_view(document: dict, processing: bool) -> dict:
     return {**{key: document[key] for key in ("id", "title", "created_at", "archived")},
             "category": session_category(document),
+            "group_task": is_group_task_session(document),
             "title_source": document.get("title_source"), "processing": processing,
             "unread_completion_id": unread_completion(document),
             "read_completion_cursor": document.get("read_completion_cursor")}
 
 
 class NodeSessionsApi(HostBoundService):
-    def _sessions_changed(self, graph, node, config_path: str | None = None):
+    def _sessions_changed(self, graph, node, config_path: str | None = None, *, read_cursors=None):
         payload = {"event": "node_sessions_changed", "node_instance_id": node}
+        if read_cursors:
+            payload["read_completion_cursors"] = read_cursors
         if config_path:
             payload["node_runtime"] = self.graph_runtime._node_runtime_event_payload(node, config_path)
         self.core.graph_events.publish(graph, payload)
@@ -193,6 +205,8 @@ class NodeSessionsApi(HostBoundService):
             document = _session(path, session_id)
             if "title" in payload:
                 document["category"] = session_category(document)
+                if document["category"] == "group":
+                    document["group_task"] = is_group_task_session(document)
                 document["title"] = _title(payload["title"])
                 document["title_source"] = "manual"
             if "archived" in payload:
@@ -298,10 +312,7 @@ class NodeSessionsApi(HostBoundService):
         def acknowledge(state):
             nonlocal changed, read_cursor
             document = _session(path, session_id)
-            if unread_completion(document) == completion_id:
-                document["read_completion_id"] = completion_id
-                document["read_completion_cursor"] = document.get("completion_cursor")
-                write_session(path, document)
+            if acknowledge_completion(path, document, completion_id):
                 bump_node_event_seq(state)
                 changed = True
             read_cursor = document.get("read_completion_cursor")
@@ -314,6 +325,13 @@ class NodeSessionsApi(HostBoundService):
                 "node_runtime": self.graph_runtime._node_runtime_event_payload(node, path),
             })
         return {"ok": True, "read_completion_cursor": read_cursor}
+
+    def read_group_tasks(self, node_id: str, payload: GroupTaskReads, graph_id: str = "", request: Request = None):
+        graph, node, path = self._session_context(node_id, graph_id, request)
+        receipts = acknowledge_group_tasks(path, payload.completions)
+        if receipts:
+            self._sessions_changed(graph, node, path, read_cursors=receipts)
+        return {"read_completion_cursors": receipts}
 
     def delete_node_session_history(self, node_id: str, session_id: str,
                                     payload: SessionMessageSelection | SessionTurnSelection,

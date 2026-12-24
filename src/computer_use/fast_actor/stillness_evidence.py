@@ -15,7 +15,7 @@ _DIFF_GRID = (96, 54)
 _GRAY_DIFF_STEP = 8
 
 
-def _pixels_to_small_gray(pixels: np.ndarray, view=None) -> np.ndarray:
+def viewport_gray(pixels: np.ndarray, view=None) -> np.ndarray:
     arr = pixels
     size = getattr(view, 'size', None)
     if (isinstance(size, tuple) and len(size) == 2
@@ -37,14 +37,14 @@ def _pixels_to_small_gray(pixels: np.ndarray, view=None) -> np.ndarray:
         gray = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
     else:
         raise ValueError(f'Unsupported frame pixel shape for gray diff: {arr.shape}')
-    return cv2.resize(gray, _DIFF_GRID, interpolation=cv2.INTER_AREA)
+    return gray
 
 
 def sample_small_gray(frame, image: Image, view=None) -> np.ndarray | None:
     """Sample a 96x54 grayscale viewport thumbnail from raw pixels or a single encoded image."""
     pixels = getattr(frame, 'pixels', None)
     if isinstance(pixels, np.ndarray) and pixels.size > 0:
-        return _pixels_to_small_gray(pixels, view=view)
+        return cv2.resize(viewport_gray(pixels, view=view), _DIFF_GRID, interpolation=cv2.INTER_AREA)
     mime, data = image[1], image[2]
     if not mime or not isinstance(mime, str) or not mime.startswith('image/'):
         return None

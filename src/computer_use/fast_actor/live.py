@@ -12,6 +12,8 @@ from ..realtime.icon_watch import IconSample, IconWatch
 from ..realtime.interception import Intercept
 from ..realtime.move_clock import GuardPlan
 from ..realtime.move_playbook import CounterProposal
+from ..realtime.policy import Box
+from ..realtime.combat_observation import explicit_combat_intent
 from ..realtime.policy import Contract
 from ..realtime.short_horizon import Trial
 from .live_memory import Recall
@@ -38,6 +40,9 @@ class Decision(Contract):
     study_controls: bool = Field(default=False, description=(
         'Save THIS visible instruction page for full label recognition after release, even when leaving now.'))
     used_advice: bool = Field(default=False, description='Your choice actually uses the newly delivered optional note.')
+    checkpoint: Literal['active', 'observed', 'contradicted', 'unsafe'] | None = Field(
+        default=None, description='Director subtask status on the current frame. Explain evidence in summary. '
+        'Use active for intermediate steps. This cannot establish overall completion.')
     independent_chunk: bool = Field(default=False, description=(
         'A chunk issued while measuring a target inherits its confirmed loss condition. Set true only '
         'for independent actions that should continue unchanged after this target disappears.'))
@@ -91,11 +96,16 @@ class Decision(Contract):
         'Otherwise a drive without its own cues inherits the saved reactions.'))
     map_view: MapObservation | None = Field(default=None, description=(
         'On the current flat map only, record your position before acting. Reuse the same surface name.'))
+    alternate_exits: list[Box] = Field(default_factory=list, max_length=4, description=(
+        'Top-level: at an unfamiliar fork, offer other equally safe, reachable exits in preference order. '
+        'Current viewport boxes, disjoint from drive.target and each other. Plain forward track travel only. '
+        'Local exploration may select one of these instead of a previously unsuccessful target.'))
 
     @model_validator(mode='after')
     def check(self):
         if self.menu_control is not None:
-            allowed = {'kind', 'summary', 'menu_control', 'used_advice', 'lesson', 'study_controls'}
+            allowed = {'kind', 'summary', 'menu_control', 'used_advice', 'lesson', 'study_controls', 'checkpoint',
+                       'map_view'}
             if self.kind != 'drive' or set(self.model_dump(exclude_defaults=True)) - allowed:
                 raise ValueError('Use kind=drive with menu_control alone. Omit drive and all other action fields.')
             return self
@@ -134,6 +144,19 @@ class Decision(Contract):
             raise ValueError('Reuse icon bindings with a drive without its own icon_watch.')
         if self.reuse_cues and (self.drive is None or self.drive.cues):
             raise ValueError('Reuse saved cues with a drive without its own cues.')
+        if self.alternate_exits:
+            d = self.drive
+            if (self.kind != 'drive' or not d or not d.travel or d.view != 'track' or not d.target
+                    or len(d.keys) != 1 or self.map_view or self.if_obstructed or self.take_over
+                    or d.chunk or d.watch or d.icon_watch or d.on_stillness or self.reuse_icons
+                    or explicit_combat_intent(d, decision=self)):
+                raise ValueError('alternate_exits requires plain single-key forward track travel.')
+            boxes = [d.target, *self.alternate_exits]
+            for i, a in enumerate(boxes):
+                for b in boxes[:i]:
+                    if (min(a.x+a.width, b.x+b.width) > max(a.x, b.x)
+                            and min(a.y+a.height, b.y+b.height) > max(a.y, b.y)):
+                        raise ValueError('Provide disjoint boxes for different exits.')
         return self
 
     def resolve(self, records, available, reserved, *, armed=None, prior_watch: IconWatch | None = None):

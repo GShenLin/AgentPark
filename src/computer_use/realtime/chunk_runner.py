@@ -417,7 +417,10 @@ class ChunkRunner:
         if (cue and state and state.cue == cue and state.cleared_at is None
                 and now < state.started_at + state.chunk.duration_ms / 1000):
             if event is not None:
-                event['state'] = 'coalesced'
+                # A changed spatial selection shares the previous control's cooldown.
+                switched = cue.position_switch and state.chunk.steps[0].control != chunk.steps[0].control
+                cooling = now < state.started_at + cooldown_ms / 1000
+                event['state'] = 'cooldown' if switched and cooling else 'coalesced'
             return False
         prio = (cue.priority if effective_priority is None else effective_priority) if cue else 0
         # An incoming attack-telegraph flash (rise, non-damped) always preempts a low-bar recovery/heal (below)

@@ -19,6 +19,10 @@ from .model_assets import (
     select_onnx_providers,
 )
 
+class UntrackableTarget(ComputerUseError):
+    """A proposed visual patch cannot be initialized, before any policy publication."""
+
+
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _HANNING_1D = np.hanning(18)[1:-1].astype(np.float32)
@@ -169,6 +173,12 @@ def _get_vittrack_session(model_path: Path, *, prefer_gpu: bool = True) -> tuple
         return session, primary
 
 
+def warm_cached_tracker(backend: str) -> None:
+    """Load a verified local session before taking a time-sensitive route sample."""
+    if backend in ('auto', 'vittrack') and onnxruntime_available() and has_verified_model():
+        _get_vittrack_session(ensure_model_asset(download=False))
+
+
 class VitTrackOnnxEngine:
     """Vision Transformer tracker running on ONNX Runtime (DirectML / CUDA / CPU)."""
 
@@ -251,7 +261,7 @@ class MultiScaleCorrelationTracker:
         x1, y1 = min(gw, x + max(8, w)), min(gh, y + max(8, h))
         patch = gray[y0:y1, x0:x1].copy()
         if patch.size == 0 or patch.std() < 8.0:
-            raise ComputerUseError('Target lacks visual contrast. Choose a distinctive feature.')
+            raise UntrackableTarget('Target lacks visual contrast. Choose a distinctive feature.')
         self._base_size = (float(x1 - x0), float(y1 - y0))
         patches: list[tuple[np.ndarray, float]] = []
         ph, pw = patch.shape
@@ -358,7 +368,7 @@ class VisualTargetTracker:
         x, y, bw, bh = (round(v) for v in box)
         crop = bgr[max(0, y):min(img_h, y + max(8, bh)), max(0, x):min(img_w, x + max(8, bw))]
         if crop.size == 0 or cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).std() < 8.0:
-            raise ComputerUseError('Target lacks visual contrast. Choose a distinctive feature.')
+            raise UntrackableTarget('Target lacks visual contrast. Choose a distinctive feature.')
 
         engine.init(bgr, box)
         self._engine = engine

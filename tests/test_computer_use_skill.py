@@ -95,7 +95,10 @@ def test_default_activation_resets_across_agent_instances(tmp_path):
 
     assert "list_windows" in previous.tools.function_map
     assert "list_windows" not in current.tools.function_map
-    assert "<state>inactive</state>" in current.messages[0]["content"]
+    from nodes.agent_skill_activation import render_active_skill_instructions
+    assert "<name>computer-use</name>" in current.messages[0]["content"]
+    assert render_active_skill_instructions(current) == ""
+    assert render_active_skill_instructions(previous)
     result = json.loads(current.tools.execute_tool("activate_skill", {"skill": "computer-use"}))
     assert result["already_active"] is False
     closed = json.loads(current.tools.execute_tool("deactivate_skill", {"skill": "computer-use"}))

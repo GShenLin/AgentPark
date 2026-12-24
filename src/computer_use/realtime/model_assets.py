@@ -28,6 +28,22 @@ VITTRACK_SPEC = ModelAssetSpec(
     sha256='2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d',
 )
 
+TERRAIN_SEGMENTATION = ModelAssetSpec(
+    name='segformer-ade',
+    filename='segformer-b0-finetuned-ade-512-512.onnx',
+    url=('https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/'
+         'd3e5499fa8701ff0453ca940a8dfeae39b2f1504/onnx/model.onnx'),
+    sha256='3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2',
+)
+
+TERRAIN_DEPTH = ModelAssetSpec(
+    name='depth-anything-v2-small',
+    filename='depth-anything-v2-small.onnx',
+    url=('https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/'
+         '4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx'),
+    sha256='afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c',
+)
+
 
 def default_model_dir() -> Path:
     override = os.environ.get('AGENTPARK_COMPUTER_USE_MODEL_DIR', '').strip()

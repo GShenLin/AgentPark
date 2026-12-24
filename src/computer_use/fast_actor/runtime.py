@@ -13,7 +13,7 @@ from src.computer_use_settings import load_computer_use_settings
 from src.runtime_cancellation import cancel_source_from_agent, combine_cancel_sources
 from src.tool_contracts import current_tool_task, report_tool_progress
 from ..contracts import ComputerUseError
-from ..realtime.action_space import LIVE_ALL_CONTROLS, LiveControl, TrackerConfig
+from ..realtime.action_space import LiveControl, TrackerConfig
 from ..human_guard import HumanInterruptToken
 from ..runtime import get_service, owner_for_agent, suspend_direct_session
 from .advisory import ParallelAdvisor
@@ -30,10 +30,8 @@ from .learning.bindings import profile_folder
 from .learning.campaign import Campaign
 from .learning.goal_contracts import GoalVerifierSpec
 from .learning.receipt import apply_learning_outcome, handoff
-from .model_routing import actor_endpoint, auxiliary, goal_verifier_role, learning_options, owner_endpoint
-from .gameplay import Gameplay, select_live_area, select_static_anchor
-from .prompt import _match_window
-from ..realtime.policy import Box
+from .model_routing import goal_verifier_role, owner_endpoint, route_task
+from .gameplay_scope import resolve_gameplay as _resolve_gameplay
 from .vision_client import OpenAIResponsesFastVisionClient
 
 
@@ -90,91 +88,6 @@ def stop_active_run(key: str, reason: str = 'voice_stop', detail: str = 'Stopped
     if run is None:
         return False
     return run.token.trigger(reason, detail)
-
-
-def _resolve_gameplay(
-    *,
-    service,
-    owner: str,
-    cancel,
-    window_hint: str,
-    gameplay: dict | None,
-    controls: Literal['all'] | list[LiveControl] | None,
-    observation_id: str | None,
-    area: dict | None,
-    anchor: dict | None,
-    status_region: dict | None,
-    tracker: TrackerConfig | None = None,
-) -> tuple[Gameplay | None, str]:
-    """Resolve an explicit or one-step live gameplay scope. Returns (scope, remaining_window_hint)."""
-    if gameplay is not None and controls is not None:
-        raise ComputerUseError('Supply either controls or gameplay, not both.')
-    if gameplay is None and controls is None:
-        return None, window_hint
-
-    if controls == 'all':
-        controls = list(LIVE_ALL_CONTROLS)
-    elif controls is not None and not isinstance(controls, list):
-        raise ComputerUseError('Live controls must be "all" or a list of game controls.')
-    raw = dict(gameplay) if gameplay is not None else {
-        'observation_id': observation_id,
-        'area': area,
-        'anchor': anchor,
-        'controls': controls,
-        'continuous': True,
-        'status_region': status_region,
-    }
-    if raw.get('observation_id') and gameplay is None:
-        # The top-level controls shortcut tolerates stale/non-foreground observation_id or co-passed window_hint
-        # by gracefully refreshing the target window instead of aborting on startup.
-        try:
-            service.actor_reference(owner, raw, cancel)
-            window_hint = ''
-        except ComputerUseError:
-            raw['observation_id'] = None
-
-    if not raw.get('observation_id'):
-        windows = service.call('list_windows', owner, {}, cancel)['windows']
-        target = _match_window(windows, window_hint)
-        if target is None:
-            raise ComputerUseError(
-                f'No visible window matched {window_hint!r}.' if window_hint else 'No foreground target window found.'
-            )
-        activated = False
-        if not target.get('is_foreground'):
-            service.call('activate_window', owner, {'window': target}, cancel)
-            target = dict(target, is_foreground=True)
-            activated = True
-        state = service.call(
-            'get_window_state',
-            owner,
-            {
-                'window': target,
-                'include_screenshot': True,
-                'capture_mode': 'window',
-                'include_related': False,
-                'settle_mode': 'fixed' if activated else 'none',
-                'settle_ms': 80 if activated else 0,
-                'image_profile': 'fast',
-            },
-            cancel,
-        )
-        raw['observation_id'] = state['observation_id']
-        window_hint = ''
-    elif window_hint:
-        raise ComputerUseError('Use the exact gameplay observation_id without window_hint.')
-
-    _, ref = service.actor_reference(owner, raw, cancel)
-    if raw.get('area') is None:
-        raw['area'] = select_live_area(ref).model_dump()
-    # Live continuous mode uses HWND-locked WGC + 125Hz native focus/bounds verification when anchor is omitted,
-    # avoiding brittle guesses on fullscreen 3D scenes where top pixels are moving sky/walls.
-    if raw.get('anchor') is None and raw.get('continuous') is False:
-        area_box = Box.model_validate(raw['area'])
-        raw['anchor'] = select_static_anchor(ref, area_box).model_dump()
-    if tracker is not None:
-        raw['tracker'] = tracker
-    return Gameplay.model_validate(raw), window_hint
 
 
 def resolve_default_fast_vision() -> tuple[str, str]:
@@ -264,21 +177,13 @@ def dispatch_fast_task(
         if current_tool_task() is None:
             raise ComputerUseError('start_desktop_task requires an agent-owned background tool task.')
         settings = load_computer_use_settings()
-        assistance = settings.assistance if assistance is None else assistance
-        if progress_timeout_sec is None and assistance != 'off' and mode != 'guide':
-            progress_timeout_sec = settings.progress_timeout_sec
-        is_live = controls is not None or (isinstance(gameplay, dict) and (
-            gameplay.get('continuous') if gameplay.get('continuous') is not None else not gameplay.get('cue_id')))
-        options = learning_options(settings, learning, live=is_live and mode == 'drive')
-        primary = actor_endpoint(settings.actor, agent, provider_id.strip(), model.strip(), resolve_default_fast_vision)
-        roles = {'actor': primary}
-        if assistance != 'off' and not (assistance == 'auto' and (mode == 'guide' or max_steps == 1)):
-            roles['verifier'] = auxiliary(settings.verifier, agent, primary, learning=bool(options))
-        if options:
-            for name in ('planner', 'review'):
-                roles[name] = auxiliary(getattr(settings, name), agent, primary)
-        if reference_query or (options and options.public_questions):
-            roles['research'] = auxiliary(settings.research, agent, primary)
+        route = route_task(settings, agent, mode=mode, assistance=assistance, learning=learning,
+                           controls=controls, gameplay=gameplay, reference_query=reference_query,
+                           progress_timeout_sec=progress_timeout_sec, provider_id=provider_id, model=model,
+                           automatic=resolve_default_fast_vision)
+        roles, options, progress_timeout_sec = route.roles, route.learning, route.progress_timeout_sec
+        complex_mode, primary = 'director' in roles, roles['actor']
+        assistance = 'parallel' if complex_mode else 'off'
         owner = owner_for_agent(agent)
         service = get_service()
         cancel = cancel_source_from_agent(agent)
@@ -293,9 +198,9 @@ def dispatch_fast_task(
             area=area,
             anchor=anchor,
             status_region=status_region,
-            tracker=TrackerConfig(backend=settings.tracker_backend, coast_ms=settings.coast_ms,
+            tracker=TrackerConfig(backend=settings.tracker_backend if complex_mode else 'correlation', coast_ms=settings.coast_ms,
                                   pitch_enabled=settings.pitch_enabled, auto_calibrate=settings.auto_calibrate,
-                                  stuck_detection=settings.stuck_detection, threat_detection=settings.threat_detection),
+                                  stuck_detection=settings.stuck_detection, threat_detection=complex_mode and settings.threat_detection),
         )
         if gameplay_scope and mode != 'drive':
             raise ComputerUseError('Gameplay controls require drive mode.')
@@ -334,12 +239,21 @@ def dispatch_fast_task(
         )
         if prior_stop:
             run.token.trigger(prior_stop, prior_detail)
+        director = None
         register_active_run(owner, run)
         try:
             if options:
                 run.teaching.bind(get_agent_runtime_context(agent))
             campaign = (Campaign(options, cfg, run, cancel, actor, gameplay_scope, owner, profile_folder(agent))
                         if options else None)
+            if complex_mode:
+                from .mission import MissionDirector
+                from .learning.library import project_root
+                identity = campaign.bindings.application if campaign else (remaining_hint or owner)
+                director = MissionDirector(
+                    settings, roles['director'], route.instructions,
+                    partial(roles['director'].client, OpenAIResponsesFastVisionClient, cfg),
+                    run.goal, project_root(), identity, run.token.combine(cancel))
             goal_verifier = None
             if campaign:
                 gv_role, gv_ep = goal_verifier_role(roles)
@@ -353,6 +267,8 @@ def dispatch_fast_task(
                 research = partial(search_public_references, provider_id=source.provider,
                                    provider_config=source.provider_config())
             while True:
+                if director:
+                    advisor.director, advisor.director_token = director, run.token
                 if campaign:
                     reviewer = partial(roles['review'].client, OpenAIResponsesFastVisionClient, cfg)
                     planner = partial(roles['planner'].client, OpenAIResponsesFastVisionClient, cfg)
@@ -369,12 +285,22 @@ def dispatch_fast_task(
                     interrupt_token=run.token, steering_queue=run.steering, advisor=advisor,
                     **({'gameplay': gameplay_scope} if gameplay_scope else {}),
                 )
+                if director:
+                    director.close()
                 if advisor:
                     metadata.update(advisor.close())
                     run.advisor = advisor = None
                 if not campaign:
+                    if director and director.recent and not director.cancel.is_set() and result.status in ('completed','stalled'):
+                        director.review(None, dict(status=result.status, summary=result.summary))
                     break
                 campaign.complete(actor, result, metadata, reviewer, goal_verifier)
+                if director and result.interrupt_reason == 'foreground_changed':
+                    director.reset_round()
+                if director and not director.cancel.is_set() and result.interrupt_reason != 'foreground_changed' and (
+                        campaign.stop in (None, 'round_budget', 'no_new_experiment', 'repeated_stall',
+                                          'repeated_experiment', 'goal_not_met', 'goal_verified')):
+                    director.finish_round(campaign, actor.attempt.episode)
                 if campaign.stop:
                     break
                 gameplay_scope = campaign.refresh(gameplay_scope)
@@ -384,6 +310,8 @@ def dispatch_fast_task(
                 run.advisor = advisor
                 actor.vision_client = primary.client(OpenAIResponsesFastVisionClient, cfg)
         finally:
+            if director:
+                director.close()
             run.teaching.close()
             if getattr(actor, 'attempt', None) and actor.attempt.tutor:
                 actor.attempt.tutor.stop.set()
@@ -399,6 +327,9 @@ def dispatch_fast_task(
         payload['computer_use'] = dict(models={k: v.describe() for k, v in roles.items() if v},
                                        max_steps=cfg.max_steps,
                                        assistance=assistance, learning=bool(options))
+        payload['computer_use']['complex_mission'] = complex_mode
+        if director:
+            payload['computer_use']['director'] = director.summary()
         if gameplay_scope and gameplay_scope.live:
             payload['computer_use']['game_controls'] = list(gameplay_scope.controls)
             payload['computer_use']['tracking'] = gameplay_scope.tracker.model_dump(exclude={'temporal_frames'})

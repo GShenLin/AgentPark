@@ -22,6 +22,33 @@ from tests.test_computer_use_advisory import Strategy, finish_request
 from tests.test_computer_use_live import live, wait_for
 
 
+def test_invalid_tracking_patch_returns_to_visual_review_before_dispatch(game, monkeypatch):
+    from src.computer_use.realtime.drive_vision import DriveDetector
+    from src.computer_use.realtime.neural_tracker import UntrackableTarget
+    service, device = game
+    prompts = []
+    original = DriveDetector.prepare
+
+    def prepare(self, frame, drive, *args, **kwargs):
+        if drive.view == 'track':
+            raise UntrackableTarget('Target lacks visual contrast.')
+        return original(self, frame, drive, *args, **kwargs)
+
+    monkeypatch.setattr(DriveDetector, 'prepare', prepare)
+
+    def decide(**kw):
+        prompts.append(kw['prompt_text'])
+        if len(prompts) == 1:
+            return Decision(kind='drive', summary='follow', drive=Drive(
+                view='track', keys=['w'], target=dict(x=30, y=40, width=20, height=20)))
+        assert 'not dispatched' in prompts[-1] and 'visual contrast' in prompts[-1]
+        return Decision(kind='done', summary='fresh view')
+
+    result = run_actor(service, SimpleNamespace(decide_live=decide), gameplay=live(service))
+    assert result.status == 'completed' and len(prompts) == 2
+    assert not device.events
+
+
 def test_incomplete_model_output_is_not_a_transport_retry():
     assert not can_review_new_frame(OpenAIResponseIncompleteError(response={}, reason='max_output_tokens'))
 

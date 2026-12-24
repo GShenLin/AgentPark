@@ -34,7 +34,10 @@ QUESTIONS_PAYLOAD = {
 
 
 def test_build_and_format_acp_question_schema_and_answers():
-    questions = extract_acp_questions({"c1": {"name": "ask_question", "arguments": QUESTIONS_PAYLOAD}})
+    questions = extract_acp_questions({
+        "c1": {"name": "ask_question", "arguments": QUESTIONS_PAYLOAD},
+        "c2": {"name": "build", "arguments": QUESTIONS_PAYLOAD, "background": True},
+    })
     assert len(questions) == 2
     schema = build_acp_question_schema(questions, target_label="antigravity", cwd=r"E:\Project\MF_5.6")
     assert schema["kind"] == "acp_question"

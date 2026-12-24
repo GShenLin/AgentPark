@@ -31,12 +31,12 @@ SessionCategory = Literal["default", "group"]
 GROUP_SESSION_SOURCES = frozenset({
     "group_task", "group_notice", "group_task_feedback", "group_task_help",
 })
+GROUP_TASK_TITLE_PREFIXES = ("组任务：", "组任务:", "[组长任务指派]")
 GROUP_SESSION_TITLE_PREFIXES = (
-    "组任务：", "组任务:",
+    *GROUP_TASK_TITLE_PREFIXES,
     "组汇报：", "组汇报:",
     "组求助：", "组求助:",
     "组异常：", "组异常:",
-    "[组长任务指派]",
     "[组员任务结果反馈]",
     "[组员中途求助]",
     "[组长协助回复]",
@@ -56,6 +56,15 @@ def session_category(session: dict) -> SessionCategory:
         if title.startswith(GROUP_SESSION_TITLE_PREFIXES):
             return "group"
     return "default"
+
+
+def is_group_task_session(session: dict) -> bool:
+    if session_category(session) != "group" or "group_chat_id" in session:
+        return False
+    if "group_task" in session:
+        return session["group_task"] is True
+    # Existing sessions use the same task markers as the group partition.
+    return str(session.get("title") or "").strip().startswith(GROUP_TASK_TITLE_PREFIXES)
 
 
 def _session_partition(session: dict) -> str:
@@ -124,7 +133,7 @@ def write_session(config_path: str, document: dict) -> dict:
 
 def create_session(config_path: str, title: str | None, *, accepts_implicit: bool = False,
                    session_id: str | None = None, group_chat_id: str | None = None,
-                   category: SessionCategory | None = None) -> dict:
+                   category: SessionCategory | None = None, group_task: bool | None = None) -> dict:
     document = {
         "id": session_id or uuid4().hex,
         "title": UNTITLED_SESSION if title is None else title,
@@ -138,6 +147,8 @@ def create_session(config_path: str, title: str | None, *, accepts_implicit: boo
         document["group_chat_id"] = group_chat_id
     if category is not None:
         document["category"] = category
+    if group_task is not None:
+        document["group_task"] = group_task
     return write_session(config_path, document)
 
 
@@ -161,20 +172,22 @@ def has_unread_session(config_path: str, state: dict | None = None) -> bool:
 
 def admit_task_session(config_path: str, title: str, idempotency_key: str,
                        *, group_chat_id: str | None = None,
-                       category: SessionCategory | None = None) -> dict:
+                       source: str | None = None) -> dict:
     """Called under the queue lock for a new delivery or a replay of a durable task."""
     session_key = f"agentpark:group-chat:{group_chat_id}" if group_chat_id is not None else idempotency_key
-    if not session_key:
-        return create_session(config_path, title, category=category)
-    session_id = uuid5(NAMESPACE_URL, session_key).hex
-    try:
-        document = _read_document(config_path, session_id)
-    except SessionNotFound:
-        return create_session(config_path, title, session_id=session_id,
-                              group_chat_id=group_chat_id, category=category)
-    if document["archived"]:
-        raise SessionArchived("node session is archived")
-    return document
+    session_id = uuid5(NAMESPACE_URL, session_key).hex if session_key else None
+    if session_id:
+        document = read_cached_document(config_path, session_id)
+        if document is not None:
+            if document["archived"]:
+                raise SessionArchived("node session is archived")
+            return document
+    category = session_category_for_source(source)
+    # Task notices get a dedicated session. Group chats have their own identity.
+    task = source in {"group_task", "group_notice"} and group_chat_id is None
+    return create_session(config_path, title, session_id=session_id, group_chat_id=group_chat_id,
+                          category=category if category == "group" else None,
+                          group_task=task if category == "group" else None)
 
 
 def record_session_completion(config_path: str, session_id: str) -> SessionCompletionCursor:

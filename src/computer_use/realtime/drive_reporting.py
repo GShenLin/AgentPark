@@ -118,7 +118,13 @@ def build_drive_snapshot(scheduler) -> dict:
         if event['policy'] == scheduler.generation:
             snap['last_stillness'] = copy_stillness_event(event)
     if scheduler.drive and (scheduler.drive.travel or scheduler.travel.stopped):
-        snap['travel'] = 'stopped_on_stillness' if scheduler.travel.stopped else 'requested'
+        if scheduler.travel.route_check:
+            snap['travel'] = 'route_check'
+            snap['route_check'] = scheduler.travel.route_check
+        elif scheduler.travel.stopped:
+            snap['travel'] = 'arrived' if snap['arrived'] else 'stopped_on_stillness'
+        else:
+            snap['travel'] = 'requested'
     if scheduler.drive and scheduler.drive.keys_ms is not None:
         elapsed = round((scheduler.clock() - scheduler._policy_started_at) * 1000)
         snap['keys_remaining_ms'] = max(0, scheduler.drive.keys_ms - elapsed)

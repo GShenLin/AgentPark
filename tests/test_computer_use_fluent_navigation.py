@@ -113,8 +113,20 @@ def test_track_travel_does_not_brake_on_initial_large_arch_and_wakes_on_real_arr
     push(1.20, scale_ratio=1.70)
     assert 'w' not in writer.down
     assert writer.state_snapshot()['arrived'] is True
+    assert writer.state_snapshot()['travel'] == 'arrived'
     assert writer.visual.urgent is True
     assert any(ev['kind'] == 'arrived' for ev in writer.visual.pending())
+
+    # A smaller detection on the next image must not restart a completed approach.
+    push(1.24, scale_ratio=1.02)
+    assert 'w' not in writer.down
+    assert writer.state_snapshot()['arrived'] and writer.aim_disabled
+    assert sum(ev['kind'] == 'arrived' for ev in writer.visual.pending()) == 1
+    writer.pending = 2, Drive(view='pan', travel=True, keys=['w'])
+    writer.clock = lambda: 1.32
+    tick(1.32, generation=2)
+    assert 'w' in writer.down
+    assert not writer.state_snapshot()['arrived'] and not writer.aim_disabled
 
 
 def test_fuzzy_landmark_graph_matches_drifted_names_and_exports_known_places():

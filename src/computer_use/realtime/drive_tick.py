@@ -202,6 +202,21 @@ def advance_drive(writer: DriveScheduler, d: Drive, signal, now: float, cancelle
             and now < writer._policy_started_at + writer._turn_align_sec
             and writer.directions.forward in planned_d.keys
         )
+        # When setting off toward a peripheral passage, let the camera rotate
+        # before walking. Once moving, continue steering without oscillating.
+        if (nav_running and planned_d.travel and planned_d.keys == [writer.directions.forward]
+                and planned_d.keys_ms is None and not in_combat and not writer.policy_combat
+                and not planned_d.chunk and not writer.chunks.reflex and not keys_expired
+                and not writer.travel.resumed
+                and writer.directions.forward not in tick_down):
+            if found and match.box_norm and not writer.aim_disabled:
+                # Offset is in half-viewport units. Subtract half the box width.
+                edge = abs(match.offset) - match.box_norm[2]
+                if edge > .5:
+                    writer.travel.aligning_landmark = True
+                elif edge <= .25:
+                    writer.travel.aligning_landmark = False
+            aligning_turn |= writer.travel.aligning_landmark
         if aligning_turn:
             # Withhold ALL movement & sprint/dodge modifiers while pivoting so dual-purpose
             # sprint/dodge keys (e.g. shift) never trigger an unintended roll into a wall.
@@ -218,11 +233,15 @@ def advance_drive(writer: DriveScheduler, d: Drive, signal, now: float, cancelle
             next_press=writer.next_press, release_at=writer.release_at, now=now, match=match, keys_expired=keys_expired,
         )
         was_arrived = writer._arrived
-        writer._arrived = (
+        writer._arrived = (was_arrived and planned_d.travel and nav_running) or (
             nav_running and found and writer.scan_until is None and not aligning_turn
             and writer.directions.forward not in wanted and not (suppress_move or keys_expired)
         )
         if planned_d.travel and writer._arrived and not was_arrived:
+            # A passed landmark can shrink or drift onto a different object.
+            # End this approach until the next policy takes over.
+            writer.travel.stopped = True
+            writer.aim_disabled = True
             writer.visual.publish(
                 'arrived', signal, writer.generation, effect='reached_landmark', urgent=True, refresh_review=True,
             )

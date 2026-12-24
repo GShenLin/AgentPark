@@ -8,11 +8,14 @@ from pathlib import Path
 from src.harness.contracts import HarnessResult
 from src.harness.events import HarnessEvents
 from .acp_content import acp_content_to_output, normalize_acp_plan, normalize_acp_usage
+from .acp_tool_state import (
+    TERMINAL_TOOL_STATUSES, extract_tool_output, is_background_tool, merge_tool_update, pending_tool,
+    tool_awaits_user_reply, tool_can_suspend,
+)
 from .adapters.cli_session import string_field
 
 
 logger = logging.getLogger(__name__)
-TERMINAL_TOOL_STATUSES = {"completed", "failed"}
 
 
 class AcpEvents:
@@ -154,41 +157,15 @@ class AcpEvents:
             self.message_id = None
         self.thought_text = ""
 
-    @staticmethod
-    def _is_daemon_tool(tool: dict, arguments: object = None) -> bool:
-        if tool.get("background") is True:
-            return True
-        raw_input = tool.get("rawInput") if isinstance(tool.get("rawInput"), dict) else None
-        args = raw_input if raw_input is not None else (arguments if isinstance(arguments, dict) else None)
-        return isinstance(args, dict) and args.get("IsDaemon") is True
-
-    @classmethod
-    def _tool_can_suspend(cls, tool: dict, arguments: object = None) -> bool:
-        status = tool.get("status")
-        if status == "pending":
-            return True
-        return status in (None, "in_progress") and cls._is_daemon_tool(tool, arguments)
-
-    @classmethod
-    def _tool_awaits_user_reply(cls, tool: dict, arguments: object = None) -> bool:
-        return tool.get("status") == "pending" and not cls._is_daemon_tool(tool, arguments)
-
-    @staticmethod
-    def _extract_tool_output(tool: dict) -> object:
-        output = tool["rawOutput"] if "rawOutput" in tool else tool.get("content", [])
-        if "rawOutput" in tool and tool.get("content"):
-            output = {"output": tool["rawOutput"], "content": tool["content"]}
-        return output
-
     def _update_resumed_tool(self, call_id: str, update: dict) -> None:
         tool = self.resumed_tools[call_id]
-        tool.update({key: value for key, value in update.items() if value is not None})
+        merge_tool_update(tool, update)
         if update.get("rawInput") is not None:
             tool["arguments"] = update["rawInput"]
         status = tool.get("status")
         if status in TERMINAL_TOOL_STATUSES:
             self.resumed_active.discard(call_id)
-            if status == "failed":
+            if status == "failed" or is_background_tool(tool, tool.get("arguments")):
                 resumed_id = f"{call_id}:resumed"
                 self.events.tool(
                     call_id=resumed_id,
@@ -200,19 +177,19 @@ class AcpEvents:
                     call_id=resumed_id,
                     name=tool["name"],
                     phase="completed",
-                    value=self._extract_tool_output(tool),
-                    error=True,
+                    value=extract_tool_output(tool),
+                    error=status == "failed",
                 )
 
-    def _amend_terminal_tool(self, call_id: str, tool: dict, update: dict, *, projection_id: str | None) -> None:
+    def _amend_terminal_tool(self, call_id: str, tool: dict, update: dict, *, projection_id: str) -> None:
         status = tool.get("status")
         if update.get("status") not in (None, status):
             raise ValueError(f"ACP tool {call_id!r} changed terminal status {status!r} to {update['status']!r}.")
-        tool.update({key: value for key, value in update.items() if value is not None})
-        if projection_id is not None and projection_id in self.events.tools:
+        merge_tool_update(tool, update)
+        if projection_id in self.events.tools:
             self.events.amend_tool_result(
                 projection_id, name=tool["name"], arguments=tool.get("rawInput", tool.get("arguments")),
-                value=self._extract_tool_output(tool),
+                value=extract_tool_output(tool),
             )
 
     def _tool(self, update: dict, *, initial: bool) -> None:
@@ -245,17 +222,14 @@ class AcpEvents:
                 else str(prior.get("name") or "").strip() or string_field(update, "title")
             )
             arguments = update["rawInput"] if update.get("rawInput") is not None else prior.get("arguments")
-            resumed_entry: dict = {"name": name, "arguments": arguments}
-            if prior.get("background") is True:
-                resumed_entry["background"] = True
-            self.resumed_tools[call_id] = resumed_entry
+            self.resumed_tools[call_id] = {**prior, "name": name, "arguments": arguments}
             self.resumed_active.add(call_id)
             self._update_resumed_tool(call_id, update)
             return
         elif call_id in self.resumed_tools:
             tool = self.resumed_tools[call_id]
             if tool.get("status") in TERMINAL_TOOL_STATUSES:
-                projection_id = f"{call_id}:resumed" if tool.get("status") == "failed" else None
+                projection_id = f"{call_id}:resumed"
                 self._amend_terminal_tool(call_id, tool, update, projection_id=projection_id)
             else:
                 logger.debug("Received a late ACP update for locally cancelled resumed tool %s", call_id)
@@ -271,7 +245,7 @@ class AcpEvents:
         else:
             raise ValueError(f"ACP tool update has no active call: {call_id!r}.")
         tool = self.tools[call_id]
-        tool.update({key: value for key, value in update.items() if value is not None})
+        merge_tool_update(tool, update)
         if update.get("rawInput") is not None:
             self.events.tools[call_id]["arguments"] = update["rawInput"]
         status = tool.get("status")
@@ -282,7 +256,7 @@ class AcpEvents:
                 call_id=call_id,
                 name=tool["name"],
                 phase="completed",
-                value=self._extract_tool_output(tool),
+                value=extract_tool_output(tool),
                 error=status == "failed",
             )
 
@@ -294,110 +268,74 @@ class AcpEvents:
 
     def has_unfinished_tools(self) -> bool:
         pairs = [*self._active_tool_pairs(), *((info, info.get("arguments")) for info in self.resumable_tools.values())]
-        return any(not self._is_daemon_tool(tool, args) for tool, args in pairs)
+        return any(not is_background_tool(tool, args) for tool, args in pairs)
 
     def has_suspendable_pending_tools(self) -> bool:
         pairs = self._active_tool_pairs()
         return bool(pairs) and bool(self.reply_text.strip() or self.all_parts) and all(
-            self._tool_can_suspend(tool, args) for tool, args in pairs
+            tool_can_suspend(tool, args) for tool, args in pairs
         )
 
     def has_pending_question_tools(self) -> bool:
         return self.has_suspendable_pending_tools() and any(
-            self._tool_awaits_user_reply(tool, args) for tool, args in self._active_tool_pairs()
+            tool_awaits_user_reply(tool, args) for tool, args in self._active_tool_pairs()
         )
 
-    def preserved_background_tools(self) -> dict[str, dict]:
-        sources = [
-            *self.resumable_tools.items(),
-            *((cid, self.resumed_tools.get(cid, {})) for cid in self.resumed_active),
-        ]
+    def _resumable_entries(self) -> dict[str, dict]:
         return {
-            cid: {"name": info["name"], "arguments": info.get("arguments"), "background": True}
-            for cid, info in sources
-            if info.get("name") and self._is_daemon_tool(info, info.get("arguments"))
+            **self.resumable_tools,
+            **{cid: self.resumed_tools[cid] for cid in self.resumed_active},
+        }
+
+    def preserved_background_tools(self) -> dict[str, dict]:
+        return {
+            cid: pending_tool(info, info.get("arguments"))
+            for cid, info in self._resumable_entries().items()
+            if info.get("name") and is_background_tool(info, info.get("arguments"))
         }
 
     def all_active_tools(self) -> dict[str, dict]:
-        """Snapshot all active/resumable tools so detach/reattach never drops in-flight tool state."""
-        active: dict[str, dict] = {}
-        for cid, info in self.resumable_tools.items():
-            if info.get("name"):
-                entry: dict = {"name": info["name"], "arguments": info.get("arguments")}
-                if info.get("background") is True or self._is_daemon_tool(info, info.get("arguments")):
-                    entry["background"] = True
-                active[cid] = entry
-        for cid in self.resumed_active:
-            info = self.resumed_tools.get(cid, {})
-            if info.get("name"):
-                entry = {"name": info["name"], "arguments": info.get("arguments")}
-                if info.get("background") is True or self._is_daemon_tool(info, info.get("arguments")):
-                    entry["background"] = True
-                active[cid] = entry
+        """Checkpoint in-flight calls, including terminal bindings, for broker reattach."""
+        active = {
+            cid: pending_tool(info, info.get("arguments"))
+            for cid, info in self._resumable_entries().items() if info.get("name")
+        }
         for cid in self.events.started:
-            tool = self.tools.get(cid, {})
-            name = tool.get("name")
-            if name:
-                arguments = self.events.tools.get(cid, {}).get("arguments")
-                entry = {"name": name, "arguments": arguments}
-                if self._is_daemon_tool(tool, arguments):
-                    entry["background"] = True
-                active[cid] = entry
+            active[cid] = pending_tool(self.tools[cid], self.events.tools[cid].get("arguments"))
         return active
+
+    def _settle_started(self, suspended: dict[str, dict], *, background_only: bool) -> None:
+        for cid in list(self.events.started):
+            entry = pending_tool(self.tools[cid], self.events.tools[cid].get("arguments"))
+            background = entry.get("background") is True
+            if background_only and not background:
+                continue
+            suspended[cid] = entry
+            self.events.tool(
+                call_id=cid,
+                name=entry["name"],
+                phase="completed",
+                value=self.BACKGROUND_RUNNING_MESSAGE if background else self.PENDING_USER_REPLY_MESSAGE,
+                status="running" if background else "pending",
+            )
 
     def settle_background_tools(self) -> dict[str, dict]:
         """Settle and return daemon/background tools so preserved turns carry them across replies."""
         suspended = self.preserved_background_tools()
-        for call_id in list(self.events.started):
-            tool = self.tools.get(call_id, {})
-            name = tool.get("name")
-            arguments = self.events.tools.get(call_id, {}).get("arguments")
-            if not name or not self._is_daemon_tool(tool, arguments):
-                continue
-            suspended[call_id] = {"name": name, "arguments": arguments, "background": True}
-            self.events.tool(
-                call_id=call_id,
-                name=name,
-                phase="completed",
-                value=self.BACKGROUND_RUNNING_MESSAGE,
-                status="running",
-            )
+        self._settle_started(suspended, background_only=True)
         return suspended
 
     def settle_suspended_tools(self) -> dict[str, dict]:
-        if not self.events.started and not self.resumed_active:
-            if not self._settled:
-                self.suspended_tools = self.preserved_background_tools()
-                self._settled = True
+        if self._settled:
             return dict(self.suspended_tools)
-        if not self.has_suspendable_pending_tools():
+        if (self.events.started or self.resumed_active) and not self.has_suspendable_pending_tools():
             raise ValueError("ACP returned with unfinished tool calls.")
         suspended = self.preserved_background_tools()
-        for call_id in list(self.events.started):
-            tool = self.tools[call_id]
-            name = tool["name"]
-            arguments = self.events.tools[call_id].get("arguments")
-            is_daemon = self._is_daemon_tool(tool, arguments)
-            entry: dict = {"name": name, "arguments": arguments}
-            if is_daemon:
-                entry["background"] = True
-            suspended[call_id] = entry
-            self.events.tool(
-                call_id=call_id,
-                name=name,
-                phase="completed",
-                value=self.BACKGROUND_RUNNING_MESSAGE if is_daemon else self.PENDING_USER_REPLY_MESSAGE,
-                status="running" if is_daemon else "pending",
-            )
-        for call_id in list(self.resumed_active):
-            tool = self.resumed_tools[call_id]
-            arguments = tool.get("arguments")
-            is_daemon = self._is_daemon_tool(tool, arguments)
-            entry = {"name": tool["name"], "arguments": arguments}
-            if is_daemon:
-                entry["background"] = True
-            suspended[call_id] = entry
-            self.resumed_active.discard(call_id)
+        self._settle_started(suspended, background_only=False)
+        for cid in self.resumed_active:
+            tool = self.resumed_tools[cid]
+            suspended[cid] = pending_tool(tool, tool.get("arguments"))
+        self.resumed_active.clear()
         self.suspended_tools = suspended
         self._settled = True
         return dict(suspended)

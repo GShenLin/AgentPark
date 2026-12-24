@@ -2,9 +2,10 @@
 import type { MessageSendTiming } from '../messageSendTiming'
 import type { MessageEnvelope } from '../api'
 import { computed, nextTick, ref, watch } from 'vue'
-import { clearArchivedSessions, copyNodeSession, createNodeSession, listNodeSessions, moveNodeSession,
+import { clearArchivedSessions, copyNodeSession, createNodeSession, listNodeSessions, markGroupTasksRead, moveNodeSession,
   sendSessionDraft, updateNodeSession, type NodeSession, type SessionTarget } from '../nodeSessionsApi'
 import { useNodeSessionUpdates } from '../composables/useNodeSessionUpdates'
+import { acknowledgeSessionWorkAlerts } from '../composables/useWorkAlerts'
 import { useSessionSidebarWidth } from '../composables/useSessionSidebarWidth'
 import { getNodeSessionScrollPosition, forgetNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
 import { isGroupSession, partitionNodeSessions, pickFallbackSession, pickInitialSession, pickNextSessionAfterArchive } from '../composables/nodeSessionPartitions'
@@ -12,6 +13,7 @@ import ActionButton from './ActionButton.vue'
 import NodeSessionChat from './NodeSessionChat.vue'
 import NodeSessionDepositDialog from './NodeSessionDepositDialog.vue'
 import NodeSessionList from './NodeSessionList.vue'
+import NodeSessionListActions from './NodeSessionListActions.vue'
 import ProcessingSpinner from './ProcessingSpinner.vue'
 
 const props = withDefaults(defineProps<{
@@ -172,6 +174,17 @@ function add() {
   void mutate(() => openNewSession(target.value, true))
 }
 
+function readGroupTasks(completions: Record<string, string>) {
+  const nodeTarget = target.value
+  void mutate(async () => {
+    const { read_completion_cursors } = await markGroupTasksRead(nodeTarget, completions)
+    for (const [id, cursor] of Object.entries(read_completion_cursors)) {
+      if (cursor) acknowledgeSessionWorkAlerts(nodeTarget, id, cursor)
+    }
+    if (nodeTarget === target.value) refresh()
+  })
+}
+
 async function openSentSession(id: string) {
   const nodeTarget = target.value
   const selection = selectedId.value
@@ -302,7 +315,8 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
       <header class="session-sidebar-header">
         <h2>会话</h2>
         <slot name="list-actions" />
-        <ActionButton v-if="!readOnly" compact :disabled="!active || loading || busy" @click="add">＋ 新建会话</ActionButton>
+        <NodeSessionListActions v-if="!readOnly" :group="partitions.group" :disabled="!active || loading || busy"
+          @read="readGroupTasks" @add="add" />
       </header>
       <div class="session-list">
         <template v-if="mobile">
@@ -396,7 +410,7 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
 .session-sidebar-resize-handle:focus-visible::before,
 .is-resizing-sidebar .session-sidebar-resize-handle::before { background: var(--text-accent, #4269c7); }
 .session-sidebar-resize-handle:focus-visible { outline: none; }
-.session-sidebar-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 8px; }
+.session-sidebar-header { container-type: inline-size; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 8px; }
 .session-sidebar h2 { margin: 0; font-size: 14px; color: var(--text-primary); }
 .session-list { overflow-y: auto; padding: 0 6px 10px; }
 .session-list summary:focus-visible { outline: 2px solid var(--text-accent, #4269c7); outline-offset: -2px; }

@@ -92,7 +92,7 @@ test.each([false, true])('new session focuses the mounted textarea after draft l
   await flush()
   expect(focus).not.toHaveBeenCalled()
 
-  const add = walk(root).find(node => node.type === 'button' && node.children.some(child => child.text === '＋ 新建会话'))!
+  const add = walk(root).find(node => node.type === 'button' && node.props['aria-label'] === '新建会话')!
   ;(add.props.onClick as () => void)()
   await flush()
   const pendingTextarea = walk(root).find(node => node.type === 'textarea')

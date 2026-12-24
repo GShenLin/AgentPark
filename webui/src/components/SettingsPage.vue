@@ -681,6 +681,7 @@ onMounted(async () => {
             />
             <ComputerUseSettingsForm v-else-if="activeSection === 'computer-use' && formData"
               :automatic="loadedDocument?.automatic_actor"
+              :directors="loadedDocument?.director_profiles"
               :data="formData" :providers="providers" @update:data="replaceData" />
             <DefaultSettingsForm
               v-else-if="activeSection === 'defaults' && formData"

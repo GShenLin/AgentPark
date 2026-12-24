@@ -368,7 +368,9 @@ def test_live_plan_wiring_normal_mode_unchanged_and_trace_mode_unified_beyond_60
     archive = Archive(profile, app_id)
     run_root = archive.path.parent.parent / 'runs' / app_id
 
-    scope = NS(area=Box(x=0, y=0, width=1280, height=720), controls=('w', 'move_relative'), threshold=0.8)
+    from src.computer_use.realtime.action_space import TrackerConfig
+    scope = NS(area=Box(x=0, y=0, width=1280, height=720), controls=('w', 'move_relative'),
+               threshold=0.8, tracker=TrackerConfig())
     view = NS(scope=scope, live_evidence=lambda *a: None)
     backend = NS(reflex_device=lambda w, o: NS(limit_pointer=lambda a: None, check=lambda: None))
     bindings = NS(updates=[], directions=lambda c: None, digest=lambda c: [], report=lambda *a: {'updates': []})
