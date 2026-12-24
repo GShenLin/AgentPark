@@ -53,7 +53,9 @@ class AcpMuxSessionClient:
         self._primary_active = False
         self._unsettled_prompt = False
         self._in_request_loop = False
-        self._side_requests: dict[int, tuple[str, Callable[[dict[str, Any]], None]]] = {}
+        self._side_requests: dict[
+            int, tuple[str, Callable[[dict[str, Any]], None], Callable[[AcpRemoteError], None] | None]
+        ] = {}
         self._bound_sid = ""
         self._closed = False
         self._inbox: queue.Queue[Any] = queue.Queue()
@@ -63,6 +65,10 @@ class AcpMuxSessionClient:
     @property
     def bound_session_id(self) -> str:
         return self._bound_sid
+
+    @property
+    def protocol_version(self) -> int:
+        return int(getattr(self.shared, "protocol_version", 1) or 1)
 
     @property
     def primary_request_active(self) -> bool:
@@ -121,6 +127,8 @@ class AcpMuxSessionClient:
         method: str,
         params: dict[str, Any],
         on_response: Callable[[dict[str, Any]], None],
+        *,
+        on_error: Callable[[AcpRemoteError], None] | None = None,
     ) -> int:
         if not self._primary_active:
             raise RuntimeError("Cannot start an ACP side request without an active primary request.")
@@ -131,7 +139,7 @@ class AcpMuxSessionClient:
             session_handle=self,
             response_queue=self._inbox,
         )
-        self._side_requests[request_id] = (method, on_response)
+        self._side_requests[request_id] = (method, on_response, on_error)
         return request_id
 
     def _raise_if_interrupted(self) -> None:
@@ -170,6 +178,96 @@ class AcpMuxSessionClient:
                 return
             elif kind == "__reverse_rpc__":
                 self.shared._handle_unrouted_or_oob_reverse_rpc(self, item[1])
+
+    def drive_until(
+        self,
+        session_id: str,
+        is_done: Callable[[], bool],
+        *,
+        on_poll=None,
+        on_permission=None,
+        on_checkpoint=None,
+    ) -> None:
+        """Pump multiplexed ACP v2 updates, reverse-RPC requests, and side requests until `is_done()` is true."""
+        if self._primary_active or self._side_requests:
+            raise RuntimeError("Cannot drive ACP turn while another request is still pending.")
+        if self._closed or not self.shared.is_alive():
+            raise RuntimeError("Shared ACP session client is closed.")
+        self._primary_active = True
+        self._unsettled_prompt = True
+        self.protocol_clean = False
+        self.meta.state = "running"
+        self.meta.last_used_at = time.time()
+        with self._lock:
+            self._in_request_loop = True
+        try:
+            while not is_done() or self._side_requests:
+                self._raise_if_interrupted()
+                if on_poll is not None and not is_done():
+                    on_poll()
+                if is_done() and not self._side_requests:
+                    break
+                try:
+                    item = self._inbox.get(timeout=0.05)
+                except queue.Empty:
+                    if self._closed or not self.shared.is_alive():
+                        raise RuntimeError("Shared ACP process exited before completing the turn.")
+                    continue
+                kind = item[0]
+                if kind == "__eof__":
+                    err = item[1]
+                    if isinstance(err, BaseException):
+                        raise err
+                    raise RuntimeError("Shared ACP process exited before completing the turn.")
+                if kind == "__update__":
+                    self.on_update(item[1])
+                    self.shared.commit_broker_progress(best_effort=True)
+                    if on_checkpoint is not None:
+                        on_checkpoint()
+                    continue
+                if kind == "__reverse_rpc__":
+                    self._handle_reverse_rpc(
+                        item[1],
+                        active_method="session/prompt",
+                        active_session=session_id,
+                        primary_done=is_done(),
+                        on_permission=on_permission,
+                    )
+                    self.shared.commit_broker_progress(best_effort=True)
+                    if on_checkpoint is not None:
+                        on_checkpoint()
+                    continue
+                if kind == "__rpc_response__":
+                    _, msg_id, message = item
+                    if msg_id in self._side_requests:
+                        side_method, on_side_response, on_side_error = self._side_requests.pop(msg_id)
+                        self.shared.commit_broker_progress(best_effort=True)
+                        if "error" in message:
+                            err = AcpRemoteError(side_method, message["error"])
+                            if on_side_error is not None:
+                                on_side_error(err)
+                                if on_checkpoint is not None:
+                                    on_checkpoint()
+                                continue
+                            raise err
+                        side_result = message.get("result")
+                        if not isinstance(side_result, dict):
+                            raise ValueError(f"ACP {side_method} result must be an object.")
+                        on_side_response(side_result)
+                        if on_checkpoint is not None:
+                            on_checkpoint()
+                        continue
+                    raise ValueError(f"Unexpected ACP response id {msg_id!r}.")
+            self._unsettled_prompt = False
+            self.protocol_clean = True
+            self.shared.commit_broker_progress(best_effort=True)
+        finally:
+            self._primary_active = False
+            self._side_requests.clear()
+            with self._lock:
+                self._in_request_loop = False
+            self.meta.state = "ready" if self.is_alive() else "stopped"
+            self.meta.last_used_at = time.time()
 
     def request(
         self,
@@ -251,10 +349,16 @@ class AcpMuxSessionClient:
                         self._unsettled_prompt = False
                         continue
                     if msg_id in self._side_requests:
-                        side_method, on_side_response = self._side_requests.pop(msg_id)
+                        side_method, on_side_response, on_side_error = self._side_requests.pop(msg_id)
                         self.shared.commit_broker_progress(best_effort=True)
                         if "error" in message:
-                            raise AcpRemoteError(side_method, message["error"])
+                            err = AcpRemoteError(side_method, message["error"])
+                            if on_side_error is not None:
+                                on_side_error(err)
+                                if on_checkpoint is not None:
+                                    on_checkpoint()
+                                continue
+                            raise err
                         side_result = message.get("result")
                         if not isinstance(side_result, dict):
                             raise ValueError(f"ACP {side_method} result must be an object.")
@@ -297,7 +401,11 @@ class AcpMuxSessionClient:
                 ):
                     raise ValueError("Unexpected ACP permission request outside the active session.")
                 from .acp_permission import permission_outcome
-                outcome = permission_outcome(perm_params, on_permission)
+                outcome = permission_outcome(
+                    perm_params,
+                    on_permission,
+                    protocol_version=self.protocol_version,
+                )
                 self.shared.write_frame({"id": req_id, "result": {"outcome": outcome}})
                 return
             if isinstance(perm_params, dict) and self.allow_tool_once(perm_params):

@@ -53,27 +53,59 @@ def execute_tool_call_items_parallel(
     return [item for item in results if item is not None]
 
 
+SEQUENTIAL_BARRIER_TOOLS = frozenset({
+    "switch_execution_device",
+    "compact_tool_context",
+    "compact_session_context",
+})
+
+
 def execute_tool_call_envelopes_parallel(
     *,
     tool_calls: list[ToolCallEnvelope] | None,
     execute_tool_call: Callable[[ToolCallEnvelope], ToolCallExecution],
     execute_tasks_parallel_ordered: Callable[..., list[ToolCallExecution]],
+    sequential_tools: frozenset[str] | set[str] | None = None,
 ) -> list[ToolCallExecution]:
     if not tool_calls:
         return []
     if not isinstance(tool_calls, list) or not all(isinstance(item, ToolCallEnvelope) for item in tool_calls):
         raise TypeError("execute_tool_call_envelopes_parallel requires a list of ToolCallEnvelope items")
-    if len(tool_calls) > 1 and any(call.name == "switch_execution_device" for call in tool_calls):
-        return [build_tool_call_error_execution(
-            call, status="error", error="switch_execution_device must be called alone; no tools in this batch were executed.",
-        ) for call in tool_calls]
 
-    return execute_tasks_parallel_ordered(
-        tasks=tool_calls,
-        run_task=execute_tool_call,
-        task_to_meta=_tool_call_meta,
-        build_error_result=_build_tool_worker_error,
-    )
+    barriers = SEQUENTIAL_BARRIER_TOOLS if sequential_tools is None else frozenset(sequential_tools)
+    if not any(call.name in barriers for call in tool_calls):
+        return execute_tasks_parallel_ordered(
+            tasks=tool_calls,
+            run_task=execute_tool_call,
+            task_to_meta=_tool_call_meta,
+            build_error_result=_build_tool_worker_error,
+        )
+
+    # Barrier-aware execution: run non-barrier runs in parallel, run each barrier call alone in order.
+    results: list[ToolCallExecution] = []
+    batch: list[ToolCallEnvelope] = []
+
+    def _flush_batch() -> None:
+        if not batch:
+            return
+        results.extend(
+            execute_tasks_parallel_ordered(
+                tasks=list(batch),
+                run_task=execute_tool_call,
+                task_to_meta=_tool_call_meta,
+                build_error_result=_build_tool_worker_error,
+            )
+        )
+        batch.clear()
+
+    for call in tool_calls:
+        if call.name in barriers:
+            _flush_batch()
+            results.append(execute_tool_call(call))
+        else:
+            batch.append(call)
+    _flush_batch()
+    return results
 
 
 def _tool_call_meta(tool_call: ToolCallEnvelope) -> tuple[str, str]:

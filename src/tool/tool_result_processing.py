@@ -178,11 +178,39 @@ def process_tool_result(tool_result: Any) -> tuple[Any, tuple[dict[str, Any], ..
 class ResizeBase64ImageResult:
     value: str
     diagnostics: tuple[str, ...] = ()
+    mime_type: str = ""
+
+
+def _normalize_pil_image(img, *, target_jpeg: bool):
+    from PIL import Image
+
+    mode = str(getattr(img, "mode", "") or "")
+    # 16-bit grayscale images clip to pure white on naive .convert("RGB"); scale down to 8-bit first.
+    if mode.startswith("I;16") or mode == "I":
+        img = img.point(lambda v: v * (1.0 / 256.0)).convert("L")
+        mode = "L"
+    if mode in {"P", "PA"}:
+        img = img.convert("RGBA")
+        mode = "RGBA"
+    if target_jpeg:
+        if mode in {"RGBA", "LA"}:
+            canvas = Image.new("RGB", img.size, (255, 255, 255))
+            alpha = img.getchannel("A")
+            canvas.paste(img.convert("RGB"), mask=alpha)
+            return canvas
+        if mode != "RGB":
+            return img.convert("RGB")
+        return img
+    if mode not in {"RGB", "RGBA", "L"}:
+        return img.convert("RGBA" if "A" in mode else "RGB")
+    return img
 
 
 def resize_base64_image_result(
     base64_string: str,
     max_size: tuple[int, int] = (1024, 1024),
+    *,
+    jpeg_quality: int = 85,
 ) -> ResizeBase64ImageResult:
     try:
         import base64
@@ -192,15 +220,36 @@ def resize_base64_image_result(
 
         img_data = base64.b64decode(base64_string)
         img = Image.open(io.BytesIO(img_data))
+        src_format = str(getattr(img, "format", "") or "").upper()
+        src_mode = str(getattr(img, "mode", "") or "")
+        needs_resize = img.width > max_size[0] or img.height > max_size[1]
+        needs_sanitize = (
+            src_mode in {"P", "PA", "I", "CMYK", "YCbCr"}
+            or src_mode.startswith("I;16")
+            or src_format in {"MPO", "BMP", "GIF", "TIFF", "ICO"}
+        )
 
-        if img.width > max_size[0] or img.height > max_size[1]:
+        if not needs_resize and not needs_sanitize:
+            mime = "image/jpeg" if src_format == "JPEG" else ("image/webp" if src_format == "WEBP" else "image/png")
+            return ResizeBase64ImageResult(base64_string, mime_type=mime)
+
+        if needs_resize:
             img.thumbnail(max_size, Image.Resampling.LANCZOS)
 
-            buffer = io.BytesIO()
-            img.save(buffer, format="PNG")
-            return ResizeBase64ImageResult(base64.b64encode(buffer.getvalue()).decode("utf-8"))
-
-        return ResizeBase64ImageResult(base64_string)
+        # Prefer JPEG when downsizing large frames or sanitizing MPO camera JPEGs (3-8x smaller than PNG).
+        use_jpeg = needs_resize or src_format in {"JPEG", "MPO"}
+        normalized = _normalize_pil_image(img, target_jpeg=use_jpeg)
+        buffer = io.BytesIO()
+        if use_jpeg:
+            normalized.save(buffer, format="JPEG", quality=max(50, min(95, int(jpeg_quality))), optimize=True)
+            mime = "image/jpeg"
+        else:
+            normalized.save(buffer, format="PNG", optimize=True)
+            mime = "image/png"
+        return ResizeBase64ImageResult(
+            base64.b64encode(buffer.getvalue()).decode("ascii"),
+            mime_type=mime,
+        )
     except ImportError:
         return ResizeBase64ImageResult(base64_string, ("Pillow is not installed; image resize skipped.",))
     except Exception as e:

@@ -23,10 +23,23 @@ from ..contracts import AcpStatePersistError
 from ..acp_client import AcpClient
 from ..acp_mux_session import AcpMuxSessionClient
 from ..acp_mux_pool import AcpSharedProcessPool
-from ..acp_controls import apply_control_value, configure, initialize, supports_steering
+from ..acp_controls import (
+    apply_control_value,
+    configure,
+    initialize,
+    normalize_available_commands,
+    supports_steering,
+)
 from ..acp_events import AcpEvents
 from ..acp_host import AcpClientRpcError, AcpHostCapabilities
 from ..acp_permission import NodePermission
+from ..acp_protocol import (
+    ACP_PROTOCOL_V1,
+    extract_mcp_capabilities,
+    extract_prompt_capabilities,
+    supports_session_load,
+    supports_session_resume,
+)
 from ..acp_question import NodeQuestion
 from ..acp_remote_host import RemoteAcpHostCapabilities, build_remote_acp_directive, inspect_remote_acp_workspace
 from ..acp_session_state import AcpSessionState, load_session_meta, normalize_pending_tools
@@ -57,6 +70,7 @@ class Adapter(ResidentCliAdapter):
         super().__init__()
         self.host = None
         self.session_state = None
+        self.protocol_version = ACP_PROTOCOL_V1
         self.prompt_capabilities = {}
         self.steering_supported = False
         self.state_dir = None
@@ -141,6 +155,8 @@ class Adapter(ResidentCliAdapter):
                 detach_source=detach_source,
             )
             capabilities = dict(shared.capabilities)
+            self.protocol_version = int(getattr(shared, "protocol_version", ACP_PROTOCOL_V1) or ACP_PROTOCOL_V1)
+            parser.protocol_version = self.protocol_version
             self.steering_supported = shared.steering_supported
             self.prompt_capabilities = dict(shared.prompt_capabilities)
         else:
@@ -264,12 +280,19 @@ class Adapter(ResidentCliAdapter):
                     on_client_request=self.host.handle_request, on_close=self.host.close,
                 )
             init_info = initialize(client, client_capabilities=client_capabilities)
-            capabilities = init_info['agentCapabilities']
+            self.protocol_version = int(init_info.get('protocolVersion') or ACP_PROTOCOL_V1)
+            client.protocol_version = self.protocol_version
+            parser.protocol_version = self.protocol_version
+            capabilities = dict(init_info.get('agentCapabilities') or {})
             self.steering_supported = supports_steering(init_info)
-            self.prompt_capabilities = dict(capabilities.get('promptCapabilities') or {})
+            self.prompt_capabilities = extract_prompt_capabilities(self.protocol_version, capabilities)
         state = request.state_dir / 'session.json'
-        mcp_caps = capabilities.get('mcpCapabilities') if isinstance(capabilities, dict) else None
-        mcp_servers = build_acp_mcp_servers(request, mcp_capabilities=mcp_caps)
+        mcp_caps = extract_mcp_capabilities(self.protocol_version, capabilities)
+        mcp_servers = build_acp_mcp_servers(
+            request,
+            mcp_capabilities=mcp_caps,
+            protocol_version=self.protocol_version,
+        )
         params = {'cwd': request.cwd, 'mcpServers': mcp_servers}
         if state.exists():
             record = json.loads(state.read_text(encoding='utf-8'))
@@ -319,9 +342,9 @@ class Adapter(ResidentCliAdapter):
                 effective_selections = dict(selections)
         if restored_session:
             sid = string_field(record, 'session_id')
-            if 'resume' in capabilities.get('sessionCapabilities', {}):
+            if supports_session_resume(self.protocol_version, capabilities):
                 method = 'session/resume'
-            elif capabilities.get('loadSession') is True:
+            elif supports_session_load(self.protocol_version, capabilities):
                 method = 'session/load'
                 # load replays persisted turns; do not project them as new chat output,
                 # while still capturing control/command state updates.
@@ -343,17 +366,23 @@ class Adapter(ResidentCliAdapter):
                 client.bind_session(sid)
         if use_mux:
             client.drain_updates(timeout=0.0)
-        fields = configure(client, sid, response, effective_selections)
+        fields = configure(client, sid, response, effective_selections, protocol_version=self.protocol_version)
         if use_mux:
             client.drain_updates(timeout=0.0)
+        response_commands = (
+            normalize_available_commands(response.get('availableCommands'))
+            if isinstance(response.get('availableCommands'), list)
+            else list(saved_meta.get('commands') or [])
+        )
         self.session_id = sid
         self.session_state = AcpSessionState(
             target_id=target_id,
             session_id=sid,
+            protocol_version=self.protocol_version,
             capabilities=dict(capabilities),
             steering_supported=self.steering_supported,
             controls=fields,
-            commands=list(saved_meta.get('commands') or []),
+            commands=response_commands,
             session_info=dict(saved_meta.get('session_info') or {}),
             selections=dict(effective_selections),
             node_selections=dict(selections),
@@ -374,6 +403,7 @@ class Adapter(ResidentCliAdapter):
                 capabilities=capabilities,
                 steering_supported=self.steering_supported,
                 prompt_capabilities=self.prompt_capabilities,
+                protocol_version=self.protocol_version,
                 session_state=self.session_state,
                 state_dir=request.state_dir,
                 on_after_commit=lambda: write_json(state, {'session_id': sid, 'cwd': request.cwd}),
@@ -438,7 +468,14 @@ class Adapter(ResidentCliAdapter):
         if self.client is None or not self.client.is_alive() or self.session_state is None:
             raise RuntimeError('ACP session process is not active.')
         fields_by_id = {item['id']: dict(item) for item in self.session_state.controls}
-        updated = apply_control_value(self.client, self.session_id, fields_by_id, config_id, value)
+        updated = apply_control_value(
+            self.client,
+            self.session_id,
+            fields_by_id,
+            config_id,
+            value,
+            protocol_version=self.protocol_version,
+        )
         self.session_state.apply_control_result(list(updated.values()), config_id, value)
         self._state_dirty = True
         self._commit_broker_state()
@@ -511,5 +548,7 @@ class Adapter(ResidentCliAdapter):
             resumed_tools=self._known_resumed_tools,
             on_commit_broker_state=self._commit_broker_state,
             on_checkpoint_broker_state=self._checkpoint_broker_state,
+            protocol_version=self.protocol_version,
+            config_path=getattr(request, 'config_path', ''),
         )
         return result

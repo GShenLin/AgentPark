@@ -45,6 +45,66 @@ def observe(hwnd, include_text, limit, cancel):
         lambda client: _observe(client, hwnd, include_text, limit, cancel))
 
 
+_LAYOUT_WRAPPER_TYPES = frozenset({"Pane", "Group", "Custom", "Separator", "Thumb", "ScrollBar"})
+_PREVIOUS_RUNTIME_IDS: dict[int, set[tuple[int, ...]]] = {}
+
+
+def fit_accessibility_tree(tree: str, max_chars: int = 4000) -> str:
+    """80% head / 20% tail budget split so dialog footer buttons (OK/Save/Cancel) are never clipped."""
+    if not tree or len(tree) <= max_chars:
+        return tree
+    head_budget = int(max_chars * 0.8)
+    tail_budget = max(0, max_chars - head_budget - 48)
+    lines = tree.splitlines()
+    head_lines: list[str] = []
+    head_used = 0
+    head_idx = 0
+    for idx, line in enumerate(lines):
+        cost = len(line) + 1
+        if head_lines and head_used + cost > head_budget:
+            break
+        head_lines.append(line)
+        head_used += cost
+        head_idx = idx + 1
+    tail_lines: list[str] = []
+    tail_used = 0
+    tail_idx = len(lines)
+    for idx in range(len(lines) - 1, head_idx - 1, -1):
+        line = lines[idx]
+        cost = len(line) + 1
+        if tail_lines and tail_used + cost > tail_budget:
+            break
+        tail_lines.append(line)
+        tail_used += cost
+        tail_idx = idx
+    tail_lines.reverse()
+    omitted = max(0, tail_idx - head_idx)
+    if omitted == 0:
+        return "\n".join(head_lines + tail_lines)[:max_chars]
+    return "\n".join([*head_lines, f"... ({omitted} controls omitted) ...", *tail_lines])
+
+
+def _runtime_id_key(rid: object) -> tuple[int, ...] | None:
+    if isinstance(rid, (list, tuple)) and rid:
+        try:
+            return tuple(int(x) for x in rid)
+        except Exception:
+            return None
+    return None
+
+
+def _is_skippable_layout_wrapper(record: dict, *, depth: int, is_focused: bool) -> bool:
+    if depth == 0 or is_focused or record.get("password"):
+        return False
+    if record.get("control_type") not in _LAYOUT_WRAPPER_TYPES:
+        return False
+    if str(record.get("name") or "").strip():
+        return False
+    if "value" in record and str(record.get("value") or "").strip():
+        return False
+    return True
+
+
 def _observe(client, hwnd, include_text, limit, cancel):
     from src.tool.tool_tasks import report_tool_progress
     root = client.window(hwnd)
@@ -53,6 +113,8 @@ def _observe(client, hwnd, include_text, limit, cancel):
     result = {'focus': focus_id, 'root_id': client.runtime_id(root), 'elements': [], 'accessibility': None}
     if not include_text:
         return result
+    prev_ids = _PREVIOUS_RUNTIME_IDS.get(hwnd)
+    current_ids: set[tuple[int, ...]] = set()
     pending = deque([(root, 0)])
     lines = []
     elements = []
@@ -67,7 +129,8 @@ def _observe(client, hwnd, include_text, limit, cancel):
         element, depth = pending.popleft()
         record = client.record(element, len(elements))
         password = record['password']
-        text_budget -= len(record['name']) + len(record['automation_id'])
+        rid_key = _runtime_id_key(record.get('runtime_id'))
+        is_focused = focus_id is not None and record.get('runtime_id') == focus_id
         if not password and text_budget > 0 and record['control_type'] in ('Edit', 'Document'):
             try:
                 value = client.value(element, min(2000, text_budget))
@@ -75,16 +138,28 @@ def _observe(client, hwnd, include_text, limit, cancel):
                 text_budget -= len(value)
             except PatternUnavailable:
                 record['value_pattern_supported'] = False
-        elements.append(record)
-        value_text = f" value={record['value']!r}" if 'value' in record else ''
-        lines.append(f"{'  ' * depth}{record['index']} {record['control_type']} {record['name']}{value_text}")
-        if text_budget <= 0:
-            truncated = True
-            break
+        if not _is_skippable_layout_wrapper(record, depth=depth, is_focused=is_focused):
+            text_budget -= len(record['name']) + len(record['automation_id'])
+            if rid_key is not None:
+                current_ids.add(rid_key)
+            is_new = prev_ids is not None and rid_key is not None and rid_key not in prev_ids
+            if is_new:
+                record['is_new'] = True
+            elements.append(record)
+            value_text = f" value={record['value']!r}" if 'value' in record else ''
+            marker = '*' if is_new else ''
+            lines.append(f"{'  ' * depth}{marker}{record['index']} {record['control_type']} {record['name']}{value_text}")
+            if text_budget <= 0:
+                truncated = True
+                break
         if depth < 10:
             pending.extend((child, depth + 1) for child in client.children(element))
         else:
             truncated = True
+    if current_ids:
+        if len(_PREVIOUS_RUNTIME_IDS) >= 32 and hwnd not in _PREVIOUS_RUNTIME_IDS:
+            _PREVIOUS_RUNTIME_IDS.pop(next(iter(_PREVIOUS_RUNTIME_IDS)), None)
+        _PREVIOUS_RUNTIME_IDS[hwnd] = current_ids
     result['elements'] = elements
     focus_record = next((e for e in elements if focus_id is not None and e['runtime_id'] == focus_id), None)
     result['accessibility'] = {'tree': '\n'.join(lines), 'elements': elements,

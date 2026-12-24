@@ -10,26 +10,20 @@ from .tool_invocation import invoke_tool_function
 from .tool_tasks import resolve_tool_exclusive_key
 from .tool_task_tools import TASK_CONTROL_TOOLS, control_declarations
 
-from .tool_event_protocol import build_tool_call_end
-from .tool_event_protocol import build_tool_call_start
-from .tool_event_protocol import elapsed_ms
-from .tool_event_protocol import emit_tool_event
-from .tool_event_protocol import now_monotonic
+from .tool_event_protocol import build_tool_call_end, build_tool_call_start, elapsed_ms, emit_tool_event, now_monotonic
 from .tool_call_protocol import ensure_json_text, ToolCallEnvelope, ToolCallExecution
-from .tool_execution_result import build_error_result
-from .tool_execution_result import build_user_stopped_result
-from .tool_execution_result import normalize_tool_execution_result
-from .tool_result_processing import process_tool_result
-from .tool_result_processing import process_tool_result_outcome
+from .tool_execution_result import attach_memory_persistence_warning as _attach_memory_persistence_warning, build_error_result, build_user_stopped_result, normalize_tool_execution_result
+from .tool_result_processing import process_tool_result, process_tool_result_outcome
 from .tool_image_artifacts import materialize_tool_images
-from .tool_timeout_config import resolve_tool_timeout_seconds
-from .tool_timeout_config import ToolTimeoutConfigError
-from src.runtime_cancellation import CancellationRequested
-from src.runtime_cancellation import cancel_source_from_agent
-from src.runtime_cancellation import combine_cancel_sources
-from src.runtime_cancellation import is_cancel_requested
-from src.runtime_cancellation import raise_if_cancel_requested
-from src.runtime_cancellation import tool_call_cancellation_scope
+from .tool_timeout_config import resolve_tool_timeout_seconds, ToolTimeoutConfigError
+from src.runtime_cancellation import (
+    CancellationRequested,
+    cancel_source_from_agent,
+    combine_cancel_sources,
+    is_cancel_requested,
+    raise_if_cancel_requested,
+    tool_call_cancellation_scope,
+)
 from src.remote_workspace import dispatch_remote_workspace_tool
 
 
@@ -49,6 +43,9 @@ class BaseTool:
         self.tool_declarations = []
         self.function_map = {}
         self.deferred_declarations = {}
+        self._prepare_hooks = []
+        from .tool_arg_validation import ToolRetryTracker
+        self._retry_tracker = ToolRetryTracker()
         self.preflight_enabled = True
         for declaration in control_declarations():
             name = declaration["function"]["name"]
@@ -160,6 +157,23 @@ class BaseTool:
         func = self.function_map[name]
         if name in TASK_CONTROL_TOOLS:
             return normalize_tool_execution_result(invoke_tool_function(func, args, agent=self.agent), tool_name=name)
+        from .tool_arg_validation import (
+            ToolRetryableError,
+            lookup_tool_parameter_schema,
+            validate_tool_arguments,
+        )
+        schema = lookup_tool_parameter_schema(self.tool_declarations, self.deferred_declarations, name)
+        if isinstance(args, dict):
+            args, val_error = validate_tool_arguments(name, args, schema)
+            if val_error:
+                count, exceeded = self._retry_tracker.record_failure(name)
+                suffix = f" (retry limit {self._retry_tracker.max_retries} reached; stop retrying this tool)" if exceeded else f" (retry {count}/{self._retry_tracker.max_retries})"
+                return build_error_result(
+                    "blocked" if exceeded else "invalid_arguments",
+                    tool_name=name,
+                    error=val_error + suffix,
+                    result={"retryable": not exceeded, "retry_count": count, "max_retries": self._retry_tracker.max_retries},
+                )
         try:
             timeout_seconds = resolve_tool_timeout_seconds(
                 config=getattr(self.agent, "config", None), name=name, func=func,
@@ -169,13 +183,23 @@ class BaseTool:
 
         def dispatch():
             # Keep remote calls inside the same resumable lifetime as local tools.
-            remote_handled, remote_result = dispatch_remote_workspace_tool(
-                self.agent, name, args, timeout_seconds=timeout_seconds,
-                cancel_source=cancel_source_from_agent(self.agent),
-            )
-            if remote_handled:
-                return remote_result
-            return invoke_tool_function(func, args, agent=self.agent)
+            try:
+                remote_handled, remote_result = dispatch_remote_workspace_tool(
+                    self.agent, name, args, timeout_seconds=timeout_seconds,
+                    cancel_source=cancel_source_from_agent(self.agent),
+                )
+                result = remote_result if remote_handled else invoke_tool_function(func, args, agent=self.agent)
+            except ToolRetryableError as exc:
+                count, exceeded = self._retry_tracker.record_failure(name)
+                return {
+                    "status": "blocked" if exceeded else "invalid_arguments",
+                    "retryable": not exceeded,
+                    "retry_count": count,
+                    "max_retries": self._retry_tracker.max_retries,
+                    "error": f"{exc} (retry {count}/{self._retry_tracker.max_retries})",
+                }
+            self._retry_tracker.record_success(name)
+            return result
 
         dispatch.__name__ = name
         return execute_local_tool_function(
@@ -351,49 +375,22 @@ class BaseTool:
             )
         return base
 
+    def add_prepare_hook(self, hook) -> None:
+        if callable(hook) and hook not in self._prepare_hooks:
+            self._prepare_hooks.append(hook)
+
+    def prepare_tool_declarations(self, declarations=None) -> list:
+        from .tool_arg_validation import apply_prepare_tool_hooks
+        base = self.tool_declarations if declarations is None else declarations
+        return apply_prepare_tool_hooks(self.agent, base, self._prepare_hooks)
+
     def _filter_tool_declarations(self, allowed_names):
         allowed = allowed_names if isinstance(allowed_names, set) else set(allowed_names or [])
-        filtered = []
-        for declaration in self.tool_declarations or []:
-            name = None
-            if isinstance(declaration, dict):
-                func = declaration.get("function")
-                if isinstance(func, dict):
-                    name = func.get("name")
-                elif "name" in declaration:
-                    name = declaration.get("name")
-            if isinstance(name, str) and name in allowed:
-                filtered.append(declaration)
-        return filtered
+        return [d for d in (self.tool_declarations or []) if isinstance(d, dict) and self._extract_tool_function_name(d) in allowed]
 
     def process_tool_result(self, tool_result):
         return process_tool_result(tool_result)
 
     def _resize_base64_image(self, base64_string, max_size=(1024, 1024)):
         from .tool_result_processing import resize_base64_image
-
         return resize_base64_image(base64_string, max_size=max_size)
-
-
-def _attach_memory_persistence_warning(cleaned_result, event_feedback):
-    if not isinstance(event_feedback, dict):
-        return cleaned_result
-    warning = str(event_feedback.get("memory_persistence_warning") or "").strip()
-    if not warning:
-        return cleaned_result
-    if isinstance(cleaned_result, dict):
-        payload = dict(cleaned_result)
-        payload["memory_persistence_warning"] = warning
-        return payload
-    if isinstance(cleaned_result, str):
-        text = cleaned_result.strip()
-        if text:
-            try:
-                payload = json.loads(text)
-            except Exception:
-                payload = None
-            if isinstance(payload, dict):
-                payload["memory_persistence_warning"] = warning
-                return json.dumps(payload, ensure_ascii=False)
-        return json.dumps({"result": cleaned_result, "memory_persistence_warning": warning}, ensure_ascii=False)
-    return {"result": cleaned_result, "memory_persistence_warning": warning}

@@ -20,7 +20,10 @@ def permission_selection(control: dict, mode: str) -> str:
     options = control.get("configOptions")
     if not isinstance(options, list):
         raise ValueError("MiniMax Code did not advertise session configOptions.")
-    controls = [item for item in options if isinstance(item, dict) and item.get("id") == "permissionMode"]
+    controls = [
+        item for item in options
+        if isinstance(item, dict) and (item.get("configId") or item.get("id")) == "permissionMode"
+    ]
     if len(controls) != 1 or controls[0].get("type") != "select":
         raise ValueError("MiniMax Code must advertise a permissionMode select control.")
     choices = controls[0].get("options")
@@ -92,7 +95,7 @@ def model_selection(control: dict, model_id: str) -> str:
         raise ValueError("MiniMax Code did not advertise session configOptions.")
     matches = []
     for option in options:
-        if not isinstance(option, dict) or option.get("id") != "model":
+        if not isinstance(option, dict) or (option.get("configId") or option.get("id")) != "model":
             continue
         if option.get("type") != "select" or not isinstance(option.get("options"), list):
             raise ValueError("MiniMax Code model control must be a select.")

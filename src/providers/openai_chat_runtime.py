@@ -60,7 +60,17 @@ class OpenAIChatRuntime(OpenAIChatTransport, HostBoundService):
             "messages": prepare_chat_completions_messages(repaired_messages),
         }
         if active_tools:
-            payload["tools"] = active_tools
+            from src.providers.tool_schema_transform import transform_schema_for_openai
+            normalized_tools = []
+            for tool in active_tools:
+                if isinstance(tool, dict) and tool.get("type") == "function" and isinstance(tool.get("function"), dict):
+                    fn = dict(tool["function"])
+                    if isinstance(fn.get("parameters"), dict):
+                        fn["parameters"] = transform_schema_for_openai(fn["parameters"], strict=bool(fn.get("strict")))
+                    normalized_tools.append({**tool, "function": fn})
+                else:
+                    normalized_tools.append(tool)
+            payload["tools"] = normalized_tools
             session_gate = getattr(self, "_session_context_compaction_active_now", None)
             if callable(session_gate) and session_gate():
                 payload["tool_choice"] = "required"

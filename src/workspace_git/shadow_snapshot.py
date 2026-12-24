@@ -179,7 +179,7 @@ class ShadowGitSnapshotStore:
         if source_objects.is_dir():
             alt = staging / "objects" / "info" / "alternates"
             alt.parent.mkdir(parents=True, exist_ok=True)
-            alt.write_text(str(source_objects) + "\n", encoding="utf-8")
+            alt.write_text(source_objects.as_posix() + "\n", encoding="utf-8", newline="\n")
         source_index = common_dir / "index"
         if source_index.is_file():
             try:

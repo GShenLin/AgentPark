@@ -20,9 +20,10 @@ from src.process_broker import (
     get_workspace_process_broker,
 )
 from src.process_broker.workspace import resolve_broker_workspace_root
-from .acp_client import AcpClient
+from .acp_client import AcpClient, AcpRemoteError
 from .acp_controls import initialize, supports_steering
 from .acp_mux import AcpSharedProcess
+from .acp_protocol import ACP_PROTOCOL_V1, negotiate_initialize
 from .acp_targets import TARGETS
 from .install_manager import install_root, runtime_installations, runtime_lease
 from .jsonl_process import JsonlProcess
@@ -168,42 +169,56 @@ def _initialize_transport(
     transport: JsonlProcess,
     *,
     client_capabilities: dict[str, Any],
-) -> tuple[dict[str, Any], int]:
-    """Run ACP initialize on a freshly opened raw JsonlProcess before starting the mux dispatcher."""
-    req_id = 1
-    transport.send_broker_rpc(
-        req_id,
-        "initialize",
-        {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientCapabilities": client_capabilities,
-                "clientInfo": {"name": "agentpark", "version": "1"},
+) -> tuple[dict[str, Any], list[int], int]:
+    """Run ACP v2-first initialize on a freshly opened raw JsonlProcess before starting the mux dispatcher."""
+    seq = 0
+    completed_ids: list[int] = []
+
+    def send_initialize(params: dict[str, Any]) -> dict[str, Any]:
+        nonlocal seq
+        seq += 1
+        req_id = seq
+        transport.send_broker_rpc(
+            req_id,
+            "initialize",
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "initialize",
+                "params": params,
             },
-        },
+        )
+        while True:
+            message = transport.receive(auto_commit=False)
+            if message.get("jsonrpc") != "2.0":
+                raise ValueError("ACP stdout must contain JSON-RPC 2.0 objects.")
+            if "method" in message:
+                transport.commit_applied_seq()
+                continue
+            if message.get("id") == req_id:
+                transport.commit_applied_seq()
+                completed_ids.append(req_id)
+                if "error" in message:
+                    raise AcpRemoteError("initialize", message["error"])
+                result = message.get("result")
+                if not isinstance(result, dict):
+                    raise ValueError("ACP initialize result must be an object.")
+                return result
+            raise ValueError(f"Unexpected ACP response id {message.get('id')!r} during initialize.")
+
+    negotiated = negotiate_initialize(
+        send_initialize,
+        client_capabilities=client_capabilities,
+        client_name="agentpark",
+        client_version="1",
     )
-    while True:
-        message = transport.receive(auto_commit=False)
-        if message.get("jsonrpc") != "2.0":
-            raise ValueError("ACP stdout must contain JSON-RPC 2.0 objects.")
-        if "method" in message:
-            transport.commit_applied_seq()
-            continue
-        if message.get("id") == req_id:
-            transport.commit_applied_seq()
-            if "error" in message:
-                from .acp_client import AcpRemoteError
-                raise AcpRemoteError("initialize", message["error"])
-            result = message.get("result")
-            if not isinstance(result, dict):
-                raise ValueError("ACP initialize result must be an object.")
-            if result.get("protocolVersion") != 1 or not isinstance(result.get("agentCapabilities"), dict):
-                raise ValueError("ACP initialize requires protocolVersion 1 and agentCapabilities.")
-            return result, req_id
-        raise ValueError(f"Unexpected ACP response id {message.get('id')!r} during initialize.")
+    return {
+        "protocol_version": negotiated.protocol_version,
+        "capabilities": negotiated.capabilities,
+        "steering_supported": negotiated.steering_supported,
+        "prompt_capabilities": negotiated.prompt_capabilities,
+        "raw_response": negotiated.raw_response,
+    }, completed_ids, seq
 
 
 class AcpSharedProcessPool:
@@ -349,20 +364,22 @@ class AcpSharedProcessPool:
                 )
 
             try:
-                init_info, init_req_id = _initialize_transport(
+                init_info, init_rpc_ids, init_seq = _initialize_transport(
                     transport,
                     client_capabilities=client_capabilities,
                 )
-                capabilities = dict(init_info.get("agentCapabilities") or {})
-                steering = supports_steering(init_info)
-                prompt_caps = dict(capabilities.get("promptCapabilities") or {})
+                protocol_version = int(init_info.get("protocol_version") or ACP_PROTOCOL_V1)
+                capabilities = dict(init_info.get("capabilities") or {})
+                steering = bool(init_info.get("steering_supported", False))
+                prompt_caps = dict(init_info.get("prompt_capabilities") or {})
                 if transport.is_broker_backed:
                     transport.commit_broker_rpc(
-                        [init_req_id],
+                        init_rpc_ids,
                         metadata_patch={
                             "acp_ready": True,
                             "acp_shared": True,
                             "acp_target_id": target_id,
+                            "acp_protocol_version": protocol_version,
                             "acp_capabilities": capabilities,
                             "acp_steering_supported": steering,
                             "acp_prompt_capabilities": prompt_caps,
@@ -380,7 +397,8 @@ class AcpSharedProcessPool:
                     capabilities=capabilities,
                     steering_supported=steering,
                     prompt_capabilities=prompt_caps,
-                    initial_sequence=init_req_id,
+                    protocol_version=protocol_version,
+                    initial_sequence=init_seq,
                     lease_stack=lease_stack,
                     on_dead=self._on_process_dead,
                 )
@@ -480,6 +498,7 @@ class AcpSharedProcessPool:
             if not transport.is_alive():
                 transport.close()
                 return None
+            protocol_version = int(claimed_meta.get("acp_protocol_version") or ACP_PROTOCOL_V1)
             capabilities = dict(claimed_meta.get("acp_capabilities") or {})
             steering = bool(claimed_meta.get("acp_steering_supported", False))
             prompt_caps = dict(claimed_meta.get("acp_prompt_capabilities") or {})
@@ -494,6 +513,7 @@ class AcpSharedProcessPool:
                 capabilities=capabilities,
                 steering_supported=steering,
                 prompt_capabilities=prompt_caps,
+                protocol_version=protocol_version,
                 initial_sequence=initial_sequence,
                 lease_stack=lease_stack,
                 on_dead=self._on_process_dead,

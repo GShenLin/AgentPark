@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import inspect
+import logging
 from pathlib import Path
 import time
 
@@ -11,9 +12,13 @@ from src.message_protocol import envelope_text
 from src.runtime_cancellation import raise_if_cancel_requested
 from .acp_content import build_acp_prompt_blocks
 from .acp_events import AcpEvents
+from .acp_protocol import ACP_PROTOCOL_V1
+from .acp_tool_cancellation import AcpToolCancelHandle, AcpToolCancellationRegistry
 from .user_inputs import take_user_inputs
 
+logger = logging.getLogger(__name__)
 ACP_STEERING_METHOD = "_session/steering"
+ACP_TOOL_CALL_CANCEL_METHOD = "tool_call/cancel"
 ANTIGRAVITY_NOT_FOUND_WARNING = "⚠ NOT_FOUND (code 404): Requested entity was not found."
 ANTIGRAVITY_CONTINUE_PROMPT = "Continue from where the previous response stopped. Use the existing results of completed tool calls and do not repeat those operations."
 BROKER_CHECKPOINT_EVENT_INTERVAL = 256
@@ -69,7 +74,15 @@ def run_acp_turn(
     resumed_tools: dict[str, dict] | None = None,
     on_commit_broker_state: Callable[[], None] | None = None,
     on_checkpoint_broker_state: Callable[[], None] | None = None,
+    protocol_version: int | None = None,
+    config_path: str | None = None,
 ):
+    resolved_protocol_version = int(
+        protocol_version
+        if protocol_version is not None
+        else getattr(client, "protocol_version", ACP_PROTOCOL_V1)
+    )
+    resolved_config_path = str(config_path or getattr(request, "config_path", "") or "").strip()
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
     current_envelope = getattr(request, "input_envelope", None)
     active_pending_tools: dict[str, dict] = dict(pending_tools or {})
@@ -102,13 +115,29 @@ def run_acp_turn(
         _commit_broker_progress()
 
     while True:
+        v2_prompt_accepted = False
+        v2_seen_activity = False
+        v2_idle_update: dict | None = None
+
+        def _on_turn_state_update(update: dict) -> None:
+            nonlocal v2_seen_activity, v2_idle_update
+            state = update.get("state")
+            if state in {"running", "requires_action"}:
+                v2_seen_activity = True
+                v2_idle_update = None
+            elif state == "idle":
+                if v2_seen_activity or v2_prompt_accepted or update.get("stopReason") is not None:
+                    v2_idle_update = dict(update)
+
         parser = AcpEvents(
             events,
             artifacts_dir=artifacts_dir,
             on_state_update=on_state_update,
+            on_turn_state_update=_on_turn_state_update if resolved_protocol_version >= 2 else None,
             pending_tools=active_pending_tools,
             tool_calls=shared_tool_calls,
             resumed_tools=shared_resumed_tools,
+            protocol_version=resolved_protocol_version,
         )
         parser.bind(session_id)
         client.on_update = parser.handle
@@ -117,6 +146,36 @@ def run_acp_turn(
         steer_queue: list[tuple[str, dict | None]] = []
         inflight_steer: list[tuple[str, dict | None]] | None = None
         steering_closed = False
+        cancel_handle = AcpToolCancelHandle.create(
+            protocol_version=resolved_protocol_version,
+            session_id=session_id,
+            is_tool_active=parser.is_tool_active,
+            is_tool_cancellable=parser.is_tool_cancellable,
+        )
+        if resolved_config_path:
+            AcpToolCancellationRegistry.instance().register(resolved_config_path, cancel_handle)
+
+        def _dispatch_tool_cancellations() -> None:
+            if resolved_protocol_version < 2:
+                return
+            if not getattr(client, "primary_request_active", True):
+                return
+            for call_id in cancel_handle.drain_pending():
+                if not parser.is_tool_cancellable(call_id):
+                    continue
+
+                def _on_cancel_error(err, cid=call_id) -> None:
+                    if getattr(err, "code", None) == -32602:
+                        logger.debug("ACP v2 tool_call/cancel raced with final tool status for %s: %s", cid, err)
+                    else:
+                        logger.warning("ACP v2 tool_call/cancel failed for %s: %s", cid, err)
+
+                client.start_side_request(
+                    ACP_TOOL_CALL_CANCEL_METHOD,
+                    {"sessionId": session_id, "toolCallId": call_id},
+                    lambda _res: None,
+                    on_error=_on_cancel_error,
+                )
 
         def _dispatch_steering() -> None:
             nonlocal inflight_steer
@@ -166,6 +225,9 @@ def run_acp_turn(
             detach_source = getattr(client, "detach_source", None)
             if detach_source is not None and detach_source.is_set():
                 raise HarnessDetachRequested("Control-plane detach requested during ACP turn.")
+            _dispatch_tool_cancellations()
+            if not has_live_inputs:
+                return False
             incoming = _take_pending_inputs(request)
             if steering_supported:
                 if incoming:
@@ -183,7 +245,8 @@ def run_acp_turn(
 
         prompt_blocks = build_acp_prompt_blocks(prompt, current_envelope, prompt_capabilities=prompt_capabilities)
         params = {"sessionId": session_id, "prompt": prompt_blocks}
-        options = {"on_poll": poll} if has_live_inputs else {}
+        need_poll = has_live_inputs or resolved_protocol_version >= 2
+        options = {"on_poll": poll} if need_poll else {}
         if getattr(client, "is_broker_backed", False):
             last_checkpoint_at = time.monotonic()
 
@@ -226,12 +289,25 @@ def run_acp_turn(
         if host is not None and has_live_inputs:
             host.on_poll = poll
         try:
-            result = client.request("session/prompt", params, **options)
+            prompt_result = client.request("session/prompt", params, **options)
+            if resolved_protocol_version >= 2 and "stopReason" not in prompt_result:
+                v2_prompt_accepted = True
+                if v2_idle_update is None:
+                    client.drive_until(session_id, lambda: v2_idle_update is not None, **options)
+                raw_stop = v2_idle_update.get("stopReason") if isinstance(v2_idle_update, dict) else None
+                stop_reason = raw_stop if isinstance(raw_stop, str) and raw_stop else "end_turn"
+                result = {"stopReason": stop_reason}
+                if isinstance(v2_idle_update, dict) and isinstance(v2_idle_update.get("error"), dict):
+                    result["error"] = v2_idle_update["error"]
+            else:
+                result = prompt_result
         except HarnessDetachRequested:
             _publish_pending(parser.all_active_tools())
             _commit_broker_progress()
             raise
         finally:
+            if resolved_config_path:
+                AcpToolCancellationRegistry.instance().unregister(resolved_config_path, cancel_handle)
             if host is not None:
                 host.on_poll = None
         # A natural end can beat cancellation or steering on the wire; both are

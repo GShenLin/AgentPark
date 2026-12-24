@@ -68,6 +68,7 @@ def load_discovery_cache(
     return {
         "target_id": target_id,
         "selections": dict(selections),
+        "protocol_version": int(data.get("protocol_version") or 1),
         "capabilities": dict(data.get("capabilities") or {}),
         "steering_supported": data.get("steering_supported") is True,
         "controls": [dict(item) for item in data["controls"] if isinstance(item, dict)],
@@ -86,6 +87,7 @@ def save_discovery_cache(
     payload = {
         "target_id": target_id,
         "selections": dict(selections),
+        "protocol_version": int(discovered.get("protocol_version") or 1),
         "capabilities": dict(discovered.get("capabilities") or {}),
         "steering_supported": discovered.get("steering_supported") is True,
         "controls": [dict(item) for item in (discovered.get("controls") or []) if isinstance(item, dict)],
@@ -99,6 +101,7 @@ def save_discovery_cache(
 class AcpSessionState:
     target_id: str
     session_id: str
+    protocol_version: int = 1
     capabilities: dict[str, Any] = field(default_factory=dict)
     steering_supported: bool = False
     controls: list[dict[str, Any]] = field(default_factory=list)
@@ -199,6 +202,7 @@ class AcpSessionState:
         return {
             "target_id": self.target_id,
             "session_id": self.session_id,
+            "protocol_version": int(self.protocol_version or 1),
             "capabilities": dict(self.capabilities),
             "steering_supported": bool(self.steering_supported),
             "controls": [dict(item) for item in self.controls],

@@ -213,6 +213,8 @@ class ClaudeStreamRuntime(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
                 stream_handler=stream_handler, thinking_stream_handler=thinking_stream_handler,
             )
 
+        from src.providers.http_retry_advice import compute_retry_delay
+        from src.runtime_cancellation import sleep_with_cancel
         for attempt in range(max(0, max_retries) + 1):
             try:
                 return recovery.run(self, stream_once, headers=headers)
@@ -221,15 +223,18 @@ class ClaudeStreamRuntime(ProviderStreamEmitMixin, CurlHttpTransport, ProviderRu
             except Exception as exc:
                 error_str = str(exc)
                 if attempt < max_retries:
-                    self._wait_for_retry_with_jitter(
+                    should_retry, wait_sec = compute_retry_delay(exc, base_delay=retry_delay, attempt=attempt)
+                    if not should_retry:
+                        raise RuntimeError(f"{endpoint}: Non-retryable error: {error_str}") from exc
+                    self._emit_retry_notice(
                         error=error_str,
-                        base_delay=current_delay,
+                        delay=wait_sec,
                         stage="claude_messages_stream_retry",
                         attempt=attempt + 1,
                         max_retries=max_retries,
                         headers=headers,
                     )
-                    current_delay *= 2
+                    sleep_with_cancel(wait_sec, self._cancel_source())
                     continue
                 raise RuntimeError(f"{endpoint}: Error after {max_retries} retries: {error_str}") from exc
         raise RuntimeError(f"{endpoint}: max retries exceeded")

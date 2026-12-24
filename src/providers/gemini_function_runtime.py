@@ -19,24 +19,8 @@ class GeminiFunctionRuntime(ToolCallExecutionMixin, HostBoundService):
     def _convert_schema_type(self, schema):
         if not isinstance(schema, dict):
             return schema
-
-        new_schema = schema.copy()
-        if "type" in new_schema:
-            new_schema["type"] = new_schema["type"].upper()
-        if "properties" in new_schema:
-            new_props = {}
-            for key, value in new_schema["properties"].items():
-                new_props[key] = self._convert_schema_type(value)
-            new_schema["properties"] = new_props
-        if "items" in new_schema:
-            new_schema["items"] = self._convert_schema_type(new_schema["items"])
-        for key in ("oneOf", "anyOf", "allOf"):
-            if isinstance(new_schema.get(key), list):
-                new_schema[key] = [
-                    self._convert_schema_type(item)
-                    for item in new_schema[key]
-                ]
-        return new_schema
+        from src.providers.tool_schema_transform import transform_schema_for_gemini
+        return transform_schema_for_gemini(schema)
 
     def _execute_function_calls_parallel(self, function_calls):
         if not isinstance(function_calls, list) or not function_calls:

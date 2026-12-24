@@ -37,9 +37,12 @@ class AcpClient(JsonlProcess):
         self.on_client_request = on_client_request
         self.on_close = on_close
         self.sequence = int(initial_sequence or 0)
+        self.protocol_version: int = 1
         self._primary_active = False
         self.protocol_clean = True
-        self._side_requests: dict[int, tuple[str, Callable[[dict], None]]] = {}
+        self._side_requests: dict[
+            int, tuple[str, Callable[[dict], None], Callable[[AcpRemoteError], None] | None]
+        ] = {}
         self._pending_commit_ids: list[int] = []
         self.broker_state_version: int = 0
 
@@ -130,12 +133,19 @@ class AcpClient(JsonlProcess):
     def primary_request_active(self) -> bool:
         return self._primary_active
 
-    def start_side_request(self, method: str, params: dict, on_response: Callable[[dict], None]) -> int:
+    def start_side_request(
+        self,
+        method: str,
+        params: dict,
+        on_response: Callable[[dict], None],
+        *,
+        on_error: Callable[[AcpRemoteError], None] | None = None,
+    ) -> int:
         if not self._primary_active:
             raise RuntimeError("Cannot start an ACP side request without an active primary request.")
         self.sequence += 1
         request_id = self.sequence
-        self._side_requests[request_id] = (method, on_response)
+        self._side_requests[request_id] = (method, on_response, on_error)
         self.send_broker_rpc(
             request_id,
             method,
@@ -266,8 +276,151 @@ class AcpClient(JsonlProcess):
             elif "method" in value and "id" in value:
                 self._write({"id": value["id"], "error": {"code": -32601, "message": "Client method not supported"}})
                 self.commit_applied_seq()
+            elif "method" in value and "id" not in value:
+                self.commit_applied_seq()
             elif "id" in value:
                 raise ValueError(f"Unexpected ACP response id {value.get('id')!r} outside an active request.")
+
+    def _dispatch_incoming_method(
+        self,
+        message: dict,
+        *,
+        allow_permission: bool,
+        session: object,
+        on_permission=None,
+        on_checkpoint=None,
+    ) -> None:
+        if message["method"] == "session/update" and "id" not in message:
+            update_params = message.get("params")
+            if not isinstance(update_params, dict):
+                raise ValueError("ACP session/update requires params.")
+            self.on_update(update_params)
+            self.commit_applied_seq()
+            if on_checkpoint is not None:
+                on_checkpoint()
+            return
+        if "id" not in message:
+            self.commit_applied_seq()
+            return
+        if message["method"] == "session/request_permission":
+            perm_params = message.get("params")
+            if on_permission is not None:
+                if (
+                    not allow_permission
+                    or not session
+                    or not isinstance(perm_params, dict)
+                    or perm_params.get("sessionId") != session
+                ):
+                    raise ValueError("Unexpected ACP permission request outside the active session.")
+                from .acp_permission import permission_outcome
+                outcome = permission_outcome(
+                    perm_params,
+                    on_permission,
+                    protocol_version=self.protocol_version,
+                )
+                self._write({"id": message["id"], "result": {"outcome": outcome}})
+                self.commit_applied_seq()
+                if on_checkpoint is not None:
+                    on_checkpoint()
+                return
+            if isinstance(perm_params, dict) and self.allow_tool_once(perm_params):
+                options = [o for o in perm_params["options"] if o["kind"] == "allow_once"]
+                if len(options) != 1 or not isinstance(options[0]["optionId"], str) or not options[0]["optionId"]:
+                    raise ValueError("ACP requires one explicit allow_once option.")
+                self._write({"id": message["id"], "result": {"outcome": {
+                    "outcome": "selected", "optionId": options[0]["optionId"]}}})
+                self.commit_applied_seq()
+                if on_checkpoint is not None:
+                    on_checkpoint()
+                return
+            self._write({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+            self.commit_applied_seq()
+            raise RuntimeError("ACP runtime requested interactive permission; this node supports unattended execution only.")
+        if self.on_client_request is not None:
+            client_params = message.get("params")
+            if client_params is not None and not isinstance(client_params, dict):
+                self._write({"id": message["id"], "error": {"code": -32602, "message": "Params must be an object"}})
+                self.commit_applied_seq()
+                if on_checkpoint is not None:
+                    on_checkpoint()
+                return
+            try:
+                result = self.on_client_request(message["method"], client_params or {})
+            except AcpClientRpcError as exc:
+                self._write({"id": message["id"], "error": {"code": exc.code, "message": exc.message}})
+            else:
+                self._write({"id": message["id"], "result": result if isinstance(result, dict) else {}})
+            self.commit_applied_seq()
+            if on_checkpoint is not None:
+                on_checkpoint()
+            return
+        self._write({"id": message["id"], "error": {"code": -32601, "message": "Client method not supported"}})
+        self.commit_applied_seq()
+        raise RuntimeError(f"Unsupported ACP client request: {message['method']}")
+
+    def _dispatch_side_response(self, msg_id: int, message: dict, *, on_checkpoint=None) -> bool:
+        if msg_id not in self._side_requests:
+            return False
+        side_method, on_side_response, on_side_error = self._side_requests.pop(msg_id)
+        self.commit_applied_seq()
+        self._pending_commit_ids.append(msg_id)
+        if "error" in message:
+            err = AcpRemoteError(side_method, message["error"])
+            if on_side_error is not None:
+                on_side_error(err)
+                if on_checkpoint is not None:
+                    on_checkpoint()
+                return True
+            raise err
+        side_result = message.get("result")
+        if not isinstance(side_result, dict):
+            raise ValueError(f"ACP {side_method} result must be an object.")
+        on_side_response(side_result)
+        if on_checkpoint is not None:
+            on_checkpoint()
+        return True
+
+    def drive_until(
+        self,
+        session_id: str,
+        is_done: Callable[[], bool],
+        *,
+        on_poll=None,
+        on_permission=None,
+        on_checkpoint=None,
+    ) -> None:
+        """Pump ACP v2 updates, reverse-RPC requests, and side requests until `is_done()` is true."""
+        if self._primary_active or self._side_requests:
+            raise RuntimeError("Cannot drive ACP turn while another request is still pending.")
+        self._primary_active = True
+        self.protocol_clean = False
+        try:
+            while not is_done() or self._side_requests:
+                if is_done() and not self._side_requests:
+                    break
+                active_poll = on_poll if not is_done() else None
+                message = self.receive(on_poll=active_poll, auto_commit=False)
+                if message.get("jsonrpc") != "2.0":
+                    raise ValueError("ACP stdout must contain JSON-RPC 2.0 objects.")
+                if "method" in message:
+                    self._dispatch_incoming_method(
+                        message,
+                        allow_permission=not is_done(),
+                        session=session_id,
+                        on_permission=on_permission,
+                        on_checkpoint=on_checkpoint,
+                    )
+                    continue
+                msg_id = message.get("id")
+                if isinstance(msg_id, int) and self._dispatch_side_response(
+                    msg_id, message, on_checkpoint=on_checkpoint
+                ):
+                    continue
+                raise ValueError("Unexpected ACP response id.")
+            self.protocol_clean = True
+        finally:
+            self._primary_active = False
+            self._side_requests.clear()
 
     def request(self, method: str, params: dict, *, on_poll=None, on_permission=None, on_checkpoint=None) -> dict:
         if self._primary_active or self._side_requests:
@@ -289,63 +442,13 @@ class AcpClient(JsonlProcess):
                 if message.get("jsonrpc") != "2.0":
                     raise ValueError("ACP stdout must contain JSON-RPC 2.0 objects.")
                 if "method" in message:
-                    if message["method"] == "session/update" and "id" not in message:
-                        update_params = message.get("params")
-                        if not isinstance(update_params, dict):
-                            raise ValueError("ACP session/update requires params.")
-                        self.on_update(update_params)
-                        self.commit_applied_seq()
-                        if on_checkpoint is not None:
-                            on_checkpoint()
-                    elif "id" in message:
-                        if message["method"] == "session/request_permission":
-                            perm_params = message.get("params")
-                            if on_permission is not None:
-                                if (primary_result is not None or method != 'session/prompt' or not session
-                                        or not isinstance(perm_params, dict)
-                                        or perm_params.get('sessionId') != session):
-                                    raise ValueError('Unexpected ACP permission request outside the active session.')
-                                from .acp_permission import permission_outcome
-                                outcome = permission_outcome(perm_params, on_permission)
-                                self._write({'id': message['id'], 'result': {'outcome': outcome}})
-                                self.commit_applied_seq()
-                                if on_checkpoint is not None:
-                                    on_checkpoint()
-                                continue
-                            if isinstance(perm_params, dict) and self.allow_tool_once(perm_params):
-                                options = [o for o in perm_params["options"] if o["kind"] == "allow_once"]
-                                if len(options) != 1 or not isinstance(options[0]["optionId"], str) or not options[0]["optionId"]:
-                                    raise ValueError("ACP requires one explicit allow_once option.")
-                                self._write({"id": message["id"], "result": {"outcome": {
-                                    "outcome": "selected", "optionId": options[0]["optionId"]}}})
-                                self.commit_applied_seq()
-                                if on_checkpoint is not None:
-                                    on_checkpoint()
-                                continue
-                            self._write({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
-                            self.commit_applied_seq()
-                            raise RuntimeError("ACP runtime requested interactive permission; this node supports unattended execution only.")
-                        if self.on_client_request is not None:
-                            client_params = message.get("params")
-                            if client_params is not None and not isinstance(client_params, dict):
-                                self._write({"id": message["id"], "error": {"code": -32602, "message": "Params must be an object"}})
-                                self.commit_applied_seq()
-                                if on_checkpoint is not None:
-                                    on_checkpoint()
-                                continue
-                            try:
-                                result = self.on_client_request(message["method"], client_params or {})
-                            except AcpClientRpcError as exc:
-                                self._write({"id": message["id"], "error": {"code": exc.code, "message": exc.message}})
-                            else:
-                                self._write({"id": message["id"], "result": result if isinstance(result, dict) else {}})
-                            self.commit_applied_seq()
-                            if on_checkpoint is not None:
-                                on_checkpoint()
-                            continue
-                        self._write({"id": message["id"], "error": {"code": -32601, "message": "Client method not supported"}})
-                        self.commit_applied_seq()
-                        raise RuntimeError(f"Unsupported ACP client request: {message['method']}")
+                    self._dispatch_incoming_method(
+                        message,
+                        allow_permission=(primary_result is None and method == "session/prompt"),
+                        session=session,
+                        on_permission=on_permission,
+                        on_checkpoint=on_checkpoint,
+                    )
                     continue
                 msg_id = message.get("id")
                 if msg_id == request_id and primary_result is None:
@@ -360,18 +463,9 @@ class AcpClient(JsonlProcess):
                     primary_result = result
                     self._primary_active = False
                     continue
-                if msg_id in self._side_requests:
-                    side_method, on_side_response = self._side_requests.pop(msg_id)
-                    self.commit_applied_seq()
-                    self._pending_commit_ids.append(msg_id)
-                    if "error" in message:
-                        raise AcpRemoteError(side_method, message["error"])
-                    side_result = message.get("result")
-                    if not isinstance(side_result, dict):
-                        raise ValueError(f"ACP {side_method} result must be an object.")
-                    on_side_response(side_result)
-                    if on_checkpoint is not None:
-                        on_checkpoint()
+                if isinstance(msg_id, int) and self._dispatch_side_response(
+                    msg_id, message, on_checkpoint=on_checkpoint
+                ):
                     continue
                 raise ValueError("Unexpected ACP response id.")
             self.protocol_clean = True

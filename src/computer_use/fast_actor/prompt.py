@@ -79,7 +79,8 @@ def _build_turn_prompt(
         accessibility = observation.get('accessibility')
         tree = accessibility.get('tree') if isinstance(accessibility, dict) else None
         if isinstance(tree, str) and tree.strip():
-            lines.append('Accessibility controls (use element_index):\n' + tree[:4000])
+            from src.computer_use.windows_uia import fit_accessibility_tree
+            lines.append('Accessibility controls (use element_index):\n' + fit_accessibility_tree(tree, 4000))
     elif windows is not None:
         compact = [{'id': w['id'], 'title': w.get('title', ''), 'fg': w.get('is_foreground', False)}
                    for w in windows[:25] if w.get('title')]

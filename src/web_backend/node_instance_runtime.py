@@ -655,21 +655,58 @@ class NodeInstanceRuntime(HostBoundService):
             if not ok:
                 raise HTTPException(status_code=404, detail="interactive session not found or process exited")
             return {"ok": True}
-        if type_id == "agent_node" and action == "stop_tool_call":
+        if action == "stop_tool_call":
             call_id = str((payload or {}).get("call_id") or "").strip()
             if not call_id:
                 raise HTTPException(status_code=400, detail="call_id is required")
-            stopped = self.core.tool_call_cancellations.request(config_path, call_id)
-            if not stopped:
-                raise HTTPException(status_code=409, detail="tool call is not active")
-            self.graph_runtime._log_graph_event(
-                safe_graph_id,
-                "tool_call_stop_requested",
-                node_id=safe_node_id,
-                node_type_id=type_id,
-                call_id=call_id,
+            if type_id == "agent_node":
+                stopped = self.core.tool_call_cancellations.request(config_path, call_id)
+                if not stopped:
+                    raise HTTPException(status_code=409, detail="tool call is not active")
+                self.graph_runtime._log_graph_event(
+                    safe_graph_id,
+                    "tool_call_stop_requested",
+                    node_id=safe_node_id,
+                    node_type_id=type_id,
+                    call_id=call_id,
+                )
+                return {"ok": True, "state": parse_node_state(cfg.get("state")), "call_id": call_id}
+            if type_id in {
+                "acp_agent_node",
+                "deepseek_harness_node",
+                "opencode_node",
+                "minimax_code_node",
+                "gemini_cli_node",
+            }:
+                from src.harness.acp_tool_cancellation import (
+                    AcpToolCancelNotActiveError,
+                    AcpToolCancelUnsupportedError,
+                    AcpToolCancellationRegistry,
+                )
+
+                try:
+                    cancel_info = AcpToolCancellationRegistry.instance().request_cancel(config_path, call_id)
+                except AcpToolCancelUnsupportedError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                except AcpToolCancelNotActiveError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                self.graph_runtime._log_graph_event(
+                    safe_graph_id,
+                    "tool_call_stop_requested",
+                    node_id=safe_node_id,
+                    node_type_id=type_id,
+                    call_id=call_id,
+                    protocol_version=cancel_info.get("protocol_version"),
+                )
+                return {"ok": True, "state": parse_node_state(cfg.get("state")), "call_id": call_id}
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"节点类型 {type_id or 'unknown'} 不支持取消单个工具调用"
+                    "（仅内置 agent_node 与支持 ACP v2 tool_call/cancel 的 ACP 节点支持）；"
+                    "请使用节点级「停止」中断当前轮次。"
+                ),
             )
-            return {"ok": True, "state": parse_node_state(cfg.get("state")), "call_id": call_id}
         if type_id != "clock_node" and action == "stop":
             result = _cancel_node_work(config_path)
             active_cancelled = self.core.node_cancellations.request(config_path)

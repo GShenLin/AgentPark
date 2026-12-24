@@ -271,7 +271,9 @@ def try_attach_broker_acp_session(
         initial_sequence = max(int(claimed.get("rpc_sequence") or 0), max_inflight_id)
         after_seq = int(claimed.get("rpc_acked_seq") or 0)
 
+        protocol_version = int(meta.get("acp_protocol_version") or saved_meta.get("protocol_version") or 1)
         capabilities = dict(meta.get("acp_capabilities") or {})
+        adapter.protocol_version = protocol_version
         adapter.steering_supported = bool(meta.get("acp_steering_supported", False))
         adapter.prompt_capabilities = dict(meta.get("acp_prompt_capabilities") or {})
         adapter.session_id = sid
@@ -284,6 +286,7 @@ def try_attach_broker_acp_session(
         adapter.session_state = AcpSessionState(
             target_id=target_id,
             session_id=sid,
+            protocol_version=protocol_version,
             capabilities=capabilities,
             steering_supported=adapter.steering_supported,
             controls=[dict(item) for item in (saved_meta.get("controls") or []) if isinstance(item, dict)],
@@ -301,6 +304,7 @@ def try_attach_broker_acp_session(
             pending_tools=adapter.session_state.pending_tools,
             tool_calls=adapter._known_tool_calls,
             resumed_tools=adapter._known_resumed_tools,
+            protocol_version=protocol_version,
         )
         parser.bind(sid)
 
@@ -317,6 +321,7 @@ def try_attach_broker_acp_session(
             on_client_request=adapter.host.handle_request,
             on_close=adapter.host.close,
         )
+        client.protocol_version = protocol_version
     except BrokerStaleWriterError:
         adapter.superseded_process_id = proc_id
         raise
@@ -402,6 +407,7 @@ def record_broker_acp_ready(
     capabilities: dict[str, Any],
     steering_supported: bool,
     prompt_capabilities: dict[str, Any],
+    protocol_version: int = 1,
     session_state: AcpSessionState | None = None,
     state_dir=None,
     on_after_commit=None,
@@ -418,6 +424,7 @@ def record_broker_acp_ready(
             "acp_ready": True,
             "acp_session_id": session_id,
             "acp_target_id": target_id,
+            "acp_protocol_version": int(protocol_version or 1),
             "acp_capabilities": dict(capabilities),
             "acp_steering_supported": bool(steering_supported),
             "acp_prompt_capabilities": dict(prompt_capabilities),

@@ -38,11 +38,12 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
     def to_claude_tool_declaration(self, tool) -> dict:
         if not isinstance(tool, dict):
             raise ValueError("Claude tool declaration must be an object.")
+        from src.providers.tool_schema_transform import transform_schema_for_claude
         if self._is_claude_tool_declaration(tool):
             return {
                 "name": self._oauth_tool_name(str(tool["name"]).strip()),
                 "description": str(tool.get("description") or ""),
-                "input_schema": dict(tool["input_schema"]),
+                "input_schema": transform_schema_for_claude(dict(tool["input_schema"])),
             }
         function_decl = tool.get("function")
         if not isinstance(function_decl, dict):
@@ -56,7 +57,7 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
         return {
             "name": self._oauth_tool_name(name),
             "description": str(function_decl.get("description") or ""),
-            "input_schema": dict(parameters),
+            "input_schema": transform_schema_for_claude(dict(parameters)),
         }
 
     @staticmethod
@@ -162,35 +163,48 @@ class ClaudeChatRuntime(ProviderStreamEmitMixin, ToolCallExecutionMixin, Provide
                 marker="__CLAUDE_HTTP_CODE__:",
             )
             if response.status_code < 200 or response.status_code >= 300:
-                raise ProviderHttpError(response.status_code, response.body, message_prefix=f"{endpoint}: HTTP")
+                raise ProviderHttpError(
+                    response.status_code,
+                    response.body,
+                    message_prefix=f"{endpoint}: HTTP",
+                    headers=response.headers,
+                )
             result = json.loads(response.body)
             if isinstance(result, dict):
                 raise_for_model_error(result)
             return result
 
+        from src.providers.http_retry_advice import compute_retry_delay
         for attempt in range(max(0, max_retries) + 1):
+            last_exc: Exception | None = None
             try:
                 return recovery.run(self, post_once, headers=headers)
             except CancellationRequested:
                 raise
             except CurlTransportError as exc:
+                last_exc = exc
                 error_text = f"{endpoint}: {exc}"
             except json.JSONDecodeError as exc:
+                last_exc = exc
                 error_text = f"{endpoint}: invalid JSON response: {exc}"
             except Exception as exc:
+                last_exc = exc
                 error_text = str(exc)
-            if attempt < max_retries:
+            if attempt < max_retries and last_exc is not None:
+                should_retry, wait_sec = compute_retry_delay(last_exc, base_delay=retry_delay, attempt=attempt)
+                if not should_retry:
+                    raise RuntimeError(error_text) from last_exc
                 self._emit_retry_notice(
                     error=error_text,
-                    delay=retry_delay,
+                    delay=wait_sec,
                     stage="claude_messages_retry",
                     attempt=attempt + 1,
                     max_retries=max_retries,
                     headers=headers,
                 )
-                sleep_with_cancel(retry_delay, self._cancel_source())
+                sleep_with_cancel(wait_sec, self._cancel_source())
                 continue
-            raise RuntimeError(error_text)
+            raise RuntimeError(error_text) from last_exc
         raise RuntimeError(f"{endpoint}: max retries exceeded")
 
     def _claude_max_tokens(self) -> int:
