@@ -22,8 +22,11 @@ from .env_policy import build_scrubbed_kernel_env
 from .kernel_worker import (
     KERNEL_RUNNER_SCRIPT,
     TOOLS_CLIENT_MODULE,
+    assign_process_to_windows_job,
     close_windows_handle,
+    create_windows_kill_job,
     open_windows_parent_handle,
+    terminate_and_close_windows_job,
     truncate_and_spill,
 )
 
@@ -105,6 +108,7 @@ class PersistentCodeKernel:
         self._exec_lock = threading.Lock()
         self._closed = False
         self._parent_handle = 0
+        self._job_handle = 0
 
         (self._tmpdir / "agentpark_tools.py").write_text(TOOLS_CLIENT_MODULE, encoding="utf-8")
         (self._tmpdir / "_runner.py").write_text(KERNEL_RUNNER_SCRIPT, encoding="utf-8")
@@ -153,7 +157,15 @@ class PersistentCodeKernel:
                 si.lpAttributeList = {"handle_list": [self._parent_handle]}
                 kwargs["startupinfo"] = si
                 kwargs["close_fds"] = True
-        return subprocess.Popen([self.python_executable, "-u", str(self._tmpdir / "_runner.py")], **kwargs)
+        proc = subprocess.Popen([self.python_executable, "-u", str(self._tmpdir / "_runner.py")], **kwargs)
+        if os.name == "nt":
+            self._job_handle = create_windows_kill_job()
+            if self._job_handle:
+                proc_handle = int(getattr(proc, "_handle", 0) or 0)
+                if not assign_process_to_windows_job(self._job_handle, proc_handle):
+                    close_windows_handle(self._job_handle)
+                    self._job_handle = 0
+        return proc
 
     def _serve_rpc(self) -> None:
         while not self._closed:
@@ -284,8 +296,14 @@ class PersistentCodeKernel:
         try:
             self._proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
+            if self._job_handle:
+                terminate_and_close_windows_job(self._job_handle)
+                self._job_handle = 0
             self._proc.kill()
             self._proc.wait(timeout=5.0)
+        if self._job_handle:
+            terminate_and_close_windows_job(self._job_handle)
+            self._job_handle = 0
         for pipe in (self._proc.stdout, self._proc.stderr):
             if pipe is not None:
                 try:

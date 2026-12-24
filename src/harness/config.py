@@ -74,6 +74,7 @@ class CliRunRequest:
     group_graph_dir: str = ""
     group_id: str = ""
     access_role: str = "developer"
+    config_path: str = ""
 
     @property
     def provider_label(self) -> str:
@@ -254,4 +255,5 @@ def load_cli_request(harness_id: str, context: HarnessContext, *, config_overrid
         group_graph_dir=group_graph_dir,
         group_id=group_id,
         access_role=access_role,
+        config_path=context.config_path,
     )

@@ -142,6 +142,83 @@ def close_windows_handle(handle: int) -> None:
             pass
 
 
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+    )]
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def create_windows_kill_job() -> int:
+    """Create a Windows Job Object configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE."""
+    if os.name != "nt":
+        return 0
+    k32 = ctypes.windll.kernel32
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return 0
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    ok = k32.SetInformationJobObject(
+        ctypes.c_void_p(job),
+        9,  # JobObjectExtendedLimitInformation
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+    )
+    if not ok:
+        k32.CloseHandle(ctypes.c_void_p(job))
+        return 0
+    return int(job)
+
+
+def assign_process_to_windows_job(job_handle: int, process_handle: int) -> bool:
+    if os.name != "nt" or not job_handle or not process_handle:
+        return False
+    return bool(ctypes.windll.kernel32.AssignProcessToJobObject(
+        ctypes.c_void_p(job_handle), ctypes.c_void_p(process_handle)
+    ))
+
+
+def terminate_and_close_windows_job(job_handle: int) -> None:
+    if os.name != "nt" or not job_handle:
+        return
+    k32 = ctypes.windll.kernel32
+    try:
+        k32.TerminateJobObject(ctypes.c_void_p(job_handle), 1)
+    except Exception:
+        pass
+    try:
+        k32.CloseHandle(ctypes.c_void_p(job_handle))
+    except Exception:
+        pass
+
+
 def truncate_and_spill(text: str, *, limit: int, spill_dir: Path) -> tuple[str, str | None]:
     clean = redact(text)
     if len(clean) <= limit:
@@ -165,7 +242,10 @@ def truncate_and_spill(text: str, *, limit: int, spill_dir: Path) -> tuple[str, 
 __all__ = [
     "KERNEL_RUNNER_SCRIPT",
     "TOOLS_CLIENT_MODULE",
+    "assign_process_to_windows_job",
     "close_windows_handle",
+    "create_windows_kill_job",
     "open_windows_parent_handle",
+    "terminate_and_close_windows_job",
     "truncate_and_spill",
 ]

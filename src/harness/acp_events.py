@@ -27,7 +27,18 @@ class AcpEvents:
         "current_mode_update",
         "session_info_update",
     }
-    IGNORED_UPDATES = {"user_message_chunk"}
+    IGNORED_UPDATES = {
+        "user_message_chunk",
+        "terminal_update",
+        "terminal_output_chunk",
+        "notice",
+        "compaction_update",
+        "compaction_summary_chunk",
+        "replay_complete",
+        "subagent_update",
+        "session_message",
+        "session_message_chunk",
+    }
 
     def __init__(
         self,
@@ -35,16 +46,21 @@ class AcpEvents:
         *,
         artifacts_dir: Path | None = None,
         on_state_update: Callable[[str, dict], None] | None = None,
+        on_turn_state_update: Callable[[dict], None] | None = None,
         pending_tools: dict[str, dict] | None = None,
         tool_calls: dict[str, dict] | None = None,
         resumed_tools: dict[str, dict] | None = None,
+        protocol_version: int = 1,
     ):
         self.events = events
         self.artifacts_dir = artifacts_dir
         self.on_state_update = on_state_update
+        self.on_turn_state_update = on_turn_state_update
+        self.protocol_version = int(protocol_version or 1)
         self.session_id = ""
         self.pending: list[dict] = []
         self.tools = tool_calls if tool_calls is not None else {}
+        self.cancellable_tool_calls: set[str] = set()
         self.resumable_tools: dict[str, dict] = {
             call_id: dict(info)
             for call_id, info in (pending_tools or {}).items()
@@ -61,6 +77,10 @@ class AcpEvents:
         self.usage_info: dict = {}
         self.plan_entries: list[dict] = []
         self.completed_tool_in_prompt = False
+        self.seen_user_message_ids: set[str] = set()
+        self.last_state_update: dict | None = None
+        self._streamed_message_ids: set[str] = set()
+        self._streamed_thought_ids: set[str] = set()
         self._message_dirty = False
         self._settled = False
         self._usage_recorded = False
@@ -92,43 +112,85 @@ class AcpEvents:
             if kind == "agent_thought_chunk":
                 if content.get("type") != "text":
                     raise ValueError("ACP currently supports text thought blocks only.")
+                thought_mid = update.get("messageId")
+                if isinstance(thought_mid, str) and thought_mid:
+                    self._streamed_thought_ids.add(thought_mid)
                 text = string_field(content, "text")
                 if text:
                     self.thought_text += text
                     self.events.thinking_delta(text)
                 return
-            delta_text, resource_part = acp_content_to_output(content, artifacts_dir=self.artifacts_dir)
             message_id = update.get("messageId")
             if message_id is not None and (not isinstance(message_id, str) or not message_id):
                 raise ValueError("ACP messageId must be a nonempty string.")
-            if message_id != self.message_id:
-                self.commit_message()
-                self.reply_text = ""
-                self.reply_parts = []
-                self._message_dirty = False
-                self.message_id = message_id
-            if delta_text:
-                self.reply_text += delta_text
-                self._message_dirty = True
-                self.events.text_delta(delta_text)
-            if resource_part is not None:
-                self.reply_parts.append(resource_part)
-                self.all_parts.append(resource_part)
-                self._message_dirty = True
+            if message_id:
+                self._streamed_message_ids.add(message_id)
+            self._append_agent_content_block(content, message_id=message_id)
+        elif kind == "agent_message":
+            message_id = update.get("messageId")
+            if message_id is not None and (not isinstance(message_id, str) or not message_id):
+                raise ValueError("ACP messageId must be a nonempty string.")
+            blocks = update.get("content")
+            if isinstance(blocks, list) and (not message_id or message_id not in self._streamed_message_ids):
+                for block in blocks:
+                    if isinstance(block, dict):
+                        self._append_agent_content_block(block, message_id=message_id)
+        elif kind == "agent_thought":
+            thought_mid = update.get("messageId")
+            blocks = update.get("content")
+            if isinstance(blocks, list) and (not isinstance(thought_mid, str) or thought_mid not in self._streamed_thought_ids):
+                for block in blocks:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        text = block.get("text")
+                        if isinstance(text, str) and text:
+                            self.thought_text += text
+                            self.events.thinking_delta(text)
+        elif kind == "user_message":
+            user_mid = update.get("messageId")
+            if isinstance(user_mid, str) and user_mid:
+                self.seen_user_message_ids.add(user_mid)
+        elif kind == "state_update":
+            self.last_state_update = dict(update)
+            if self.on_turn_state_update is not None:
+                self.on_turn_state_update(update)
         elif kind in {"tool_call", "tool_call_update"}:
             self._tool(update, initial=kind == "tool_call")
+        elif kind == "tool_call_content_chunk":
+            self._tool_content_chunk(update)
         elif kind == "usage_update":
             normalized = normalize_acp_usage(update)
             if normalized:
                 self.usage_info.update(normalized)
-        elif kind == "plan":
+        elif kind in {"plan", "plan_update"}:
             self.plan_entries = normalize_acp_plan(update)
             self.events.plan_update(self.plan_entries)
+        elif kind == "plan_removed":
+            self.plan_entries = []
+            self.events.plan_update([])
         elif kind in self.STATE_UPDATES:
             if self.on_state_update is not None:
                 self.on_state_update(kind, update)
-        elif kind not in self.IGNORED_UPDATES:
+        elif kind in self.IGNORED_UPDATES or self.protocol_version >= 2:
+            logger.debug("Ignoring ACP v%s session update kind=%s", self.protocol_version, kind)
+        else:
             raise ValueError(f"Unsupported ACP ACP update: {kind}")
+
+    def _append_agent_content_block(self, content: dict, *, message_id: str | None) -> None:
+        delta_text, resource_part = acp_content_to_output(content, artifacts_dir=self.artifacts_dir)
+        if message_id != self.message_id:
+            self.commit_message()
+            self.reply_text = ""
+            self.reply_parts = []
+            self._message_dirty = False
+            self.message_id = message_id
+        if delta_text:
+            self.reply_text += delta_text
+            self._message_dirty = True
+            self.events.text_delta(delta_text)
+        if resource_part is not None:
+            self.reply_parts.append(resource_part)
+            self.all_parts.append(resource_part)
+            self._message_dirty = True
 
     def commit_message(self) -> None:
         if self._message_dirty and (self.reply_text.strip() or self.reply_parts):
@@ -165,8 +227,11 @@ class AcpEvents:
         status = tool.get("status")
         if status in TERMINAL_TOOL_STATUSES:
             self.resumed_active.discard(call_id)
-            if status == "failed" or is_background_tool(tool, tool.get("arguments")):
+            if status in {"failed", "cancelled"} or is_background_tool(tool, tool.get("arguments")):
                 resumed_id = f"{call_id}:resumed"
+                output = extract_tool_output(tool)
+                if status == "cancelled" and not output:
+                    output = "Cancelled."
                 self.events.tool(
                     call_id=resumed_id,
                     name=tool["name"],
@@ -177,8 +242,9 @@ class AcpEvents:
                     call_id=resumed_id,
                     name=tool["name"],
                     phase="completed",
-                    value=extract_tool_output(tool),
-                    error=status == "failed",
+                    value=output,
+                    error=status in {"failed", "cancelled"},
+                    status="cancelled" if status == "cancelled" else None,
                 )
 
     def _amend_terminal_tool(self, call_id: str, tool: dict, update: dict, *, projection_id: str) -> None:
@@ -192,20 +258,72 @@ class AcpEvents:
                 value=extract_tool_output(tool),
             )
 
+    def _update_tool_capabilities(self, call_id: str, update: dict) -> None:
+        if "capabilities" not in update:
+            return
+        caps = update.get("capabilities")
+        if isinstance(caps, dict) and caps.get("cancel") is not None:
+            self.cancellable_tool_calls.add(call_id)
+        else:
+            self.cancellable_tool_calls.discard(call_id)
+
+    def _tool_content_chunk(self, update: dict) -> None:
+        call_id = update.get("toolCallId")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        chunk = update.get("content")
+        if chunk is None:
+            return
+        tool = self.tools.get(call_id) or self.resumed_tools.get(call_id)
+        if tool is None:
+            return
+        existing = tool.get("content")
+        if not isinstance(existing, list):
+            existing = []
+            tool["content"] = existing
+        existing.append(chunk)
+
+    def is_tool_active(self, call_id: str) -> bool:
+        return call_id in self.events.started or call_id in self.resumed_active
+
+    def is_tool_cancellable(self, call_id: str) -> bool:
+        return call_id in self.cancellable_tool_calls and self.is_tool_active(call_id)
+
     def _tool(self, update: dict, *, initial: bool) -> None:
         self._settled = False
         call_id = string_field(update, "toolCallId")
         if not call_id:
             raise ValueError("ACP tool requires a nonempty id.")
         status = update.get("status")
-        if status not in (None, "pending", "in_progress", "completed", "failed"):
+        valid_statuses = (
+            (None, "pending", "in_progress", "paused", "completed", "failed", "cancelled")
+            if self.protocol_version >= 2
+            else (None, "pending", "in_progress", "completed", "failed")
+        )
+        if status not in valid_statuses and not (self.protocol_version >= 2 and isinstance(status, str)):
             raise ValueError(f"Unsupported ACP tool status: {status}")
         name = string_field(update, "name") if update.get("name") is not None else None
-        if initial:
+        # In ACP v2 `tool_call_update` is an upsert: the first event for a toolCallId creates it.
+        upsert_start = (
+            not initial
+            and self.protocol_version >= 2
+            and call_id not in self.tools
+            and call_id not in self.resumed_tools
+            and call_id not in self.resumed_active
+            and call_id not in self.resumable_tools
+        )
+        if initial or upsert_start:
             if (call_id in self.tools or call_id in self.resumed_tools) and call_id not in self.resumable_tools:
                 raise ValueError("Duplicate ACP tool call.")
-            title = string_field(update, "title")
-            name = title if name is None else name
+            if initial:
+                title = string_field(update, "title")
+                name = title if name is None else name
+            else:
+                raw_title = update.get("title")
+                raw_kind = update.get("kind")
+                title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else ""
+                kind_label = raw_kind.strip() if isinstance(raw_kind, str) and raw_kind.strip() else ""
+                name = name or title or kind_label or "tool"
             self.resumable_tools.pop(call_id, None)
             self.commit_progress()
             self.tools[call_id] = {"name": name}
@@ -213,18 +331,29 @@ class AcpEvents:
         elif call_id in self.tools and call_id in self.events.started:
             pass
         elif call_id in self.resumed_active:
+            self._update_tool_capabilities(call_id, update)
             self._update_resumed_tool(call_id, update)
+            if self.resumed_tools[call_id].get("status") in TERMINAL_TOOL_STATUSES:
+                self.cancellable_tool_calls.discard(call_id)
             return
         elif call_id in self.resumable_tools:
             prior = self.resumable_tools.pop(call_id)
-            name = (
-                name if name is not None
-                else str(prior.get("name") or "").strip() or string_field(update, "title")
-            )
+            prior_name = str(prior.get("name") or "").strip()
+            if name is None:
+                if prior_name:
+                    name = prior_name
+                elif self.protocol_version < 2:
+                    name = string_field(update, "title")
+                else:
+                    raw_title = update.get("title")
+                    name = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else "tool"
             arguments = update["rawInput"] if update.get("rawInput") is not None else prior.get("arguments")
             self.resumed_tools[call_id] = {**prior, "name": name, "arguments": arguments}
             self.resumed_active.add(call_id)
+            self._update_tool_capabilities(call_id, update)
             self._update_resumed_tool(call_id, update)
+            if self.resumed_tools[call_id].get("status") in TERMINAL_TOOL_STATUSES:
+                self.cancellable_tool_calls.discard(call_id)
             return
         elif call_id in self.resumed_tools:
             tool = self.resumed_tools[call_id]
@@ -245,19 +374,25 @@ class AcpEvents:
         else:
             raise ValueError(f"ACP tool update has no active call: {call_id!r}.")
         tool = self.tools[call_id]
+        self._update_tool_capabilities(call_id, update)
         merge_tool_update(tool, update)
         if update.get("rawInput") is not None:
             self.events.tools[call_id]["arguments"] = update["rawInput"]
         status = tool.get("status")
         if status in TERMINAL_TOOL_STATUSES:
+            self.cancellable_tool_calls.discard(call_id)
             if status == "completed":
                 self.completed_tool_in_prompt = True
+            output = extract_tool_output(tool)
+            if status == "cancelled" and not output:
+                output = "Cancelled."
             self.events.tool(
                 call_id=call_id,
                 name=tool["name"],
                 phase="completed",
-                value=extract_tool_output(tool),
-                error=status == "failed",
+                value=output,
+                error=status in {"failed", "cancelled"},
+                status="cancelled" if status == "cancelled" else None,
             )
 
     def _active_tool_pairs(self) -> list[tuple[dict, object]]:
@@ -352,6 +487,9 @@ class AcpEvents:
 
     def finish(self, result: dict) -> HarnessResult:
         if result.get("stopReason") != "end_turn":
+            err = result.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                raise RuntimeError(f"ACP turn ended: {result.get('stopReason')} ({err.get('message')})")
             raise RuntimeError(f"ACP turn ended: {result.get('stopReason')}")
         self.settle_suspended_tools()
         self.record_usage(result)

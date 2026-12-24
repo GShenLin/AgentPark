@@ -6,7 +6,9 @@ import json
 
 from src.agent_groups.agent_tools import build_member_group_context_prompt
 from src.harness.acp_client import AcpClient
+from src.harness.acp_controls import initialize
 from src.harness.acp_events import AcpEvents
+from src.harness.acp_protocol import ACP_PROTOCOL_V1, supports_session_load, supports_session_resume
 from src.mcp.harness_bridge import build_acp_agentpark_mcp_server
 from .cli_session import string_field, write_json
 from .gemini_cli_config import build_gemini_cli_env, gemini_cli_options
@@ -48,24 +50,24 @@ class Adapter(ResidentAcpAdapter):
             cancel_source=request.cancel_source,
             on_update=parser.handle,
         )
-        initialized = client.request(
-            "initialize",
-            {
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": {"name": "agentpark", "version": "1"},
-            },
-        )
-        if initialized.get("protocolVersion") != 1:
-            raise ValueError("Gemini CLI requires ACP protocol v1. Update @google/gemini-cli in Settings -> Harness.")
+        initialized = initialize(client)
+        self.protocol_version = int(initialized.get("protocolVersion") or ACP_PROTOCOL_V1)
+        client.protocol_version = self.protocol_version
+        parser.protocol_version = self.protocol_version
 
         agent_caps = initialized.get("agentCapabilities")
-        sessions = agent_caps.get("sessionCapabilities") if isinstance(agent_caps, dict) else None
-        can_resume = isinstance(sessions, dict) and "resume" in sessions
-        can_load = isinstance(agent_caps, dict) and bool(agent_caps.get("loadSession"))
+        can_resume = supports_session_resume(self.protocol_version, agent_caps)
+        can_load = supports_session_load(self.protocol_version, agent_caps)
 
         mcp_servers = (
-            [build_acp_agentpark_mcp_server(request.graph_id, request.node_instance_id, session_id=request.session_id)]
+            [
+                build_acp_agentpark_mcp_server(
+                    request.graph_id,
+                    request.node_instance_id,
+                    session_id=request.session_id,
+                    protocol_version=self.protocol_version,
+                )
+            ]
             if request.connect_agentpark_mcp
             else []
         )
@@ -78,7 +80,7 @@ class Adapter(ResidentAcpAdapter):
                 client.request("session/load", {**params, "sessionId": saved_session_id})
             else:
                 if saved_session_id:
-                    parser = AcpEvents(events)
+                    parser = AcpEvents(events, protocol_version=self.protocol_version)
                     client.on_update = parser.handle
                 created = client.request("session/new", params)
                 parser.bind(string_field(created, "sessionId"))

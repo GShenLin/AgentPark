@@ -36,29 +36,75 @@ def _option_label(option: dict) -> str:
     return base
 
 
-def permission_outcome(params, decide):
-    call, options = params.get('toolCall'), params.get('options')
+def _extract_permission_call(params: dict, *, protocol_version: int) -> dict:
+    if protocol_version >= 2:
+        subject = params.get('subject')
+        if isinstance(subject, dict):
+            subject_type = subject.get('type')
+            if subject_type == 'tool_call' and isinstance(subject.get('toolCall'), dict):
+                call = dict(subject['toolCall'])
+                if isinstance(params.get('title'), str) and params['title'] and not call.get('title'):
+                    call['title'] = params['title']
+                if isinstance(params.get('description'), str) and params['description'] and not call.get('description'):
+                    call['description'] = params['description']
+                return call
+            if subject_type == 'command':
+                call = {
+                    'toolCallId': str(subject.get('toolCallId') or subject.get('terminalId') or 'command'),
+                    'title': str(params.get('title') or 'Command permission'),
+                    'command': subject.get('command'),
+                    'cwd': subject.get('cwd'),
+                }
+                if isinstance(params.get('description'), str) and params['description']:
+                    call['description'] = params['description']
+                if subject.get('terminalId'):
+                    call['terminalId'] = subject['terminalId']
+                return call
+        if isinstance(params.get('toolCall'), dict):
+            return dict(params['toolCall'])
+        title = params.get('title')
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError('ACP v2 permission requires a title.')
+        call = {'toolCallId': '', 'title': title.strip()}
+        if isinstance(params.get('description'), str) and params['description']:
+            call['description'] = params['description']
+        if subject is not None:
+            call['subject'] = subject
+        return call
+
+    call = params.get('toolCall')
     if not isinstance(call, dict) or not isinstance(call.get('toolCallId'), str) or not call['toolCallId']:
         raise ValueError('ACP permission requires a tool call ID.')
+    return call
+
+
+def permission_outcome(params, decide, *, protocol_version: int = 1):
+    call = _extract_permission_call(params, protocol_version=protocol_version)
+    options = params.get('options')
     if not isinstance(options, list) or not options:
         raise ValueError('ACP permission requires options.')
+    known_kinds = ('allow_once', 'reject_once', 'allow_always', 'reject_always')
     once, by_kind, by_id, offered = {}, {}, {}, []
     for option in options:
         if not isinstance(option, dict):
             raise ValueError('Invalid ACP permission option.')
         key, kind = option.get('optionId'), option.get('kind')
-        if not isinstance(key, str) or not key or key in by_id or kind not in (
-            'allow_once', 'reject_once', 'allow_always', 'reject_always'
-        ):
+        valid_kind = (
+            (isinstance(kind, str) and bool(kind))
+            if protocol_version >= 2
+            else kind in known_kinds
+        )
+        if not isinstance(key, str) or not key or key in by_id or not valid_kind:
             raise ValueError('Invalid or duplicate ACP permission option.')
         by_id[key] = kind
         by_kind.setdefault(kind, key)
         offered.append({'optionId': key, 'kind': kind, 'name': str(option.get('name') or '')})
-        if kind.endswith('_once'):
+        if kind in ('allow_once', 'reject_once'):
             if kind in once:
                 raise ValueError('Ambiguous ACP one-time permission option.')
             once[kind] = key
-    decision = _call_decide(decide, call, offered) if 'allow_once' in once else 'reject_once'
+    should_ask = ('allow_once' in once) or (protocol_version >= 2 and bool(offered))
+    decision = _call_decide(decide, call, offered) if should_ask else 'reject_once'
     if decision is None:
         return {'outcome': 'cancelled'}
     if isinstance(decision, dict):
@@ -86,8 +132,9 @@ class NodePermission:
     def __call__(self, call, interrupted, options=None):
         req = self.request
         details = dict(call)
-        if call['toolCallId'] in self.events.started:
-            active = self.events.tools[call['toolCallId']]
+        call_id = str(call.get('toolCallId') or '')
+        if call_id and call_id in self.events.started:
+            active = self.events.tools[call_id]
             details.setdefault('name', active['name'])
             if details.get('rawInput') is None:
                 details['rawInput'] = active['arguments']

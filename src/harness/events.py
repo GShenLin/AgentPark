@@ -87,7 +87,7 @@ class HarnessEvents:
     def amend_tool_result(self, call_id: str, *, name: str, arguments: object, value: object) -> None:
         """Include late details in the final summary without delivering completion twice."""
         previous = self.tools[call_id]
-        if previous["type"] != "tool_call_end" or previous["status"] not in {"completed", "failed"}:
+        if previous["type"] != "tool_call_end" or previous["status"] not in {"completed", "failed", "cancelled"}:
             raise ValueError(f"Cannot amend an unfinished harness tool: {call_id}")
         self.tools[call_id] = {
             **previous, "name": name, "arguments": arguments,

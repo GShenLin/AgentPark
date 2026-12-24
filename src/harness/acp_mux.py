@@ -23,6 +23,7 @@ from src.process_broker import (
     BrokerStreamDisconnectedError,
 )
 from .acp_host import AcpClientRpcError
+from .acp_protocol import ACP_PROTOCOL_V1, supports_session_close as _supports_session_close
 from .jsonl_process import JsonlProcess
 
 if TYPE_CHECKING:
@@ -80,6 +81,7 @@ class AcpSharedProcess:
         capabilities: dict[str, Any],
         steering_supported: bool,
         prompt_capabilities: dict[str, Any],
+        protocol_version: int = ACP_PROTOCOL_V1,
         initial_sequence: int = 0,
         lease_stack: ExitStack | None = None,
         on_dead: Callable[[AcpSharedProcess], None] | None = None,
@@ -91,6 +93,7 @@ class AcpSharedProcess:
         self.argv = tuple(argv)
         self.signature_hash = signature_hash
         self.transport = transport
+        self.protocol_version = int(protocol_version or ACP_PROTOCOL_V1)
         self.capabilities = dict(capabilities)
         self.steering_supported = bool(steering_supported)
         self.prompt_capabilities = dict(prompt_capabilities)
@@ -140,8 +143,7 @@ class AcpSharedProcess:
 
     @property
     def supports_session_close(self) -> bool:
-        session_caps = self.capabilities.get("sessionCapabilities")
-        return isinstance(session_caps, dict) and "close" in session_caps
+        return _supports_session_close(self.protocol_version, self.capabilities)
 
     def is_alive(self) -> bool:
         return not self._closed.is_set() and self.transport.is_alive()

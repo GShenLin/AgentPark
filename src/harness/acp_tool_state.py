@@ -1,7 +1,7 @@
 """ACP tool lifecycle and output rules shared by live and resumed calls."""
 from __future__ import annotations
 
-TERMINAL_TOOL_STATUSES = {"completed", "failed"}
+TERMINAL_TOOL_STATUSES = {"completed", "failed", "cancelled"}
 
 
 def validate_terminal_ids(ids: object) -> list[str]:

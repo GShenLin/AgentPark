@@ -61,8 +61,9 @@ def build_acp_agentpark_mcp_server(
     session_id: str = "default",
     dispatch_id: str = "",
     server_url: str | None = None,
+    protocol_version: int = 1,
 ) -> dict[str, Any]:
-    """Build an ACP v1 `McpServerStdio` entry bridging to AgentPark `/mcp`."""
+    """Build an ACP `McpServerStdio` entry bridging to AgentPark `/mcp`."""
     endpoint = str(server_url or resolve_local_mcp_endpoint()).strip()
     env = [
         {"name": "AGENTPARK_MCP_URL", "value": endpoint},
@@ -76,12 +77,15 @@ def build_acp_agentpark_mcp_server(
     clean_dispatch = str(dispatch_id or "").strip()
     if clean_dispatch:
         env.append({"name": "AGENTPARK_DISPATCH_ID", "value": clean_dispatch})
-    return {
+    entry: dict[str, Any] = {
         "name": AGENTPARK_MCP_SERVER_NAME,
         "command": sys.executable,
         "args": ["-m", "src.mcp.stdio_bridge"],
         "env": env,
     }
+    if protocol_version >= 2:
+        entry["type"] = "stdio"
+    return entry
 
 
 def build_acp_remote_workspace_mcp_server(
@@ -89,8 +93,9 @@ def build_acp_remote_workspace_mcp_server(
     working_path: str,
     *,
     server_port: int | str | None = None,
+    protocol_version: int = 1,
 ) -> dict[str, Any]:
-    """Build an ACP v1 `McpServerStdio` entry exposing the node's bound remote workspace."""
+    """Build an ACP `McpServerStdio` entry exposing the node's bound remote workspace."""
     port = str(server_port or os.environ.get("AGENTPARK_SERVER_PORT") or "8766").strip() or "8766"
     env = [
         {"name": "AGENTPARK_SERVER_PORT", "value": port},
@@ -100,12 +105,15 @@ def build_acp_remote_workspace_mcp_server(
         {"name": "PYTHONUTF8", "value": "1"},
         {"name": "PYTHONIOENCODING", "value": "utf-8"},
     ]
-    return {
+    entry: dict[str, Any] = {
         "name": REMOTE_WORKSPACE_MCP_SERVER_NAME,
         "command": sys.executable,
         "args": ["-m", "src.remote_workspace.mcp_stdio_server"],
         "env": env,
     }
+    if protocol_version >= 2:
+        entry["type"] = "stdio"
+    return entry
 
 
 def _acp_pairs(mapping: object, *, field_name: str, server_name: str) -> list[dict[str, str]]:
@@ -121,7 +129,14 @@ def _acp_pairs(mapping: object, *, field_name: str, server_name: str) -> list[di
     return pairs
 
 
-def _build_acp_http_stdio_bridge(name: str, url: str, headers: dict[str, str] | None, timeout_sec: object = None) -> dict[str, Any]:
+def _build_acp_http_stdio_bridge(
+    name: str,
+    url: str,
+    headers: dict[str, str] | None,
+    timeout_sec: object = None,
+    *,
+    protocol_version: int = 1,
+) -> dict[str, Any]:
     env = [
         {"name": "AGENTPARK_MCP_URL", "value": url},
         {"name": "PYTHONPATH", "value": _PROJECT_ROOT},
@@ -132,20 +147,24 @@ def _build_acp_http_stdio_bridge(name: str, url: str, headers: dict[str, str] | 
         env.append({"name": "AGENTPARK_MCP_HEADERS_JSON", "value": json.dumps(headers, ensure_ascii=False)})
     if timeout_sec not in (None, ""):
         env.append({"name": "AGENTPARK_MCP_TIMEOUT_SEC", "value": str(timeout_sec)})
-    return {
+    entry: dict[str, Any] = {
         "name": name,
         "command": sys.executable,
         "args": ["-m", "src.mcp.stdio_bridge"],
         "env": env,
     }
+    if protocol_version >= 2:
+        entry["type"] = "stdio"
+    return entry
 
 
 def build_acp_mcp_server_from_definition(
     definition: McpServerDefinition,
     *,
     mcp_capabilities: dict[str, Any] | None = None,
+    protocol_version: int = 1,
 ) -> dict[str, Any]:
-    """Translate an AgentPark MCP server definition to an ACP v1 McpServer entry."""
+    """Translate an AgentPark MCP server definition to an ACP v1/v2 McpServer entry."""
     config = definition.config if isinstance(definition.config, dict) else {}
     raw_transport = config.get("transport")
     transport = "stdio" if raw_transport in (None, "") else str(raw_transport).strip()
@@ -168,12 +187,15 @@ def build_acp_mcp_server_from_definition(
             args = list(raw_args)
         else:
             raise ValueError(f"MCP server {definition.name}: args must be an array of strings.")
-        return {
+        entry: dict[str, Any] = {
             "name": definition.name,
             "command": command,
             "args": args,
             "env": _acp_pairs(config.get("env"), field_name="env", server_name=definition.name),
         }
+        if protocol_version >= 2:
+            entry["type"] = "stdio"
+        return entry
 
     if transport in ("streamable-http", "http", "sse"):
         raw_url = config.get("url")
@@ -187,7 +209,7 @@ def build_acp_mcp_server_from_definition(
         header_pairs = _acp_pairs(headers_raw, field_name="headers", server_name=definition.name)
         headers_dict = {item["name"]: item["value"] for item in header_pairs}
         if transport in ("streamable-http", "http"):
-            if caps.get("http") is True:
+            if caps.get("http") is True or isinstance(caps.get("http"), dict):
                 return {
                     "type": "http",
                     "name": definition.name,
@@ -199,8 +221,9 @@ def build_acp_mcp_server_from_definition(
                 url,
                 headers_dict,
                 timeout_sec=config.get("readTimeoutSeconds") or config.get("timeout"),
+                protocol_version=protocol_version,
             )
-        if caps.get("sse") is True:
+        if protocol_version < 2 and caps.get("sse") is True:
             return {
                 "type": "sse",
                 "name": definition.name,
@@ -226,6 +249,7 @@ def build_acp_mcp_servers(
     *,
     mcp_capabilities: dict[str, Any] | None = None,
     settings: dict[str, Any] | None = None,
+    protocol_version: int = 1,
 ) -> list[dict[str, Any]]:
     """Return all ACP MCP server definitions required by one CliRunRequest."""
     selected = _selected_acp_mcp_names(request)
@@ -243,6 +267,7 @@ def build_acp_mcp_servers(
                 request.node_instance_id,
                 session_id=str(getattr(request, "session_id", "default") or "default"),
                 dispatch_id=str(getattr(request, "active_group_dispatch_id", "") or ""),
+                protocol_version=protocol_version,
             )
         )
         seen_names.add(AGENTPARK_MCP_SERVER_NAME)
@@ -252,6 +277,7 @@ def build_acp_mcp_servers(
             build_acp_remote_workspace_mcp_server(
                 request.remote_worker_id,
                 request.remote_working_path,
+                protocol_version=protocol_version,
             )
         )
         seen_names.add(REMOTE_WORKSPACE_MCP_SERVER_NAME)
@@ -270,7 +296,11 @@ def build_acp_mcp_servers(
             if definition.name in seen_names:
                 raise ValueError(f"Duplicate ACP MCP server name: {definition.name}")
             servers.append(
-                build_acp_mcp_server_from_definition(definition, mcp_capabilities=mcp_capabilities)
+                build_acp_mcp_server_from_definition(
+                    definition,
+                    mcp_capabilities=mcp_capabilities,
+                    protocol_version=protocol_version,
+                )
             )
             seen_names.add(definition.name)
     return servers

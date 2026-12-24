@@ -277,8 +277,18 @@ def normalize_acp_usage(payload: dict) -> dict:
 
 
 def normalize_acp_plan(update: dict) -> list[dict]:
-    """Validate and normalize an ACP `plan` session update's entries."""
-    entries = update.get("entries")
+    """Validate and normalize an ACP v1 `plan` or v2 `plan_update` payload."""
+    plan_obj = update.get("plan")
+    if isinstance(plan_obj, dict):
+        plan_type = str(plan_obj.get("type") or "").strip()
+        if plan_type == "markdown":
+            text = str(plan_obj.get("content") or "").strip()
+            return [{"content": text, "status": "in_progress"}] if text else []
+        entries = plan_obj.get("entries")
+        if plan_type != "items" and not isinstance(entries, list):
+            return []
+    else:
+        entries = update.get("entries")
     if not isinstance(entries, list):
         raise ValueError("ACP plan update requires an entries list.")
     normalized: list[dict] = []

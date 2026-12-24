@@ -8,6 +8,12 @@ import time
 from src.workspace_settings import get_workspace_root
 
 from .acp_client import AcpClient
+from .acp_protocol import (
+    ACP_PROTOCOL_V1,
+    build_set_config_option_params,
+    negotiate_initialize,
+    supports_steering_meta,
+)
 from .acp_targets import TARGETS, parse_config
 from .install_manager import command_argv, runtime_lease
 from .node_runtime import configure_node_environment
@@ -52,7 +58,7 @@ def _parse_select_options(item: dict, key: str) -> list[dict[str, str]]:
         raise ValueError(f'ACP select control requires options list: {key}')
     choices: dict[str, str] = {}
     for group in item['options']:
-        grouped = isinstance(group, dict) and 'group' in group
+        grouped = isinstance(group, dict) and ('group' in group or 'groupId' in group)
         entries = group.get('options') if grouped else [group]
         if not isinstance(entries, list):
             raise ValueError(f'Invalid ACP option group: {key}')
@@ -100,6 +106,14 @@ def _parse_modes_fallback(response: dict, existing: dict[str, dict]) -> dict | N
     }
 
 
+def _control_id(item: dict) -> str:
+    if not isinstance(item, dict):
+        raise ValueError('ACP control entry must be an object.')
+    if isinstance(item.get('configId'), str) and item['configId']:
+        return item['configId']
+    return _string(item, 'id')
+
+
 def controls(response: dict) -> dict[str, dict]:
     if not isinstance(response, dict):
         raise ValueError('ACP response must be an object.')
@@ -109,7 +123,7 @@ def controls(response: dict) -> dict[str, dict]:
         if not isinstance(raw, list):
             raise ValueError('ACP configOptions must be a list.')
         for item in raw:
-            key = _string(item, 'id')
+            key = _control_id(item)
             if key in result:
                 raise ValueError(f'Duplicate ACP control: {key}')
             label = _string(item, 'name')
@@ -148,6 +162,9 @@ def controls(response: dict) -> dict[str, dict]:
                     'setter': 'set_config_option',
                 }
             else:
+                # ACP v2 allows custom/future config option variants; skip unknown kinds cleanly.
+                if isinstance(kind, str) and kind.startswith('_'):
+                    continue
                 raise ValueError(f'Unsupported ACP control type for {key}: {kind!r}')
             if category:
                 entry['category'] = category
@@ -164,6 +181,8 @@ def apply_control_value(
     fields: dict[str, dict],
     config_id: str,
     value: object,
+    *,
+    protocol_version: int | None = None,
 ) -> dict[str, dict]:
     if config_id not in fields:
         raise ValueError(f'ACP option not offered: {config_id}')
@@ -179,7 +198,12 @@ def apply_control_value(
         if not isinstance(value, str):
             raise ValueError(f'ACP control {config_id} requires a string value.')
 
-    if field.get('setter') == 'set_mode':
+    resolved_version = int(
+        protocol_version
+        if protocol_version is not None
+        else getattr(client, 'protocol_version', ACP_PROTOCOL_V1)
+    )
+    if field.get('setter') == 'set_mode' and resolved_version < 2:
         client.request('session/set_mode', {'sessionId': session_id, 'modeId': value})
         updated = {k: dict(v) for k, v in fields.items()}
         updated[config_id] = {**field, 'current': value}
@@ -187,7 +211,13 @@ def apply_control_value(
 
     response = client.request(
         'session/set_config_option',
-        {'sessionId': session_id, 'configId': config_id, 'value': value},
+        build_set_config_option_params(
+            protocol_version=resolved_version,
+            session_id=session_id,
+            config_id=config_id,
+            value=value,
+            option_kind=kind,
+        ),
     )
     next_fields = controls(response)
     if not next_fields and fields:
@@ -199,7 +229,7 @@ def apply_control_value(
     return next_fields
 
 
-def configure(client, session_id, response, selections):
+def configure(client, session_id, response, selections, *, protocol_version: int | None = None):
     fields = controls(response)
     pending = dict(selections)
     while pending:
@@ -209,7 +239,14 @@ def configure(client, session_id, response, selections):
             raise ValueError(f'ACP options no longer offered: {", ".join(pending)}')
         value = pending.pop(key)
         if value != fields[key]['current']:
-            fields = apply_control_value(client, session_id, fields, key, value)
+            fields = apply_control_value(
+                client,
+                session_id,
+                fields,
+                key,
+                value,
+                protocol_version=protocol_version,
+            )
         elif fields[key].get('type', 'select') == 'select' and value not in {o['value'] for o in fields[key]['options']}:
             raise ValueError(f'ACP option no longer offered: {key}/{value}')
     for key, value in selections.items():
@@ -219,21 +256,19 @@ def configure(client, session_id, response, selections):
 
 
 def supports_steering(initialize_response: dict) -> bool:
-    if not isinstance(initialize_response, dict):
-        return False
-    meta = initialize_response.get("_meta")
-    if not isinstance(meta, dict):
-        return False
-    steering = meta.get("steering")
-    return isinstance(steering, dict) and steering.get("supported") is True
+    return supports_steering_meta(initialize_response)
 
 
 def initialize(client, *, client_capabilities: dict | None = None):
-    info = client.request('initialize', {'protocolVersion': 1, 'clientCapabilities': client_capabilities or {},
-                          'clientInfo': {'name': 'AgentPark', 'version': '1'}})
-    if info.get('protocolVersion') != 1:
-        raise ValueError('ACP protocol version 1 required.')
-    return info
+    negotiated = negotiate_initialize(
+        lambda params: client.request('initialize', params),
+        client_capabilities=client_capabilities,
+        client_name='AgentPark',
+        client_version='1',
+    )
+    if hasattr(client, 'protocol_version'):
+        client.protocol_version = negotiated.protocol_version
+    return negotiated.raw_response
 
 
 def discover_session_state(config, change=None, *, command_settle_seconds: float = 1.0) -> dict:
@@ -273,6 +308,7 @@ def discover_session_state(config, change=None, *, command_settle_seconds: float
                            on_update=capture_update, cancel_source=check_timeout)
         try:
             init_info = initialize(client)
+            protocol_version = int(init_info.get('protocolVersion') or ACP_PROTOCOL_V1)
             capabilities = dict(init_info.get('agentCapabilities') or {})
             steering_supported = supports_steering(init_info)
             params = {'cwd': cwd, 'mcpServers': []}
@@ -280,11 +316,16 @@ def discover_session_state(config, change=None, *, command_settle_seconds: float
                 params['_meta'] = {'agentpark': {'selections': selections}}
             response = client.request('session/new', params)
             session_id = _string(response, 'sessionId')
-            fields = configure(client, session_id, response, selections)
+            if isinstance(response.get('availableCommands'), list) and not commands_received:
+                discovered_commands = normalize_available_commands(response.get('availableCommands'))
+                commands_received = True
+            fields = configure(client, session_id, response, selections, protocol_version=protocol_version)
             if change:
                 key, value = change
                 fields_by_id = {f['id']: f for f in fields}
-                fields = list(apply_control_value(client, session_id, fields_by_id, key, value).values())
+                fields = list(apply_control_value(
+                    client, session_id, fields_by_id, key, value, protocol_version=protocol_version,
+                ).values())
                 if not any(f['id'] == key and f['current'] == value for f in fields):
                     raise ValueError(f'ACP did not apply {key}/{value}.')
             if command_settle_seconds > 0 and not commands_received:
@@ -294,6 +335,7 @@ def discover_session_state(config, change=None, *, command_settle_seconds: float
                 )
             return {
                 'target_id': target_id,
+                'protocol_version': protocol_version,
                 'capabilities': capabilities,
                 'steering_supported': steering_supported,
                 'controls': fields,

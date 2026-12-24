@@ -31,7 +31,10 @@ def select_option(control: dict, config_id: str, value: str) -> str:
     configs = control.get("configOptions")
     if not isinstance(configs, list):
         raise ValueError("OpenCode did not advertise ACP configOptions.")
-    matches = [item for item in configs if isinstance(item, dict) and item.get("id") == config_id]
+    matches = [
+        item for item in configs
+        if isinstance(item, dict) and (item.get("configId") or item.get("id")) == config_id
+    ]
     if len(matches) != 1 or matches[0].get("type") != "select":
         raise ValueError(f"OpenCode did not advertise one selectable {config_id} option.")
     options = matches[0].get("options")
@@ -41,7 +44,7 @@ def select_option(control: dict, config_id: str, value: str) -> str:
     for item in options:
         if not isinstance(item, dict):
             raise ValueError(f"Invalid OpenCode {config_id} option.")
-        if "group" in item:
+        if "group" in item or "groupId" in item:
             group = item.get("options")
             if not isinstance(group, list) or any(not isinstance(child, dict) for child in group):
                 raise ValueError(f"Invalid OpenCode {config_id} option group.")

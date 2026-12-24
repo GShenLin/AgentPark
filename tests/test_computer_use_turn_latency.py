@@ -61,14 +61,18 @@ def test_chat_replaces_only_desktop_images_by_batch():
                                           dict(type='image_url', image_url=dict(url='data:image/png;base64,upload'))])
     chat.messages.append(uploaded)
     append_chat_tool_images(chat, [dict(base64='other', label='Screenshot 0')])
+    # Below PRUNE_IMAGES_AT, older frames stay untouched in-place so Prompt KV Cache prefix stays 100% stable!
     append_chat_tool_images(chat, frames('old'))
+    prefix_snapshot = list(chat.messages)
     append_chat_tool_images(chat, frames('primary', 'secondary') + frames('motion', historical=True))
+    assert chat.messages[:len(prefix_snapshot)] == prefix_snapshot
     append_chat_tool_images(chat, roi('crop1'))
     append_chat_tool_images(chat, roi('crop2'))
     append_chat_tool_images(chat, frames('sample1', 'sample2', historical=True))
-    assert images(chat) == ['upload', 'other', 'primary', 'secondary', 'crop2', 'sample1', 'sample2']
-    append_chat_tool_images(chat, frames('game', historical=True, actor=True))
-    assert images(chat) == ['upload', 'other', 'game']
+    assert images(chat) == ['upload', 'other', 'old', 'primary', 'secondary', 'crop1', 'crop2', 'sample1', 'sample2']
+    # Explicit low threshold triggers a single batch sweep keeping only uploaded/other + keep_recent desktop frames
+    append_chat_tool_images(chat, frames('game', historical=True, actor=True), prune_at=4, keep_recent=2)
+    assert images(chat) == ['upload', 'other', 'sample2', 'game']
     assert chat.messages[0] is uploaded
 
 
@@ -79,8 +83,10 @@ def test_long_chat_keeps_tool_pairs_and_one_current_batch():
         chat.messages.extend([dict(role='assistant', content=None, tool_calls=[call]),
                               dict(role='tool', tool_call_id=str(i), content='receipt')])
         append_chat_tool_images(chat, frames(f'frame{i}'))
-        assert images(chat) == [f'frame{i}']
-        assert len(payload(chat)) == 2*(i+1) + 1
+        # Live desktop images stay strictly bounded <= PRUNE_IMAGES_AT while tool pairs stay intact
+        assert 1 <= len(images(chat)) <= 16
+        assert images(chat)[-1] == f'frame{i}'
+        assert len(payload(chat)) >= 2*(i+1) + 1
 
 
 def test_short_form_keeps_authority_and_uses_only_final_capture(monkeypatch):
