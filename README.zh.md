@@ -207,7 +207,7 @@ AgentPark 将**模型连接**与**执行运行时**清晰解耦，支持在一�
 | 设备互联、设备聊天、个人账号与同步 | [设备互联与同步](docs/settings/connectivity.md) · [设备消息](docs/device-chat.md) · [个人账号](docs/personal-accounts.md) |
 | 全量 Settings 设置项对照 | [Settings 使用手册](docs/settings/README.md) |
 | 模块架构、扩展开发与问题排查 | [架构概览](docs/architecture/agentpark-architecture-overview.md) · [开发指南](docs/development.md) · [排错手册](docs/troubleshooting.md) |
-| 开源鸣谢与架构借鉴清单 | [开源鸣谢与借鉴](docs/ACKNOWLEDGMENTS.md) |
+| 开源鸣谢与架构借鉴清单 | [开源鸣谢与借鉴](docs/ACKNOWLEDGMENTS.zh.md) |
 | 全部专题与历史报告目录 | [完整文档索引](docs/README.md) |
 
 ---

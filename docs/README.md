@@ -45,7 +45,7 @@
 
 | 领域 | 详细文档 |
 | --- | --- |
-| 架构与配置 | [架构概览](architecture/agentpark-architecture-overview.md)、[运行时缓存与存储](agent-runtime-caching-and-storage.md)、[配置合同](config-contract.md)、[运行状态与恢复](runtime-state-machine.md)、[开源鸣谢与架构借鉴](ACKNOWLEDGMENTS.md) |
+| 架构与配置 | [架构概览](architecture/agentpark-architecture-overview.md)、[运行时缓存与存储](agent-runtime-caching-and-storage.md)、[配置合同](config-contract.md)、[运行状态与恢复](runtime-state-machine.md)、[开源鸣谢与架构借鉴](ACKNOWLEDGMENTS.zh.md) |
 | 能力与扩展 | [能力系统](capability-system.md)、[Skill / Plugin 编写指南](skill-plugin-authoring.md)、[Skill 来源与整理](skill-management.md)、[工具提示词](tool-prompts.md)、[工具任务回报](tool-task-reporting.md) |
 | 模型提供商 | [参数映射](agent-parameter-mapping.md)、[功能矩阵](provider-feature-matrix.md)、[授权体系](provider-authorization.md)、[HTTP 传输边界](http-transport.md) |
 | Harness 与 ACP | [Harness 与 ACP 技术指南](harness.md)、[OpenCode 适配](opencode-harness.md)、[Antigravity 适配](antigravity-harness.md) |
