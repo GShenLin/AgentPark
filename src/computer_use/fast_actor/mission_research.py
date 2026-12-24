@@ -20,6 +20,7 @@ class DirectorResearch:
         self.log = folder/'research.jsonl'
         self.records = []
         self.index_events = []
+        self.activity = None
 
     def choices(self, cancel):
         if self.guide:
@@ -37,6 +38,8 @@ class DirectorResearch:
             raise ValueError('Public topic not authorized or already answered.')
         source = self.guide.reserve(query, self.answers) if self.guide else None
         record = dict(time_ns=time_ns(), index=index, query=query, indexed_from=source)
+        if self.activity:
+            self.activity.mark('research', 'working', 'search', query)
         try:
             answer = self.search(query=query, cancel=cancel)
             raise_if_cancel_requested(cancel)
@@ -51,6 +54,13 @@ class DirectorResearch:
             record.update(status='failed', error=str(exc) if isinstance(exc, SearchError) else transport_label(exc))
             raise
         finally:
+            if self.activity:
+                if record['status'] == 'completed':
+                    self.activity.mark('research', 'ready', 'sources', record['note'])
+                elif record['status'] == 'cancelled':
+                    self.activity.mark('research', 'waiting', 'cancelled')
+                else:
+                    self.activity.mark('research', 'failed', 'error', record['error'])
             self.records.append(record)
             with self.log.open('a', encoding='utf8') as out:
                 print(json.dumps(record, ensure_ascii=False), file=out)

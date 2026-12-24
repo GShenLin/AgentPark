@@ -310,6 +310,9 @@ class ParallelAdvisor:
 
     def _review(self, source, prompt, images, cancel, revision):
         started = monotonic()
+        activity = getattr(self.director, 'activity', None)
+        if activity:
+            activity.mark('verifier', 'working', 'checking', log=False)
         combined = combine_cancel_sources(cancel, source.stop)
         answer = None
         failure = None
@@ -328,6 +331,11 @@ class ParallelAdvisor:
             failure = format_advisory_error(exc)
             recoverable = can_review_new_frame(exc)
         finally:
+            if activity:
+                detail = getattr(answer, 'evidence', '') or getattr(answer, 'note', '') or ''
+                activity.mark('verifier', 'failed' if failure else 'ready' if answer else 'waiting',
+                              'error' if failure else 'checked' if answer else 'cancelled',
+                              failure or str(detail), latency=round((monotonic()-started)*1000), log=bool(failure))
             with self._lock:
                 self._active = None
                 close_client = self._closed

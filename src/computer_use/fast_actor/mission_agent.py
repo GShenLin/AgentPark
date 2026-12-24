@@ -37,6 +37,7 @@ class AgentParkDirector:
         self.profile = profile
         self.endpoint = endpoint
         self.research = research
+        self.activity = None
         self.log = self.folder/'agent.jsonl'
         system = instructions+'\n'+INSTRUCTIONS
         self.web_search = fields.get('web_search', 'disabled')
@@ -79,6 +80,11 @@ class AgentParkDirector:
             if call['tool_type'] == 'web_search':
                 self.searches += 1
                 action = call.get('action') or {}
+                if self.activity:
+                    if call['status'] == 'completed':
+                        self.activity.mark('research', 'ready', 'sources', action.get('query') or '')
+                    else:
+                        self.activity.mark('research', 'failed', 'error', call['status'])
                 self._write('web_search', status=call['status'], kind=action.get('type'),
                             sources=[source['url'] for source in action.get('sources', []) if source.get('url')])
 
@@ -117,6 +123,8 @@ class ExpertTurn:
                 if len(hits) == 6:
                     break
         self.owner._write('recall_evidence', matches=len(hits))
+        if self.owner.activity:
+            self.owner.activity.mark('director', 'working', 'recall', text)
         return json.dumps(hits, ensure_ascii=False)
 
     def structured_review(self, name, contract, instructions, description, *, images, prompt_text,
@@ -194,4 +202,12 @@ def build_director(settings, route, goal, root, identity, cancel, research, inde
         if options and options.public_questions:
             library = DirectorResearch(options, research, indexer, folder)
         return AgentParkDirector(profile_id, endpoint, route.instructions, folder, fields, library)
-    return MissionDirector(settings, endpoint, route.instructions, build, goal, root, identity, cancel)
+    from .mission_activity import MissionActivity
+    director = MissionDirector(settings, endpoint, route.instructions, build, goal, root, identity, cancel)
+    director.activity = MissionActivity(root, director.run_id, profile_id, route.roles,
+                                        observe=bool(options and settings.ov25_observer),
+                                        web_search=fields.get('web_search', 'disabled'))
+    director.factory.activity = director.activity
+    if getattr(director.factory, 'research', None):
+        director.factory.research.activity = director.activity
+    return director

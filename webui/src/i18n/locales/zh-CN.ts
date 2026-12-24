@@ -1,5 +1,6 @@
 import { schemaZh } from './schemaCatalogs'
 import { settingsSectionsZh } from './settingsSections'
+import { missionControlZh } from './missionControl'
 import { settingsDetailsZh } from './settingsDetails'
 import { settingsContentZh } from './settingsContent'
 import { themeSettingsZh } from './themeSettings'
@@ -324,6 +325,7 @@ const zhCN: LocaleDefinition = {
     'workspaceUi.Image generation completed.': '图片生成完成',
     ...schemaZh,
     ...settingsSectionsZh,
+    ...missionControlZh,
     ...themeSettingsZh,
     ...nodeUiZh,
     ...nodeCronZh,

@@ -46,6 +46,8 @@ def test_saved_project_api_is_local_and_rejects_invalid_changes(project, monkeyp
     monkeypatch.setattr(GraphRunnerRuntime, '_wake_graph_runner', lambda *args: None)
     client = TestClient(backend.create_app(), client=('127.0.0.1', 12345))
     url = '/api/settings/computer-use'
+    activity = client.get(url+'/activity').json()
+    assert activity['sessions'] == [] and isinstance(activity['now'], int)
     catalog = client.get('/api/settings').json()['sections']
     assert next(s for s in catalog if s['id'] == 'computer-use')['filename'] == FILENAME
     document = client.get(url).json()

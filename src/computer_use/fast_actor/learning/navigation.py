@@ -112,6 +112,7 @@ class Navigator:
     """At most one in flight. Late or cancelled planning cannot affect a subsequent attempt."""
 
     def __init__(self, factory, cancel, goal, strategy, *, questions=(), research=None, refresh_questions=None):
+        self.activity = None
         self.factory = factory
         self.stop = Event()
         self.cancel = combine_cancel_sources(cancel, self.stop)
@@ -250,6 +251,8 @@ class Navigator:
         )
 
     def _plan(self, event, began, snapshot: PlanSnapshot):
+        if self.activity:
+            self.activity.mark('planner', 'working', 'planning', log=False)
         research_topic: str | None = None
         proposal: dict[str, Any] | None = None
         primary_state: str | None = None
@@ -336,6 +339,12 @@ class Navigator:
                 info = dict(state='ready')
             self.active = None
             event.update(info, elapsed_ms=round((monotonic()-began)*1000))
+            if self.activity:
+                ready = info['state'] == 'ready'
+                self.activity.mark('planner', 'ready' if ready else 'failed' if info['state']=='failed' else 'waiting',
+                                   'planned' if ready else 'error' if info['state']=='failed' else 'cancelled',
+                                   (proposal['course'].get('objective') if ready else info.get('error')) or '',
+                                   latency=event['elapsed_ms'], log=ready)
             if info['state'] == 'ready':
                 self.ready = event, began, research_topic, proposal
             elif info['state'] == 'failed' and not info['retryable']:

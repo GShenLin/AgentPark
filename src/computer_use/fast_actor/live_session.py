@@ -211,6 +211,10 @@ class LivePlan:
                 prompt += rejected_target
             director = getattr(self.advisor, 'director', None)
             if director:
+                activity = getattr(director, 'activity', None)
+                if activity:
+                    activity.phase('running')
+                    activity.mark('actor', 'working', 'thinking', frame=frame.seq, log=False)
                 if self.attempt and director.settings.ov25_observer:
                     from .ov25 import scene_context
                     prompt += scene_context(director, self.attempt.episode)
@@ -410,6 +414,9 @@ class LivePlan:
                     self.trace.append(f'frame {frame.seq} {decision.kind}: {decision.summary}')
                     if director:
                         director.acknowledge(frame.seq, decision)
+                        if activity:
+                            activity.mark('actor', 'ready', 'decision', decision.summary, frame=frame.seq,
+                                          latency=self.inference_ms[-1] if self.inference_ms else None)
                     if self.recorder is not None:
                         area = getattr(self.view.scope, 'area', None)
                         self.recorder.record(
@@ -542,6 +549,10 @@ class LivePlan:
         device = backend.reflex_device(window, observation)
         device.limit_pointer(scope.area)
         def on_foreground_wait(waiting: bool) -> None:
+            activity = getattr(getattr(self.advisor, 'director', None), 'activity', None)
+            if activity:
+                activity.phase('paused' if waiting else 'running')
+                activity.mark('actor', 'waiting', 'released' if waiting else 'resuming')
             if waiting:
                 report_tool_progress(dict(state='await_foreground', controls_released=True), request_report=True)
                 if self.hud:

@@ -2,6 +2,12 @@
 from fastapi import HTTPException
 
 
+def mission_activity():
+    from src.computer_use.fast_actor.learning.library import project_root
+    from src.computer_use.fast_actor.mission_activity import read_activity
+    return read_activity(project_root())
+
+
 def read_library():
     from src.computer_use.fast_actor.learning.library import inventory
     return inventory()

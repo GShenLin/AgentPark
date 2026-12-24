@@ -1,9 +1,14 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, reactive } from 'vue'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { ProviderInfo } from '../../api'
 import { setLocale } from '../../i18n'
 import ComputerUseSettingsForm from './ComputerUseSettingsForm.vue'
+
+vi.mock('../../api', async original => ({
+  ...await original<typeof import('../../api')>(),
+  requestApiJson: vi.fn(async () => ({ now: Date.now(), sessions: [], records: [] })),
+}))
 
 function makeSettings(actorOverride: Record<string, string> = {}) {
   return {
@@ -65,6 +70,7 @@ test('complex mode leads with the expert binding and fast mode only displays the
   })
   try {
     app.mount(host)
+    expect(host.querySelectorAll('[data-node]').length).toBe(7)
     const lead = host.querySelector('article[data-role]')!
     expect(lead.getAttribute('data-role')).toBe('director')
     expect(lead.textContent).toContain('GPT_Official / gpt-6.3-astra')
@@ -78,6 +84,7 @@ test('complex mode leads with the expert binding and fast mode only displays the
     await nextTick()
     expect(Array.from(host.querySelectorAll('article[data-role]'), el => el.getAttribute('data-role'))).toEqual(['actor'])
     expect(host.querySelector('[name="ov25_observer"]')).toBeNull()
+    expect(host.querySelector('.mission-panel')).toBeNull()
   } finally {
     app.unmount()
   }

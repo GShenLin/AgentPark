@@ -1,5 +1,6 @@
 import { schemaEn } from './schemaCatalogs'
 import { settingsSectionsEn } from './settingsSections'
+import { missionControlEn } from './missionControl'
 import { settingsDetailsEn } from './settingsDetails'
 import { settingsContentEn } from './settingsContent'
 import { themeSettingsEn } from './themeSettings'
@@ -324,6 +325,7 @@ const enUS: LocaleDefinition = {
     'workspaceUi.Image generation completed.': 'Image generation completed.',
     ...schemaEn,
     ...settingsSectionsEn,
+    ...missionControlEn,
     ...themeSettingsEn,
     ...nodeUiEn,
     ...nodeCronEn,

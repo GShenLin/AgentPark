@@ -240,6 +240,7 @@ def dispatch_fast_task(
         if prior_stop:
             run.token.trigger(prior_stop, prior_detail)
         director = None
+        terminal = ('failed', '')
         register_active_run(owner, run)
         try:
             if options:
@@ -269,6 +270,7 @@ def dispatch_fast_task(
             while True:
                 if director:
                     advisor.director, advisor.director_token = director, run.token
+                    director.activity.phase('starting', number=director.index+1)
                 if campaign:
                     reviewer = partial(roles['review'].client, OpenAIResponsesFastVisionClient, cfg)
                     planner = partial(roles['planner'].client, OpenAIResponsesFastVisionClient, cfg)
@@ -286,15 +288,23 @@ def dispatch_fast_task(
                     **({'gameplay': gameplay_scope} if gameplay_scope else {}),
                 )
                 if director:
+                    director.activity.phase('reviewing', reason=result.status if hasattr(result, 'status') else '')
+                    director.activity.mark('actor', 'waiting', 'released')
+                    if campaign:
+                        director.activity.mark('review', 'working', 'replay')
                     director.close()
                 if advisor:
                     metadata.update(advisor.close())
                     run.advisor = advisor = None
+                if director:
+                    director.activity.release_workers()
                 if not campaign:
                     if director and director.recent and not director.cancel.is_set() and result.status in ('completed','stalled'):
                         director.review(None, dict(status=result.status, summary=result.summary))
                     break
                 campaign.complete(actor, result, metadata, reviewer, goal_verifier)
+                if director and campaign.rounds:
+                    director.activity.mark('review', 'ready', 'reviewed', campaign.rounds[-1].get('summary') or '')
                 if director and result.interrupt_reason == 'foreground_changed':
                     director.reset_round()
                 if director and not director.cancel.is_set() and result.interrupt_reason != 'foreground_changed' and (
@@ -309,9 +319,20 @@ def dispatch_fast_task(
                 advisor, metadata = make_advisor()
                 run.advisor = advisor
                 actor.vision_client = primary.client(OpenAIResponsesFastVisionClient, cfg)
+            if director:
+                outcome = campaign.stop if campaign else result.status
+                if outcome == 'goal_verified' or (not campaign and outcome == 'completed'):
+                    terminal = ('finished', outcome)
+                elif outcome in ('cancelled', 'stopped', 'interrupted_by_user', 'director_pause', 'needs_confirmation'):
+                    terminal = ('stopped', outcome)
+                else:
+                    terminal = ('failed', outcome or 'blocked')
         finally:
             if director:
-                director.close()
+                try:
+                    director.close()
+                finally:
+                    director.activity.finish(*terminal)
             run.teaching.close()
             if getattr(actor, 'attempt', None) and actor.attempt.tutor:
                 actor.attempt.tutor.stop.set()

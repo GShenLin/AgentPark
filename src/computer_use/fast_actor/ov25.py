@@ -21,7 +21,7 @@ def scene_context(director, episode):
         return ''
     if director.scene_observer is None:
         folder = director.folder/director.run_id/str(director.index+1)
-        director.scene_observer = SceneObserver(folder, episode.frames, episode.edges)
+        director.scene_observer = SceneObserver(folder, episode.frames, episode.edges, director.activity)
     director.scene_observer.check()
     events = director.scene_observer.history.snapshot()
     if not events:
@@ -93,7 +93,10 @@ def record_scene(folder, history, log, sample, label, release, latency_ms):
 
 
 class SceneObserver:
-    def __init__(self, folder: Path, frames, edges):
+    def __init__(self, folder: Path, frames, edges, activity):
+        self.activity = activity
+        if activity:
+            activity.mark('observer', 'working', 'loading')
         home = Path(os.environ.get('AGENTPARK_OV25_HOME', Path.home()/'.agentpark'/'models'/'ov25'))
         python = home/'.venv'/('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         model = home/'model'
@@ -145,11 +148,15 @@ class SceneObserver:
                         return
                     if label not in SCENES:
                         raise RuntimeError(f'Invalid OV2.5 response {label!r}, see {self.stderr}')
-                    record_scene(self.log.parent, self.history, log, sample, label, release,
-                                 round((monotonic()-start)*1000))
+                    latency = round((monotonic()-start)*1000)
+                    record_scene(self.log.parent, self.history, log, sample, label, release, latency)
+                    if self.activity:
+                        self.activity.mark('observer', 'working', SCENES[label], frame=last, latency=latency, log=False)
         except Exception as exc:
             if not self.stop.is_set():
                 self.error = exc
+                if self.activity:
+                    self.activity.mark('observer', 'failed', 'error', type(exc).__name__)
 
     def check(self):
         if self.error:
@@ -163,3 +170,5 @@ class SceneObserver:
         self.thread.join()
         self.process.stdin.close()
         self.process.stdout.close()
+        if self.activity and not self.error:
+            self.activity.mark('observer', 'waiting', 'idle')

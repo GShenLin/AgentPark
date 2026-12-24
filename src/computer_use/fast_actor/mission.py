@@ -8,10 +8,7 @@ import json
 from pathlib import Path
 from threading import Thread
 from time import monotonic, time_ns
-from typing import Literal
 from uuid import uuid4
-
-from pydantic import Field
 
 from src.config_loader import ConfigLoader
 from src.local_model_bindings import runtime_profile_fields
@@ -91,6 +88,7 @@ class MissionDirector:
             if restored and len(self.retrospectives) == self.retrospectives.maxlen:
                 break
         self.run_id = uuid4().hex
+        self.activity = None
         self.factory = build_agent(self.folder/self.run_id)
         self.reports = []
         self.started = monotonic()
@@ -215,6 +213,9 @@ class MissionDirector:
             schema['required'] = list(schema['properties'])
             schema['properties']['objective'].pop('default', None)
             schema['properties']['navigation'].pop('default', None)
+        started = monotonic()
+        if self.activity:
+            self.activity.mark('director', 'working', 'replay' if phase == 'replay' else 'thinking', frame=ids[-1])
         client = self.factory()
         try:
             plan = client.structured_review(
@@ -254,6 +255,8 @@ class MissionDirector:
         if phase == 'replay':
             self.retrospectives.append(row)
         self.reports.append(row)
+        if self.activity:
+            self.activity.dispatch(plan, self.objectives.current, round((monotonic()-started)*1000))
         return row
 
     def _observe(self, batch, facts, signal):
@@ -267,6 +270,8 @@ class MissionDirector:
                 self.error = exc
         except Exception as exc:
             error, recoverable = classify_transport_failure(exc)
+            if self.activity:
+                self.activity.mark('director', 'failed', 'error', error)
             if recoverable and self.interrupted is None and not signal.is_set():
                 self.interrupted = dict(round=self.index+1, source=batch[-1][0], error=error, recovered_at=None)
                 self.interruptions.append(self.interrupted)

@@ -235,6 +235,9 @@ class FastDesktopActor:
                                 steering=active_steering[-4:], trace=trace, images=images[:1], cancel=cancel,
                                 controls=dispatched)
                             dispatched = ()
+                            if getattr(advisor, 'director', None) and advisor.director.activity:
+                                advisor.director.activity.phase('running')
+                                advisor.director.activity.mark('actor', 'working', 'thinking', log=False)
                         pending_roi = None
 
                         if hud_attached and hud is not None:
@@ -249,6 +252,8 @@ class FastDesktopActor:
                                 prompt_text=prompt_text, images=images, cancel=cancel, stream_session=stream_session,
                             )
                         timing.decision_kind = decision.kind
+                        if getattr(advisor, 'director', None) and advisor.director.activity:
+                            advisor.director.activity.mark('actor', 'ready', 'decision', decision.summary or decision.kind)
                         attach_turn_clocks(timing, self.vision_client, ttfa_ms=ttfa_ms)
                         cancel.check()
                         plan = None

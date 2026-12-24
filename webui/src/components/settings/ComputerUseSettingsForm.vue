@@ -9,6 +9,7 @@ import ActionButton from '../ActionButton.vue'
 import FormCheckbox from '../FormCheckbox.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
+import MissionControl from './MissionControl.vue'
 
 const ComputerUseLibrary = defineAsyncComponent(() => import('./ComputerUseLibrary.vue'))
 const roles = ['director', 'actor', 'verifier', 'planner', 'review', 'research'] as const
@@ -63,6 +64,7 @@ function selectProvider(role: Role, provider_id: string) {
         </label>
       </div>
       <p>{{ msg(complex ? 'teamMode' : 'fastMode') }}</p>
+      <MissionControl v-if="complex" :settings="data" :automatic="automatic" :expert="selectedDirector" />
       <div v-if="complex" class="form-grid">
         <label class="toggle-header">
           <FormCheckbox name="ov25_observer" :model-value="data.ov25_observer === true" @update:model-value="update('ov25_observer', $event)" />

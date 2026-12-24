@@ -120,6 +120,7 @@ class Campaign:
         actor.attempt.navigator = Navigator(planner, self.cancel, self.run.goal, self.strategy,
                                             questions=available, research=research,
                                             refresh_questions=refresh_questions if guide else None)
+        actor.attempt.navigator.activity = getattr(director, 'activity', None)
         if self.query:
             research(self.query)
 

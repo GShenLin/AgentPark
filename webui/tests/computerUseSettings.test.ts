@@ -1,9 +1,14 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS_SECTIONS, groupSettingsSections, virtualSettingsSections } from '../src/components/settings/settingsSections'
 import ComputerUseSettingsForm from '../src/components/settings/ComputerUseSettingsForm.vue'
 import type { ProviderInfo } from '../src/api'
+
+vi.mock('../src/api', async original => ({
+  ...await original<typeof import('../src/api')>(),
+  requestApiJson: vi.fn(async () => ({ now: Date.now(), sessions: [], records: [] })),
+}))
 
 describe('Computer Use in project settings', () => {
   it('uses the normal saved section on desktop and mobile', () => {
@@ -52,7 +57,7 @@ describe('Computer Use in project settings', () => {
       expect(data.value.director.model).toBe('vision')
       await choose('planner', 0, 'custom')
       await choose('planner', 2, 'p')
-      el.querySelector('button')!.click()
+      el.querySelector<HTMLButtonElement>('.settings-group > header button')!.click()
       await nextTick()
       expect(data.value.planner).toEqual(base)
       expect(data.value.research.source).toBe('agent')
