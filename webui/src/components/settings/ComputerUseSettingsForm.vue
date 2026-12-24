@@ -11,7 +11,7 @@ import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 
 const ComputerUseLibrary = defineAsyncComponent(() => import('./ComputerUseLibrary.vue'))
-const roles = ['actor', 'director', 'verifier', 'planner', 'review', 'research'] as const
+const roles = ['director', 'actor', 'verifier', 'planner', 'review', 'research'] as const
 type Role = typeof roles[number]
 type Binding = { source: string; provider_id: string; model: string; reasoning_effort: string }
 const props = defineProps<{
@@ -24,6 +24,7 @@ const selectedDirector = computed(() => props.directors?.find(item => item.id ==
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const complex = computed(() => props.data.complex_mission === true)
+const visibleRoles = computed<readonly Role[]>(() => complex.value ? roles : ['actor'])
 const limits = computed(() => complex.value ? ['desktop_steps', 'game_steps', 'progress_timeout_sec'] : ['desktop_steps', 'game_steps'])
 const learning = ['rounds', 'round_sec', 'review_grace_sec']
 const minimum: Record<string, number> = { round_sec: 5, review_grace_sec: 0 }
@@ -73,6 +74,10 @@ function selectProvider(role: Role, provider_id: string) {
             <option v-for="item in directors" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option>
           </FormSelect>
           <p v-if="!selectedDirector" role="alert">{{ msg('missingDirector') }}</p>
+          <p v-else class="route">
+            {{ msg(selectedDirector.web_search === 'enabled' ? 'searchOn' : 'searchOff') }}
+            <template v-if="selectedDirector.tools?.length">· {{ selectedDirector.tools.join(', ') }}</template>
+          </p>
         </label>
         <label v-for="key in ['director_interval_sec', 'replay_frames', 'memory_depth']" :key="key">{{ msg(key) }}
           <FormTextInput type="number" :name="key" :min="key === 'replay_frames' ? 2 : 1" :max="key === 'replay_frames' ? 32 : undefined"
@@ -86,7 +91,7 @@ function selectProvider(role: Role, provider_id: string) {
         <h2>{{ msg('models') }}</h2>
         <ActionButton v-if="complex" compact @click="followActor">{{ msg('unify') }}</ActionButton>
       </header>
-      <article v-for="key in (complex ? roles : roles.slice(0, 1))" :key="key" :data-role="key">
+      <article v-for="key in visibleRoles" :key="key" :data-role="key">
         <div class="caption">
           <strong>{{ msg(key) }}</strong>
           <p>{{ msg(key + 'Info') }}</p>

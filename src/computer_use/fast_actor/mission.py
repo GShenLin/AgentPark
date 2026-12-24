@@ -18,41 +18,12 @@ from src.local_model_bindings import runtime_profile_fields
 from src.node_storage.profile_storage import get_profile, profile_category_dir, read_profile_document, AGENT_PROFILE_DIR
 from src.runtime_cancellation import CancellationRequested, CancellationSignal, combine_cancel_sources, raise_if_cancel_requested
 from ..contracts import ComputerUseError
-from ..realtime.policy import Contract
 from .learning.archive import write_record
-from .learning.mission_evidence import TrackedObjective
-from .mission_navigation import Navigation, ObjectiveHistory, ROUTE_INSTRUCTIONS, prior_navigation, save_objective
+from .mission_brief import Brief, Report
+from .mission_navigation import ObjectiveHistory, ROUTE_INSTRUCTIONS, prior_navigation, save_objective
 from .mission_replay import playback, replay_samples
 from .model_routing import Endpoint, auxiliary
-
-
-class ObjectiveReading(TrackedObjective):
-    frame: int = Field(description='ID of the current frame showing the title, step and active marker together.')
-
-
-class Brief(Contract):
-    action: Literal['continue', 'revise', 'pause']
-    evidence: str = Field(min_length=1, max_length=600)
-    actor: str = Field(min_length=1, max_length=450)
-    planner: str = Field(min_length=1, max_length=450)
-    verifier: str = Field(min_length=1, max_length=450)
-    review: str = Field(min_length=1, max_length=450)
-    hypothesis: str = Field(min_length=1, max_length=450)
-    counterexample: str = Field(max_length=450)
-    frames: list[int] = Field(min_length=1)
-    navigation: Navigation | None = None
-    objective: ObjectiveReading | None = Field(default=None, description=(
-        'Transcribe an actively tracked objective visible on a supplied frame. Return null unless the title, '
-        'step and active tracking indicator are all visible together. Never infer from history.'))
-
-
-class Report(Contract):
-    phase: Literal['observe', 'replay']
-    profile: str
-    model: str
-    time_ns: int
-    frame_ids: list[int]
-    brief: Brief
+from .vision_response import classify_transport_failure
 
 
 def director_catalog():
@@ -68,7 +39,8 @@ def director_catalog():
         provider = local.get('provider_id', '')
         config = ConfigLoader().get_provider_config(provider) if provider else None
         rows.append(dict(id=profile['id'], name=profile['name'], provider_id=provider,
-                         model=local.get('model') or (config or {}).get('model', '')))
+                         model=local.get('model') or (config or {}).get('model', ''),
+                         web_search=local.get('web_search', 'disabled'), tools=local.get('tools', [])))
     return rows
 
 
@@ -97,9 +69,9 @@ def expert(settings, agent, actor):
 
 
 class MissionDirector:
-    def __init__(self, settings, endpoint, instructions, factory, goal, root: Path, application: str, cancel):
+    def __init__(self, settings, endpoint, instructions, build_agent, goal, root: Path, application: str, cancel):
         self.settings, self.endpoint, self.instructions = settings, endpoint, instructions
-        self.factory, self.goal, self.cancel = factory, goal, cancel
+        self.goal, self.cancel = goal, cancel
         identity = json.dumps([application, goal, settings.director_profile], ensure_ascii=False)
         self.folder = root/'missions'/sha256(identity.encode()).hexdigest()
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -119,10 +91,13 @@ class MissionDirector:
             if restored and len(self.retrospectives) == self.retrospectives.maxlen:
                 break
         self.run_id = uuid4().hex
+        self.factory = build_agent(self.folder/self.run_id)
         self.reports = []
         self.started = monotonic()
         self.worker = None
         self.error = None
+        self.interruptions = []
+        self.interrupted = None
         self.review_failure = None
         self.latest = None
         self.next_at = 0.
@@ -284,17 +259,46 @@ class MissionDirector:
     def _observe(self, batch, facts, signal):
         try:
             self.latest = self.analyze('observe',batch,facts,signal)
+            if self.interrupted:
+                self.interrupted['recovered_at'] = batch[-1][0]
+                self.interrupted = None
         except CancellationRequested as exc:
             if not self.stop.is_set():
                 self.error = exc
         except Exception as exc:
-            self.error = exc
+            error, recoverable = classify_transport_failure(exc)
+            if recoverable and self.interrupted is None and not signal.is_set():
+                self.interrupted = dict(round=self.index+1, source=batch[-1][0], error=error, recovered_at=None)
+                self.interruptions.append(self.interrupted)
+                self.next_at = 0.
+            else:
+                self.error = exc
+
+    def lead(self, images, trace, frame_stamp=None):
+        """The first assignment must exist before the operator is allowed to choose an input."""
+        if self.latest or not images:
+            raise ComputerUseError('Initial planning requires a fresh authorized observation.')
+        self.observe(images, trace, frame_stamp)
+        if self.worker:
+            self.worker.join()
+        raise_if_cancel_requested(self.cancel)
+        if self.error:
+            raise ComputerUseError(f'Mission director failed: {self.error}') from self.error
+        if self.latest:
+            self.next_at = monotonic()+self.settings.director_interval_sec
+            self.delivered = None
+            return self.latest.brief.action
+        if self.interrupted:
+            return 'refresh'
+        raise ComputerUseError('Mission director did not supply an initial assignment.')
 
     def observe(self, images, trace, frame_stamp=None, *, attempts=(), controls=()):
         if self.error:
             raise ComputerUseError(f'Mission observer failed: {self.error}') from self.error
         if self.latest and self.latest.brief.action=='pause':
             return 'pause'
+        if self.interrupted and frame_stamp is not None and frame_stamp[0] <= self.interrupted['source']:
+            return ''
         if images:
             self.clock += 1
             _,mime,data = images[-1]
@@ -317,7 +321,8 @@ class MissionDirector:
                 if len(self.checkpoints) > self.settings.replay_frames * 2:
                     self.checkpoints = playback(self.checkpoints, self.settings.replay_frames)
             self.recent.append(sample)
-        if self.recent and monotonic()>=self.next_at and not (self.worker and self.worker.is_alive()):
+        if (images and not (self.worker and self.worker.is_alive()) and monotonic() >= self.next_at
+                and (not self.interrupted or self.recent[-1][0] > self.interrupted['source'])):
             self.next_at = monotonic()+self.settings.director_interval_sec
             self.stop = CancellationSignal()
             signal = combine_cancel_sources(self.cancel,self.stop)
@@ -334,6 +339,7 @@ class MissionDirector:
         if self.worker:
             self.worker.join()
             self.worker = None
+        self.factory.finish()
 
     def review(self, episode, row):
         self.close()
@@ -353,6 +359,7 @@ class MissionDirector:
         return result.brief.action
 
     def reset_round(self):
+        self.interrupted = None
         self.recent.clear()
         self.checkpoints.clear()
         self.latest = None
@@ -380,6 +387,7 @@ class MissionDirector:
 
     def summary(self):
         return dict(profile=self.settings.director_profile,run=self.run_id,
+                    transport_interruptions=self.interruptions, agent=self.factory.summary(),
                     observations=sum(r.phase=='observe' for r in self.reports),
                     replays=sum(r.phase=='replay' for r in self.reports),
                     directory=str(self.folder),error=self.review_failure,objective=self.objective_context(),

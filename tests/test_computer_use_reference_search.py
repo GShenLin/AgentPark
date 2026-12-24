@@ -56,7 +56,7 @@ def test_rejected_answer_is_metered_but_never_used_as_evidence():
 
 
 def test_only_public_text_sent_and_http_error_redacted(monkeypatch):
-    config = dict(model='owner-model', reasoningEffort='low', history=['private conversation'])
+    config = dict(model='owner-model', reasoningEffort='low', history=['private conversation'], timeoutMs=120000)
     credentials = SimpleNamespace(base_url='https://example.org/v1', headers={'Authorization': 'Bearer secret-value'})
     monkeypatch.setattr(rs, 'resolve_provider_request_credentials', lambda cfg: credentials)
     calls = []
@@ -77,6 +77,7 @@ def test_only_public_text_sent_and_http_error_redacted(monkeypatch):
                                      content=[dict(type='input_text', text='public question')])]
     assert payload['tools'] == [dict(type='web_search')] and payload['store'] is False
     assert calls[0]['cancel_event'] is cancel and not calls[0]['follow_redirects']
+    assert calls[0]['timeout_sec'] == 120
     assert 'private conversation' not in json.dumps(payload)
     with pytest.raises(rs.SearchError, match='HTTP 400 unsupported') as exc:
         rs.search_public_references(**kwargs)

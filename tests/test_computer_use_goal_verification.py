@@ -770,13 +770,14 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
     monkeypatch.setattr('src.computer_use.fast_actor.learning.campaign.report_tool_progress', lambda *a, **kw: None)
     monkeypatch.setattr(runtime, 'suspend_direct_session', lambda owner, keep_hud=True: (None, '', lambda: None))
 
-    actor_turns, verifier_models, refresh_called = [], [], []
+    actor_turns, verifier_models, refresh_called, allocations = [], [], [], []
 
     class FakeVisionClient:
         def __init__(self, cfg, *, provider_config=None):
             self.config = cfg
 
         def decide_live(self, **kw):
+            assert allocations and allocations[0] == 'p_actor'
             actor_turns.append(self.config.model)
             if len(actor_turns) == 1:
                 return Decision(kind='drive', summary='move forward', drive=Drive(view='pan', keys=['w'], keys_ms=50))
@@ -785,6 +786,7 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
         def structured_review(self, name, result_type, instructions, description, *, prompt_text, images, cancel,
                               constrain=None, validate=None):
             if name == 'coordinate_mission':
+                allocations.append(self.config.provider)
                 return result_type(action='revise', evidence='unconfirmed', actor='check', planner='test',
                                    verifier='measure', review='compare', hypothesis='progress',
                                    counterexample='same room', frames=json.loads(prompt_text)['available_frames'])
@@ -817,6 +819,20 @@ def test_dispatch_fast_task_respects_configured_verifier_role_and_emits_no_subse
         def close(self):
             pass
 
+    class TestDirector:
+        def __init__(self, profile, endpoint, *args):
+            self.endpoint = endpoint
+
+        def __call__(self):
+            return FakeVisionClient(self.endpoint)
+
+        def finish(self):
+            pass
+
+        def summary(self):
+            return dict(turns=len(allocations))
+
+    monkeypatch.setattr('src.computer_use.fast_actor.mission_agent.AgentParkDirector', TestDirector)
     monkeypatch.setattr(runtime, 'OpenAIResponsesFastVisionClient', FakeVisionClient)
     orig_refresh = Campaign.refresh
     monkeypatch.setattr(Campaign, 'refresh', lambda self, gp: refresh_called.append(True) or orig_refresh(self, gp))

@@ -50,7 +50,9 @@ def test_saved_project_api_is_local_and_rejects_invalid_changes(project, monkeyp
     assert next(s for s in catalog if s['id'] == 'computer-use')['filename'] == FILENAME
     document = client.get(url).json()
     data = document['data']
-    assert all(set(item) == {'provider_id', 'model', 'id', 'name'} for item in document['director_profiles'])
+    assert all(set(item) == {'provider_id', 'model', 'id', 'name', 'web_search', 'tools'}
+               for item in document['director_profiles'])
+    assert all('system_tools' in item['tools'] for item in document['director_profiles'])
     assert 'ComputerUseDirector' in {item['id'] for item in document['director_profiles']}
     assert data == ComputerUseSettings().model_dump() and not (project/FILENAME).exists()
     data.update(complex_mission=True, auto_learn=True, rounds=7, director_interval_sec=45, replay_frames=10)
@@ -145,6 +147,16 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
         def payload(self):
             return dict(stop=self.stop)
 
+    created = []
+    def create_lead(provider, **kwargs):
+        created.append((provider, kwargs['model_id']))
+        from src.tool.base_tool import BaseTool
+        lead = NS(messages=[], config={})
+        lead.tools = BaseTool(lead, prompt_overrides={})
+        lead.addTool = lead.tools.addTool
+        return lead
+
+    monkeypatch.setattr('src.computer_use.fast_actor.mission_agent.create_agent', create_lead)
     monkeypatch.setattr(ConfigLoader, 'get_provider_config', lambda _, key: dict(identity=key))
     monkeypatch.setattr(runtime, 'current_tool_task', lambda: object())
     monkeypatch.setattr(runtime, 'get_service', lambda: NS(actor_reference=lambda *a: (None, NS())))
@@ -181,3 +193,4 @@ def test_tool_loads_project_defaults_and_routes_campaign_without_device_input(pr
     solo = run()
     assert seen['solo'] and not solo['learning'] and not solo['complex_mission']
     assert list(solo['models']) == ['actor'] and solo['assistance'] == 'off'
+    assert created == [('director', 'director-model')] * 2

@@ -49,6 +49,40 @@ const providers: ProviderInfo[] = [
   },
 ]
 
+test('complex mode leads with the expert binding and fast mode only displays the actor', async () => {
+  setLocale('zh-CN')
+  const host = document.createElement('div')
+  const state = reactive({ data: {
+    ...makeSettings(), complex_mission: true, director_profile: 'ComputerUseDirector',
+    director: { source: 'auto', provider_id: '', model: '', reasoning_effort: '' },
+  } as Record<string, unknown> })
+  const app = createApp({
+    render: () => h(ComputerUseSettingsForm, {
+      data: state.data, providers,
+      directors: [{ id: 'ComputerUseDirector', name: 'Director', provider_id: 'GPT_Official', model: 'gpt-6.3-astra', web_search: 'enabled', tools: ['system_tools'] }],
+      'onUpdate:data': (next: Record<string, unknown>) => { state.data = next },
+    }),
+  })
+  try {
+    app.mount(host)
+    const lead = host.querySelector('article[data-role]')!
+    expect(lead.getAttribute('data-role')).toBe('director')
+    expect(lead.textContent).toContain('GPT_Official / gpt-6.3-astra')
+    expect(host.textContent).toContain('专家原生联网搜索已开启 · system_tools')
+    const source = lead.querySelector('select')!
+    source.value = 'custom'
+    source.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(lead.querySelectorAll('select').length).toBeGreaterThan(2)
+    state.data.complex_mission = false
+    await nextTick()
+    expect(Array.from(host.querySelectorAll('article[data-role]'), el => el.getAttribute('data-role'))).toEqual(['actor'])
+    expect(host.querySelector('[name="ov25_observer"]')).toBeNull()
+  } finally {
+    app.unmount()
+  }
+})
+
 test('renders all configured provider models in a select dropdown and supports changing models', async () => {
   setLocale('zh-CN')
   const host = document.createElement('div')

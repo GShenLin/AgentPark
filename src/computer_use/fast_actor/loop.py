@@ -166,9 +166,21 @@ class FastDesktopActor:
                                 options = view.options if view else observation_options(self.config, immediate=turn == 1)
                                 last_observation = self.service.call('get_window_state', owner,
                                                                      dict(options, window=selected), cancel)
-                            selected = None
                             last_thumb = _observation_thumbnail(self.service, last_observation)
                             publish(last_observation, cancel, capture_stage='pre_control_observation')
+                            director = getattr(advisor, 'director', None)
+                            if director and director.latest is None:
+                                initial = [gameplay_image] if view else _collect_turn_images(last_observation, None)[:1]
+                                decision = director.lead(initial, trace)
+                                if decision == 'pause':
+                                    token.trigger('director_pause', director.latest.brief.evidence)
+                                    run.check()
+                                # Recapture the authorized target after deliberation, before any input.
+                                # Neither opening the mission nor refreshing it consumes an actor action.
+                                run.check()
+                                turn -= 1
+                                continue
+                            selected = None
                         elif new_steers and not view:
                             windows = self.service.call('list_windows', owner, {}, cancel)['windows']
                         if view:

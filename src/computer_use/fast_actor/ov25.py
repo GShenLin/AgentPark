@@ -49,6 +49,7 @@ class SceneHistory:
             else:
                 self.events.append(dict(scene=scene, first_frame=frame, first_ms=ms,
                                         last_frame=frame, last_ms=ms, samples=1))
+            return self.events[-1]['samples'] == 1
 
     def snapshot(self):
         with self.lock:
@@ -79,6 +80,18 @@ class SceneHistory:
         return sorted([first, *decisions[1:][-keep:], *extra], key=lambda s: s[0]), notes[::-1]
 
 
+def record_scene(folder, history, log, sample, label, release, latency_ms):
+    """Publish immutable transition images before the log entry that references them."""
+    entry = dict(frame=sample.frame, ms=sample.ms, scene=SCENES[label], latency_ms=latency_ms)
+    if history.add(sample.frame, sample.ms, label, sample.jpeg, release):
+        name = f'ov25-{sample.frame}-{sample.ms}.jpg'
+        path = folder/name
+        with path.open('xb') as output:
+            output.write(sample.jpeg)
+        entry['image'] = name
+    print(json.dumps(entry), file=log, flush=True)
+
+
 class SceneObserver:
     def __init__(self, folder: Path, frames, edges):
         home = Path(os.environ.get('AGENTPARK_OV25_HOME', Path.home()/'.agentpark'/'models'/'ov25'))
@@ -88,7 +101,6 @@ class SceneObserver:
             raise ComputerUseError(f'OV2.5 installation incomplete in {home}')
         folder.mkdir(parents=True, exist_ok=True)
         self.log = folder/'ov25.jsonl'
-        self.preview = folder/'ov25-latest.jpg'
         self.stderr = folder/'ov25.stderr'
         self.history = SceneHistory()
         self.stop = Event()
@@ -133,12 +145,8 @@ class SceneObserver:
                         return
                     if label not in SCENES:
                         raise RuntimeError(f'Invalid OV2.5 response {label!r}, see {self.stderr}')
-                    pending = self.preview.with_suffix('.tmp')
-                    pending.write_bytes(sample.jpeg)
-                    pending.replace(self.preview)
-                    self.history.add(last, sample.ms, label, sample.jpeg, release)
-                    print(json.dumps(dict(frame=last, ms=sample.ms, scene=SCENES[label],
-                                          latency_ms=round((monotonic()-start)*1000))), file=log, flush=True)
+                    record_scene(self.log.parent, self.history, log, sample, label, release,
+                                 round((monotonic()-start)*1000))
         except Exception as exc:
             if not self.stop.is_set():
                 self.error = exc

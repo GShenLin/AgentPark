@@ -246,14 +246,6 @@ def dispatch_fast_task(
                 run.teaching.bind(get_agent_runtime_context(agent))
             campaign = (Campaign(options, cfg, run, cancel, actor, gameplay_scope, owner, profile_folder(agent))
                         if options else None)
-            if complex_mode:
-                from .mission import MissionDirector
-                from .learning.library import project_root
-                identity = campaign.bindings.application if campaign else (remaining_hint or owner)
-                director = MissionDirector(
-                    settings, roles['director'], route.instructions,
-                    partial(roles['director'].client, OpenAIResponsesFastVisionClient, cfg),
-                    run.goal, project_root(), identity, run.token.combine(cancel))
             goal_verifier = None
             if campaign:
                 gv_role, gv_ep = goal_verifier_role(roles)
@@ -266,6 +258,14 @@ def dispatch_fast_task(
                 source = roles['research']
                 research = partial(search_public_references, provider_id=source.provider,
                                    provider_config=source.provider_config())
+            if complex_mode:
+                from .mission_agent import build_director
+                from .learning.library import project_root
+                identity = campaign.bindings.application if campaign else (remaining_hint or owner)
+                indexer = (partial(roles['planner'].client, OpenAIResponsesFastVisionClient, cfg)
+                           if options and options.public_guide else None)
+                director = build_director(settings, route, run.goal, project_root(), identity,
+                                          run.token.combine(cancel), research, indexer)
             while True:
                 if director:
                     advisor.director, advisor.director_token = director, run.token
@@ -274,7 +274,7 @@ def dispatch_fast_task(
                     planner = partial(roles['planner'].client, OpenAIResponsesFastVisionClient, cfg)
                     campaign.prepare(actor, reviewer, research, planner=planner,
                                      timing_actor=partial(primary.client, OpenAIResponsesFastVisionClient, cfg),
-                                     external_search=bool(reference_query and not campaign.rounds))
+                                     external_search=bool(options.public_questions or (reference_query and not campaign.rounds)))
                 report_tool_progress({'state': 'controlling', 'steerable': True}, request_report=True)
                 if reference_query and (not campaign or not campaign.rounds):
                     advisor.start_research(partial(research, query=reference_query),

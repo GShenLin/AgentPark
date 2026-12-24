@@ -42,10 +42,24 @@ class Client:
         self.closed = True
 
 
+class FakeAgent:
+    def __init__(self, client):
+        self.client = client
+
+    def __call__(self):
+        return self.client
+
+    def finish(self):
+        pass
+
+    def summary(self):
+        return dict(runtime='fake')
+
+
 def director(path, client, goal='one', application='id'):
     return MissionDirector(ComputerUseSettings(complex_mission=True, replay_frames=3, memory_depth=2),
                            Endpoint('p', 'm', 'low', dict(secret='private')), 'instruction',
-                           lambda: client, goal, path, application, CancellationSignal())
+                           lambda folder: FakeAgent(client), goal, path, application, CancellationSignal())
 
 
 def episode():
@@ -175,7 +189,7 @@ def test_intermediate_menu_does_not_close_checkpoint(tmp_path):
 
 def test_archived_objective_survives_recent_history_and_reading_map_is_not_an_input(tmp_path):
     from src.computer_use.fast_actor.live import Decision
-    from src.computer_use.fast_actor.mission import ObjectiveReading
+    from src.computer_use.fast_actor.mission_brief import ObjectiveReading
 
     class Reader(Client):
         def structured_review(self, *args, **kwargs):
@@ -272,7 +286,7 @@ def test_ov25_interleaves_release_and_transition_only_within_observed_interval(t
 
 
 def test_only_consecutive_distinct_views_of_same_step_recalled(tmp_path):
-    from src.computer_use.fast_actor.mission import ObjectiveReading
+    from src.computer_use.fast_actor.mission_brief import ObjectiveReading
 
     class Reader(Client):
         step = 'Reach station'
@@ -296,3 +310,50 @@ def test_only_consecutive_distinct_views_of_same_step_recalled(tmp_path):
     assert facts['available_frames'] == [4]
     assert restored.objectives.previous is None
     assert director(tmp_path, client).objectives.previous is None
+
+
+def test_scene_change_does_not_replace_an_image_open_for_review(tmp_path):
+    from io import StringIO
+    from src.computer_use.fast_actor.ov25 import SceneHistory, record_scene
+    history = SceneHistory()
+    log = StringIO()
+    frames = episode().frames
+    record_scene(tmp_path, history, log, frames[0], 'A', None, 90)
+    first = json.loads(log.getvalue())
+    with (tmp_path / first['image']).open('rb') as reading:
+        record_scene(tmp_path, history, log, frames[2], 'A', None, 91)
+        record_scene(tmp_path, history, log, frames[3], 'C', None, 92)
+        assert reading.read() == frames[0].jpeg
+    rows = [json.loads(line) for line in log.getvalue().splitlines()]
+    assert 'image' not in rows[1]
+    assert rows[2]['image'] != first['image']
+    assert (tmp_path / rows[2]['image']).read_bytes() == frames[3].jpeg
+
+
+@pytest.mark.parametrize('fails_twice', [True, False])
+def test_director_recovers_interrupted_observation_only_on_a_new_frame(tmp_path, fails_twice):
+    from src.providers.curl_types import CurlNetworkError
+
+    class Timeout(Client):
+        def structured_review(self, *args, **kwargs):
+            raise CurlNetworkError('lost stream', unsent=False, curl_exit_code=28)
+
+    d = director(tmp_path, Timeout())
+    images = [('view', 'image/jpeg', base64.b64encode(image()).decode('ascii'))]
+    d.observe(images, [], (10, 100))
+    d.worker.join()
+    first = d.worker
+    assert not d.error and d.interrupted['source'] == 10 and not d.history
+    d.observe([], [])
+    d.observe(images, [], (10, 100))
+    assert d.worker is first
+    if not fails_twice:
+        d.factory = FakeAgent(Client())
+    d.observe(images, [], (12, 110))
+    d.worker.join()
+    if fails_twice:
+        with pytest.raises(ComputerUseError, match='lost stream'):
+            d.observe(images, [], (13, 120))
+    else:
+        assert d.summary()['transport_interruptions'][0]['recovered_at'] == 12
+        assert d.latest.frame_ids[-1] == 12 and not d.error

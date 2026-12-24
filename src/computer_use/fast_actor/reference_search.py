@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.curl_transport import CurlHttpTransport
+from src.providers.openai_retry_policy import OpenAITransportTimeouts
 from src.runtime_cancellation import raise_if_cancel_requested
 from .vision_chat_compat import uses_chat_completions_api
 from .vision_response import _structured_error_message
@@ -121,7 +122,8 @@ def search_public_references(*, provider_id: str, provider_config: dict, query: 
     response = transport.request(
         method='POST', url=credentials.base_url.rstrip('/') + '/responses',
         headers={**credentials.headers, 'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
-        body=json.dumps(payload, ensure_ascii=False).encode('utf-8'), timeout_sec=45,
+        body=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+        timeout_sec=OpenAITransportTimeouts.from_config(provider_config).request_seconds,
         follow_redirects=False, cancel_event=cancel)
     raise_if_cancel_requested(cancel)
     if response.status_code != 200:
