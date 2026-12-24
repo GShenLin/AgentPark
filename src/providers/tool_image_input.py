@@ -42,7 +42,7 @@ def prune_desktop_frame_images_batch(
     pruned = 0
     for idx in to_prune:
         msg = messages[idx]
-        messages[idx] = {**msg, "content": [{"type": "text", "text": PRUNED_FRAME_STUB}]}
+        messages[idx] = {**msg, "content": PRUNED_FRAME_STUB}
         pruned += 1
     return pruned
 

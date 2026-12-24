@@ -69,7 +69,7 @@ def test_chat_replaces_only_desktop_images_by_batch():
     append_chat_tool_images(chat, roi('crop1'))
     append_chat_tool_images(chat, roi('crop2'))
     append_chat_tool_images(chat, frames('sample1', 'sample2', historical=True))
-    assert images(chat) == ['upload', 'other', 'old', 'primary', 'secondary', 'crop1', 'crop2', 'sample1', 'sample2']
+    assert images(chat) == ['upload', 'other', 'old', 'primary', 'secondary', 'motion', 'crop1', 'crop2', 'sample1', 'sample2']
     # Explicit low threshold triggers a single batch sweep keeping only uploaded/other + keep_recent desktop frames
     append_chat_tool_images(chat, frames('game', historical=True, actor=True), prune_at=4, keep_recent=2)
     assert images(chat) == ['upload', 'other', 'sample2', 'game']

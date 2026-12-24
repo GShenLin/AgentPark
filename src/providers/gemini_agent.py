@@ -265,9 +265,22 @@ class GeminiAgent(ServiceHost, BaseAgent):
                     continue
                 error_content = e.content.decode("utf-8", errors="replace")
                 error_str = f"HTTP Error: {e.status_code} - {error_content}"
-                if attempt >= max_retries:
+                from src.providers.http_retry_advice import compute_retry_delay
+                from src.runtime_cancellation import sleep_with_cancel
+                should_retry, wait_sec = compute_retry_delay(e, base_delay=retry_delay, attempt=attempt)
+                if attempt >= max_retries or not should_retry:
                     self.RuntimeInstruction(f"Gemini API Error: {error_str}")
                     return error_str
+                self._emit_retry_notice(
+                    error=error_str,
+                    delay=wait_sec,
+                    stage="gemini_chat_retry",
+                    attempt=attempt + 1,
+                    max_retries=max_retries,
+                    headers=headers,
+                )
+                sleep_with_cancel(wait_sec, self._cancel_source())
+                continue
             except CancellationRequested:
                 raise
             except Exception as e:

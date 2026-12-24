@@ -50,6 +50,23 @@ class ToolExecutionResult:
         return json.dumps(payload, ensure_ascii=False)
 
 
+def attach_memory_persistence_warning(cleaned_result, event_feedback):
+    warning = str(event_feedback.get("memory_persistence_warning") or "").strip() if isinstance(event_feedback, dict) else ""
+    if not warning:
+        return cleaned_result
+    if isinstance(cleaned_result, dict):
+        return {**cleaned_result, "memory_persistence_warning": warning}
+    if isinstance(cleaned_result, str) and cleaned_result.strip():
+        try:
+            payload = json.loads(cleaned_result.strip())
+            if isinstance(payload, dict):
+                return json.dumps({**payload, "memory_persistence_warning": warning}, ensure_ascii=False)
+        except Exception:
+            pass
+        return json.dumps({"result": cleaned_result, "memory_persistence_warning": warning}, ensure_ascii=False)
+    return {"result": cleaned_result, "memory_persistence_warning": warning}
+
+
 def build_success_result(result: Any, *, tool_name: str | None = None) -> ToolExecutionResult:
     status, error = status_and_error_from_payload(result)
     if status in TERMINAL_ERROR_STATUSES:

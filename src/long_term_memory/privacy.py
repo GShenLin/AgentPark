@@ -1,7 +1,12 @@
-"""Fast-prefiltered deterministic redaction of structured and generic credentials."""
+"""Fast-prefiltered deterministic & encoding-aware redaction of credentials and secrets."""
 from __future__ import annotations
 
+import base64
+from dataclasses import dataclass
+import html
+import json
 import re
+from urllib.parse import quote, quote_plus
 
 _PEM_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
@@ -31,6 +36,84 @@ _GENERIC_ASSIGN_RE = re.compile(
 )
 _GENERIC_HINTS = ("password", "passwd", "secret", "api_key", "apikey", "access_token", "auth_token", "private_key")
 _PLACEHOLDER_VALUES = frozenset({"[redacted]", "redacted", "changeme", "placeholder", "your_api_key", "example", "none", "null", "true", "false"})
+_SHORT_SECRET_LEN = 4
+
+
+def _base64_alignment_cores(raw: bytes) -> tuple[str, ...]:
+    """Generate invariant inner base64 substrings across all 3 byte-alignment offsets."""
+    if len(raw) < 6:
+        return ()
+    cores: list[str] = []
+    for offset in (0, 1, 2):
+        # Pad prefix by `offset` bytes so raw starts at every mod-3 boundary, then trim boundary chars.
+        encoded = base64.b64encode((b"\x00" * offset) + raw).decode("ascii")
+        # Offset 0 starts cleanly at char 0; offset 1/2 bleed into first 2/3 chars -> skip 4 chars.
+        start = 0 if offset == 0 else 4
+        # Trim trailing padding & partial final quartet.
+        rem = (offset + len(raw)) % 3
+        end = len(encoded) if rem == 0 else len(encoded) - 4
+        core = encoded[start:end]
+        if len(core) >= 6 and core not in cores:
+            cores.append(core)
+        # Also include exact full base64 without trailing '=' for offset 0.
+        if offset == 0:
+            exact = encoded.rstrip("=")
+            if len(exact) >= 6 and exact not in cores:
+                cores.append(exact)
+    return tuple(cores)
+
+
+@dataclass(frozen=True)
+class CompiledSecretRedactor:
+    literals: tuple[str, ...]
+    short_patterns: tuple[re.Pattern[str], ...]
+
+    def redact(self, text: str) -> str:
+        if not text:
+            return text
+        for form in self.literals:
+            if form in text:
+                text = text.replace(form, "[REDACTED]")
+        for pattern in self.short_patterns:
+            text = pattern.sub("[REDACTED]", text)
+        return text
+
+
+def compile_secret_forms(secrets: tuple[str, ...] | list[str]) -> CompiledSecretRedactor:
+    """Precompute raw, JSON, HTML, URL, hex, reversed, and 3-offset base64 forms of secrets."""
+    literals: list[str] = []
+    seen: set[str] = set()
+    short_patterns: list[re.Pattern[str]] = []
+
+    def _add(form: str) -> None:
+        if len(form) >= _SHORT_SECRET_LEN and form not in seen:
+            seen.add(form)
+            literals.append(form)
+
+    for raw_secret in secrets:
+        s = str(raw_secret or "")
+        if not s:
+            continue
+        if len(s) < _SHORT_SECRET_LEN:
+            short_patterns.append(re.compile(rf"(?<!\w){re.escape(s)}(?!\w)"))
+            continue
+        _add(s)
+        _add(json.dumps(s)[1:-1])
+        _add(html.escape(s, quote=True))
+        _add(quote(s, safe=""))
+        _add(quote_plus(s))
+        raw_bytes = s.encode("utf-8")
+        if len(raw_bytes) >= 6:
+            _add(raw_bytes.hex())
+            _add(raw_bytes.hex().upper())
+            for core in _base64_alignment_cores(raw_bytes):
+                _add(core)
+        if len(s) >= 8:
+            _add(s[::-1])
+
+    # Longest forms first so full encodings are replaced before shorter inner cores.
+    literals.sort(key=len, reverse=True)
+    return CompiledSecretRedactor(literals=tuple(literals), short_patterns=tuple(short_patterns))
 
 
 def _redact_generic_match(match: re.Match[str]) -> str:
@@ -48,9 +131,8 @@ def _redact_generic_match(match: re.Match[str]) -> str:
 def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
     if not text:
         return text
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "[REDACTED]")
+    if secrets:
+        text = compile_secret_forms(secrets).redact(text)
     if "PRIVATE KEY-----" in text:
         text = _PEM_RE.sub("[REDACTED_PRIVATE_KEY]", text)
     if "://" in text and "@" in text:
@@ -68,3 +150,6 @@ def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
     if ("=" in text or ":" in text) and any(hint in lower for hint in _GENERIC_HINTS):
         text = _GENERIC_ASSIGN_RE.sub(_redact_generic_match, text)
     return text
+
+
+__all__ = ["CompiledSecretRedactor", "compile_secret_forms", "redact"]

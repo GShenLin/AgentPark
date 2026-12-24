@@ -85,18 +85,26 @@ class ModelRecovery:
                 self.wait(runtime, error, headers=headers)
 
     def wait(self, runtime, error: ProviderHttpError | CurlHttpError, *, headers: Mapping[str, str] | None) -> None:
+        import random
+        from src.providers.http_retry_advice import DEFAULT_MAX_RETRY_DELAY_SECONDS, extract_retry_advice
         cancel = cancel_source_from_agent(runtime)
         raise_if_cancel_requested(cancel)
         self.attempt += 1
+        advice = extract_retry_advice(error)
+        jittered = MODEL_RETRY_SECONDS * random.uniform(0.8, 1.2)
+        delay = min(
+            DEFAULT_MAX_RETRY_DELAY_SECONDS,
+            max(jittered, advice.delay_seconds) if advice.delay_seconds is not None else jittered,
+        )
         runtime._emit_retry_notice(
             error=("server_is_overloaded" if getattr(error, "provider_code", "") == "server_is_overloaded"
                    and (not error.status_code or getattr(error, "response_event_type", "")) else str(error)),
-            delay=MODEL_RETRY_SECONDS,
+            delay=delay,
             stage=MODEL_RETRY_STAGE,
             attempt=self.attempt,
             max_retries=None,
             headers=headers,
         )
-        sleep_with_cancel(MODEL_RETRY_SECONDS, cancel)
+        sleep_with_cancel(delay, cancel)
         raise_if_cancel_requested(cancel)
         runtime._record_provider_retry_started(stage=MODEL_RETRY_STAGE, attempt=self.attempt)

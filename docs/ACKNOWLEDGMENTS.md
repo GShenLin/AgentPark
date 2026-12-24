@@ -128,4 +128,39 @@ AgentPark 的演进离不开开源社区的优秀实践。我们对多款代表�
 
 ---
 
+## 9. Browser-Use (`browser-use/browser-use`)
+
+- **仓库地址**：https://github.com/browser-use/browser-use
+- **开源协议**：MIT
+- **借鉴的工程亮点**：
+  - **批量迟滞截图裁剪（Batch Hysteresis Image Pruning）**：摒弃逐轮删旧图的做法，在阈值（`PRUNE_IMAGES_AT`）内保持历史帧原地不变以最大化 LLM Prompt KV Cache 前缀命中率，超限后一次性批量裁剪保留最新 `KEEP_IMAGE_RESULTS` 帧。
+  - **Windows Job Object 进程树清理（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）**：超时或退出时原子回收子进程及其全部孙子进程，消除 Windows 僵尸进程泄漏。
+  - **交互优先的无障碍树压缩、`*` 新增控件 Diff 标记与 80/20 首尾截断**：过滤无名非交互布局壳子，标记新出现控件，并以 80% 头部 / 20% 尾部切分避免裁掉对话框底部确认按钮。
+  - **编码感知密钥脱敏（含 3 偏移 Base64 核心）与视觉图片严格归一化**：拦截 JSON/HTML/URL/Hex/反转/未对齐 Base64 密钥泄露，并妥善处理 `I;16`、`P`/`PA`、`MPO` 及透明 RGBA 铺白底转 JPEG。
+  - **WHATWG 规范 URL / 域名防绕过守卫**：防御 C0 控制符、反斜杠域混淆、`%2e%2e` 路径穿越、IDNA2008 与十六进制/八进制 IPv4 绕过。
+- **AgentPark 独立实现与演进**：
+  - 未引入外部 `browser-harness` 守护进程、云计费和 PostHog 埋点，直接将上述 5 项机制纯 Python 原生融入桌面引擎、PTC 内核、视觉工具与安全权限层。
+  - `src/providers/tool_image_input.py`、`src/ptc/kernel_worker.py`、`src/ptc/code_kernel.py`
+  - `src/computer_use/windows_uia.py`、`src/computer_use/fast_actor/prompt.py`
+  - `src/long_term_memory/privacy.py`、`src/tool/tool_result_processing.py`、`src/permissions/domain_policy.py`
+
+---
+
+## 10. Pydantic AI (`pydantic/pydantic-ai`)
+
+- **仓库地址**：https://github.com/pydantic/pydantic-ai
+- **开源协议**：MIT
+- **借鉴的工程亮点**：
+  - **跨 Provider JSON Schema 变换管线**：有界 `$defs`/`$ref` 内联（带环检测与膨胀预算上限）、RFC 6901 本地 JSON Pointer 解析（兼容 TypeScript/Zod MCP）、Gemini 可空类型列表转 `nullable: true` 与约束折叠进 `description`，以及 OpenAI/Claude 规范化与可选 `strict=True` 模式。
+  - **统一 HTTP 重试策略与 `Retry-After` / 抖动退避**：按状态码严格门控（绝不对确定性 `400`/`401`/`403`/`404` 盲目重试）、尊重 `Retry-After` / `x-should-retry: false`，并对 503 过载恢复加入抖动防惊群。
+  - **基于 JSON Schema 的工具参数预校验与 `ModelRetry` 自愈反馈**：用空 `referencing.Registry()` 防远程 `$ref` SSRF、用 `pydantic_core` Rust 线性正则引擎防 MCP 正则 ReDoS、对弱模型双重编码 JSON 字符串自动安全解包，并以紧凑字段路径错误和单工具连续重试上限引导模型自愈。
+  - **屏障式 `sequential` 工具调度与非破坏性每轮 `prepare_tools` 钩子**：将状态切换类工具作为并发执行屏障而非整批拒绝对话，并用非破坏性钩子链实现每轮动态可见性裁剪。
+- **AgentPark 独立实现与演进**：
+  - 严格遵守 AgentPark 的 `CurlHttpTransport` 网络边界，未引入 `pydantic-ai` 的第三方 SDK 封装、Durable Execution 或 22 层 Toolset 类继承，直接原生融入工具内核与 Provider 层。
+  - `src/providers/tool_schema_transform.py`、`gemini_function_runtime.py`、`openai_chat_runtime.py`、`claude_chat_runtime.py`
+  - `src/providers/provider_errors.py`、`http_retry_advice.py`、`claude_stream_runtime.py`、`gemini_agent.py`、`model_recovery.py`
+  - `src/tool/tool_arg_validation.py`、`base_tool.py`、`src/providers/tool_call_execution.py`
+
+---
+
 > 本清单将随 AgentPark 的架构研究与工程演进持续更新。
