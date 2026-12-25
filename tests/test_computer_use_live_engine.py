@@ -189,18 +189,18 @@ def test_local_reflex_bar_below_and_opening_actions():
     ])
     half_hp = np.zeros((100, 100, 4), dtype=np.uint8)
     half_hp[80:90, 10:42, :3] = 220  # 40% fill -> below 65%
-    assert watcher.evaluate(half_hp, 1.0) is None
-    assert watcher.evaluate(half_hp, 1.02) is None
-    hit = watcher.evaluate(half_hp, 1.04)
+    # 6-frame (~100ms) debounce ignores transient particle flickers before triggering.
+    for i in range(5):
+        assert watcher.evaluate(half_hp, 1.0 + i * 0.02) is None
+    hit = watcher.evaluate(half_hp, 1.10)
     assert hit is not None
     assert hit.control == 'r'
     assert hit.pause_actions_ms == 800
 
     # Black loading screen (0% fill) must NOT trigger heal.
     black = np.zeros((100, 100, 4), dtype=np.uint8)
-    assert watcher.evaluate(black, 5.0) is None
-    assert watcher.evaluate(black, 5.02) is None
-    assert watcher.evaluate(black, 5.04) is None
+    for i in range(7):
+        assert watcher.evaluate(black, 5.0 + i * 0.02) is None
 
     # Opening actions execute once before repeating combat actions start.
     clock = FakeClock(0.0)
