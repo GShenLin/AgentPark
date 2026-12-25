@@ -32,13 +32,13 @@ describe('computerUseSettings', () => {
     expect(hudBox).not.toBeNull()
     hudBox.click()
     await nextTick()
-    expect(updates.at(-1)).toMatchObject({ enable_hud: false })
+    expect(updates[updates.length - 1]).toMatchObject({ enable_hud: false })
 
     const shotBox = root.querySelector('input[name="mcp_return_screenshot_on_act"]') as HTMLInputElement
     expect(shotBox).not.toBeNull()
     shotBox.click()
     await nextTick()
-    expect(updates.at(-1)).toMatchObject({ mcp: expect.objectContaining({ return_screenshot_on_act: false }) })
+    expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ return_screenshot_on_act: false }) })
 
     app.unmount()
     root.remove()
