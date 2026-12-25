@@ -54,9 +54,11 @@ describe('ComputerUseSettingsForm', () => {
 
     expect(root.textContent).toContain('deepseek / deepseek-flash')
     expect(root.textContent).toContain('python -m src.computer_use.mcp')
-    const selects = root.querySelectorAll('select')
-    selects[0].value = 'krill'
-    selects[0].dispatchEvent(new Event('change'))
+    const providerSelect = root.querySelector('select')
+    expect(providerSelect).not.toBeNull()
+    if (!providerSelect) throw new Error('Expected provider select to render')
+    providerSelect.value = 'krill'
+    providerSelect.dispatchEvent(new Event('change'))
     await nextTick()
 
     expect(updates[0]).toMatchObject({ provider_id: 'krill', model: 'gpt-6-astra' })
@@ -65,7 +67,7 @@ describe('ComputerUseSettingsForm', () => {
     expect(mcpToggle).not.toBeNull()
     mcpToggle.click()
     await nextTick()
-    expect(updates.at(-1)).toMatchObject({ mcp: expect.objectContaining({ enabled: false }) })
+    expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ enabled: false }) })
 
     app.unmount()
     root.remove()
