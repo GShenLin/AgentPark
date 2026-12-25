@@ -83,12 +83,17 @@ class TimedAction(Contract):
 
 
 class LocalReflex(Contract):
+    name: str = Field(default='', max_length=32, description='Optional rule name for telemetry and SubPolicy.allow_reflexes.')
     region: Box = Field(description='ROI in screenshot pixels to monitor at 60Hz.')
-    trigger: Literal['red_flash', 'blue_flash', 'purple_flash', 'gold_flash', 'white_flash', 'bright_spike', 'bar_below'] = Field(
-        description='Visual trigger: flash/spike burst OR bar_below (horizontal bright bar fill < threshold).'
+    trigger: Literal[
+        'red_flash', 'blue_flash', 'purple_flash', 'gold_flash', 'white_flash',
+        'bright_spike', 'bar_below', 'luma_below',
+    ] = Field(
+        description='Visual trigger: flash/spike burst, bar_below (bar fill < threshold), or luma_below (ROI brightness < threshold).'
     )
-    threshold: float = Field(default=0.14, ge=0.002, le=0.95, description='Match ratio threshold (or bar fill threshold for bar_below).')
-    control: LiveButton = Field(description='Immediate defensive/reaction/heal control to press.')
+    threshold: float = Field(default=0.14, ge=0.002, le=0.95, description='Match ratio, bar fill, or normalized luma threshold.')
+    control: LiveButton | None = Field(default=None, description='Immediate control to press (optional when switch_mode is set).')
+    switch_mode: str | None = Field(default=None, max_length=32, description='Optional named SubPolicy in LivePolicy.modes to enter at 60Hz.')
     delay_ms: int = Field(default=0, ge=0, le=600, description='Optional ms delay after visual flash before pressing (to match parry/dodge impact timing).')
     hold_ms: int = Field(default=120, ge=40, le=800)
     cooldown_ms: int = Field(default=450, ge=150, le=8000)
@@ -103,6 +108,64 @@ class LocalReflex(Contract):
         max_length=4,
         description='Optional short counter-attack chain (relative to reflex release) run immediately after a parry/dodge.',
     )
+    gate_region: Box | None = Field(default=None, description='Optional secondary HUD bar ROI that must satisfy gate_bar_below to allow firing.')
+    gate_bar_below: float | None = Field(default=None, ge=0.0, le=1.0, description='Maximum fill ratio on gate_region required for this reflex to fire.')
+
+    @model_validator(mode='after')
+    def _validate_reflex(self) -> Self:
+        if self.control is None and not self.switch_mode:
+            raise ValueError('LocalReflex requires either control or switch_mode.')
+        if (self.gate_region is None) != (self.gate_bar_below is None):
+            raise ValueError('gate_region and gate_bar_below must be set together.')
+        return self
+
+
+class SubPolicy(Contract):
+    """Named tactical sub-policy switched into at 60Hz by a LocalReflex (e.g. burst, heal, dark_evade)."""
+
+    move: list[Literal['w', 'a', 's', 'd', 'shift']] = Field(default_factory=list, max_length=3)
+    move_ms: int | None = Field(default=None, ge=0, le=4000)
+    opening_actions: list[TimedAction] = Field(default_factory=list, max_length=4)
+    actions: list[TimedAction] = Field(default_factory=list, max_length=10)
+    repeat: bool = Field(default=True)
+    repeat_gap_ms: int = Field(default=60, ge=0, le=1000)
+    duration_ms: int | None = Field(default=None, ge=100, le=20000, description='Auto-return timeout in ms.')
+    min_duration_ms: int = Field(default=0, ge=0, le=10000, description='Minimum ms before return_when can exit.')
+    return_when: Literal['never', 'luma_above', 'bar_above'] = Field(
+        default='never',
+        description='Optional 60Hz visual exit condition returning to base policy.',
+    )
+    return_region: Box | None = Field(default=None, description='ROI for return_when (required unless return_when=="never").')
+    return_threshold: float = Field(default=0.12, ge=0.002, le=0.98)
+    return_hold_ms: int = Field(default=0, ge=0, le=5000, description='Continuous ms return_when must hold before exiting.')
+    allow_reflexes: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description='Reflex names/triggers allowed while active; empty allows all except re-entering this same mode.',
+    )
+    priority: int = Field(default=0, ge=0, le=10, description='Higher priority can preempt lower-priority active modes.')
+
+    @model_validator(mode='after')
+    def _validate_subpolicy(self) -> Self:
+        if len(set(self.move)) != len(self.move):
+            raise ValueError('move keys must be distinct.')
+        if 'w' in self.move and 's' in self.move:
+            raise ValueError('Cannot hold both w and s simultaneously.')
+        if 'a' in self.move and 'd' in self.move:
+            raise ValueError('Cannot hold both a and d simultaneously.')
+        if not self.move and self.move_ms == 0:
+            self.move_ms = None
+        if self.return_when != 'never' and self.return_region is None:
+            raise ValueError('return_region is required when return_when != "never".')
+        return self
+
+    def check_controls(self, allowed: frozenset[str]) -> None:
+        for key in self.move:
+            if key not in allowed:
+                raise ComputerUseError(f'SubPolicy movement key "{key}" is not authorized.')
+        for action in (*self.opening_actions, *self.actions):
+            if action.control not in allowed:
+                raise ComputerUseError(f'SubPolicy action control "{action.control}" is not authorized.')
 
 
 class LivePolicy(Contract):
@@ -141,12 +204,20 @@ class LivePolicy(Contract):
     )
     reflexes: list[LocalReflex] = Field(
         default_factory=list,
-        max_length=6,
-        description='Optional list of up to 6 60Hz local pixel triggers (e.g. red/blue/purple/white flash, bar_below).',
+        max_length=8,
+        description='Optional list of up to 8 60Hz local pixel triggers (flashes, bar_below, luma_below, mode switches).',
     )
     keep_reflexes: bool = Field(
         default=False,
         description='Set true to keep previously configured 60Hz reflexes without repeating them in JSON.',
+    )
+    modes: dict[str, SubPolicy] = Field(
+        default_factory=dict,
+        description='Optional named tactical SubPolicies (up to 6) entered at 60Hz via LocalReflex.switch_mode.',
+    )
+    keep_modes: bool = Field(
+        default=False,
+        description='Set true to keep previously configured named modes without repeating them in JSON.',
     )
     review_after_ms: int = Field(
         default=280,
@@ -167,6 +238,12 @@ class LivePolicy(Contract):
             self.move_ms = None
         if self.camera_ms < 40:
             self.camera_ms = 180
+        if len(self.modes) > 6:
+            raise ValueError('At most 6 named modes are allowed.')
+        if self.modes and not self.keep_modes:
+            for rfx in self.all_reflexes():
+                if rfx.switch_mode and rfx.switch_mode not in self.modes:
+                    raise ValueError(f'Reflex switch_mode "{rfx.switch_mode}" is not defined in modes.')
         return self
 
     def check_controls(self, allowed: frozenset[str]) -> None:
@@ -178,25 +255,21 @@ class LivePolicy(Contract):
         for action in (*self.opening_actions, *self.actions):
             if action.control not in allowed:
                 raise ComputerUseError(f'Action control "{action.control}" is not authorized.')
-        if self.reflex:
-            if self.reflex.control not in allowed:
-                raise ComputerUseError(f'Reflex control "{self.reflex.control}" is not authorized.')
-            for act in self.reflex.followup:
-                if act.control not in allowed:
-                    raise ComputerUseError(f'Reflex followup control "{act.control}" is not authorized.')
-        for rfx in self.reflexes:
-            if rfx.control not in allowed:
+        for rfx in self.all_reflexes():
+            if rfx.control is not None and rfx.control not in allowed:
                 raise ComputerUseError(f'Reflex control "{rfx.control}" is not authorized.')
             for act in rfx.followup:
                 if act.control not in allowed:
                     raise ComputerUseError(f'Reflex followup control "{act.control}" is not authorized.')
+        for sub in self.modes.values():
+            sub.check_controls(allowed)
 
     def all_reflexes(self) -> tuple[LocalReflex, ...]:
         items: list[LocalReflex] = []
         if self.reflex is not None:
             items.append(self.reflex)
         items.extend(self.reflexes)
-        return tuple(items[:6])
+        return tuple(items[:8])
 
 
 @dataclass
@@ -208,6 +281,8 @@ class InputSummary:
     camera_dy_sent: int = 0
     reflex_triggers: int = 0
     reflex_log: list[str] = field(default_factory=list)
+    active_mode: str = ''
+    mode_switches: list[str] = field(default_factory=list)
     player_yielded: list[str] = field(default_factory=list)
     focus_waits: int = 0
 
@@ -222,6 +297,10 @@ class InputSummary:
         if self.reflex_triggers:
             out['reflex_triggers'] = self.reflex_triggers
             out['reflex_log'] = self.reflex_log[-6:]
+        if self.active_mode:
+            out['active_mode'] = self.active_mode
+        if self.mode_switches:
+            out['mode_switches'] = self.mode_switches[-6:]
         if self.player_yielded:
             out['player_yielded'] = sorted(set(self.player_yielded))
         if self.focus_waits:

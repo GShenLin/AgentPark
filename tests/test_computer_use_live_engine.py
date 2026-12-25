@@ -23,6 +23,7 @@ from src.computer_use.realtime.contracts import (
     LIVE_ALL_CONTROLS,
     LivePolicy,
     LocalReflex,
+    SubPolicy,
     TimedAction,
     inline_schema,
 )
@@ -241,3 +242,116 @@ def test_resolve_live_controls_and_settings_validation():
     assert defaults.live_review_interval_ms == 250
     with pytest.raises(ValueError):
         ComputerUseSettings(provider_id='krill', model='')
+
+
+def test_local_reflex_luma_below_gate_and_subpolicy_modes():
+    watcher = LocalReflexWatcher((100, 100))
+    burst_mode = SubPolicy(
+        move=['w'],
+        opening_actions=[TimedAction(control='ctrl', at_ms=0, duration_ms=50)],
+        actions=[TimedAction(control='f', at_ms=0, duration_ms=50)],
+        repeat=True,
+        repeat_gap_ms=20,
+        duration_ms=4000,
+        min_duration_ms=500,
+        return_when='bar_above',
+        return_region=Box(x=10, y=5, width=80, height=5),
+        return_threshold=0.85,
+        allow_reflexes=['qte'],
+        priority=5,
+    )
+    dark_mode = SubPolicy(
+        move=['s', 'd'],
+        actions=[TimedAction(control='shift', at_ms=0, duration_ms=50)],
+        repeat=True,
+        repeat_gap_ms=40,
+        return_when='luma_above',
+        return_region=Box(x=0, y=0, width=100, height=100),
+        return_threshold=0.12,
+        return_hold_ms=200,
+        priority=2,
+    )
+    policy = LivePolicy(
+        move=['w', 'd'],
+        actions=[TimedAction(control='mouse_right', at_ms=0, duration_ms=60)],
+        repeat=True,
+        repeat_gap_ms=40,
+        reflexes=[
+            LocalReflex(
+                name='dark',
+                region=Box(x=0, y=0, width=100, height=100),
+                trigger='luma_below',
+                threshold=0.10,
+                switch_mode='dark_evade',
+                cooldown_ms=500,
+            ),
+            LocalReflex(
+                name='shatter',
+                region=Box(x=10, y=0, width=80, height=5),
+                trigger='red_flash',
+                threshold=0.25,
+                switch_mode='burst',
+                gate_region=Box(x=10, y=5, width=80, height=5),
+                gate_bar_below=0.35,
+                cooldown_ms=1000,
+            ),
+        ],
+        modes={'dark_evade': dark_mode, 'burst': burst_mode},
+    )
+    watcher.configure(policy.all_reflexes())
+
+    # 1. Pitch-black loading screen (< 0.015) must NOT trigger luma_below.
+    pitch_black = np.zeros((100, 100, 4), dtype=np.uint8)
+    for i in range(5):
+        assert watcher.evaluate(pitch_black, 0.1 + i * 0.02) is None
+
+    # 2. Dim dark arena (~0.07 luma) triggers luma_below after 3 frames.
+    dim = np.full((100, 100, 4), 18, dtype=np.uint8)
+    assert watcher.evaluate(dim, 1.00) is None
+    assert watcher.evaluate(dim, 1.02) is None
+    dark_hit = watcher.evaluate(dim, 1.04)
+    assert dark_hit is not None
+    assert dark_hit.switch_mode == 'dark_evade'
+
+    # 3. check_mode_return holds return_when='luma_above' for return_hold_ms before exiting.
+    bright = np.full((100, 100, 4), 60, dtype=np.uint8)
+    assert watcher.check_mode_return(dark_mode, dim, 1.10, 1.04) is None
+    assert watcher.check_mode_return(dark_mode, bright, 1.20, 1.04) is None
+    assert watcher.check_mode_return(dark_mode, bright, 1.30, 1.04) is None
+    assert watcher.check_mode_return(dark_mode, bright, 1.42, 1.04) == 'luma_above'
+
+    # 4. gate_bar_below blocks red_flash when posture bar is full, allows when empty.
+    arm_frame = np.full((100, 100, 4), 60, dtype=np.uint8)
+    assert watcher.evaluate(arm_frame, 2.00) is None
+    blocked_red = arm_frame.copy()
+    blocked_red[0:5, 10:90, 2] = 240
+    blocked_red[0:5, 10:90, :2] = 10
+    blocked_red[5:10, 10:90, :3] = 220
+    assert watcher.evaluate(blocked_red, 2.02) is None
+
+    open_red = blocked_red.copy()
+    open_red[5:10, 10:90, :3] = 10
+    shatter_hit = watcher.evaluate(open_red, 2.04)
+    assert shatter_hit is not None
+    assert shatter_hit.switch_mode == 'burst'
+
+    # 5. InputDriver enter_mode / exit_mode + inline_schema validation.
+    clock = FakeClock(0.0)
+    dev = FakeReflexDevice()
+    driver = InputDriver(dev, Box(x=0, y=0, width=960, height=540), frozenset(LIVE_ALL_CONTROLS), clock=clock)
+    driver.apply_policy(policy)
+    driver.enter_mode('burst', burst_mode, shatter_hit)
+    assert driver.active_mode_name == 'burst'
+    for _ in range(12):
+        driver.tick()
+        clock.advance(0.01)
+    assert ('ctrl', True) in dev.events
+    driver.exit_mode('bar_above')
+    assert driver.active_mode_name == ''
+    summary = driver.harvest_summary()
+    assert 'enter:burst' in summary.mode_switches
+    assert 'exit:burst(bar_above)' in summary.mode_switches
+
+    # Ensure flat inline_schema resolves SubPolicy cleanly with no $ref left.
+    schema = inline_schema(LiveDecision)
+    assert '$ref' not in str(schema)

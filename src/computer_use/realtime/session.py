@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import io
 import threading
 from time import perf_counter, sleep
-from typing import Any
+from typing import Any, Callable
 
 from PIL import Image
 
@@ -60,6 +60,7 @@ class LiveGameSession:
         cancel: Any,
         *,
         pause_token: HumanInterruptToken | None = None,
+        on_frame: Callable[[Frame], None] | None = None,
     ) -> None:
         self.backend = backend
         self.window = dict(window)
@@ -67,6 +68,7 @@ class LiveGameSession:
         self.allowed_controls = allowed_controls
         self.cancel = cancel
         self.pause_token = pause_token
+        self._on_frame = on_frame
         self.area = Box(x=0, y=0, width=observation.image_width, height=observation.image_height)
 
         self._lock = threading.Lock()
@@ -123,6 +125,7 @@ class LiveGameSession:
             self._policy_version += 1
             if not policy.keep_reflexes:
                 self._reflex.configure(policy.all_reflexes())
+            self._reflex.reset_mode_return()
             return self._policy_version
 
     def wait_for_frame(self, after_seq: int = 0, timeout_sec: float = 2.0) -> CapturedView:
@@ -173,19 +176,49 @@ class LiveGameSession:
                     if capture_token.is_triggered:
                         raise ComputerUseError(capture_token.detail or 'WGC capture stopped.')
 
-                    # 1. Drain latest WGC frame (non-blocking) and run 60Hz local reflex check.
+                    # 1. Drain latest WGC frame (non-blocking) and run 60Hz mode-return + local reflex check.
                     frame = stream.frames.take(timeout=0.0)
                     if frame is not None:
                         with self._frame_cond:
                             self._latest_frame = frame
                             self._frame_cond.notify_all()
+                        if self._on_frame is not None:
+                            try:
+                                self._on_frame(frame)
+                            except Exception:
+                                pass
                         if not self.focus_paused:
-                            hit = self._reflex.evaluate(frame.pixels, perf_counter())
-                            if hit is not None:
-                                try:
-                                    driver.trigger_reflex(hit)
-                                except ForegroundLost:
-                                    self._enter_focus_wait(driver)
+                            now_rfx = perf_counter()
+                            try:
+                                if driver.active_mode is not None:
+                                    reason = self._reflex.check_mode_return(
+                                        driver.active_mode,
+                                        frame.pixels,
+                                        now_rfx,
+                                        driver.active_mode_since,
+                                    )
+                                    if reason is not None:
+                                        driver.exit_mode(reason)
+                                        self._reflex.reset_mode_return()
+                                cur_mode = driver.active_mode
+                                allowed_names = frozenset(cur_mode.allow_reflexes) if (cur_mode and cur_mode.allow_reflexes) else None
+                                exclude_mode = driver.active_mode_name or None
+                                hit = self._reflex.evaluate(
+                                    frame.pixels,
+                                    now_rfx,
+                                    allowed_names=allowed_names,
+                                    exclude_mode=exclude_mode,
+                                )
+                                if hit is not None:
+                                    if hit.switch_mode and hit.switch_mode in driver.base_modes:
+                                        target_sub = driver.base_modes[hit.switch_mode]
+                                        if cur_mode is None or target_sub.priority >= cur_mode.priority:
+                                            driver.enter_mode(hit.switch_mode, target_sub, hit)
+                                            self._reflex.reset_mode_return()
+                                    else:
+                                        driver.trigger_reflex(hit)
+                            except ForegroundLost:
+                                self._enter_focus_wait(driver)
 
                     # 2. Respect explicit user pause.
                     if self.pause_token is not None and self.pause_token.is_paused:

@@ -14,6 +14,7 @@ from .contracts import (
     LivePolicy,
     LocalReflex,
     ReflexDevice,
+    SubPolicy,
     TimedAction,
     inline_schema,
 )
@@ -43,6 +44,7 @@ __all__ = [
     'MAX_FRAME_AGE',
     'ReflexDevice',
     'ReflexHit',
+    'SubPolicy',
     'TimedAction',
     'WgcStream',
     'encode_frame_jpeg',
