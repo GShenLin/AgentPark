@@ -14,12 +14,24 @@ function makeSettings(overrides: Record<string, unknown> = {}) {
     use_websocket: true,
     stream_steps: true,
     live_review_interval_ms: 250,
+    mcp: {
+      enabled: true,
+      server_name: 'agentpark-computer-use',
+      default_image_profile: 'fast',
+      max_image_width: 960,
+      jpeg_quality: 74,
+      return_screenshot_on_act: true,
+      idle_session_timeout_sec: 300,
+      default_record_fps: 30,
+      default_record_width: 1280,
+      allowed_controls: 'all',
+    },
     ...overrides,
   }
 }
 
 describe('ComputerUseSettingsForm', () => {
-  it('renders streamlined actor and execution controls and updates provider/model', async () => {
+  it('renders streamlined actor, execution, and MCP controls and updates settings', async () => {
     const updates: Record<string, unknown>[] = []
     const root = document.createElement('div')
     document.body.appendChild(root)
@@ -28,6 +40,12 @@ describe('ComputerUseSettingsForm', () => {
         data: makeSettings(),
         providers: [{ id: 'krill', models: ['gpt-6-astra', 'gpt-6-sol'] } as any],
         automatic: { provider_id: 'deepseek', model: 'deepseek-flash' },
+        mcpEndpoint: {
+          server_name: 'agentpark-computer-use',
+          command: 'python',
+          args: ['-m', 'src.computer_use.mcp'],
+          cwd: 'C:/Project/AgentPark',
+        },
         'onUpdate:data': (next: Record<string, unknown>) => updates.push(next),
       }),
     })
@@ -35,12 +53,20 @@ describe('ComputerUseSettingsForm', () => {
     await nextTick()
 
     expect(root.textContent).toContain('deepseek / deepseek-flash')
+    expect(root.textContent).toContain('python -m src.computer_use.mcp')
     const selects = root.querySelectorAll('select')
     selects[0].value = 'krill'
     selects[0].dispatchEvent(new Event('change'))
     await nextTick()
 
     expect(updates[0]).toMatchObject({ provider_id: 'krill', model: 'gpt-6-astra' })
+
+    const mcpToggle = root.querySelector('input[name="mcp_enabled"]') as HTMLInputElement
+    expect(mcpToggle).not.toBeNull()
+    mcpToggle.click()
+    await nextTick()
+    expect(updates.at(-1)).toMatchObject({ mcp: expect.objectContaining({ enabled: false }) })
+
     app.unmount()
     root.remove()
   })

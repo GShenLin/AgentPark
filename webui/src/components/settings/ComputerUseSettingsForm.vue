@@ -13,10 +13,13 @@ const props = defineProps<{
   data: Record<string, unknown>
   providers: ProviderInfo[]
   automatic?: SettingsDocument['automatic_actor']
+  mcpEndpoint?: SettingsDocument['mcp_endpoint']
 }>()
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const imageProfiles = ['fast', 'balanced', 'high']
+const controlPolicies = ['all', 'keyboard_mouse_safe']
 const msg = (key: string) => t('computerUse.' + key)
 const providerId = computed(() => String(props.data.provider_id ?? ''))
 const modelId = computed(() => String(props.data.model ?? ''))
@@ -24,8 +27,29 @@ const availableModels = computed(() => providerModelIds(props.providers.find(p =
 const missingProvider = computed(() => !!providerId.value && !props.providers.some(p => p.id === providerId.value))
 const missingModel = computed(() => !!modelId.value && availableModels.value.length > 0 && !availableModels.value.includes(modelId.value))
 
+const mcpData = computed<Record<string, unknown>>(() => {
+  const raw = props.data.mcp
+  return {
+    enabled: true,
+    server_name: 'agentpark-computer-use',
+    default_image_profile: 'fast',
+    max_image_width: 960,
+    jpeg_quality: 74,
+    return_screenshot_on_act: true,
+    idle_session_timeout_sec: 300,
+    default_record_fps: 30,
+    default_record_width: 1280,
+    allowed_controls: 'all',
+    ...(raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}),
+  }
+})
+
 function update(key: string, value: unknown) {
   emit('update:data', { ...props.data, [key]: value })
+}
+
+function updateMcp(key: string, value: unknown) {
+  emit('update:data', { ...props.data, mcp: { ...mcpData.value, [key]: value } })
 }
 
 function selectProvider(nextProvider: string) {
@@ -117,6 +141,104 @@ function selectProvider(nextProvider: string) {
         <label v-for="key in ['enable_hud', 'use_websocket', 'stream_steps']" :key="key" class="toggle-header">
           <FormCheckbox :name="key" :model-value="data[key] === true" @update:model-value="update(key, $event)" />
           {{ msg(key) }}
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h2>{{ msg('mcp_section') }}</h2>
+      <p v-if="mcpEndpoint" class="route">
+        {{ msg('mcp_command') }} · {{ mcpEndpoint.command }} {{ mcpEndpoint.args.join(' ') }}
+      </p>
+      <div class="toggles">
+        <label class="toggle-header">
+          <FormCheckbox name="mcp_enabled" :model-value="mcpData.enabled === true" @update:model-value="updateMcp('enabled', $event)" />
+          {{ msg('mcp_enabled') }}
+        </label>
+        <label class="toggle-header">
+          <FormCheckbox
+            name="mcp_return_screenshot_on_act"
+            :model-value="mcpData.return_screenshot_on_act === true"
+            @update:model-value="updateMcp('return_screenshot_on_act', $event)"
+          />
+          {{ msg('mcp_return_screenshot_on_act') }}
+        </label>
+      </div>
+      <div class="form-grid">
+        <label>{{ msg('mcp_server_name') }}
+          <FormTextInput
+            name="mcp_server_name"
+            :model-value="String(mcpData.server_name ?? 'agentpark-computer-use')"
+            @update:model-value="updateMcp('server_name', String($event).trim() || 'agentpark-computer-use')"
+          />
+        </label>
+        <label>{{ msg('mcp_default_image_profile') }}
+          <FormSelect
+            name="mcp_default_image_profile"
+            :model-value="String(mcpData.default_image_profile ?? 'fast')"
+            @change="updateMcp('default_image_profile', $event)"
+          >
+            <option v-for="p in imageProfiles" :key="p" :value="p">{{ p }}</option>
+          </FormSelect>
+        </label>
+        <label>{{ msg('mcp_allowed_controls') }}
+          <FormSelect
+            name="mcp_allowed_controls"
+            :model-value="String(mcpData.allowed_controls ?? 'all')"
+            @change="updateMcp('allowed_controls', $event)"
+          >
+            <option v-for="c in controlPolicies" :key="c" :value="c">{{ c }}</option>
+          </FormSelect>
+        </label>
+        <label>{{ msg('mcp_max_image_width') }}
+          <FormTextInput
+            type="number"
+            name="mcp_max_image_width"
+            min="320"
+            max="1920"
+            :model-value="String(mcpData.max_image_width ?? 960)"
+            @update:model-value="updateMcp('max_image_width', Math.min(1920, Math.max(320, Number($event) || 960)))"
+          />
+        </label>
+        <label>{{ msg('mcp_jpeg_quality') }}
+          <FormTextInput
+            type="number"
+            name="mcp_jpeg_quality"
+            min="40"
+            max="95"
+            :model-value="String(mcpData.jpeg_quality ?? 74)"
+            @update:model-value="updateMcp('jpeg_quality', Math.min(95, Math.max(40, Number($event) || 74)))"
+          />
+        </label>
+        <label>{{ msg('mcp_idle_session_timeout_sec') }}
+          <FormTextInput
+            type="number"
+            name="mcp_idle_session_timeout_sec"
+            min="30"
+            max="3600"
+            :model-value="String(mcpData.idle_session_timeout_sec ?? 300)"
+            @update:model-value="updateMcp('idle_session_timeout_sec', Math.min(3600, Math.max(30, Number($event) || 300)))"
+          />
+        </label>
+        <label>{{ msg('mcp_default_record_fps') }}
+          <FormTextInput
+            type="number"
+            name="mcp_default_record_fps"
+            min="10"
+            max="60"
+            :model-value="String(mcpData.default_record_fps ?? 30)"
+            @update:model-value="updateMcp('default_record_fps', Math.min(60, Math.max(10, Number($event) || 30)))"
+          />
+        </label>
+        <label>{{ msg('mcp_default_record_width') }}
+          <FormTextInput
+            type="number"
+            name="mcp_default_record_width"
+            min="640"
+            max="1920"
+            :model-value="String(mcpData.default_record_width ?? 1280)"
+            @update:model-value="updateMcp('default_record_width', Math.min(1920, Math.max(640, Number($event) || 1280)))"
+          />
         </label>
       </div>
     </section>

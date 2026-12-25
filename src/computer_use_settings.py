@@ -10,6 +10,21 @@ from src.local_model_bindings import model_path
 FILENAME = 'computer-use.local.json'
 
 
+class ComputerUseMcpSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
+
+    enabled: bool = True
+    server_name: str = Field(default='agentpark-computer-use', min_length=1, max_length=64)
+    default_image_profile: Literal['fast', 'balanced', 'high'] = 'fast'
+    max_image_width: int = Field(default=960, ge=320, le=1920)
+    jpeg_quality: int = Field(default=74, ge=40, le=95)
+    return_screenshot_on_act: bool = True
+    idle_session_timeout_sec: int = Field(default=300, ge=30, le=3600)
+    default_record_fps: int = Field(default=30, ge=10, le=60)
+    default_record_width: int = Field(default=1280, ge=640, le=1920)
+    allowed_controls: Literal['all', 'keyboard_mouse_safe'] = 'all'
+
+
 class ComputerUseSettings(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
 
@@ -22,6 +37,7 @@ class ComputerUseSettings(BaseModel):
     use_websocket: bool = True
     stream_steps: bool = True
     live_review_interval_ms: int = Field(default=250, ge=100, le=2000)
+    mcp: ComputerUseMcpSettings = Field(default_factory=ComputerUseMcpSettings)
 
     @model_validator(mode='after')
     def _check_provider_pair(self) -> ComputerUseSettings:

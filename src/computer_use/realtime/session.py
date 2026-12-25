@@ -61,6 +61,8 @@ class LiveGameSession:
         *,
         pause_token: HumanInterruptToken | None = None,
         on_frame: Callable[[Frame], None] | None = None,
+        max_encode_width: int = _MAX_ENCODE_WIDTH,
+        jpeg_quality: int = _JPEG_QUALITY,
     ) -> None:
         self.backend = backend
         self.window = dict(window)
@@ -69,6 +71,8 @@ class LiveGameSession:
         self.cancel = cancel
         self.pause_token = pause_token
         self._on_frame = on_frame
+        self._max_encode_width = max(320, int(max_encode_width))
+        self._jpeg_quality = max(40, min(95, int(jpeg_quality)))
         self.area = Box(x=0, y=0, width=observation.image_width, height=observation.image_height)
 
         self._lock = threading.Lock()
@@ -84,9 +88,9 @@ class LiveGameSession:
         self._driver: InputDriver | None = None
         self._stream: WgcStream | None = None
         w, h = observation.image_width, observation.image_height
-        if w > _MAX_ENCODE_WIDTH:
-            scale = _MAX_ENCODE_WIDTH / float(w)
-            enc_size = (_MAX_ENCODE_WIDTH, max(1, int(round(h * scale))))
+        if w > self._max_encode_width:
+            scale = self._max_encode_width / float(w)
+            enc_size = (self._max_encode_width, max(1, int(round(h * scale))))
         else:
             enc_size = (w, h)
         self._reflex = LocalReflexWatcher(enc_size)
@@ -149,7 +153,11 @@ class LiveGameSession:
                 self._check_error_unlocked()
                 raise CancellationRequested('Live game session stopped.')
 
-        b64, width, height = encode_frame_jpeg(frame.pixels)
+        b64, width, height = encode_frame_jpeg(
+            frame.pixels,
+            max_width=self._max_encode_width,
+            quality=self._jpeg_quality,
+        )
         at_ms = max(0, round((frame.captured - self._origin) * 1000))
         return CapturedView(
             seq=frame.seq,

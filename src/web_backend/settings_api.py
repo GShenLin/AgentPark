@@ -136,9 +136,20 @@ class SettingsApiDomain(DomainBase):
 
     def _settings_runtime_metadata(self, section: str, payload: dict) -> dict:
         if section == "computer-use":
+            import sys
             from src.computer_use.fast_actor.runtime import resolve_default_fast_vision
             provider, model = resolve_default_fast_vision()
-            return {"automatic_actor": {"provider_id": provider, "model": model}}
+            mcp_cfg = payload.get("mcp") if isinstance(payload.get("mcp"), dict) else {}
+            server_name = str(mcp_cfg.get("server_name") or "agentpark-computer-use")
+            return {
+                "automatic_actor": {"provider_id": provider, "model": model},
+                "mcp_endpoint": {
+                    "server_name": server_name,
+                    "command": sys.executable,
+                    "args": ["-m", "src.computer_use.mcp"],
+                    "cwd": workspace_settings.get_workspace_root(),
+                },
+            }
         if section == "group":
             return {"group_defaults": GroupSettings().model_dump()}
         if section == "toolsets":

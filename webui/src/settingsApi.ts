@@ -13,6 +13,7 @@ export type SettingsSectionInfo = {
 
 export type SettingsDocument = {
   automatic_actor?: { provider_id: string; model: string }
+  mcp_endpoint?: { server_name: string; command: string; args: string[]; cwd: string }
   embedded_android?: boolean
   provider_ids?: string[]
   tool_catalog?: ToolDefinition[]
