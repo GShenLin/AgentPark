@@ -244,11 +244,11 @@ class ComputerUseService:
         if not isinstance(stop_on_window_change, bool):
             raise ComputerUseError('stop_on_window_change must be a boolean')
         refresh_options = dict(observation.options)
-        for override_key in ('image_profile', 'settle_mode', 'settle_ms', 'include_related'):
+        for override_key in ('image_profile', 'include_screenshot', 'settle_mode', 'settle_ms', 'include_related'):
             if override_key in args and args[override_key] is not None:
                 refresh_options[override_key] = args[override_key]
         # Validate any overridden observation options before dispatching input.
-        observation_options(refresh_options)
+        observation_options(refresh_options, allow_empty=True)
 
         if any(step['action'] in TIMED_ACTIONS for step in steps):
             include_history = args.get('include_history', True)

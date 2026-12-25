@@ -17,6 +17,7 @@ CONVERSATION_IMAGE_SOURCE_KINDS = frozenset({
     "local_image",
     "computer_use_state",
     "computer_use_roi",
+    "mcp_image",
 })
 
 _EXT_BY_MIME = {
@@ -235,6 +236,21 @@ def _inject_saved_paths(cleaned_result: Any, saved_paths: dict[int, str]) -> Any
         data["roi"] = {**data["roi"], "image_path": saved_paths[0]}
         data["image_path"] = saved_paths[0]
         modified = True
+    elif isinstance(data.get("content"), list):
+        updated_content = []
+        img_index = 0
+        for item in data["content"]:
+            if isinstance(item, dict) and str(item.get("type") or "") == "image":
+                if img_index in saved_paths:
+                    updated_content.append({**item, "image_path": saved_paths[img_index]})
+                    modified = True
+                else:
+                    updated_content.append(item)
+                img_index += 1
+            else:
+                updated_content.append(item)
+        if modified:
+            data["content"] = updated_content
 
     if not modified:
         return cleaned_result

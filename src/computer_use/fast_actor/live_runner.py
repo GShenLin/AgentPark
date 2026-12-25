@@ -10,7 +10,7 @@ from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested, sleep_with_cancel
 from ..contracts import ComputerUseError
 from ..human_guard import HumanInterruptToken
-from ..realtime.contracts import LIVE_ALL_CONTROLS, LivePolicy
+from ..realtime.contracts import LIVE_ALL_CONTROLS, LIVE_KEYS, LIVE_MOUSE_BUTTONS, LivePolicy
 from ..realtime.session import CapturedView, LiveGameSession
 from ..service import ComputerUseService
 from .contracts import (
@@ -41,18 +41,52 @@ def _match_game_window(windows: list[dict[str, Any]], hint: str) -> dict[str, An
     raise ComputerUseError('No foreground game window found; specify window_hint.')
 
 
+_LIVE_CONTROL_GROUPS: dict[str, tuple[str, ...]] = {
+    'all': LIVE_ALL_CONTROLS,
+    'keyboard': LIVE_KEYS,
+    'mouse': (*LIVE_MOUSE_BUTTONS, 'move_relative'),
+}
+_LIVE_CONTROL_ALIASES: dict[str, str] = {
+    'escape': 'esc',
+    'return': 'enter',
+    'control': 'ctrl',
+    'lmb': 'mouse_left',
+    'left_click': 'mouse_left',
+    'rmb': 'mouse_right',
+    'right_click': 'mouse_right',
+    'mmb': 'mouse_middle',
+    'middle_click': 'mouse_middle',
+}
+
+
 def resolve_live_controls(controls: Any) -> tuple[str, ...]:
-    if controls == 'all':
+    if controls is None:
         return LIVE_ALL_CONTROLS
+    if isinstance(controls, str):
+        key = controls.strip().lower()
+        if key in _LIVE_CONTROL_GROUPS:
+            return _LIVE_CONTROL_GROUPS[key]
+        controls = [controls]
     if not isinstance(controls, (list, tuple)) or not controls:
-        raise ComputerUseError('controls must be "all" or a non-empty list of valid game controls.')
+        raise ComputerUseError('controls must be "all", "keyboard", "mouse", or a non-empty list of valid game controls.')
     allowed_set = set(LIVE_ALL_CONTROLS)
     clean: list[str] = []
-    for item in controls:
-        if not isinstance(item, str) or item not in allowed_set:
-            raise ComputerUseError(f'Unsupported live control: {item!r}.')
-        if item not in clean:
-            clean.append(item)
+    for raw in controls:
+        if not isinstance(raw, str):
+            raise ComputerUseError(f'Unsupported live control: {raw!r}.')
+        key = raw.strip().lower()
+        if key in _LIVE_CONTROL_GROUPS:
+            for item in _LIVE_CONTROL_GROUPS[key]:
+                if item not in clean:
+                    clean.append(item)
+            continue
+        mapped = _LIVE_CONTROL_ALIASES.get(key, key)
+        if mapped not in allowed_set:
+            raise ComputerUseError(
+                f'Unsupported live control: {raw!r}. Valid values: "all", "keyboard", "mouse", or keys in {list(LIVE_ALL_CONTROLS)}.'
+            )
+        if mapped not in clean:
+            clean.append(mapped)
     return tuple(clean)
 
 

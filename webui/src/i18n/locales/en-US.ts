@@ -609,7 +609,6 @@ const enUS: LocaleDefinition = {
     'computerUse.stream_steps': 'Stream desktop steps',
     'computerUse.mcp_section': 'Thin MCP Server (ACP & External Tools)',
     'computerUse.mcp_command': 'Stdio command',
-    'computerUse.mcp_enabled': 'Enable thin Computer Use MCP server',
     'computerUse.mcp_return_screenshot_on_act': 'Return inline screenshot after cu_act',
     'computerUse.mcp_server_name': 'MCP server name',
     'computerUse.mcp_default_image_profile': 'Default screenshot profile',

@@ -609,7 +609,6 @@ const zhCN: LocaleDefinition = {
     'computerUse.stream_steps': '流式执行桌面步骤',
     'computerUse.mcp_section': '极薄 MCP 服务（ACP 与外部工具通用入口）',
     'computerUse.mcp_command': 'Stdio 启动命令',
-    'computerUse.mcp_enabled': '启用极薄 Computer Use MCP 服务',
     'computerUse.mcp_return_screenshot_on_act': '执行 cu_act 后默认内联返回结果截屏',
     'computerUse.mcp_server_name': 'MCP 服务名称',
     'computerUse.mcp_default_image_profile': '默认截屏画质档位',

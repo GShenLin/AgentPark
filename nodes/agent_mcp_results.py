@@ -72,7 +72,8 @@ def compact_mcp_tool_result(
         return result
     text = _tool_result_text(result)
     limit = _mcp_tool_result_max_chars(server.config)
-    if len(text) <= limit:
+    measured_chars = _measure_text_chars_excluding_inline_images(text)
+    if measured_chars <= limit:
         return result
 
     payload = {
@@ -81,7 +82,7 @@ def compact_mcp_tool_result(
         "server": server.name,
         "tool": remote_tool_name,
         "function_name": function_name,
-        "original_result_chars": len(text),
+        "original_result_chars": measured_chars,
         "result_chars_limit": limit,
         "instruction": (
             "The MCP tool returned more data than this node can safely submit to the model. "
@@ -93,10 +94,39 @@ def compact_mcp_tool_result(
         server=server.name,
         remote_tool_name=remote_tool_name,
         function_name=function_name,
-        original_result_chars=len(text),
+        original_result_chars=measured_chars,
         limit=limit,
     )
     return build_success_result(json.dumps(payload, ensure_ascii=False))
+
+
+def _measure_text_chars_excluding_inline_images(text: str) -> int:
+    """Measure MCP payload text length without penalizing inline image base64 blocks."""
+    raw = str(text or "")
+    if not raw or '"image"' not in raw:
+        return len(raw)
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return len(raw)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("content"), list):
+        return len(raw)
+    has_image = False
+    sanitized_content = []
+    for item in parsed["content"]:
+        if (
+            isinstance(item, dict)
+            and str(item.get("type") or "") == "image"
+            and isinstance(item.get("data"), str)
+            and item["data"].strip()
+        ):
+            has_image = True
+            sanitized_content.append({**item, "data": "<base64_image_data_truncated>"})
+        else:
+            sanitized_content.append(item)
+    if not has_image:
+        return len(raw)
+    return len(json.dumps({**parsed, "content": sanitized_content}, ensure_ascii=False))
 
 
 def _tool_result_text(result: Any) -> str:

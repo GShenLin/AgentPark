@@ -236,6 +236,13 @@ def _exposed_toolset_mcp_servers() -> dict[str, dict]:
     return servers
 
 
+def _computer_use_mcp_servers() -> dict[str, dict]:
+    from src.computer_use.mcp.server import build_computer_use_stdio_mcp_config
+
+    server_name, config = build_computer_use_stdio_mcp_config()
+    return {server_name: config}
+
+
 def _read_mcp_server_config(settings: dict | None = None) -> dict[str, dict]:
     raw_settings = settings if isinstance(settings, dict) else load_workspace_settings()
     servers: dict[str, dict] = {}
@@ -248,6 +255,10 @@ def _read_mcp_server_config(settings: dict | None = None) -> dict[str, dict]:
         for server_name, config in _exposed_toolset_mcp_servers().items():
             if server_name in servers:
                 raise McpServerLoadError(f"conflicting MCP server name with exposed toolset: {server_name}")
+            servers[server_name] = config
+        for server_name, config in _computer_use_mcp_servers().items():
+            if server_name in servers:
+                raise McpServerLoadError(f"conflicting MCP server name with built-in Computer Use MCP: {server_name}")
             servers[server_name] = config
     return servers
 

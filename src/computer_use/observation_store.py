@@ -54,6 +54,7 @@ class ObservationStore:
                 owner, window, options, cancel, pointer_feedback,
                 pre_thumbnail=pre_thumbnail,
                 previous_transient_ids=previous_transient_ids,
+                allow_empty=True,
             )
         except CancellationRequested:
             raise
@@ -81,11 +82,12 @@ class ObservationStore:
         *,
         pre_thumbnail=None,
         previous_transient_ids=(),
+        allow_empty: bool = False,
     ):
         for token, item in list(self.entries.items()):
             if item.owner == owner:
                 del self.entries[token]
-        options = observation_options(args)
+        options = observation_options(args, allow_empty=allow_empty)
         result, observations = collect_observations(
             self.backend, owner, window, options, cancel,
             clock=self.clock,

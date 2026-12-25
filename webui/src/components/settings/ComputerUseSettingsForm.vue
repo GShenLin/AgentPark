@@ -18,7 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const imageProfiles = ['fast', 'balanced', 'high']
+const imageProfiles = ['fast', 'balanced', 'crisp']
 const controlPolicies = ['all', 'keyboard_mouse_safe']
 const msg = (key: string) => t('computerUse.' + key)
 const providerId = computed(() => String(props.data.provider_id ?? ''))
@@ -30,7 +30,6 @@ const missingModel = computed(() => !!modelId.value && availableModels.value.len
 const mcpData = computed<Record<string, unknown>>(() => {
   const raw = props.data.mcp
   return {
-    enabled: true,
     server_name: 'agentpark-computer-use',
     default_image_profile: 'fast',
     max_image_width: 960,
@@ -151,10 +150,6 @@ function selectProvider(nextProvider: string) {
         {{ msg('mcp_command') }} · {{ mcpEndpoint.command }} {{ mcpEndpoint.args.join(' ') }}
       </p>
       <div class="toggles">
-        <label class="toggle-header">
-          <FormCheckbox name="mcp_enabled" :model-value="mcpData.enabled === true" @update:model-value="updateMcp('enabled', $event)" />
-          {{ msg('mcp_enabled') }}
-        </label>
         <label class="toggle-header">
           <FormCheckbox
             name="mcp_return_screenshot_on_act"

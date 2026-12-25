@@ -124,6 +124,13 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
                     {**result_data, 'roi': {**roi, 'base64_image': '<base64_image_data_truncated>'}},
                     ensure_ascii=False,
                 )
+            elif _has_mcp_inline_image(result_data):
+                sanitized_content, mcp_images = _extract_mcp_inline_images(result_data)
+                images.extend(mcp_images)
+                cleaned_result = json.dumps(
+                    {**result_data, 'content': sanitized_content},
+                    ensure_ascii=False,
+                )
             elif "base64_image" in result_data:
                 original_base64 = result_data["base64_image"]
                 mime_type = str(result_data.get("mime_type") or "image/png").strip() or "image/png"
@@ -172,6 +179,89 @@ def process_tool_result_outcome(tool_result: Any) -> ToolResultProcessingOutcome
 def process_tool_result(tool_result: Any) -> tuple[Any, tuple[dict[str, Any], ...]]:
     outcome = process_tool_result_outcome(tool_result)
     return outcome.cleaned_result, outcome.images
+
+
+def _is_mcp_image_block(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and str(item.get("type") or "") == "image"
+        and isinstance(item.get("data"), str)
+        and bool(item["data"].strip())
+    )
+
+
+def _has_mcp_inline_image(result_data: dict[str, Any]) -> bool:
+    content = result_data.get("content")
+    return isinstance(content, list) and any(_is_mcp_image_block(item) for item in content)
+
+
+def _parse_mcp_text_metadata(content: list[Any]) -> dict[str, Any]:
+    for item in content:
+        if isinstance(item, dict) and str(item.get("type") or "") == "text":
+            raw_text = str(item.get("text") or "").strip()
+            if raw_text.startswith("{"):
+                try:
+                    parsed = json.loads(raw_text)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+    return {}
+
+
+def _extract_mcp_inline_images(result_data: dict[str, Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    content = result_data["content"]
+    meta = _parse_mcp_text_metadata(content)
+    raw_window = meta.get("window")
+    window_title = (
+        str(raw_window.get("title") or "").strip()
+        if isinstance(raw_window, dict)
+        else (str(raw_window).strip() if isinstance(raw_window, str) else "")
+    )
+    if len(window_title) > 60:
+        window_title = window_title[:57] + "..."
+    width = meta.get("width") if isinstance(meta.get("width"), int) else None
+    height = meta.get("height") if isinstance(meta.get("height"), int) else None
+    is_desktop_frame = bool(
+        meta.get("observation_id")
+        or raw_window is not None
+        or (meta.get("session_id") and meta.get("seq") is not None)
+    )
+
+    sanitized_content: list[Any] = []
+    extracted: list[dict[str, Any]] = []
+    for item in content:
+        if not _is_mcp_image_block(item):
+            sanitized_content.append(item)
+            continue
+        encoded = item["data"].strip()
+        raw_mime = str(item.get("mimeType") or item.get("mime_type") or "image/png")
+        mime_type = raw_mime.split(";")[0].strip().lower() or "image/png"
+        idx = len(extracted)
+        dims = f"{width}x{height}" if (idx == 0 and width and height) else ""
+        caption_parts = [part for part in (window_title if idx == 0 else "", f"({dims})" if dims else "") if part]
+        caption = " ".join(caption_parts)
+        label = (
+            f"MCP screenshot {idx + 1}" + (f" ({caption})" if caption else "")
+            if is_desktop_frame
+            else (f"MCP image {idx + 1}" + (f" ({caption})" if caption else ""))
+        )
+        image_entry: dict[str, Any] = {
+            "base64": encoded,
+            "path": "",
+            "mime_type": mime_type,
+            "source_kind": "mcp_image",
+            "caption": caption,
+            "label": label,
+        }
+        if idx == 0 and width and height:
+            image_entry["width"] = width
+            image_entry["height"] = height
+        if is_desktop_frame:
+            image_entry["desktop_frame"] = "state"
+        sanitized_content.append({**item, "data": "<base64_image_data_truncated>"})
+        extracted.append(image_entry)
+    return sanitized_content, extracted
 
 
 @dataclass(frozen=True)

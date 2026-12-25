@@ -24,7 +24,7 @@ MAX_SCREENSHOTS = 4
 MAX_REFERENCE_BYTES = 8 * 1024**2
 
 
-def observation_options(args):
+def observation_options(args, *, allow_empty: bool = False):
     options = {key: args.get(key, default) for key, default in (
         ('include_text', False),
         ('include_screenshot', True),
@@ -40,7 +40,7 @@ def observation_options(args):
             raise ComputerUseError(f'{key} must be a boolean')
     if not isinstance(options['include_related'], bool) and options['include_related'] != 'new_only':
         raise ComputerUseError('include_related must be a boolean or "new_only"')
-    if not options['include_text'] and not options['include_screenshot']:
+    if not allow_empty and not options['include_text'] and not options['include_screenshot']:
         raise ComputerUseError('Request a screenshot, accessibility text, or both.')
     if options['capture_mode'] not in ('window', 'visible_region'):
         raise ComputerUseError('capture_mode must be window or visible_region')

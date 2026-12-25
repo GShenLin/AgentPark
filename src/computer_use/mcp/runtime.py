@@ -49,15 +49,10 @@ class ComputerUseMcpRuntime:
         self._owner = owner or f'cu-mcp-{uuid.uuid4().hex[:8]}'
         self._lock = threading.Lock()
         self._sessions: dict[str, _ManagedLiveSession] = {}
+        self._last_obs_by_window: dict[int, tuple[str, str, bool]] = {}
 
     def mcp_settings(self) -> ComputerUseMcpSettings:
         return self._settings_loader().mcp
-
-    def _ensure_enabled(self) -> ComputerUseMcpSettings:
-        cfg = self.mcp_settings()
-        if not cfg.enabled:
-            raise ComputerUseError('Computer Use MCP server is disabled in Settings -> Computer Use.')
-        return cfg
 
     def _svc(self) -> Any:
         if self._service is None:
@@ -128,7 +123,7 @@ class ComputerUseMcpRuntime:
         return resolved
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        cfg = self._ensure_enabled()
+        cfg = self.mcp_settings()
         self._prune_idle_sessions(cfg.idle_session_timeout_sec)
 
         if name == 'cu_windows':
@@ -162,6 +157,26 @@ class ComputerUseMcpRuntime:
             })
         return _text_result({'windows': items, 'count': len(items)})
 
+    def _capture_state(self, win: dict[str, Any], *, profile: str, include_text: bool = False) -> dict[str, Any]:
+        state = self._svc().call(
+            'get_window_state',
+            self._owner,
+            {
+                'window': win, 'include_screenshot': True, 'include_text': include_text,
+                'include_related': False, 'capture_mode': 'window',
+                'settle_mode': 'none', 'settle_ms': 0, 'image_profile': profile,
+            },
+            None,
+        )
+        self._remember_obs(win, state, profile, has_image=True)
+        return state
+
+    def _remember_obs(self, win: dict[str, Any], state: dict[str, Any], profile: str, *, has_image: bool) -> None:
+        win_id, obs_id = win.get('id'), str(state.get('observation_id') or '').strip()
+        if isinstance(win_id, int) and obs_id:
+            with self._lock:
+                self._last_obs_by_window[win_id] = (obs_id, profile, has_image)
+
     def _tool_state(self, args: dict[str, Any], cfg: ComputerUseMcpSettings) -> dict[str, Any]:
         win = self._resolve_window(str(args.get('window_hint') or ''))
         if args.get('activate') and not win.get('is_foreground'):
@@ -169,28 +184,12 @@ class ComputerUseMcpRuntime:
             win = self._resolve_window(str(args.get('window_hint') or ''))
         include_elements = bool(args.get('include_elements', True))
         profile = str(args.get('image_profile') or cfg.default_image_profile)
-        state = self._svc().call(
-            'get_window_state',
-            self._owner,
-            {
-                'window': win,
-                'include_screenshot': True,
-                'include_text': include_elements,
-                'include_related': False,
-                'capture_mode': 'window',
-                'settle_mode': 'none',
-                'settle_ms': 0,
-                'image_profile': profile,
-            },
-            None,
-        )
+        state = self._capture_state(win, profile=profile, include_text=include_elements)
         b64, mime = self._extract_inline_image(state)
         brief: dict[str, Any] = {
             'window': {'id': win.get('id'), 'title': win.get('title'), 'is_foreground': win.get('is_foreground')},
             'observation_id': state.get('observation_id'),
-            'width': state.get('width'),
-            'height': state.get('height'),
-            'image_profile': profile,
+            'width': state.get('width'), 'height': state.get('height'), 'image_profile': profile,
         }
         if include_elements and state.get('accessibility') is not None:
             brief['accessibility'] = state.get('accessibility')
@@ -204,55 +203,51 @@ class ComputerUseMcpRuntime:
         if args.get('activate', True) and not win.get('is_foreground'):
             self._svc().call('activate_window', self._owner, {'window': win}, None)
             win = self._resolve_window(str(args.get('window_hint') or ''))
-        profile = str(args.get('image_profile') or cfg.default_image_profile)
         return_shot = cfg.return_screenshot_on_act if args.get('return_screenshot') is None else bool(args['return_screenshot'])
+        needs_image_obs = any(
+            isinstance(s, dict) and s.get('action') not in {'press_key', 'type_text', 'wait'}
+            for s in steps
+        )
+        explicit_profile = str(args.get('image_profile') or '').strip()
+        win_id = win.get('id')
+        cached = self._last_obs_by_window.get(win_id) if isinstance(win_id, int) else None
+        profile = explicit_profile or (cached[1] if cached else cfg.default_image_profile)
 
-        obs = self._svc().call(
-            'get_window_state',
-            self._owner,
-            {
-                'window': win,
-                'include_screenshot': True,
-                'include_text': False,
-                'include_related': False,
-                'capture_mode': 'window',
-                'settle_mode': 'none',
-                'settle_ms': 0,
-                'image_profile': profile,
-            },
-            None,
-        )
-        act_res = self._svc().call(
-            'act_sequence',
-            self._owner,
-            {'window': win, 'observation_id': obs.get('observation_id'), 'steps': steps},
-            None,
-        )
+        obs_id = ''
+        if cached and ((not needs_image_obs) or (cached[1] == profile and cached[2])):
+            obs_id = cached[0]
+        if not obs_id:
+            obs_id = str(self._capture_state(win, profile=profile).get('observation_id') or '')
+
+        act_args: dict[str, Any] = {
+            'window': win, 'observation_id': obs_id, 'steps': steps,
+            'image_profile': profile, 'include_screenshot': return_shot,
+        }
+        if not return_shot:
+            act_args.update(settle_mode='none', settle_ms=0)
+
+        try:
+            act_res = self._svc().call('act_sequence', self._owner, act_args, None)
+        except ComputerUseError as exc:
+            if cached and obs_id == cached[0] and _is_stale_observation_error(exc):
+                act_args['observation_id'] = self._capture_state(win, profile=profile).get('observation_id')
+                act_res = self._svc().call('act_sequence', self._owner, act_args, None)
+            else:
+                raise
+
+        self._remember_obs(win, act_res, profile, has_image=return_shot)
         summary: dict[str, Any] = {
-            'status': 'ok',
-            'window': win.get('title'),
-            'executed': len(steps),
+            'status': 'ok', 'window': win.get('title'), 'executed': len(steps),
+            'observation_id': act_res.get('observation_id'),
+            'width': act_res.get('width'), 'height': act_res.get('height'), 'image_profile': profile,
             'result': {k: v for k, v in act_res.items() if k != 'screenshots'},
         }
         if not return_shot:
             return _text_result(summary)
         b64, mime = self._extract_inline_image(act_res)
         if not b64:
-            post = self._svc().call(
-                'get_window_state',
-                self._owner,
-                {
-                    'window': win,
-                    'include_screenshot': True,
-                    'include_text': False,
-                    'include_related': False,
-                    'capture_mode': 'window',
-                    'settle_mode': 'none',
-                    'settle_ms': 0,
-                    'image_profile': profile,
-                },
-                None,
-            )
+            post = self._capture_state(win, profile=profile)
+            summary.update(observation_id=post.get('observation_id'), width=post.get('width'), height=post.get('height'))
             b64, mime = self._extract_inline_image(post)
         return _image_result(summary, b64, mime)
 
@@ -262,21 +257,7 @@ class ComputerUseMcpRuntime:
             self._svc().call('activate_window', self._owner, {'window': win}, None)
             win = self._resolve_window(str(args.get('window_hint') or ''))
         allowed = self._allowed_controls(args.get('controls'), cfg)
-        obs_state = self._svc().call(
-            'get_window_state',
-            self._owner,
-            {
-                'window': win,
-                'include_screenshot': True,
-                'include_text': False,
-                'include_related': False,
-                'capture_mode': 'window',
-                'settle_mode': 'none',
-                'settle_ms': 0,
-                'image_profile': cfg.default_image_profile,
-            },
-            None,
-        )
+        obs_state = self._capture_state(win, profile=cfg.default_image_profile)
         target_win, obs = self._svc().actor_reference(self._owner, obs_state, None)
         recorder: AsyncMp4Recorder | None = None
         record_path = str(args.get('record_path') or '').strip()
@@ -385,6 +366,14 @@ class ComputerUseMcpRuntime:
             return _text_result(info)
 
         raise ComputerUseError(f'Unsupported cu_live_control action: {action!r}.')
+
+
+def _is_stale_observation_error(exc: Exception) -> bool:
+    text = str(exc or '').lower()
+    return any(
+        token in text
+        for token in ('observation', 'moved or resized', 'stale', 'expired', 'get_window_state')
+    )
 
 
 def _text_result(payload: dict[str, Any]) -> dict[str, Any]:

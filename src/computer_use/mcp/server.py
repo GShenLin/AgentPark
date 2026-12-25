@@ -2,14 +2,43 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 from typing import Any, TextIO
 
+from src.computer_use_settings import ComputerUseMcpSettings, load_computer_use_settings
+from src.workspace_settings import get_workspace_root
 from .runtime import ComputerUseMcpRuntime
 from .schemas import build_tool_definitions
 
 SERVER_VERSION = '2.0.0'
 DEFAULT_PROTOCOL_VERSION = '2024-11-05'
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
+
+
+def build_computer_use_stdio_mcp_config(
+    cfg: ComputerUseMcpSettings | None = None,
+    *,
+    workspace_root: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build the built-in AgentPark MCP server entry for Computer Use."""
+    settings = cfg or load_computer_use_settings().mcp
+    root = str(workspace_root or get_workspace_root()).strip()
+    env: dict[str, str] = {
+        'AGENTPARK_WORKSPACE_ROOT': root,
+        'PYTHONPATH': _PROJECT_ROOT,
+        'PYTHONUTF8': '1',
+        'PYTHONIOENCODING': 'utf-8',
+    }
+    return settings.server_name, {
+        'label': 'Computer Use',
+        'description': 'Inspect and control Windows windows, desktop UI, and real-time PC games.',
+        'transport': 'stdio',
+        'command': sys.executable,
+        'args': ['-m', 'src.computer_use.mcp'],
+        'cwd': root,
+        'env': env,
+    }
 
 
 class ComputerUseStdioMcpServer:

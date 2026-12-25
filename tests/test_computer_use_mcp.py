@@ -120,7 +120,6 @@ def _rpc(server: ComputerUseStdioMcpServer, method: str, params: dict[str, Any] 
 
 def test_mcp_settings_defaults_and_validation():
     defaults = ComputerUseSettings()
-    assert defaults.mcp.enabled is True
     assert defaults.mcp.server_name == 'agentpark-computer-use'
     assert defaults.mcp.default_image_profile == 'fast'
     assert defaults.mcp.max_image_width == 960
@@ -131,6 +130,8 @@ def test_mcp_settings_defaults_and_validation():
     assert defaults.mcp.default_record_width == 1280
     assert defaults.mcp.allowed_controls == 'all'
 
+    with pytest.raises(ValueError):
+        ComputerUseMcpSettings(enabled=False)  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         ComputerUseMcpSettings(jpeg_quality=10)
     with pytest.raises(ValueError):
@@ -290,10 +291,109 @@ def test_mcp_live_lifecycle_policy_settings_idle_timeout_and_eof_cleanup():
     assert created[1].closed is True
 
 
-def test_mcp_disabled_setting_blocks_tool_calls():
+def test_builtin_computer_use_mcp_is_exposed_by_default(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from nodes.agent_mcp_loader import (
+        McpServerLoadError,
+        list_available_mcp_server_options,
+        load_mcp_server_definitions,
+    )
+    from src.mcp.harness_bridge import build_acp_mcp_servers
+
+    monkeypatch.setenv('AGENTPARK_WORKSPACE_ROOT', str(tmp_path))
+    config_dir = tmp_path / 'config'
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / 'config.json').write_text('{"mcpServers": {}}\n', encoding='utf-8')
+
+    options = list_available_mcp_server_options()
+    by_value = {opt['value']: opt for opt in options}
+    assert 'agentpark-computer-use' in by_value
+    assert by_value['agentpark-computer-use']['label'] == 'Computer Use (stdio)'
+
+    defs = load_mcp_server_definitions(['agentpark-computer-use'])
+    assert len(defs) == 1
+    assert defs[0].config['transport'] == 'stdio'
+    assert defs[0].config['args'] == ['-m', 'src.computer_use.mcp']
+
+    req = SimpleNamespace(
+        graph_id='default',
+        node_instance_id='ACP1',
+        cwd=str(tmp_path),
+        session_id='s1',
+        connect_agentpark_mcp=False,
+        remote_enabled=False,
+        mcp_servers=('agentpark-computer-use',),
+    )
+    acp_servers = build_acp_mcp_servers(req, protocol_version=2)
+    assert len(acp_servers) == 1
+    assert acp_servers[0]['name'] == 'agentpark-computer-use'
+    assert acp_servers[0]['type'] == 'stdio'
+    assert acp_servers[0]['args'] == ['-m', 'src.computer_use.mcp']
+
+    # Custom server_name in computer-use.local.json is reflected automatically.
+    (config_dir / 'computer-use.local.json').write_text(
+        json.dumps({'mcp': {'server_name': 'desktop-cu'}}),
+        encoding='utf-8',
+    )
+    custom_options = {opt['value']: opt for opt in list_available_mcp_server_options()}
+    assert 'desktop-cu' in custom_options
+    assert 'agentpark-computer-use' not in custom_options
+
+    # Explicit conflict with config.json fails loudly.
+    (config_dir / 'config.json').write_text(
+        json.dumps({'mcpServers': {'desktop-cu': {'transport': 'stdio', 'command': 'python'}}}),
+        encoding='utf-8',
+    )
+    with pytest.raises(McpServerLoadError, match='conflicting MCP server name'):
+        list_available_mcp_server_options()
+
+
+def test_mcp_unrestricted_batch_crisp_profile_obs_reuse_and_control_aliases():
+    from src.computer_use import windows_input
+    from src.computer_use.fast_actor.live_runner import resolve_live_controls
+    from src.tool.tool_arg_validation import validate_tool_arguments
+
+    # 1. Schema aligns with backend IMAGE_PROFILES ('fast', 'balanced', 'crisp') and allows >12 steps.
+    tools = {item['name']: item for item in build_tool_definitions()}
+    assert tools['cu_state']['inputSchema']['properties']['image_profile']['enum'] == ['fast', 'balanced', 'crisp']
+    assert tools['cu_act']['inputSchema']['properties']['image_profile']['enum'] == ['fast', 'balanced', 'crisp']
+    assert 'maxItems' not in tools['cu_act']['inputSchema']['properties']['steps']
+
+    # 2. cu_act reuses cached observation_id from cu_state instead of taking a redundant pre-act screenshot.
     svc = FakeService()
-    cfg = ComputerUseSettings(mcp=ComputerUseMcpSettings(enabled=False))
-    server = ComputerUseStdioMcpServer(ComputerUseMcpRuntime(service=svc, settings_loader=lambda: cfg))
-    res = _rpc(server, 'tools/call', {'name': 'cu_windows', 'arguments': {}})
-    assert res['result']['isError'] is True
-    assert 'disabled' in res['result']['content'][0]['text'].lower()
+    runtime = ComputerUseMcpRuntime(service=svc, settings_loader=lambda: ComputerUseSettings())
+    server = ComputerUseStdioMcpServer(runtime)
+    _rpc(server, 'tools/call', {'name': 'cu_state', 'arguments': {'window_hint': 'phantom', 'image_profile': 'crisp'}})
+    before_calls = len([m for m, _ in svc.calls if m == 'get_window_state'])
+    act = _rpc(server, 'tools/call', {
+        'name': 'cu_act',
+        'arguments': {'window_hint': 'phantom', 'steps': [{'action': 'wait', 'ms': 10}] * 16, 'return_screenshot': False},
+    })
+    assert act['result']['isError'] is False
+    after_calls = len([m for m, _ in svc.calls if m == 'get_window_state'])
+    assert after_calls == before_calls
+
+    # 3. Natural control aliases & case-insensitive keys work cleanly.
+    assert len(resolve_live_controls(['all'])) == len(resolve_live_controls('all'))
+    assert 'f' in resolve_live_controls(['keyboard'])
+    assert 'mouse_left' in resolve_live_controls(['mouse'])
+    assert resolve_live_controls(['F', 'Escape', 'Space']) == ('f', 'esc', 'space')
+
+    # 4. OEM punctuation keys (e.g. UE console backtick `) are supported by chord().
+    orig_send = windows_input.send
+    sent: list[int] = []
+    windows_input.send = lambda item: sent.append(item.value.ki.wVk)
+    try:
+        for key in ('`', '~', '-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', 'ctrl+`'):
+            windows_input.chord(key, None, lambda: None)
+    finally:
+        windows_input.send = orig_send
+    assert 0xC0 in sent
+
+    # 5. Oversized array validation error keeps the exact limit reason instead of truncating it away.
+    _, err = validate_tool_arguments(
+        'cu_act',
+        {'steps': [{'action': 'click', 'x': 10, 'y': 20}] * 14},
+        {'type': 'object', 'properties': {'steps': {'type': 'array', 'maxItems': 12}}},
+    )
+    assert err is not None and 'array has 14 items, maximum is 12' in err
