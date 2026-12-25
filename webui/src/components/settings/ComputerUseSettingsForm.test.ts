@@ -15,7 +15,6 @@ function makeSettings(overrides: Record<string, unknown> = {}) {
     stream_steps: true,
     live_review_interval_ms: 250,
     mcp: {
-      enabled: true,
       server_name: 'agentpark-computer-use',
       default_image_profile: 'fast',
       max_image_width: 960,
@@ -63,11 +62,12 @@ describe('ComputerUseSettingsForm', () => {
 
     expect(updates[0]).toMatchObject({ provider_id: 'krill', model: 'gpt-6-astra' })
 
-    const mcpToggle = root.querySelector('input[name="mcp_enabled"]') as HTMLInputElement
-    expect(mcpToggle).not.toBeNull()
-    mcpToggle.click()
+    expect(root.querySelector('input[name="mcp_enabled"]')).toBeNull()
+    const shotToggle = root.querySelector('input[name="mcp_return_screenshot_on_act"]') as HTMLInputElement
+    expect(shotToggle).not.toBeNull()
+    shotToggle.click()
     await nextTick()
-    expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ enabled: false }) })
+    expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ return_screenshot_on_act: false }) })
 
     app.unmount()
     root.remove()

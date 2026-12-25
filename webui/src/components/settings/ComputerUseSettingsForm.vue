@@ -30,7 +30,6 @@ const missingModel = computed(() => !!modelId.value && availableModels.value.len
 const mcpData = computed<Record<string, unknown>>(() => {
   const raw = props.data.mcp
   return {
-    enabled: true,
     server_name: 'agentpark-computer-use',
     default_image_profile: 'fast',
     max_image_width: 960,
@@ -151,10 +150,6 @@ function selectProvider(nextProvider: string) {
         {{ msg('mcp_command') }} · {{ mcpEndpoint.command }} {{ mcpEndpoint.args.join(' ') }}
       </p>
       <div class="toggles">
-        <label class="toggle-header">
-          <FormCheckbox name="mcp_enabled" :model-value="mcpData.enabled === true" @update:model-value="updateMcp('enabled', $event)" />
-          {{ msg('mcp_enabled') }}
-        </label>
         <label class="toggle-header">
           <FormCheckbox
             name="mcp_return_screenshot_on_act"

@@ -19,6 +19,7 @@ from nodes.agent_mcp_loader import (
 )
 from nodes.agent_mcp_results import compact_mcp_tool_result, exception_summary, normalize_mcp_call_result
 from src.mcp.lifecycle import mark_mcp_failed, mark_mcp_ready, mark_mcp_starting
+from src.mcp.stdio_session_pool import DEFAULT_STDIO_SESSION_IDLE_TIMEOUT_SECONDS, run_pooled_stdio_operation
 from src.mcp.mcp_task_input import mcp_task_input_handler_for_agent, sdk_elicitation_callback_for_agent
 from src.mcp.mcp_tasks import (
     build_task_call_params, extract_mcp_task_handle, extract_tool_task_support,
@@ -268,13 +269,34 @@ class McpServerClient:
 
         transport = _transport_name(self.server.config)
         if transport == "stdio":
+            command = _required_string(self.server.config, "command", self.server.name)
+            args = _string_list(self.server.config.get("args"), "args", self.server.name)
+            env = _string_map_optional(self.server.config.get("env"), "env", self.server.name)
+            cwd = _optional_string(self.server.config.get("cwd"), "cwd", self.server.name)
+            persistent = self.server.config.get("persistentSession", True)
+            if not isinstance(persistent, bool):
+                raise McpServerLoadError("MCP field persistentSession must be a boolean")
+            if persistent:
+                idle_timeout = _timeout_seconds(
+                    self.server.config,
+                    "sessionIdleTimeoutSeconds",
+                    DEFAULT_STDIO_SESSION_IDLE_TIMEOUT_SECONDS,
+                )
+                return await run_pooled_stdio_operation(
+                    server_name=self.server.name,
+                    command=command,
+                    args=args,
+                    cwd=cwd,
+                    env=env,
+                    op=op,
+                    idle_timeout_seconds=idle_timeout,
+                    elicitation_callback=elicitation_callback,
+                    read_timeout=read_timeout,
+                    cancel_source=cancel_source,
+                    prefer_any_existing_base=not tool_execution,
+                )
             from mcp.client.stdio import StdioServerParameters, stdio_client
-            params = StdioServerParameters(
-                command=_required_string(self.server.config, "command", self.server.name),
-                args=_string_list(self.server.config.get("args"), "args", self.server.name),
-                env=_string_map_optional(self.server.config.get("env"), "env", self.server.name),
-                cwd=_optional_string(self.server.config.get("cwd"), "cwd", self.server.name),
-            )
+            params = StdioServerParameters(command=command, args=args, env=env, cwd=cwd)
             async with stdio_client(params) as (read_stream, write_stream):
                 return await run_session(read_stream, write_stream)
         if transport == "sse":

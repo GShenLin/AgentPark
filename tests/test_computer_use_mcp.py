@@ -120,7 +120,6 @@ def _rpc(server: ComputerUseStdioMcpServer, method: str, params: dict[str, Any] 
 
 def test_mcp_settings_defaults_and_validation():
     defaults = ComputerUseSettings()
-    assert defaults.mcp.enabled is True
     assert defaults.mcp.server_name == 'agentpark-computer-use'
     assert defaults.mcp.default_image_profile == 'fast'
     assert defaults.mcp.max_image_width == 960
@@ -131,6 +130,8 @@ def test_mcp_settings_defaults_and_validation():
     assert defaults.mcp.default_record_width == 1280
     assert defaults.mcp.allowed_controls == 'all'
 
+    with pytest.raises(ValueError):
+        ComputerUseMcpSettings(enabled=False)  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         ComputerUseMcpSettings(jpeg_quality=10)
     with pytest.raises(ValueError):
@@ -290,10 +291,58 @@ def test_mcp_live_lifecycle_policy_settings_idle_timeout_and_eof_cleanup():
     assert created[1].closed is True
 
 
-def test_mcp_disabled_setting_blocks_tool_calls():
-    svc = FakeService()
-    cfg = ComputerUseSettings(mcp=ComputerUseMcpSettings(enabled=False))
-    server = ComputerUseStdioMcpServer(ComputerUseMcpRuntime(service=svc, settings_loader=lambda: cfg))
-    res = _rpc(server, 'tools/call', {'name': 'cu_windows', 'arguments': {}})
-    assert res['result']['isError'] is True
-    assert 'disabled' in res['result']['content'][0]['text'].lower()
+def test_builtin_computer_use_mcp_is_exposed_by_default(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from nodes.agent_mcp_loader import (
+        McpServerLoadError,
+        list_available_mcp_server_options,
+        load_mcp_server_definitions,
+    )
+    from src.mcp.harness_bridge import build_acp_mcp_servers
+
+    monkeypatch.setenv('AGENTPARK_WORKSPACE_ROOT', str(tmp_path))
+    config_dir = tmp_path / 'config'
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / 'config.json').write_text('{"mcpServers": {}}\n', encoding='utf-8')
+
+    options = list_available_mcp_server_options()
+    by_value = {opt['value']: opt for opt in options}
+    assert 'agentpark-computer-use' in by_value
+    assert by_value['agentpark-computer-use']['label'] == 'Computer Use (stdio)'
+
+    defs = load_mcp_server_definitions(['agentpark-computer-use'])
+    assert len(defs) == 1
+    assert defs[0].config['transport'] == 'stdio'
+    assert defs[0].config['args'] == ['-m', 'src.computer_use.mcp']
+
+    req = SimpleNamespace(
+        graph_id='default',
+        node_instance_id='ACP1',
+        cwd=str(tmp_path),
+        session_id='s1',
+        connect_agentpark_mcp=False,
+        remote_enabled=False,
+        mcp_servers=('agentpark-computer-use',),
+    )
+    acp_servers = build_acp_mcp_servers(req, protocol_version=2)
+    assert len(acp_servers) == 1
+    assert acp_servers[0]['name'] == 'agentpark-computer-use'
+    assert acp_servers[0]['type'] == 'stdio'
+    assert acp_servers[0]['args'] == ['-m', 'src.computer_use.mcp']
+
+    # Custom server_name in computer-use.local.json is reflected automatically.
+    (config_dir / 'computer-use.local.json').write_text(
+        json.dumps({'mcp': {'server_name': 'desktop-cu'}}),
+        encoding='utf-8',
+    )
+    custom_options = {opt['value']: opt for opt in list_available_mcp_server_options()}
+    assert 'desktop-cu' in custom_options
+    assert 'agentpark-computer-use' not in custom_options
+
+    # Explicit conflict with config.json fails loudly.
+    (config_dir / 'config.json').write_text(
+        json.dumps({'mcpServers': {'desktop-cu': {'transport': 'stdio', 'command': 'python'}}}),
+        encoding='utf-8',
+    )
+    with pytest.raises(McpServerLoadError, match='conflicting MCP server name'):
+        list_available_mcp_server_options()

@@ -53,12 +53,6 @@ class ComputerUseMcpRuntime:
     def mcp_settings(self) -> ComputerUseMcpSettings:
         return self._settings_loader().mcp
 
-    def _ensure_enabled(self) -> ComputerUseMcpSettings:
-        cfg = self.mcp_settings()
-        if not cfg.enabled:
-            raise ComputerUseError('Computer Use MCP server is disabled in Settings -> Computer Use.')
-        return cfg
-
     def _svc(self) -> Any:
         if self._service is None:
             self._service = get_service()
@@ -128,7 +122,7 @@ class ComputerUseMcpRuntime:
         return resolved
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        cfg = self._ensure_enabled()
+        cfg = self.mcp_settings()
         self._prune_idle_sessions(cfg.idle_session_timeout_sec)
 
         if name == 'cu_windows':

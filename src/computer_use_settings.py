@@ -13,7 +13,6 @@ FILENAME = 'computer-use.local.json'
 class ComputerUseMcpSettings(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
 
-    enabled: bool = True
     server_name: str = Field(default='agentpark-computer-use', min_length=1, max_length=64)
     default_image_profile: Literal['fast', 'balanced', 'high'] = 'fast'
     max_image_width: int = Field(default=960, ge=320, le=1920)
