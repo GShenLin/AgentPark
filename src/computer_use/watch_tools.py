@@ -7,7 +7,7 @@ from src.runtime_context.agent_environment_context import resolve_agent_working_
 from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.tool_contracts import current_tool_task, tool_json_payload
 from .contracts import ComputerUseError, integer
-from .fast_actor.runtime import steer_active_run, update_advisor_references
+from .fast_actor.runtime import steer_active_run
 from .runtime import get_service, owner_for_agent
 from .watch import WatchOptions, WindowWatch
 
@@ -83,21 +83,10 @@ def annotate_window_watch(task_id, seq, shapes, duration_seconds=4, agent=None):
     return tool_json_payload({'status': 'success', 'action': drawing.action, 'seq': seq})
 
 
-def steer_desktop_task(task_id, instruction=None, agent=None, *, reference_notes=None):
+def steer_desktop_task(task_id, instruction=None, agent=None):
     owner = _owner(agent)
-    if reference_notes is not None:
-        if (not isinstance(task_id, str) or not task_id or instruction is not None
-                or not isinstance(reference_notes, str)):
-            raise ComputerUseError('Provide a task_id and either reference_notes or instruction.')
-        revision = update_advisor_references(owner, task_id, reference_notes)
-        return tool_json_payload({'status': 'success', 'reference_revision': revision})
     if not isinstance(task_id, str) or not task_id or not isinstance(instruction, str) or not 1 <= len(instruction.strip()) <= 500:
         raise ComputerUseError('Expected a task_id and a 1–500 character user instruction.')
-    session = get_service().realtime_for(owner, task_id)
-    if session is not None:
-        return tool_json_payload({'status': 'success', 'instruction_applied': False,
-                                  'next': 'Paused. Translate instruction to validated changes or stop.',
-                                  **session.pause('steering')})
     watch = get_service().watch_for(owner, task_id)
     if watch is not None:
         return tool_json_payload({'status': 'success', **watch.steer(instruction.strip())})

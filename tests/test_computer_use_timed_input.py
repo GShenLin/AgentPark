@@ -5,7 +5,7 @@ from PIL import Image
 
 from src.computer_use.action_inputs import ActionInputs
 from src.computer_use.contracts import ComputerUseError
-from src.computer_use.fast_actor.loop import _collect_turn_images
+from src.computer_use.fast_actor.desktop_runner import _collect_images as _collect_turn_images
 from src.computer_use.human_guard import HumanInterruptToken, HumanOverrideDetector, Win32LowLevelInputMonitor
 from src.computer_use.service import ComputerUseService
 from src.computer_use.timeline import Sample, select_samples

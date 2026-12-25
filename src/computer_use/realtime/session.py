@@ -1,144 +1,243 @@
-"""The tool thread owns every input edge. Workers can publish evidence, never input."""
+"""LiveGameSession: WGC capture + 125Hz InputDriver + 60Hz local reflex + focus safety."""
 from __future__ import annotations
 
-from time import perf_counter
+import base64
+from dataclasses import dataclass
+import io
+import threading
+from time import perf_counter, sleep
+from typing import Any
 
-from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
-from src.tool_contracts import report_tool_progress
-from ..contracts import ComputerUseError
-from ..human_guard import HumanInputGuard
-from ..overlay_hud import DesktopOverlayHud
-from .capture import WgcStream
-from .engine import ReflexEngine
-from .policy import Policy, Tracker, Tuning
-from .scheduler import Scheduler
-from .supervisor import supervise
+from PIL import Image
+
+from src.runtime_cancellation import CancellationRequested, is_cancel_requested
+from ..contracts import ComputerUseError, ForegroundLost, Observation
+from ..human_guard import HumanInterruptToken
+from .capture import Frame, WgcStream
+from .contracts import Box, InputSummary, LivePolicy
+from .input_driver import InputDriver
+from .local_reflex import LocalReflexWatcher
+
+_TICK_SEC = 0.008  # 125 Hz input loop
+_MAX_ENCODE_WIDTH = 960
+_JPEG_QUALITY = 74
 
 
-class RealtimeSession(ReflexEngine):
-    def __init__(self, task_id, policy: Policy, seconds, stop_if, upstream, *,
-                 remember_cue=False, cue_id='', finish_on_cap=False):
-        super().__init__(seconds, policy.tuning, upstream)
-        self.task_id = task_id
-        self.policy = policy
-        self.stop_if = stop_if
-        self.pause_reason = 'initial' if self.tuning.paused else None
-        self.calls = 0
-        self.reviews = []
-        self.hwnd = None
-        self.remember_cue = remember_cue
-        self.cue_id = cue_id
-        self.finish_on_cap = finish_on_cap
-        self.detector = None
+@dataclass(frozen=True)
+class CapturedView:
+    seq: int
+    at_ms: int
+    mime_type: str
+    b64_data: str
+    width: int
+    height: int
+    input_summary: InputSummary
 
-    def update(self, expected_revision, changes):
-        with self.condition:
-            if not self.active or self.cancel.is_set() or expected_revision != self.revision:
-                raise ComputerUseError('Session inactive or policy revision changed. Read current state.')
-            if not isinstance(changes, dict) or not changes:
-                raise ComputerUseError('Expected a non-empty tuning patch.')
-            tuning = Tuning.model_validate({**self.tuning.model_dump(), **changes})
-            self.detector.check_threshold(tuning.threshold)
-            if self.policy.approach and tuning.player_hold in self.policy.approach.keys:
-                raise ComputerUseError('Player and approach must use different keys.')
-            if self.policy.control == tuning.player_hold:
-                raise ComputerUseError('Player hold and action must use different controls.')
-            self.tuning = tuning
-            self.pause_reason = 'operator' if tuning.paused else None
-            self.signal = None
-            self.valid_from = perf_counter()
-            self.revision += 1
-            self.condition.notify_all()
-            return dict(revision=self.revision, tuning=tuning.model_dump())
 
-    def pause(self, reason):
-        with self.condition:
-            result = self.update(self.revision, {'paused': True})
-            self.pause_reason = reason
-            return result
+def encode_frame_jpeg(bgra: Any, *, max_width: int = _MAX_ENCODE_WIDTH, quality: int = _JPEG_QUALITY) -> tuple[str, int, int]:
+    """Convert BGRA numpy buffer into a fast RGB JPEG base64 string."""
+    h, w = bgra.shape[:2]
+    # BGRA -> RGB via slice view (no extra cv2 dependency required).
+    rgb = bgra[:, :, 2::-1]
+    img = Image.fromarray(rgb, mode='RGB')
+    if w > max_width:
+        scale = max_width / float(w)
+        img = img.resize((max_width, max(1, int(round(h * scale)))), Image.Resampling.BILINEAR)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG', quality=quality, optimize=False)
+    return base64.b64encode(buf.getvalue()).decode('ascii'), img.width, img.height
 
-    def status(self):
-        with self.condition:
-            data = dict(task_id=self.task_id, window_id=self.hwnd, revision=self.revision,
-                        cue_id=self.cue_id or None, finish_on_cap=self.finish_on_cap,
-                        tuning=self.tuning.model_dump(), pause_reason=self.pause_reason,
-                        control=self.policy.control, search=self.policy.search.model_dump(),
-                        max_actions=self.policy.max_actions, review_calls=self.calls, probe_skips=self.probe_skips,
-                        expired_evaluations=self.expired_evaluations, engine_diagnostics=self.diagnostics(),
-                        reviews=self.reviews[-2:], result_verified=False,
-                        **(self.scheduler.stats() if self.scheduler else {}))
-        if self.stream:
-            data.update(self.stream.stats())
-        return dict(**data, **self.feedback.stats())
 
-    def read(self, limit):
-        data = self.status()
-        if limit:
-            data.update(kind='computer_use_state', screenshots=[
-                sample.screenshot(i, self.hwnd) for i, sample in enumerate(self.feedback.samples(limit))])
-        return data
+class LiveGameSession:
+    """Single-window real-time gameplay session bridging WGC frames and 125Hz input."""
 
-    def _progress(self):
-        # Report under the tool's context, outside the dispatch thread and its lock.
-        due = 0.
-        while not self.cancel.is_set():
-            with self.condition:
-                if not self.feedback.total or perf_counter() < due:
-                    self.condition.wait(.1)
-                    continue
-            report_tool_progress(self.status(), request_report=not due)
-            due = perf_counter()+.5
+    def __init__(
+        self,
+        backend: Any,
+        window: dict[str, Any],
+        observation: Observation,
+        allowed_controls: frozenset[str],
+        cancel: Any,
+        *,
+        pause_token: HumanInterruptToken | None = None,
+    ) -> None:
+        self.backend = backend
+        self.window = dict(window)
+        self.observation = observation
+        self.allowed_controls = allowed_controls
+        self.cancel = cancel
+        self.pause_token = pause_token
+        self.area = Box(x=0, y=0, width=observation.image_width, height=observation.image_height)
 
-    def _execute(self, service, window, observation, monitor):
-        from .vision import Detector
-        cue = service.cues.require(self.cue_id, observation, self.policy) if self.cue_id else None
-        self.detector = detector = Detector(observation, self.policy, cue=cue)
-        self.hwnd = window['id']
-        device = service.backend.reflex_device(window, observation)
-        if self.remember_cue:
-            self.cue_id = service.cues.remember(observation, self.policy, detector, self.cancel)
-        workers = [('realtime-progress', self._progress)]
-        if self.stop_if:
-            workers.append(('realtime-review', lambda: supervise(self)))
-        self.execute(window, monitor, device, WgcStream(window, observation), detector, Tracker(self.policy),
-                     lambda inputs, origin: Scheduler(self.policy, device, inputs, origin), workers=workers,
-                     finish_on_cap=self.finish_on_cap)
-
-    def run(self, service, owner, args):
-        hud = DesktopOverlayHud()
-        try:
-            with service.realtime(owner, self, args) as (window, observation):
-                with HumanInputGuard().session(self.cancel, token=self.token) as (_, cancel, monitor):
-                    raise_if_cancel_requested(cancel)
-                    if not hud.start(self.token, label=f'实时协作 · {self.policy.control} · {window["title"][:22]}', required=True):
-                        raise ComputerUseError('Cannot display realtime Stop HUD.')
-                    raise_if_cancel_requested(cancel)
-                    self._execute(service, window, observation, monitor)
-        except CancellationRequested as exc:
-            if not self.cancel.is_set():
-                self.errors.append(f'Unexpected cancellation: {exc}')
-        except Exception as exc:
-            self.errors.append(f'{type(exc).__name__}: {exc}')
-        finally:
-            self.token.trigger('closed')
-            hud.close()
-        remaining = self.remaining_workers
-        reason = self.token.reason
-        if reason in {'double_escape', 'hud_stop_button', 'voice_stop'}:
-            status = 'interrupted_by_user'
-        elif remaining:
-            status = 'cancellation_failed'
-        elif self.errors or reason not in {'duration', 'closed', 'skill_deactivated', 'approach_ended', 'plan_complete'}:
-            status = 'error'
-        elif reason == 'duration' and not self.feedback.total:
-            status = 'error'
-            self.errors.append('Expired without a verified visual decision.')
-        elif reason in {'duration', 'plan_complete'} and not (self.policy.approach and self.scheduler.approach_aborted):
-            status = 'success'
+        self._lock = threading.Lock()
+        self._frame_cond = threading.Condition(self._lock)
+        self._latest_frame: Frame | None = None
+        self._pending_policy: LivePolicy | None = None
+        self._has_pending_policy = False
+        self._policy_version = 0
+        self._stop = threading.Event()
+        self._error: Exception | None = None
+        self._origin = perf_counter()
+        self._thread: threading.Thread | None = None
+        self._driver: InputDriver | None = None
+        self._stream: WgcStream | None = None
+        w, h = observation.image_width, observation.image_height
+        if w > _MAX_ENCODE_WIDTH:
+            scale = _MAX_ENCODE_WIDTH / float(w)
+            enc_size = (_MAX_ENCODE_WIDTH, max(1, int(round(h * scale))))
         else:
-            status = 'stopped'
-        detail = '; '.join(self.errors) or self.token.detail
-        return dict(status=status, interrupt_reason=reason, remaining_workers=remaining,
-                    cleanup_status='incomplete' if remaining or (self.scheduler and self.scheduler.held) else 'complete',
-                    **({'error': detail} if status in {'error','cancellation_failed'} or self.errors else {}),
-                    **self.status())
+            enc_size = (w, h)
+        self._reflex = LocalReflexWatcher(enc_size)
+        self.focus_paused = False
+
+    def __enter__(self) -> LiveGameSession:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def start(self) -> None:
+        device = self.backend.reflex_device(self.window, self.observation)
+        self._driver = InputDriver(device, self.area, self.allowed_controls)
+        self._stream = WgcStream(self.window, self.observation, max_frame_age=0.25)
+        self._origin = perf_counter()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_loop, name='cu-live-session', daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._frame_cond:
+            self._frame_cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+
+    def apply_policy(self, policy: LivePolicy) -> int:
+        policy.check_controls(self.allowed_controls)
+        with self._lock:
+            self._check_error_unlocked()
+            self._pending_policy = policy
+            self._has_pending_policy = True
+            self._policy_version += 1
+            if not policy.keep_reflexes:
+                self._reflex.configure(policy.all_reflexes())
+            return self._policy_version
+
+    def wait_for_frame(self, after_seq: int = 0, timeout_sec: float = 2.0) -> CapturedView:
+        deadline = perf_counter() + timeout_sec
+        with self._frame_cond:
+            while not self._stop.is_set() and not is_cancel_requested(self.cancel):
+                self._check_error_unlocked()
+                if self._latest_frame is not None and self._latest_frame.seq > after_seq and not self.focus_paused:
+                    frame = self._latest_frame
+                    summary = self._driver.harvest_summary() if self._driver else InputSummary()
+                    break
+                remaining = deadline - perf_counter()
+                if remaining <= 0:
+                    if self._latest_frame is not None and not self.focus_paused:
+                        frame = self._latest_frame
+                        summary = self._driver.harvest_summary() if self._driver else InputSummary()
+                        break
+                    raise ComputerUseError('Timed out waiting for a live game frame (check window focus).')
+                self._frame_cond.wait(timeout=min(0.05, remaining))
+            else:
+                self._check_error_unlocked()
+                raise CancellationRequested('Live game session stopped.')
+
+        b64, width, height = encode_frame_jpeg(frame.pixels)
+        at_ms = max(0, round((frame.captured - self._origin) * 1000))
+        return CapturedView(
+            seq=frame.seq,
+            at_ms=at_ms,
+            mime_type='image/jpeg',
+            b64_data=b64,
+            width=width,
+            height=height,
+            input_summary=summary,
+        )
+
+    def _check_error_unlocked(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    def _run_loop(self) -> None:
+        driver = self._driver
+        stream = self._stream
+        assert driver is not None and stream is not None
+        capture_token = HumanInterruptToken()
+        try:
+            with stream.run(capture_token):
+                while not self._stop.is_set() and not is_cancel_requested(self.cancel):
+                    if capture_token.is_triggered:
+                        raise ComputerUseError(capture_token.detail or 'WGC capture stopped.')
+
+                    # 1. Drain latest WGC frame (non-blocking) and run 60Hz local reflex check.
+                    frame = stream.frames.take(timeout=0.0)
+                    if frame is not None:
+                        with self._frame_cond:
+                            self._latest_frame = frame
+                            self._frame_cond.notify_all()
+                        if not self.focus_paused:
+                            hit = self._reflex.evaluate(frame.pixels, perf_counter())
+                            if hit is not None:
+                                try:
+                                    driver.trigger_reflex(hit)
+                                except ForegroundLost:
+                                    self._enter_focus_wait(driver)
+
+                    # 2. Respect explicit user pause.
+                    if self.pause_token is not None and self.pause_token.is_paused:
+                        driver.release_all()
+                        sleep(0.02)
+                        continue
+
+                    # 3. If paused due to focus loss, wait silently until target HWND returns.
+                    if self.focus_paused:
+                        if self._try_resume_focus(driver):
+                            self.focus_paused = False
+                        else:
+                            sleep(0.04)
+                            continue
+
+                    # 4. Apply any newly published policy atomically on the driver thread.
+                    policy_to_apply: LivePolicy | None = None
+                    with self._lock:
+                        if self._has_pending_policy:
+                            policy_to_apply = self._pending_policy
+                            self._has_pending_policy = False
+                    try:
+                        if policy_to_apply is not None:
+                            driver.apply_policy(policy_to_apply)
+                        driver.tick()
+                    except ForegroundLost:
+                        self._enter_focus_wait(driver)
+                        continue
+
+                    sleep(_TICK_SEC)
+        except Exception as exc:
+            if not is_cancel_requested(self.cancel) and not self._stop.is_set():
+                with self._frame_cond:
+                    self._error = exc
+                    self._frame_cond.notify_all()
+        finally:
+            driver.release_all()
+            self._stop.set()
+            with self._frame_cond:
+                self._frame_cond.notify_all()
+
+    def _enter_focus_wait(self, driver: InputDriver) -> None:
+        driver.release_all()
+        if not self.focus_paused:
+            self.focus_paused = True
+            driver.record_focus_wait()
+
+    def _try_resume_focus(self, driver: InputDriver) -> bool:
+        try:
+            driver.device.check()
+            return True
+        except ForegroundLost:
+            return False
+        except Exception:
+            return False

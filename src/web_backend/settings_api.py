@@ -137,10 +137,8 @@ class SettingsApiDomain(DomainBase):
     def _settings_runtime_metadata(self, section: str, payload: dict) -> dict:
         if section == "computer-use":
             from src.computer_use.fast_actor.runtime import resolve_default_fast_vision
-            from src.computer_use.fast_actor.mission import director_catalog
             provider, model = resolve_default_fast_vision()
-            return {"automatic_actor": {"provider_id": provider, "model": model},
-                    "director_profiles": director_catalog()}
+            return {"automatic_actor": {"provider_id": provider, "model": model}}
         if section == "group":
             return {"group_defaults": GroupSettings().model_dump()}
         if section == "toolsets":

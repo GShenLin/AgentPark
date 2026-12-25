@@ -4,15 +4,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import Any
 
 from .desktop_surface import is_desktop_target
 from .human_guard import Win32LowLevelInputMonitor
 from .player_controls import PlayerControls
 from .timed_input import Edge
-
-if TYPE_CHECKING:
-    from .realtime.player_evidence import PlayerTimeline
 
 
 class ActionInputs:
@@ -25,7 +22,7 @@ class ActionInputs:
             PlayerControls(window, verified_root=verified_root)
             if (monitor is not None and not is_desktop_target(window)) else None
         )
-        self.player_trace: PlayerTimeline | None = None
+        self.player_trace: Any = None
         self.changed = threading.Event()
         self._lock = threading.Lock()
         self._agent: list[dict] = []

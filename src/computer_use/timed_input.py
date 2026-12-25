@@ -8,7 +8,7 @@ from typing import Callable, Protocol
 
 from src.runtime_cancellation import raise_if_cancel_requested
 from .contracts import ComputerUseError, integer
-from .realtime.policy import Box
+from .realtime.contracts import Box
 
 
 TIMED_ACTIONS = ('hold_key', 'move_relative', 'hold_mouse')

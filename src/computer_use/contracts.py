@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
-    from .realtime.scheduler import ReflexDevice
+    from .realtime.contracts import ReflexDevice
     from .timed_input import InputDevice
 
 

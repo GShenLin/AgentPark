@@ -10,7 +10,6 @@ from .timed_input import TIMED_ACTIONS, compile_timeline
 from .contracts import ComputerUseError, ForegroundLost, integer
 from .action_inputs import ActionInputs
 from .observation_store import ObservationStore
-from .realtime.cues import CueBank
 from .observations import observation_options, inspect_region
 from .sequence_executor import (
     SequenceInterrupted,
@@ -30,12 +29,10 @@ class ComputerUseService:
         self.lock = threading.Lock()
         self.shared = getattr(backend, 'desktop_session', None)
         self._store = ObservationStore(backend, self.shared, lambda: self.clock(), observation_ttl, capacity)
-        self.cues = CueBank(lambda: self.clock())
         self._listeners = []
         self._watch = None
         self._watch_lock = threading.Lock()
         self._controllers = 0
-        self._reflex = None
 
     @property
     def observations(self):
@@ -44,8 +41,6 @@ class ComputerUseService:
     @contextmanager
     def controlling(self):
         with self._watch_lock:
-            if self._reflex is not None:
-                raise ComputerUseError('Realtime session owns desktop control.')
             if self._watch is not None:
                 raise ComputerUseError('Stop the read-only watch before requesting desktop control.')
             self._controllers += 1
@@ -59,7 +54,7 @@ class ComputerUseService:
     def observing(self, owner, watch, cancel):
         """While mouse control belongs to the human, this service cannot send input."""
         with self.access(cancel), self._watch_lock:
-            if self._watch is not None or self._controllers or self._reflex is not None:
+            if self._watch is not None or self._controllers:
                 raise ComputerUseError('Another desktop control or observation task is active.')
             watch.window = self.backend.resolve(watch.window)
             self._store.invalidate()
@@ -78,33 +73,6 @@ class ComputerUseService:
                 if task_id is None or task_id == watch.task_id:
                     return watch
             return None
-
-    def realtime_for(self, owner, task_id=None):
-        with self._watch_lock:
-            if self._reflex and self._reflex[0] == owner:
-                session = self._reflex[1]
-                if task_id is None or task_id == session.task_id:
-                    return session
-            return None
-
-    @contextmanager
-    def realtime(self, owner, session, args):
-        # Hold both the service lock and the native cross-process lease until all releases.
-        with self._watch_lock:
-            if self._watch or self._controllers or self._reflex:
-                raise ComputerUseError('Another desktop session is active.')
-            self._reflex = owner, session
-        try:
-            with self.access(session.cancel):
-                yield self._consume_reference(owner, args)
-        finally:
-            with self._watch_lock:
-                self._reflex = None
-
-    def _consume_reference(self, owner, args):
-        window, obs = self._require_reference(owner, args)
-        self._store.invalidate()
-        return window, obs
 
     def _require_reference(self, owner, args):
         window = self.backend.resolve(args['window'])
@@ -125,27 +93,6 @@ class ComputerUseService:
             if args.get('window') is None:
                 args = dict(args, window=self._store.bound_window(owner, args))
             return self._require_reference(owner, args)
-
-    def run_actor_plan(self, owner, state, plan, cancel, monitor):
-        """One short plan inside the fast actor's guard, HUD and control session."""
-        with self.access(cancel):
-            with self._watch_lock:
-                if self._watch or self._reflex or self._controllers != 1 or monitor is None:
-                    raise ComputerUseError('A single guarded desktop controller is required.')
-            window, obs = self._consume_reference(owner, state)
-            self._emit('on_action_start', {'method': 'reflex', 'window': window})
-            try:
-                try:
-                    receipt = plan.execute(self.backend, window, obs, monitor, cancel)
-                finally:
-                    self._emit('on_action_end', {'method': 'reflex', 'window': window})
-                raise_if_cancel_requested(cancel)
-                options = dict(obs.options, settle_mode='none', settle_ms=0,
-                               include_related=False if plan.view else 'new_only')
-                return self._store.refresh(owner, window, obs.refresh_window, 'reflex', options, cancel,
-                                           previous_transient_ids=obs.transient_ids, extra_receipt=receipt)
-            except CancellationRequested as exc:
-                raise SequenceInterrupted(plan.completed) from exc
 
     def sample(self, window, cancel):
         # No UIA, activation, popup discovery, visible-region fallback or input credentials.
@@ -194,9 +141,6 @@ class ComputerUseService:
             self.lock.release()
 
     def call(self, method, owner, args, cancel=None, *, monitor=None):
-        with self._watch_lock:
-            if self._reflex is not None:
-                raise ComputerUseError('Realtime control active. Use read_realtime_session or stop it first.')
         with self.access(cancel):
             if self._watch is not None and method not in {
                 'list_windows', 'list_apps', 'get_window', 'get_window_state', 'inspect_region',

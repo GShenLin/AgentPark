@@ -45,17 +45,11 @@ def suspend_direct_session(owner: str, *, keep_hud: bool = True):
 
 def close_agent_desktop_tasks(agent):
     owner = getattr(agent, '_computer_use_owner', None)
-    if hasattr(agent, '_computer_use_live_memory'):
-        delattr(agent, '_computer_use_live_memory')
     if owner:
         _direct_sessions.close(owner, keep_hud=False)
     if owner and _service is not None:
         from .fast_actor.runtime import stop_active_run
         stop_active_run(owner, reason='skill_deactivated', detail='Desktop skill was deactivated.')
-        session = _service.realtime_for(owner)
-        if session:
-            session.token.trigger('skill_deactivated')
-        _service.cues.forget(owner)
         watch = _service.watch_for(owner)
         if watch:
             watch.token.trigger('skill_deactivated')
