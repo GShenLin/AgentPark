@@ -26,7 +26,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 'properties': {
                     'window_hint': {'type': 'string'},
                     'include_elements': {'type': 'boolean'},
-                    'image_profile': {'type': 'string', 'enum': ['fast', 'balanced', 'high']},
+                    'image_profile': {'type': 'string', 'enum': ['fast', 'balanced', 'crisp']},
                     'activate': {'type': 'boolean'},
                 },
                 'additionalProperties': False,
@@ -34,15 +34,19 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             'name': 'cu_act',
-            'description': 'Run batched UI steps (click/type_text/press_key/scroll/drag/wait) and optionally return post-action inline JPEG.',
+            'description': (
+                'Run UI steps and optionally return post-action inline JPEG. '
+                'Step formats: {action:"click",x,y}, {action:"press_key",key}, {action:"type_text",text}, '
+                '{action:"scroll",x,y,scrollY}, {action:"drag",from_x,from_y,to_x,to_y}, {action:"wait",ms}.'
+            ),
             'inputSchema': {
                 'type': 'object',
                 'properties': {
                     'window_hint': {'type': 'string'},
-                    'steps': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': {'type': 'object'}},
+                    'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},
                     'activate': {'type': 'boolean'},
                     'return_screenshot': {'type': 'boolean'},
-                    'image_profile': {'type': 'string', 'enum': ['fast', 'balanced', 'high']},
+                    'image_profile': {'type': 'string', 'enum': ['fast', 'balanced', 'crisp']},
                 },
                 'required': ['steps'],
                 'additionalProperties': False,
@@ -57,7 +61,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     'window_hint': {'type': 'string'},
                     'controls': {
                         'oneOf': [
-                            {'type': 'string', 'enum': ['all']},
+                            {'type': 'string', 'enum': ['all', 'keyboard', 'mouse']},
                             {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
                         ],
                     },

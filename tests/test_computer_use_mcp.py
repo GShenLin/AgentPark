@@ -346,3 +346,54 @@ def test_builtin_computer_use_mcp_is_exposed_by_default(monkeypatch, tmp_path):
     )
     with pytest.raises(McpServerLoadError, match='conflicting MCP server name'):
         list_available_mcp_server_options()
+
+
+def test_mcp_unrestricted_batch_crisp_profile_obs_reuse_and_control_aliases():
+    from src.computer_use import windows_input
+    from src.computer_use.fast_actor.live_runner import resolve_live_controls
+    from src.tool.tool_arg_validation import validate_tool_arguments
+
+    # 1. Schema aligns with backend IMAGE_PROFILES ('fast', 'balanced', 'crisp') and allows >12 steps.
+    tools = {item['name']: item for item in build_tool_definitions()}
+    assert tools['cu_state']['inputSchema']['properties']['image_profile']['enum'] == ['fast', 'balanced', 'crisp']
+    assert tools['cu_act']['inputSchema']['properties']['image_profile']['enum'] == ['fast', 'balanced', 'crisp']
+    assert 'maxItems' not in tools['cu_act']['inputSchema']['properties']['steps']
+
+    # 2. cu_act reuses cached observation_id from cu_state instead of taking a redundant pre-act screenshot.
+    svc = FakeService()
+    runtime = ComputerUseMcpRuntime(service=svc, settings_loader=lambda: ComputerUseSettings())
+    server = ComputerUseStdioMcpServer(runtime)
+    _rpc(server, 'tools/call', {'name': 'cu_state', 'arguments': {'window_hint': 'phantom', 'image_profile': 'crisp'}})
+    before_calls = len([m for m, _ in svc.calls if m == 'get_window_state'])
+    act = _rpc(server, 'tools/call', {
+        'name': 'cu_act',
+        'arguments': {'window_hint': 'phantom', 'steps': [{'action': 'wait', 'ms': 10}] * 16, 'return_screenshot': False},
+    })
+    assert act['result']['isError'] is False
+    after_calls = len([m for m, _ in svc.calls if m == 'get_window_state'])
+    assert after_calls == before_calls
+
+    # 3. Natural control aliases & case-insensitive keys work cleanly.
+    assert len(resolve_live_controls(['all'])) == len(resolve_live_controls('all'))
+    assert 'f' in resolve_live_controls(['keyboard'])
+    assert 'mouse_left' in resolve_live_controls(['mouse'])
+    assert resolve_live_controls(['F', 'Escape', 'Space']) == ('f', 'esc', 'space')
+
+    # 4. OEM punctuation keys (e.g. UE console backtick `) are supported by chord().
+    orig_send = windows_input.send
+    sent: list[int] = []
+    windows_input.send = lambda item: sent.append(item.value.ki.wVk)
+    try:
+        for key in ('`', '~', '-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', 'ctrl+`'):
+            windows_input.chord(key, None, lambda: None)
+    finally:
+        windows_input.send = orig_send
+    assert 0xC0 in sent
+
+    # 5. Oversized array validation error keeps the exact limit reason instead of truncating it away.
+    _, err = validate_tool_arguments(
+        'cu_act',
+        {'steps': [{'action': 'click', 'x': 10, 'y': 20}] * 14},
+        {'type': 'object', 'properties': {'steps': {'type': 'array', 'maxItems': 12}}},
+    )
+    assert err is not None and 'array has 14 items, maximum is 12' in err

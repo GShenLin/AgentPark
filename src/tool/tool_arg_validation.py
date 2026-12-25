@@ -111,9 +111,26 @@ _EMPTY_REGISTRY = Registry()
 
 def _format_validation_error(err) -> str:
     path = ".".join(str(p) for p in err.absolute_path) or "$"
+    validator = str(getattr(err, "validator", "") or "")
+    vval = getattr(err, "validator_value", None)
+    inst = getattr(err, "instance", None)
+    if validator == "maxItems" and isinstance(inst, list):
+        return f"- {path}: array has {len(inst)} items, maximum is {vval}"
+    if validator == "minItems" and isinstance(inst, list):
+        return f"- {path}: array has {len(inst)} items, minimum is {vval}"
+    if validator == "maxLength" and isinstance(inst, str):
+        return f"- {path}: string length {len(inst)} exceeds maximum {vval}"
+    if validator == "minLength" and isinstance(inst, str):
+        return f"- {path}: string length {len(inst)} is below minimum {vval}"
+    if validator == "enum":
+        preview = repr(inst)
+        if len(preview) > 60:
+            preview = preview[:57] + "..."
+        return f"- {path}: {preview} is not one of {vval!r}"
     msg = str(err.message)
     if len(msg) > 220:
-        msg = msg[:217] + "..."
+        # Preserve both head and tail so jsonschema's trailing reason (e.g. "is too long") is never lost.
+        msg = msg[:100] + " ... " + msg[-115:]
     return f"- {path}: {msg}"
 
 

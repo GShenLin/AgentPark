@@ -18,7 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const imageProfiles = ['fast', 'balanced', 'high']
+const imageProfiles = ['fast', 'balanced', 'crisp']
 const controlPolicies = ['all', 'keyboard_mouse_safe']
 const msg = (key: string) => t('computerUse.' + key)
 const providerId = computed(() => String(props.data.provider_id ?? ''))
