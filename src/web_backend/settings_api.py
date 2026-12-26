@@ -141,13 +141,22 @@ class SettingsApiDomain(DomainBase):
             provider, model = resolve_default_fast_vision()
             mcp_cfg = payload.get("mcp") if isinstance(payload.get("mcp"), dict) else {}
             server_name = str(mcp_cfg.get("server_name") or "agentpark-computer-use")
+            complex_cfg = payload.get("complex") if isinstance(payload.get("complex"), dict) else {}
+            complex_server_name = str(complex_cfg.get("server_name") or "agentpark-computer-use-complex")
+            ws_root = workspace_settings.get_workspace_root()
             return {
                 "automatic_actor": {"provider_id": provider, "model": model},
                 "mcp_endpoint": {
                     "server_name": server_name,
                     "command": sys.executable,
                     "args": ["-m", "src.computer_use.mcp"],
-                    "cwd": workspace_settings.get_workspace_root(),
+                    "cwd": ws_root,
+                },
+                "complex_mcp_endpoint": {
+                    "server_name": complex_server_name,
+                    "command": sys.executable,
+                    "args": ["-m", "src.computer_use.complex_mcp"],
+                    "cwd": ws_root,
                 },
             }
         if section == "group":

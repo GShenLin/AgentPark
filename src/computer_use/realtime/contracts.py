@@ -318,8 +318,8 @@ class ReflexDevice(Protocol):
     def relinquish_reflex(self, control: str) -> None: ...
 
 
-def inline_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """Produce a flat JSON schema without $defs/$ref for strict function-calling."""
+def inline_schema(model: type[BaseModel], *, require_all: bool = True) -> dict[str, Any]:
+    """Produce a flat JSON schema without $defs/$ref for function-calling."""
     raw = model.model_json_schema()
     defs = raw.pop('$defs', {})
 
@@ -335,7 +335,8 @@ def inline_schema(model: type[BaseModel]) -> dict[str, Any]:
         out = {k: resolve(v) for k, v in node.items() if k != 'title'}
         if out.get('type') == 'object' and 'properties' in out:
             out['additionalProperties'] = False
-            out['required'] = list(out['properties'].keys())
+            if require_all:
+                out['required'] = list(out['properties'].keys())
         return out
 
     return resolve(raw)

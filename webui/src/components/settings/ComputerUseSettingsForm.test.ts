@@ -25,12 +25,24 @@ function makeSettings(overrides: Record<string, unknown> = {}) {
       default_record_width: 1280,
       allowed_controls: 'all',
     },
+    complex: {
+      server_name: 'agentpark-computer-use-complex',
+      coach_provider_id: '',
+      coach_model: '',
+      coach_reasoning_effort: 'medium',
+      max_rounds: 12,
+      round_review_sec: 18,
+      flight_recorder_sec: 15,
+      max_keyframes_per_review: 4,
+      auto_record_video: false,
+      verify_completion: true,
+    },
     ...overrides,
   }
 }
 
 describe('ComputerUseSettingsForm', () => {
-  it('renders streamlined actor, execution, and MCP controls and updates settings', async () => {
+  it('renders streamlined actor, execution, MCP, and Complex Mode controls and updates settings', async () => {
     const updates: Record<string, unknown>[] = []
     const root = document.createElement('div')
     document.body.appendChild(root)
@@ -45,6 +57,12 @@ describe('ComputerUseSettingsForm', () => {
           args: ['-m', 'src.computer_use.mcp'],
           cwd: 'C:/Project/AgentPark',
         },
+        complexMcpEndpoint: {
+          server_name: 'agentpark-computer-use-complex',
+          command: 'python',
+          args: ['-m', 'src.computer_use.complex_mcp'],
+          cwd: 'C:/Project/AgentPark',
+        },
         'onUpdate:data': (next: Record<string, unknown>) => updates.push(next),
       }),
     })
@@ -53,6 +71,7 @@ describe('ComputerUseSettingsForm', () => {
 
     expect(root.textContent).toContain('deepseek / deepseek-flash')
     expect(root.textContent).toContain('python -m src.computer_use.mcp')
+    expect(root.textContent).toContain('python -m src.computer_use.complex_mcp')
     const providerSelect = root.querySelector('select')
     expect(providerSelect).not.toBeNull()
     if (!providerSelect) throw new Error('Expected provider select to render')
@@ -68,6 +87,12 @@ describe('ComputerUseSettingsForm', () => {
     shotToggle.click()
     await nextTick()
     expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ return_screenshot_on_act: false }) })
+
+    const verifyToggle = root.querySelector('input[name="complex_verify_completion"]') as HTMLInputElement
+    expect(verifyToggle).not.toBeNull()
+    verifyToggle.click()
+    await nextTick()
+    expect(updates[updates.length - 1]).toMatchObject({ complex: expect.objectContaining({ verify_completion: false }) })
 
     app.unmount()
     root.remove()

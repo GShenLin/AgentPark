@@ -38,11 +38,11 @@ Delegate multi-step desktop UI workflows and live 3D/action gameplay directly to
 - When asked to watch without taking input, use `start_window_watch`, `read_window_watch`, and `annotate_window_watch`.
 - Never combine control with an active watch. Stop the watch first before starting control.
 
-## Thin Stdio MCP Server (ACP & External Tools)
+## Thin Stdio MCP Servers (ACP & External Tools)
 
-- Built-in MCP server (`agentpark-computer-use` by default) is always exposed in AgentPark's MCP server options for Agent and ACP nodes; external MCP clients can also connect directly via `python -m src.computer_use.mcp`.
-- Exposes 6 compact tools (`cu_windows`, `cu_state`, `cu_act`, `cu_live_start`, `cu_live_policy`, `cu_live_control`) with inline screenshots, persistent 60Hz/125Hz `LiveGameSession` + `SubPolicy` hot-switching, optional MP4 recording, and automatic key release on disconnect.
-- All MCP defaults (`server_name`, `default_image_profile`, `max_image_width`, `jpeg_quality`, `return_screenshot_on_act`, `idle_session_timeout_sec`, `default_record_fps`, `default_record_width`, `allowed_controls`) are configured in **Settings -> Computer Use** (`config/computer-use.local.json`).
+- **Computer Use (`agentpark-computer-use`)**: built-in 6-tool Stdio MCP server (`python -m src.computer_use.mcp`) exposing `cu_windows`, `cu_state`, `cu_act`, `cu_live_start`, `cu_live_policy`, and `cu_live_control` with inline screenshots, persistent 60Hz/125Hz `LiveGameSession` + `SubPolicy` hot-switching, optional MP4 recording, and automatic key release on disconnect.
+- **Computer Use (Complex Mode) (`agentpark-computer-use-complex`)**: built-in 3-tool goal-level Stdio MCP server (`python -m src.computer_use.complex_mcp`) exposing `cu_complex_start`, `cu_complex_status`, and `cu_complex_stop`. Internally runs an autonomous Coach-in-the-Loop + 60Hz `LocalReflex`/`SubPolicy` + 5Hz `FlightRecorder` + `FastDesktopActor` loop. Calling `cu_complex_start` again on the same window (`restart=false`) updates the goal or injects a live tactical correction and wakes the Coach immediately without losing session state or telemetry.
+- All MCP and Complex Mode defaults (`mcp.*`, `complex.*`) are configured in **Settings -> Computer Use** (`config/computer-use.local.json`).
 
 ## Safety
 

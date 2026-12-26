@@ -682,6 +682,7 @@ onMounted(async () => {
             <ComputerUseSettingsForm v-else-if="activeSection === 'computer-use' && formData"
               :automatic="loadedDocument?.automatic_actor"
               :mcp-endpoint="loadedDocument?.mcp_endpoint"
+              :complex-mcp-endpoint="loadedDocument?.complex_mcp_endpoint"
               :data="formData" :providers="providers" @update:data="replaceData" />
             <DefaultSettingsForm
               v-else-if="activeSection === 'defaults' && formData"

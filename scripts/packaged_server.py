@@ -15,17 +15,27 @@ def main():
     if args[:1] == ["acp"]:
         from src.acp_agent.launch import main as run_acp
         return run_acp()
-    # ACP launches these two stdio bridges through sys.executable, which
-    # points at this GUI executable in the portable distribution.
-    if args in (["-m", "src.mcp.stdio_bridge"], ["-m", "src.remote_workspace.mcp_stdio_server"]):
+    if args[:1] == ["process-broker"]:
         if sys.platform == "win32":
             from src.windows_console import attach_redirected_pipes
             attach_redirected_pipes()
-        if args[1] == "src.mcp.stdio_bridge":
-            from src.mcp.stdio_bridge import main as run_bridge
-        else:
-            from src.remote_workspace.mcp_stdio_server import main as run_bridge
-        return run_bridge()
+        from src.process_broker.daemon import main as run_broker
+        return run_broker(args[1:])
+    # ACP and built-in MCP clients launch these stdio servers through
+    # sys.executable, which points at this GUI executable in the portable distribution.
+    stdio_modules = {
+        "src.mcp.stdio_bridge": "src.mcp.stdio_bridge",
+        "src.remote_workspace.mcp_stdio_server": "src.remote_workspace.mcp_stdio_server",
+        "src.mcp.toolset_stdio_server": "src.mcp.toolset_stdio_server",
+        "src.computer_use.mcp": "src.computer_use.mcp.server",
+        "src.computer_use.complex_mcp": "src.computer_use.complex_mcp.server",
+    }
+    if len(args) == 2 and args[0] == "-m" and args[1] in stdio_modules:
+        if sys.platform == "win32":
+            from src.windows_console import attach_redirected_pipes
+            attach_redirected_pipes()
+        import importlib
+        return importlib.import_module(stdio_modules[args[1]]).main()
     if sys.platform != "win32":
         from src.fast_api import main as run
         return run(args)

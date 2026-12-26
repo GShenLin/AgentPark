@@ -237,10 +237,16 @@ def _exposed_toolset_mcp_servers() -> dict[str, dict]:
 
 
 def _computer_use_mcp_servers() -> dict[str, dict]:
+    from src.computer_use.complex_mcp.server import build_computer_use_complex_stdio_mcp_config
     from src.computer_use.mcp.server import build_computer_use_stdio_mcp_config
 
-    server_name, config = build_computer_use_stdio_mcp_config()
-    return {server_name: config}
+    servers: dict[str, dict] = {}
+    for builder in (build_computer_use_stdio_mcp_config, build_computer_use_complex_stdio_mcp_config):
+        server_name, config = builder()
+        if server_name in servers:
+            raise McpServerLoadError(f"conflicting built-in Computer Use MCP server name: {server_name}")
+        servers[server_name] = config
+    return servers
 
 
 def _read_mcp_server_config(settings: dict | None = None) -> dict[str, dict]:

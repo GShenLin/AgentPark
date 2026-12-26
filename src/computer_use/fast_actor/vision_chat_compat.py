@@ -29,8 +29,10 @@ def uses_chat_completions_api(provider_cfg: dict[str, Any]) -> bool:
 
 def chat_completions_thinking_disabled(provider_cfg: dict[str, Any]) -> bool:
     """Return True when a Chat Completions provider supports disabling thinking for low-latency visual reflexes."""
+    if str(provider_cfg.get('thinking') or '').strip().lower() == 'disabled':
+        return True
     provider_type = str(provider_cfg.get('type') or provider_cfg.get('provider') or '').strip().lower()
-    if provider_type == 'deepseek':
+    if provider_type in {'deepseek', 'kimi'}:
         return True
     features = provider_cfg.get('features')
     thinking = features.get('thinking') if isinstance(features, dict) else None

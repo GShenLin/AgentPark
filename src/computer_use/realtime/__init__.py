@@ -1,5 +1,6 @@
 """Streamlined 125Hz real-time gameplay motor: WGC capture, InputDriver, local reflex."""
 from .capture import Frame, Latest, MAX_FRAME_AGE, WgcStream
+from .flight_recorder import FlightKeyframe, FlightRecorder, FlightSample, RoiMetrics, probe_roi
 from .contracts import (
     Box,
     Contract,
@@ -26,6 +27,9 @@ __all__ = [
     'Box',
     'CapturedView',
     'Contract',
+    'FlightKeyframe',
+    'FlightRecorder',
+    'FlightSample',
     'Frame',
     'InputDriver',
     'InputSummary',
@@ -44,9 +48,11 @@ __all__ = [
     'MAX_FRAME_AGE',
     'ReflexDevice',
     'ReflexHit',
+    'RoiMetrics',
     'SubPolicy',
     'TimedAction',
     'WgcStream',
     'encode_frame_jpeg',
     'inline_schema',
+    'probe_roi',
 ]

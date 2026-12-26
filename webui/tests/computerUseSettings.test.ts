@@ -40,6 +40,12 @@ describe('computerUseSettings', () => {
     await nextTick()
     expect(updates[updates.length - 1]).toMatchObject({ mcp: expect.objectContaining({ return_screenshot_on_act: false }) })
 
+    const recBox = root.querySelector('input[name="complex_auto_record_video"]') as HTMLInputElement
+    expect(recBox).not.toBeNull()
+    recBox.click()
+    await nextTick()
+    expect(updates[updates.length - 1]).toMatchObject({ complex: expect.objectContaining({ auto_record_video: true }) })
+
     app.unmount()
     root.remove()
   })

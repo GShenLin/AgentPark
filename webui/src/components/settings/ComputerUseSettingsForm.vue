@@ -14,6 +14,7 @@ const props = defineProps<{
   providers: ProviderInfo[]
   automatic?: SettingsDocument['automatic_actor']
   mcpEndpoint?: SettingsDocument['mcp_endpoint']
+  complexMcpEndpoint?: SettingsDocument['complex_mcp_endpoint']
 }>()
 const emit = defineEmits<{ 'update:data': [data: Record<string, unknown>] }>()
 
@@ -43,12 +44,50 @@ const mcpData = computed<Record<string, unknown>>(() => {
   }
 })
 
+const complexData = computed<Record<string, unknown>>(() => {
+  const raw = props.data.complex
+  return {
+    server_name: 'agentpark-computer-use-complex',
+    coach_provider_id: '',
+    coach_model: '',
+    coach_reasoning_effort: 'medium',
+    max_rounds: 12,
+    round_review_sec: 18,
+    flight_recorder_sec: 15,
+    max_keyframes_per_review: 4,
+    auto_record_video: false,
+    verify_completion: true,
+    ...(raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}),
+  }
+})
+const coachProviderId = computed(() => String(complexData.value.coach_provider_id ?? ''))
+const coachModelId = computed(() => String(complexData.value.coach_model ?? ''))
+const coachModels = computed(() => providerModelIds(props.providers.find(p => p.id === coachProviderId.value)))
+const missingCoachProvider = computed(() => !!coachProviderId.value && !props.providers.some(p => p.id === coachProviderId.value))
+const missingCoachModel = computed(() => !!coachModelId.value && coachModels.value.length > 0 && !coachModels.value.includes(coachModelId.value))
+
 function update(key: string, value: unknown) {
   emit('update:data', { ...props.data, [key]: value })
 }
 
 function updateMcp(key: string, value: unknown) {
   emit('update:data', { ...props.data, mcp: { ...mcpData.value, [key]: value } })
+}
+
+function updateComplex(key: string, value: unknown) {
+  emit('update:data', { ...props.data, complex: { ...complexData.value, [key]: value } })
+}
+
+function selectCoachProvider(nextProvider: string) {
+  if (!nextProvider) {
+    emit('update:data', { ...props.data, complex: { ...complexData.value, coach_provider_id: '', coach_model: '' } })
+    return
+  }
+  const provider = props.providers.find(p => p.id === nextProvider)
+  emit('update:data', {
+    ...props.data,
+    complex: { ...complexData.value, coach_provider_id: nextProvider, coach_model: providerModelIds(provider)[0] || '' },
+  })
 }
 
 function selectProvider(nextProvider: string) {
@@ -233,6 +272,116 @@ function selectProvider(nextProvider: string) {
             max="1920"
             :model-value="String(mcpData.default_record_width ?? 1280)"
             @update:model-value="updateMcp('default_record_width', Math.min(1920, Math.max(640, Number($event) || 1280)))"
+          />
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h2>{{ msg('complex_section') }}</h2>
+      <p v-if="complexMcpEndpoint" class="route">
+        {{ msg('mcp_command') }} · {{ complexMcpEndpoint.command }} {{ complexMcpEndpoint.args.join(' ') }}
+      </p>
+      <div class="toggles">
+        <label class="toggle-header">
+          <FormCheckbox
+            name="complex_auto_record_video"
+            :model-value="complexData.auto_record_video === true"
+            @update:model-value="updateComplex('auto_record_video', $event)"
+          />
+          {{ msg('complex_auto_record_video') }}
+        </label>
+        <label class="toggle-header">
+          <FormCheckbox
+            name="complex_verify_completion"
+            :model-value="complexData.verify_completion !== false"
+            @update:model-value="updateComplex('verify_completion', $event)"
+          />
+          {{ msg('complex_verify_completion') }}
+        </label>
+      </div>
+      <div class="form-grid">
+        <label>{{ msg('complex_server_name') }}
+          <FormTextInput
+            name="complex_server_name"
+            :model-value="String(complexData.server_name ?? 'agentpark-computer-use-complex')"
+            @update:model-value="updateComplex('server_name', String($event).trim() || 'agentpark-computer-use-complex')"
+          />
+        </label>
+        <label>{{ msg('complex_coach_provider') }}
+          <FormSelect name="complex_coach_provider" :model-value="coachProviderId" @change="selectCoachProvider($event)">
+            <option value="">{{ msg('follow') }}</option>
+            <option v-if="missingCoachProvider" :value="coachProviderId" disabled>{{ coachProviderId }}</option>
+            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.id }}</option>
+          </FormSelect>
+        </label>
+        <label>{{ msg('complex_coach_model') }}
+          <FormTextInput
+            v-if="coachProviderId && coachModels.length === 0"
+            name="complex_coach_model"
+            :model-value="coachModelId"
+            @update:model-value="updateComplex('coach_model', $event)"
+          />
+          <FormSelect
+            v-else
+            name="complex_coach_model"
+            :model-value="coachModelId"
+            :disabled="!coachProviderId"
+            @change="updateComplex('coach_model', $event)"
+          >
+            <option value="">{{ coachProviderId ? msg('choose') : msg('follow') }}</option>
+            <option v-if="missingCoachModel" :value="coachModelId" disabled>{{ coachModelId }}</option>
+            <option v-for="id in coachModels" :key="id" :value="id">{{ id }}</option>
+          </FormSelect>
+        </label>
+        <label>{{ msg('complex_coach_effort') }}
+          <FormSelect
+            name="complex_coach_effort"
+            :model-value="String(complexData.coach_reasoning_effort ?? 'medium')"
+            @change="updateComplex('coach_reasoning_effort', $event)"
+          >
+            <option value="">{{ msg('inherit') }}</option>
+            <option v-for="e in efforts" :key="e" :value="e">{{ e }}</option>
+          </FormSelect>
+        </label>
+        <label>{{ msg('complex_max_rounds') }}
+          <FormTextInput
+            type="number"
+            name="complex_max_rounds"
+            min="1"
+            max="50"
+            :model-value="String(complexData.max_rounds ?? 12)"
+            @update:model-value="updateComplex('max_rounds', Math.min(50, Math.max(1, Number($event) || 12)))"
+          />
+        </label>
+        <label>{{ msg('complex_round_review_sec') }}
+          <FormTextInput
+            type="number"
+            name="complex_round_review_sec"
+            min="5"
+            max="120"
+            :model-value="String(complexData.round_review_sec ?? 18)"
+            @update:model-value="updateComplex('round_review_sec', Math.min(120, Math.max(5, Number($event) || 18)))"
+          />
+        </label>
+        <label>{{ msg('complex_flight_recorder_sec') }}
+          <FormTextInput
+            type="number"
+            name="complex_flight_recorder_sec"
+            min="5"
+            max="60"
+            :model-value="String(complexData.flight_recorder_sec ?? 15)"
+            @update:model-value="updateComplex('flight_recorder_sec', Math.min(60, Math.max(5, Number($event) || 15)))"
+          />
+        </label>
+        <label>{{ msg('complex_max_keyframes') }}
+          <FormTextInput
+            type="number"
+            name="complex_max_keyframes"
+            min="1"
+            max="8"
+            :model-value="String(complexData.max_keyframes_per_review ?? 4)"
+            @update:model-value="updateComplex('max_keyframes_per_review', Math.min(8, Math.max(1, Number($event) || 4)))"
           />
         </label>
       </div>

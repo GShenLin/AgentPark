@@ -137,7 +137,7 @@ def desktop_tool_schema(mode: str) -> dict[str, Any]:
 
 
 def live_tool_schema(controls: tuple[str, ...]) -> dict[str, Any]:
-    schema = inline_schema(LiveDecision)
+    schema = inline_schema(LiveDecision, require_all=False)
     return {
         'type': 'function',
         'name': 'submit_live_policy',
