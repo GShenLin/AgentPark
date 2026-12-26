@@ -66,6 +66,7 @@ external/
 logs/
 *.lock
 !scripts/computer_use/ov25/requirements.lock
+!**/Cargo.lock
 *.pre-grid
 config/events.json
 tmp/
