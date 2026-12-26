@@ -233,7 +233,32 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn disable_stdio_inheritance() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{
+        SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT,
+    };
+
+    // Keep our own stdin/stdout/stderr pipes non-inheritable so long-lived
+    // children (e.g. restarted AgentPark.exe) never hold a caller's stdout
+    // pipe open after the updater exits.
+    for raw in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if !raw.is_null() {
+            unsafe {
+                let _ = SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    disable_stdio_inheritance();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
