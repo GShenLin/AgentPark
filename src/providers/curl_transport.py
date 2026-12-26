@@ -152,8 +152,10 @@ class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
             if pinned_spki_sha256 is not None:
                 pin = base64.b64encode(pinned_spki_sha256).decode("ascii")
                 cmd += ["--insecure", "--pinnedpubkey", "sha256//" + pin]
-            if revocation_best_effort and os.name == "nt":
-                # Private CAs may publish no CRL. Still verify chain, name and known revocations.
+            use_best_effort = revocation_best_effort or (trust_env and self._windows_proxy_active(url))
+            if use_best_effort and os.name == "nt":
+                # Private CAs or proxied Windows Schannel connections may not reach CRL/OCSP directly.
+                # Still verify chain, hostname, and any reachable revocation information.
                 cmd += ["--ssl-revoke-best-effort"]
             if egress_args is not None:
                 cmd += egress_args
@@ -350,6 +352,14 @@ class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
         return {}
 
     @classmethod
+    def _windows_proxy_active(cls, url: str) -> bool:
+        if os.name != "nt" or cls._url_is_loopback(url):
+            return False
+        if cls._curl_proxy_args(url):
+            return True
+        return any(str(os.environ.get(k) or "").strip() for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
+
+    @classmethod
     def _build_curl_post_command(cls, *, url, headers, payload_path, timeout_val, connect_timeout,
                                 marker, no_buffer, write_out: str | None = None):
         from src.egress_contracts import take_curl_egress_args
@@ -370,6 +380,8 @@ class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
         ]
         if egress_args is None:
             cmd.extend(["--location", *cls._curl_proxy_args(str(url))])
+            if cls._windows_proxy_active(str(url)):
+                cmd.append("--ssl-revoke-best-effort")
         else:
             cmd.extend(egress_args)
         if no_buffer:

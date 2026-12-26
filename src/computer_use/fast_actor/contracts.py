@@ -87,7 +87,7 @@ class LiveDecision(Contract):
     )
     goal_evidence: str = Field(
         default='',
-        max_length=240,
+        max_length=500,
         description='Required when kind="done". Concrete visual proof on the current frame.',
     )
 
@@ -104,7 +104,7 @@ class LiveDecision(Contract):
 
 class GoalCheckResult(Contract):
     achieved: bool = Field(description='True ONLY if the current frame clearly proves the user goal is complete.')
-    reason: str = Field(min_length=1, max_length=240, description='Concrete visual evidence from the current frame.')
+    reason: str = Field(min_length=1, max_length=800, description='Concrete visual evidence from the current frame.')
 
 
 @dataclass

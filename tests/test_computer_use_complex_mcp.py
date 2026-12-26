@@ -394,6 +394,10 @@ def test_complex_runner_fast_actor_route_and_eof_cleanup() -> None:
     lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
     assert len(lines) == 2
     assert lines[0]['result']['serverInfo']['name'] == 'agentpark-computer-use-complex'
+    # fast_actor_live must run window-scoped UI pilot (controls=None so click/key tools work on in-game menus).
+    if actor_calls:
+        assert actor_calls[0]['controls'] is None
+        assert actor_calls[0]['config'].scope == 'window'
     # After EOF, every LiveGameSession must be closed cleanly.
     for sess in FakeLiveSession.created:
         assert sess.closed is True
@@ -449,17 +453,49 @@ def test_flight_recorder_motion_and_stuck_early_wakeup() -> None:
     assert summary['avg_motion'] < 0.01
     assert any('stuck_obstacle' in ev for ev in summary['events'])
 
-    # Verify horizontal pan_shift_pct estimator accurately measures rightward camera pan (+%).
-    from src.computer_use.realtime.flight_recorder import estimate_pan_shift_pct
+    # Verify horizontal pan_shift_pct, vertical tilt_shift_pct, and pan-aligned world_shift.
+    from src.computer_use.realtime.flight_recorder import (
+        estimate_camera_and_world_shift,
+        estimate_pan_and_world_shift,
+        estimate_pan_shift_pct,
+    )
 
     base_thumb = np.zeros((36, 64), dtype=np.float32)
-    base_thumb[:, 28:36] = 220.0
+    base_thumb[12:20, 28:36] = 220.0
     panned_right_thumb = np.roll(base_thumb, -16, axis=1)  # scene shifts left by 16/64 = +25% camera pan right
     assert estimate_pan_shift_pct(base_thumb, panned_right_thumb) == pytest.approx(25.0, abs=2.0)
+    pan_pct, w_shift_pan = estimate_pan_and_world_shift(base_thumb, panned_right_thumb)
+    assert pan_pct == pytest.approx(25.0, abs=2.0)
+    assert w_shift_pan < 0.01  # pure camera pan should report ~0 world translation
+
+    tilted_down_thumb = np.roll(base_thumb, -9, axis=0)  # scene shifts up by 9/36 = +25% camera tilt down
+    pan_t, tilt_t, _ = estimate_camera_and_world_shift(base_thumb, tilted_down_thumb)
+    assert pan_t == pytest.approx(0.0, abs=2.0)
+    assert tilt_t == pytest.approx(25.0, abs=3.0)
+
+    translated_thumb = base_thumb.copy()
+    translated_thumb[:20, 10:54] = 180.0  # scene geometry genuinely expands in upper 60%
+    _, w_shift_move = estimate_pan_and_world_shift(base_thumb, translated_thumb)
+    assert w_shift_move > 0.2
+
+    # Verify lower-40% avatar animation alone does NOT mask stuck_obstacle on a short 1.2s move!
+    rec_short = FlightRecorder(
+        (200, 120),
+        sample_interval_sec=0.08,
+        stuck_motion_threshold=0.015,
+        stuck_hold_sec=0.25,
+    )
+    rec_short.reset_round(monitor_move=True, move_duration_sec=1.2, grace_sec=0.45)
+    for i in range(11):
+        f = np.full((120, 200, 4), 110, dtype=np.uint8)
+        f[80:, :, :3] = 250 if (i % 2 == 0) else 20  # flapping avatar in lower third only
+        rec_short.record_frame(Frame(seq=i + 1, captured=i * 0.1, arrived=i * 0.1, pixels=f))
+        time.sleep(0.09)
+    assert rec_short.is_stuck() is True
 
     # Verify hold_live_policy_round interrupts immediately when stuck_event fires.
     FakeLiveSession.created.clear()
-    sess = FakeLiveSession(object(), {'id': 2, 'title': 'PBZ'}, object(), frozenset({'w', 'shift', 'move_relative'}), None)
+    sess = FakeLiveSession(object(), {'id': 2, 'title': 'PBZ'}, object(), frozenset({'w', 'shift', 'space', 'move_relative'}), None)
     task = ComplexTask(
         task_id='cx-stuck', window={'id': 2, 'title': 'PBZ'}, goal='Move',
         mode_hint='game', controls=('w', 'shift'), record_path='', max_rounds=4,
@@ -484,6 +520,8 @@ def test_flight_recorder_motion_and_stuck_early_wakeup() -> None:
     assert elapsed < 2.0
     assert feedback['interrupted_by'] == 'stuck_obstacle'
     assert feedback['stuck'] is True
+    assert 'world_shift' in feedback
+    assert 'opening_actions' in feedback
     assert sess.policies[-1].move == []
 
     # Verify pure short camera turn trims dead idle wait instead of blocking full hold_sec.
@@ -499,6 +537,243 @@ def test_flight_recorder_motion_and_stuck_early_wakeup() -> None:
         last_seq=0,
     )
     assert (time.monotonic() - t_cam) < 1.5
-    assert cam_fb['camera'] == [120, 0]
+    assert cam_fb['camera_dx_dy'] == [120, 0]
     assert 'pan_shift_pct' in cam_fb
+    assert 'world_shift' in cam_fb
+
+    # Verify finite opening_actions (TimedAction at_ms/duration_ms) works cleanly and trims idle tail.
+    from src.computer_use.realtime.contracts import TimedAction
+
+    rec.reset_round()
+    t_open = time.monotonic()
+    _, open_fb = hold_live_policy_round(
+        task,
+        live_session=sess,
+        flight=rec,
+        policy=LivePolicy(
+            opening_actions=[TimedAction(control='space', at_ms=100, duration_ms=140)],
+            move=['w'],
+            move_ms=300,
+        ),
+        probe_rois=None,
+        hold_sec=10.0,
+        last_seq=0,
+    )
+    assert (time.monotonic() - t_open) < 1.6
+    assert open_fb['opening_actions'] == ['space']
+
+
+def test_complex_schema_omits_review_after_ms_and_tracks_turn_only_stall() -> None:
+    from src.computer_use.complex_mcp.contracts import complex_plan_tool_schema
+
+    schema = complex_plan_tool_schema(('w', 'a', 's', 'd', 'move_relative'))
+    policy_prop = schema['parameters']['properties']['policy']
+    for branch in (policy_prop, *(policy_prop.get('anyOf') or [])):
+        if isinstance(branch, dict) and isinstance(branch.get('properties'), dict):
+            assert 'review_after_ms' not in branch['properties']
+
+    FakeLiveSession.created.clear()
+    svc = FakeService()
+    coach = ScriptedCoach(
+        plans=[
+            ComplexPlan(
+                status='continue', diagnosis='Turn 1', route='live_policy',
+                policy=LivePolicy(camera_dx=120, camera_ms=100), review_after_sec=2,
+            ),
+            ComplexPlan(
+                status='continue', diagnosis='Turn 2', route='live_policy',
+                policy=LivePolicy(camera_dx=-90, camera_ms=100), review_after_sec=2,
+            ),
+            ComplexPlan(
+                status='continue', diagnosis='Walk now', route='live_policy',
+                policy=LivePolicy(move=['w'], move_ms=150), review_after_sec=2,
+            ),
+            ComplexPlan(
+                status='completed', diagnosis='Done', goal_evidence='Walked out',
+            ),
+        ],
+    )
+    settings = ComputerUseSettings(complex=ComputerUseComplexSettings(max_rounds=6, verify_completion=False))
+    runner = ComplexTaskRunner(
+        service=svc,
+        settings_loader=lambda: settings,
+        session_factory=FakeLiveSession,
+        coach_factory=lambda _cfg: coach,
+    )
+    try:
+        server = ComputerUseComplexStdioMcpServer(runner=runner)
+        start_res = _rpc(server, 'tools/call', {
+            'name': 'cu_complex_start',
+            'arguments': {'goal': 'Exit doorway', 'window_hint': 'Phantom Blade Zero'},
+        }, req_id=10)
+        tid = _decode_tool_json(start_res['result'])['task_id']
+        for _ in range(40):
+            st = _decode_tool_json(_rpc(server, 'tools/call', {
+                'name': 'cu_complex_status', 'arguments': {'task_id': tid, 'include_image': False},
+            }, req_id=11)['result'])
+            if st['state'] == 'completed':
+                break
+            time.sleep(0.1)
+        assert st['state'] == 'completed'
+        # Round 3 receives feedback from Round 2 (2nd consecutive turn-only round) with turn_only_rounds=2 + warning.
+        round3_sub = coach.plan_calls[2]['last_sub_result']
+        assert round3_sub['turn_only_rounds'] == 2
+        assert 'Turn-only stall' in round3_sub['warning']
+        # Round 4 receives feedback from Round 3 (moved with w), resetting turn_only_rounds.
+        round4_sub = coach.plan_calls[3]['last_sub_result']
+        assert 'turn_only_rounds' not in round4_sub
+    finally:
+        runner.close_all()
+
+
+def test_complex_steering_hint_is_one_shot_and_archived() -> None:
+    FakeLiveSession.created.clear()
+    svc = FakeService()
+    coach = ScriptedCoach(
+        plans=[
+            ComplexPlan(
+                status='continue', diagnosis=f'Step {i}', route='live_policy',
+                policy=LivePolicy(move=['w'], move_ms=80), review_after_sec=2,
+            )
+            for i in range(1, 4)
+        ] + [ComplexPlan(status='completed', diagnosis='Done', goal_evidence='Finished')],
+    )
+    settings = ComputerUseSettings(complex=ComputerUseComplexSettings(max_rounds=8, verify_completion=False))
+    runner = ComplexTaskRunner(
+        service=svc,
+        settings_loader=lambda: settings,
+        session_factory=FakeLiveSession,
+        coach_factory=lambda _cfg: coach,
+    )
+    try:
+        server = ComputerUseComplexStdioMcpServer(runner=runner)
+        start_res = _rpc(server, 'tools/call', {
+            'name': 'cu_complex_start',
+            'arguments': {'goal': 'Walk down', 'hint': 'Turn left once', 'window_hint': 'Phantom Blade Zero'},
+        }, req_id=20)
+        tid = _decode_tool_json(start_res['result'])['task_id']
+        for _ in range(60):
+            st = _decode_tool_json(_rpc(server, 'tools/call', {
+                'name': 'cu_complex_status', 'arguments': {'task_id': tid, 'include_image': False},
+            }, req_id=21)['result'])
+            if st['state'] == 'completed':
+                break
+            time.sleep(0.1)
+        assert st['state'] == 'completed'
+        # One-shot hint is delivered ONLY on Round 1; Round 2+ receives empty steering_notes and archived applied_hints!
+        assert any('Turn left once' in n for n in coach.plan_calls[0]['steering_notes'])
+        assert coach.plan_calls[1]['steering_notes'] == []
+        assert any('Turn left once' in n for n in coach.plan_calls[1].get('applied_hints', []))
+        assert coach.plan_calls[2]['steering_notes'] == []
+    finally:
+        runner.close_all()
+
+
+def test_input_driver_sequences_large_camera_turn_before_walking() -> None:
+    from src.computer_use.realtime.contracts import Box
+    from src.computer_use.realtime.input_driver import InputDriver
+
+    class _FakeDevice:
+        def __init__(self) -> None:
+            self.events: list[tuple[float, str, Any]] = []
+            self.now = 0.0
+
+        def limit_pointer(self, area: Box) -> None:
+            pass
+
+        def check(self) -> None:
+            pass
+
+        def verify_reflex(self, control: str, area: Box | None, mode: str) -> bool:
+            return True
+
+        def reflex_edge(self, control: str, down: bool) -> None:
+            self.events.append((round(self.now, 3), control, down))
+
+        def relinquish_reflex(self, control: str) -> None:
+            pass
+
+        def relative(self, dx: int, dy: int) -> None:
+            self.events.append((round(self.now, 3), 'cam', (dx, dy)))
+
+    dev = _FakeDevice()
+    drv = InputDriver(dev, Box(x=0, y=0, width=960, height=540), frozenset({'w', 'move_relative'}), clock=lambda: dev.now)
+    # Non-repeating locomotion with |camera_dx|>=60 must finish camera turn BEFORE pressing 'w'.
+    drv.apply_policy(LivePolicy(move=['w'], move_ms=300, camera_dx=120, camera_ms=200))
+    assert not any(ev[1] == 'w' for ev in dev.events)
+    for step in range(1, 35):
+        dev.now = step * 0.02
+        drv.tick()
+    cam_times = [t for t, k, _ in dev.events if k == 'cam']
+    w_down = [t for t, k, v in dev.events if k == 'w' and v is True]
+    w_up = [t for t, k, v in dev.events if k == 'w' and v is False]
+    assert cam_times and w_down and w_up
+    assert max(cam_times) <= w_down[0]
+    assert w_up[0] - w_down[0] >= 0.28
+    drv.release_all()
+
+
+def test_window_lease_preempts_older_controller(tmp_path: Any) -> None:
+    from src.computer_use.complex_mcp.window_lease import WindowLease
+
+    lease1 = WindowLease('hwnd-999', owner='proc-old', task_id='cx-old', lease_dir=tmp_path)
+    lease2 = WindowLease('hwnd-999', owner='proc-new', task_id='cx-new', lease_dir=tmp_path)
+    lease1.claim()
+    assert lease1.check_owner() == (True, None)
+
+    lease2.claim()
+    still_owner, rival = lease1.check_owner()
+    assert still_owner is False
+    assert isinstance(rival, dict) and rival['task_id'] == 'cx-new'
+    assert 'cx-new' in WindowLease.preempted_message(rival)
+
+    # Older controller releasing must NOT remove the newer controller's lease file!
+    lease1.release()
+    assert lease2.check_owner() == (True, None)
+    lease2.release()
+    assert not list(tmp_path.glob('win-*.json'))
+
+
+def test_goal_check_allows_detailed_reason_and_pitch_warning_on_gimbal_pin() -> None:
+    from src.computer_use.complex_mcp.live_hold import hold_live_policy_round
+    from src.computer_use.complex_mcp.task_state import ComplexTask
+    from src.computer_use.fast_actor.contracts import GoalCheckResult
+
+    long_reason = 'Confirmed checkpoint reached: ' + ('detailed visual evidence ' * 18)
+    assert 300 < len(long_reason) < 800
+    checked = GoalCheckResult(achieved=True, reason=long_reason)
+    assert checked.achieved is True
+
+    class _ZeroTiltFlight:
+        def reset_round(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def is_stuck(self) -> bool:
+            return False
+
+        def record_summary(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def snapshot(self) -> tuple[dict[str, Any], list[Any]]:
+            return {'avg_motion': 0.01, 'pan_shift_pct': 0.0, 'tilt_shift_pct': 0.0, 'world_shift': 0.01, 'stuck': False}, []
+
+    task = ComplexTask(
+        task_id='cx-pitch', window={'id': 'w1', 'title': 'Game'}, goal='Test',
+        mode_hint='game', controls=('w', 'move_relative'), record_path='', max_rounds=6,
+    )
+    sess = FakeLiveSession(None, task.window, None, frozenset({'w', 'move_relative'}), None)
+    _, fb_up = hold_live_policy_round(
+        task, live_session=sess, flight=_ZeroTiltFlight(),
+        policy=LivePolicy(camera_dy=-60, camera_ms=100), probe_rois=None, hold_sec=0.1, last_seq=0,
+    )
+    assert 'UPPER' in str(fb_up.get('pitch_warning') or '') and '+55' in str(fb_up.get('pitch_warning') or '')
+
+    _, fb_down = hold_live_policy_round(
+        task, live_session=sess, flight=_ZeroTiltFlight(),
+        policy=LivePolicy(camera_dy=60, camera_ms=100), probe_rois=None, hold_sec=0.1, last_seq=0,
+    )
+    assert 'LOWER' in str(fb_down.get('pitch_warning') or '') and '-55' in str(fb_down.get('pitch_warning') or '')
+
+
+
 

@@ -125,7 +125,7 @@ def desktop_tool_schema(mode: str) -> dict[str, Any]:
                 },
                 'confirmation_reason': {'type': 'string', 'maxLength': 240},
             },
-            'required': ['kind', 'summary', 'steps', 'window_index', 'inspect', 'confirmation_reason'],
+            'required': ['kind', 'summary'],
         }
     return {
         'type': 'function',

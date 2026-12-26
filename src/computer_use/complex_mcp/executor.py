@@ -8,16 +8,17 @@ from src.computer_use_settings import ComputerUseSettings
 from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested
 from ..contracts import ComputerUseError
-from ..fast_actor.loop import FastDesktopActor
-from ..fast_actor.vision_client import OpenAIResponsesFastVisionClient
 from ..fast_actor.vision_response import VisualRequestError, VisualResponseError, VisualStreamError
-from ..human_guard import HumanInterruptToken
 from ..mcp.recorder import AsyncMp4Recorder
 from ..realtime.contracts import LivePolicy
 from ..realtime.flight_recorder import FlightKeyframe, FlightRecorder
-from .coach import resolve_actor_config
-from .live_hold import capture_window_frame_resilient, hold_live_policy_round
+from .camera_calibration import CameraCalibrator
+from .live_hold import capture_window_frame_resilient, finalize_live_round_feedback, hold_live_policy_round
+from .nav_ruler import calibrate_360_ruler
+from .panorama_scan import run_panorama_scan_360
+from .sub_actor import run_fast_actor_subphase
 from .task_state import ComplexTask, EventCancelSource
+from .window_lease import WindowLease
 
 _MAX_CONSECUTIVE_ERRORS = 4
 
@@ -37,13 +38,19 @@ def execute_complex_task(
     cfg = settings_loader()
     cancel = EventCancelSource(task.stop_event)
     coach = coach_factory(cfg)
+    lease = WindowLease(task.window_id, owner=owner, task_id=task.task_id)
+    lease.claim()
+    calibrator = CameraCalibrator(task.window_title or str(task.window_id))
     live_session: Any = None
     flight: FlightRecorder | None = None
     recorder: AsyncMp4Recorder | None = None
     last_seq = 0
     last_sub_result: dict[str, Any] | None = None
+    pending_keyframes: list[FlightKeyframe] | None = None
     retry_note = ''
     consecutive_errors = 0
+    stagnant_rounds = 0
+    turn_only_rounds = 0
 
     def _close_live() -> None:
         nonlocal live_session, last_seq
@@ -61,10 +68,17 @@ def execute_complex_task(
         if not target_win.get('is_foreground'):
             service.call('activate_window', owner, {'window': target_win}, cancel)
             target_win = resolve_window(str(target_win.get('title') or ''))
-        target_win, obs_state, b64, mime, size = capture_window_frame_resilient(
-            service, owner, target_win, cur_cfg, resolve_window, cancel
-        )
-        target_win, obs = service.actor_reference(owner, obs_state, cancel)
+        for attempt in range(2):
+            target_win, obs_state, b64, mime, size = capture_window_frame_resilient(
+                service, owner, target_win, cur_cfg, resolve_window, cancel
+            )
+            try:
+                target_win, obs = service.actor_reference(owner, obs_state, cancel)
+                break
+            except ComputerUseError:
+                if attempt >= 1:
+                    raise
+                target_win = resolve_window(str(target_win.get('title') or ''))
         enc_w = min(obs.image_width, cur_cfg.mcp.max_image_width)
         enc_h = max(1, int(round(obs.image_height * (enc_w / float(max(1, obs.image_width))))))
         if flight is None:
@@ -99,6 +113,9 @@ def execute_complex_task(
             jpeg_quality=cur_cfg.mcp.jpeg_quality,
         )
         live_session.start()
+        set_ruler = getattr(live_session, 'set_ruler_hfov_deg', None)
+        if callable(set_ruler):
+            set_ruler(calibrator.est_hfov_deg)
         last_seq = 0
         if b64:
             with task.state_cond:
@@ -121,6 +138,12 @@ def execute_complex_task(
             task.state_cond.notify_all()
 
         while not task.stop_event.is_set():
+            still_owner, rival = lease.check_owner()
+            if not still_owner:
+                with task.state_cond:
+                    task.state, task.diagnosis = 'stopped', WindowLease.preempted_message(rival)
+                    task.state_cond.notify_all()
+                break
             cur_cfg = settings_loader()
             with task.lock:
                 if task.round >= task.max_rounds:
@@ -132,11 +155,25 @@ def execute_complex_task(
                 goal_now = task.goal
                 max_rounds_now = task.max_rounds
                 controls_now = task.controls
-                steering_now = list(task.steering_notes)
+                # Consume pending tactical hints ONCE for this round, then archive as applied history.
+                steering_now = list(task.pending_hints)
+                if steering_now:
+                    for item in steering_now:
+                        task.applied_hints.append(f'r{round_idx}: {item[:120]}')
+                    task.applied_hints = task.applied_hints[-4:]
+                    task.pending_hints.clear()
+                applied_hints_now = list(task.applied_hints) if not steering_now else list(task.applied_hints[:-len(steering_now)])
+                landmarks_now = list(task.landmark_notes)
                 prior_now = list(task.history[-5:])
                 task.wake_event.clear()
 
-            if live_session is not None:
+            if pending_keyframes:
+                keyframes = pending_keyframes
+                pending_keyframes = None
+                last_kf = keyframes[-1]
+                cur_b64, cur_mime, cur_size = last_kf.b64_data, last_kf.mime_type, (last_kf.width, last_kf.height)
+                tele_summary = dict(task.telemetry_summary)
+            elif live_session is not None:
                 try:
                     view = live_session.wait_for_frame(after_seq=last_seq, timeout_sec=2.5)
                 except ComputerUseError:
@@ -168,21 +205,25 @@ def execute_complex_task(
                 task.state_cond.notify_all()
 
             try:
-                plan = coach.plan_round(
-                    goal=goal_now,
-                    mode_hint=task.mode_hint,
-                    controls=controls_now,
-                    viewport=cur_size,
-                    round_index=round_idx,
-                    max_rounds=max_rounds_now,
-                    steering_notes=steering_now,
-                    prior_rounds=prior_now,
-                    telemetry_summary=tele_summary,
-                    keyframes=keyframes,
-                    last_sub_result=last_sub_result,
-                    retry_note=retry_note,
-                    cancel=cancel,
-                )
+                plan_kwargs: dict[str, Any] = {
+                    'goal': goal_now,
+                    'mode_hint': task.mode_hint,
+                    'controls': controls_now,
+                    'viewport': cur_size,
+                    'round_index': round_idx,
+                    'max_rounds': max_rounds_now,
+                    'steering_notes': steering_now,
+                    'prior_rounds': prior_now,
+                    'telemetry_summary': {**tele_summary, 'camera_cal': calibrator.telemetry()},
+                    'keyframes': keyframes,
+                    'last_sub_result': last_sub_result,
+                    'retry_note': retry_note,
+                    'cancel': cancel,
+                }
+                if landmarks_now or applied_hints_now:
+                    plan_kwargs['landmark_notes'] = landmarks_now
+                    plan_kwargs['applied_hints'] = applied_hints_now
+                plan = coach.plan_round(**plan_kwargs)
                 consecutive_errors = 0
                 retry_note = ''
             except CancellationRequested:
@@ -191,6 +232,7 @@ def execute_complex_task(
                 consecutive_errors += 1
                 retry_note = f'Previous plan error: {exc}. Return a valid ComplexPlan.'
                 with task.state_cond:
+                    task.round = max(0, task.round - 1)
                     task.last_error = str(exc)
                     task.diagnosis = f'Coach retry {consecutive_errors}/{_MAX_CONSECUTIVE_ERRORS}: {exc}'
                     task.state_cond.notify_all()
@@ -207,9 +249,12 @@ def execute_complex_task(
                 task.strategy_note = plan.strategy_note or ''
                 task.last_error = ''
                 task.updated_at = time.monotonic()
+                mem = (plan.memory_note or '').strip()
+                if mem and (not task.landmark_notes or task.landmark_notes[-1] != mem):
+                    task.landmark_notes = [n for n in task.landmark_notes if n != mem][-7:] + [mem]
                 task.history.append({
                     'round': round_idx, 'status': plan.status, 'route': plan.route,
-                    'diagnosis': plan.diagnosis[:160], 'strategy': (plan.strategy_note or '')[:120],
+                    'diagnosis': plan.diagnosis[:160], 'strategy_note': (plan.strategy_note or '')[:120],
                 })
                 task.state_cond.notify_all()
 
@@ -255,85 +300,97 @@ def execute_complex_task(
                     task.state_cond.notify_all()
                 break
 
+            if plan.route == 'live_policy' and plan.scan_360:
+                win = _ensure_live(win, cur_cfg)
+                last_seq, pano_kfs, last_sub_result = run_panorama_scan_360(
+                    task,
+                    live_session=live_session,
+                    calibrator=calibrator,
+                    last_seq=last_seq,
+                    lease=lease,
+                )
+                set_ruler = getattr(live_session, 'set_ruler_hfov_deg', None)
+                if callable(set_ruler):
+                    set_ruler(calibrator.est_hfov_deg)
+                if pano_kfs:
+                    pending_keyframes = pano_kfs
+                turn_only_rounds = 0
+                stagnant_rounds = 0
+                continue
+
             if plan.route == 'live_policy':
                 assert plan.policy is not None
                 win = _ensure_live(win, cur_cfg)
+                if (
+                    not calibrator.calibrated_360
+                    and not plan.policy.repeat
+                    and (plan.look_at is not None or plan.turn_deg is not None)
+                    and callable(getattr(live_session, 'latest_frame', None))
+                ):
+                    calibrate_360_ruler(task, live_session=live_session, calibrator=calibrator, lease=lease)
+                    set_ruler = getattr(live_session, 'set_ruler_hfov_deg', None)
+                    if callable(set_ruler):
+                        set_ruler(calibrator.est_hfov_deg)
+                resolved_policy, cam_meta = calibrator.resolve_policy(
+                    plan.policy,
+                    look_at=plan.look_at,
+                    turn_deg=plan.turn_deg,
+                    move_steps=plan.move_steps,
+                )
                 hold_sec = float(plan.review_after_sec or cur_cfg.complex.round_review_sec)
                 last_seq, last_sub_result = hold_live_policy_round(
                     task,
                     live_session=live_session,
                     flight=flight,
-                    policy=plan.policy,
+                    policy=resolved_policy,
                     probe_rois=plan.probe_rois,
                     hold_sec=hold_sec,
                     last_seq=last_seq,
+                    lease=lease,
+                    stop_on_prompt=plan.stop_on_prompt,
+                    prompt_roi=plan.prompt_roi,
                 )
+                turn_only_rounds, stagnant_rounds, stall_diag = finalize_live_round_feedback(
+                    resolved_policy=resolved_policy,
+                    cam_meta=cam_meta,
+                    calibrator=calibrator,
+                    feedback=last_sub_result,
+                    turn_only_rounds=turn_only_rounds,
+                    stagnant_rounds=stagnant_rounds,
+                    requested_steps=plan.move_steps,
+                )
+                if stall_diag:
+                    with task.state_cond:
+                        task.state = 'blocked'
+                        task.diagnosis = stall_diag
+                        task.state_cond.notify_all()
+                    break
                 continue
 
+            stagnant_rounds = 0
+            turn_only_rounds = 0
             _close_live()
-            sub_token = HumanInterruptToken()
-            with task.lock:
-                task.sub_token = sub_token
-                task.active_mode = ''
-            try:
-                sub_cfg = resolve_actor_config(cur_cfg, steps=plan.fast_actor_steps or 6, mode_route=plan.route)
-                sub_goal = (plan.fast_actor_goal or '').strip()
-                sub_controls = controls_now if plan.route == 'fast_actor_live' else None
-
-                def _on_sub_frame(obs: dict[str, Any]) -> None:
-                    shots_ev = (obs or {}).get('screenshots') or []
-                    if not shots_ev:
-                        return
-                    ev_b64 = str(shots_ev[0].get('base64_image') or shots_ev[0].get('data') or '')
-                    if ev_b64:
-                        with task.state_cond:
-                            task.latest_b64 = ev_b64
-                            task.latest_mime = str(shots_ev[0].get('mime_type') or 'image/jpeg')
-                            task.updated_at = time.monotonic()
-                            task.state_cond.notify_all()
-
-                if actor_runner is not None:
-                    sub_res = actor_runner(
-                        service=service, config=sub_cfg, owner=owner, goal=sub_goal,
-                        window_hint=task.window_title, controls=sub_controls, cancel=cancel,
-                        token=sub_token, steering=task.fast_steering,
-                    )
-                else:
-                    actor = FastDesktopActor(service, OpenAIResponsesFastVisionClient(sub_cfg), config=sub_cfg)
-                    sub_res = actor.run(
-                        owner=owner, goal=sub_goal, window_hint=task.window_title,
-                        controls=sub_controls, upstream_cancel=cancel, interrupt_token=sub_token,
-                        steering_queue=task.fast_steering, on_frame_event=_on_sub_frame,
-                    )
-                last_sub_result = {
-                    'route': plan.route, 'status': sub_res.status,
-                    'summary': sub_res.summary, 'steps_executed': sub_res.steps_executed,
-                }
-                shots = (sub_res.final_observation or {}).get('screenshots') or []
-                if shots:
-                    sb64 = str(shots[0].get('base64_image') or shots[0].get('data') or '')
-                    if sb64:
-                        with task.state_cond:
-                            task.latest_b64 = sb64
-                            task.latest_mime = str(shots[0].get('mime_type') or 'image/jpeg')
-                            task.state_cond.notify_all()
-            finally:
-                with task.lock:
-                    task.sub_token = None
+            last_sub_result = run_fast_actor_subphase(
+                task,
+                plan=plan,
+                service=service,
+                owner=owner,
+                cur_cfg=cur_cfg,
+                cancel=cancel,
+                actor_runner=actor_runner,
+            )
     except CancellationRequested:
         pass
     except (ComputerUseError, VisualRequestError, Exception) as exc:
         with task.state_cond:
-            task.state = 'error'
-            task.last_error = str(exc)
-            task.diagnosis = f'Complex Mode error: {exc}'
+            task.state, task.last_error, task.diagnosis = 'error', str(exc), f'Complex Mode error: {exc}'
             task.state_cond.notify_all()
     finally:
         _close_live()
+        lease.release()
         if recorder is not None:
-            rec_info = recorder.close()
             with task.lock:
-                task.recording_info = rec_info
+                task.recording_info = recorder.close()
         coach.close()
         with task.state_cond:
             if task.state == 'running':

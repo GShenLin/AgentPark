@@ -172,7 +172,11 @@ class CurlStreamMixin:
                     diagnostics.reason = "truncated_line"
                     raise CurlTransportError(f"curl stream ended with an unterminated line ({len(pending)} bytes)")
                 diagnostics.reason = "eof"
-                yield CurlResponse(body="\n".join(response_lines), status_code=status_code)
+                yield CurlResponse(
+                    body="\n".join(response_lines),
+                    status_code=status_code,
+                    headers=self._read_response_headers(str(response_headers)),
+                )
         except CancellationRequested:
             diagnostics.reason = "cancelled"
             raise

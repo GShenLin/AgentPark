@@ -11,6 +11,29 @@ class OpenAIResponsesRuntime(ResponsesRuntime):
     def _requested_service_tier(self) -> str | None:
         return self._REQUEST_SERVICE_TIERS.get(self.config.get("serviceTier"))
 
+    def _apply_responses_session_headers(self, headers: dict[str, str]) -> None:
+        prompt_cache_key = str(
+            getattr(self, "_responses_prompt_cache_key", "") or ""
+        ).strip()
+        if prompt_cache_key:
+            headers["session-id"] = prompt_cache_key
+            headers["thread-id"] = prompt_cache_key
+            headers["x-client-request-id"] = prompt_cache_key
+        turn_state = str(getattr(self, "_responses_turn_state", "") or "").strip()
+        if turn_state:
+            headers["x-codex-turn-state"] = turn_state
+        else:
+            headers.pop("x-codex-turn-state", None)
+
+    def _record_responses_response_headers(self, headers: dict[str, str] | None) -> None:
+        if not isinstance(headers, dict):
+            return
+        turn_state = str(
+            headers.get("x-codex-turn-state") or headers.get("X-Codex-Turn-State") or ""
+        ).strip()
+        if turn_state and not str(getattr(self, "_responses_turn_state", "") or "").strip():
+            setattr(self.host, "_responses_turn_state", turn_state)
+
     def _responses_payload_extra(self, **provider_options):
         payload = {}
         prompt_cache_key = str(

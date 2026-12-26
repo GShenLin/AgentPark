@@ -32,6 +32,41 @@ class ComplexPlan(Contract):
         default=None,
         description='Required when status="continue" and route="live_policy".',
     )
+    look_at: list[float] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=2,
+        description='Optional normalized [x, y] (0.0..1.0) screen target to center using calibrated mouse sensitivity (overrides camera_dx/camera_dy).',
+    )
+    turn_deg: list[float] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=2,
+        description='Optional semantic [yaw_deg, pitch_deg] turn (+right/-left, +down/-up) compiled via closed-loop 360-degree camera ruler (overrides camera_dx/camera_dy).',
+    )
+    move_steps: float | None = Field(
+        default=None,
+        ge=0.5,
+        le=15.0,
+        description='Optional semantic travel distance in character body-lengths (1 step ≈ 1.5m; 0.5..15.0) compiled into calibrated move_ms based on walk vs sprint (shift) pace ruler.',
+    )
+    stop_on_prompt: bool = Field(
+        default=False,
+        description='When true during non-repeating movement, immediately release WASD and wake Coach within ~30ms when a crisp on-screen interact key badge appears.',
+    )
+    scan_360: bool = Field(
+        default=False,
+        description='When true with route="live_policy", execute one fast ~1.6s stationary 4-way 360-degree camera sweep (FRONT/RIGHT/BACK/LEFT) and return all 4 labeled views next round with heading restored to FRONT. Use on entering a new chamber, after a climb/vault, or whenever exits are unclear.',
+    )
+    prompt_roi: Box | None = Field(
+        default=None,
+        description='Optional screenshot-pixel ROI to monitor for stop_on_prompt (defaults to center screen band).',
+    )
+    memory_note: str | None = Field(
+        default=None,
+        max_length=240,
+        description='Optional durable spatial/landmark fact to persist across rounds (e.g. decoy landmark vs real target, already-looted area).',
+    )
     probe_rois: dict[str, Box] | None = Field(
         default=None,
         description='Optional up to 6 named screenshot-pixel ROIs (e.g. boss_hp, player_hp, boss_guard, arena) for 5Hz FlightRecorder telemetry.',
@@ -61,10 +96,20 @@ class ComplexPlan(Contract):
 
     @model_validator(mode='after')
     def _validate_plan(self) -> Self:
+        if self.look_at is not None and self.turn_deg is not None:
+            raise ValueError('Set at most one of look_at or turn_deg per round.')
+        if self.look_at is not None:
+            if not (0.0 <= float(self.look_at[0]) <= 1.0 and 0.0 <= float(self.look_at[1]) <= 1.0):
+                raise ValueError('look_at coordinates must be normalized in [0.0, 1.0].')
+        if self.turn_deg is not None:
+            if not (-180.0 <= float(self.turn_deg[0]) <= 180.0 and -60.0 <= float(self.turn_deg[1]) <= 60.0):
+                raise ValueError('turn_deg must be within yaw [-180, 180] and pitch [-60, 60].')
         if self.probe_rois is not None and len(self.probe_rois) > 6:
             raise ValueError('At most 6 probe_rois are allowed.')
         if self.status == 'continue':
-            if self.route == 'live_policy' and self.policy is None:
+            if self.scan_360 and self.route != 'live_policy':
+                raise ValueError('scan_360=true requires route="live_policy".')
+            if self.route == 'live_policy' and self.policy is None and not self.scan_360:
                 raise ValueError('route="live_policy" requires a non-null policy when status="continue".')
             if self.route in ('fast_actor_live', 'fast_actor_desktop') and not (self.fast_actor_goal or '').strip():
                 raise ValueError(f'route="{self.route}" requires a non-empty fast_actor_goal when status="continue".')
@@ -76,6 +121,12 @@ class ComplexPlan(Contract):
 
 def complex_plan_tool_schema(controls: tuple[str, ...]) -> dict[str, Any]:
     """Return function-calling schema for the Coach model (omits optional-with-default fields from required)."""
+    params = inline_schema(ComplexPlan, require_all=False)
+    policy_prop = (params.get('properties') or {}).get('policy')
+    if isinstance(policy_prop, dict):
+        for branch in (policy_prop, *(policy_prop.get('anyOf') or [])):
+            if isinstance(branch, dict) and isinstance(branch.get('properties'), dict):
+                branch['properties'].pop('review_after_ms', None)
     return {
         'type': 'function',
         'name': 'submit_complex_plan',
@@ -83,5 +134,5 @@ def complex_plan_tool_schema(controls: tuple[str, ...]) -> dict[str, Any]:
             f'Submit the next autonomous tactical plan. Authorized game controls: {", ".join(controls)}.'
         ),
         'strict': False,
-        'parameters': inline_schema(ComplexPlan, require_all=False),
+        'parameters': params,
     }

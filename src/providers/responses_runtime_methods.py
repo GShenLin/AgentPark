@@ -153,6 +153,7 @@ class ResponsesRuntimeMethods:
         return [*prefix_items, *items]
 
     def _send_responses_request(self, *, url, headers, payload_json, stream_handler, thinking_stream_handler=None, item_event_handler=None):
+        self._apply_responses_session_headers(headers)
         if callable(stream_handler) or callable(thinking_stream_handler):
             return self._stream_responses_request(
                 url=url,
@@ -218,7 +219,14 @@ class ResponsesRuntimeMethods:
 
         credentials = resolve_provider_request_credentials(self.config)
         headers = {"Content-Type": "application/json", **credentials.headers}
+        self._apply_responses_session_headers(headers)
         return f"{credentials.base_url}/responses", headers
+
+    def _apply_responses_session_headers(self, headers: dict[str, str]) -> None:
+        _ = headers
+
+    def _record_responses_response_headers(self, headers: dict[str, str] | None) -> None:
+        _ = headers
 
     def _reload_responses_auth_headers(self, headers: dict[str, str]) -> bool:
         if str(self.config.get("authMode") or "api_key").strip().lower() != "codex":
@@ -241,6 +249,7 @@ class ResponsesRuntimeMethods:
             return False
         headers.clear()
         headers.update({"Content-Type": "application/json", **credentials.headers})
+        self._apply_responses_session_headers(headers)
         return True
 
     def _refresh_responses_auth_headers(self, headers: dict[str, str]) -> bool:
@@ -254,6 +263,7 @@ class ResponsesRuntimeMethods:
         )
         headers.clear()
         headers.update({"Content-Type": "application/json", **credentials.headers})
+        self._apply_responses_session_headers(headers)
         return True
 
     def _responses_payload_extra(self, **_provider_options) -> dict[str, Any]:

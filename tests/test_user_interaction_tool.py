@@ -72,6 +72,57 @@ def test_filtered_interaction_is_not_added_by_default():
     assert "user-interaction" not in {skill.name for skill in plan.selected_skill_definitions}
 
 
+def test_agent_node_disables_user_interaction_when_explicitly_non_interactive(monkeypatch):
+    import nodes.agent_node as agent_node_module
+    from src.tool.base_tool import BaseTool
+    from tests.agent_invocation_helpers import configured_fake
+
+    captured = {}
+
+    class DummyAgent:
+        def __init__(self):
+            self.messages = []
+            self.config = {"type": "openai", "responsesApi": True}
+            self.tools = BaseTool(self)
+            self.addTool = self.tools.addTool
+
+        def Message(self, role, content, persist=True, **kwargs):
+            self.messages.append({"role": role, "content": content, "persist": persist, **kwargs})
+
+        def Send(self, **_kwargs):
+            captured["tools"] = set(self.tools.function_map.keys())
+            captured["skills"] = list(getattr(self, "_agentpark_deferred_skills", ()))
+            captured["messages"] = list(self.messages)
+            return "ok"
+
+    monkeypatch.setattr(
+        agent_node_module,
+        "create_agent",
+        lambda *_args, **_kwargs: configured_fake(DummyAgent(), _kwargs.get("agent_config")),
+    )
+    monkeypatch.setattr(
+        agent_node_module.ConfigLoader,
+        "get_provider_config",
+        lambda _self, _provider_id: {"type": "openai", "responsesApi": True, "supportmode": ["chat"], "model": ["gpt-test"]},
+    )
+
+    result = agent_node_module.Node().on_input(
+        "hello",
+        {
+            "graph_id": "g_headless_unit",
+            "node_instance_id": "n_headless_unit",
+            "provider_id": "openai",
+            "tools": ["system_tools", "user_interaction_tools"],
+            "user_interaction_enabled": False,
+        },
+    )
+
+    assert str(result.get("display") or "") == "ok"
+    assert "ask_user" not in captured["tools"]
+    assert "tips" not in captured["tools"]
+    assert all("user-interaction" not in str(m.get("content") or "") for m in captured["messages"])
+
+
 def test_chat_skill_schema_marks_runtime_defaults_without_explicit_selection():
     from nodes.agent_node_contract import AGENT_CONFIG_SCHEMA
     from nodes.agent_node_schema import build_agent_config_schema

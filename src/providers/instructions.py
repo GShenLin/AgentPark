@@ -10,6 +10,10 @@ INSTRUCTIONS_MODEL_CATALOG_RELATIVE_PATH = os.path.join(
     "instruction",
     "models.json",
 )
+DEFAULT_AGENT_INSTRUCTION_RELATIVE_PATH = os.path.join(
+    "instruction",
+    "default_agent_instruction.md",
+)
 DEFAULT_INSTRUCTIONS_MODEL_SLUG = "gpt-5.5"
 
 
@@ -29,13 +33,17 @@ def resolve_agent_default_instructions(agent: object) -> str:
 
 def load_default_instructions(*, model: str = "") -> str:
     path = _models_catalog_path()
-    if not os.path.isfile(path):
-        return ""
-    models = _load_instruction_models(path)
-    if not models:
-        return ""
-    selected = _select_model(models, model)
-    return _model_instructions(selected)
+    if os.path.isfile(path):
+        models = _load_instruction_models(path)
+        if models:
+            selected = _select_model(models, model)
+            catalog_text = _model_instructions(selected)
+            if catalog_text:
+                return catalog_text
+    default_path = _default_instruction_path()
+    if os.path.isfile(default_path):
+        return _load_default_instruction_text(default_path)
+    return ""
 
 
 def _default_instructions_enabled(config: dict[str, Any]) -> bool:
@@ -44,9 +52,22 @@ def _default_instructions_enabled(config: dict[str, Any]) -> bool:
     return True
 
 
+def _repo_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def _models_catalog_path() -> str:
-    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(repo_root, INSTRUCTIONS_MODEL_CATALOG_RELATIVE_PATH)
+    return os.path.join(_repo_root(), INSTRUCTIONS_MODEL_CATALOG_RELATIVE_PATH)
+
+
+def _default_instruction_path() -> str:
+    return os.path.join(_repo_root(), DEFAULT_AGENT_INSTRUCTION_RELATIVE_PATH)
+
+
+@lru_cache(maxsize=4)
+def _load_default_instruction_text(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read().strip()
 
 
 @lru_cache(maxsize=8)

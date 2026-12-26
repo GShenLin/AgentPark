@@ -3,12 +3,40 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
 
 from ..fast_actor.contracts import SteeringQueue
 from ..human_guard import HumanInterruptToken
+
+_CU_ROOT = Path(__file__).resolve().parents[1]
+
+
+def compute_code_fingerprint() -> float:
+    """Return latest source mtime under src/computer_use/{complex_mcp,realtime,fast_actor}."""
+    latest = 0.0
+    for sub in ('complex_mcp', 'realtime', 'fast_actor'):
+        folder = _CU_ROOT / sub
+        if not folder.is_dir():
+            continue
+        for py_file in folder.glob('*.py'):
+            try:
+                mt = py_file.stat().st_mtime
+                if mt > latest:
+                    latest = mt
+            except OSError:
+                pass
+    return round(latest, 3)
+
+
+_STARTED_CODE_FINGERPRINT = compute_code_fingerprint()
+
+
+def is_code_stale() -> bool:
+    return compute_code_fingerprint() > _STARTED_CODE_FINGERPRINT + 1e-6
 
 
 class EventCancelSource:
@@ -44,7 +72,9 @@ class ComplexTask:
     telemetry_summary: dict[str, Any] = field(default_factory=dict)
     recording_info: dict[str, Any] | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
-    steering_notes: list[str] = field(default_factory=list)
+    pending_hints: list[str] = field(default_factory=list)
+    applied_hints: list[str] = field(default_factory=list)
+    landmark_notes: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.monotonic)
     updated_at: float = field(default_factory=time.monotonic)
 
@@ -86,6 +116,9 @@ def snapshot_task(task: ComplexTask, *, action: str = '') -> tuple[dict[str, Any
             'strategy_note': task.strategy_note,
             'telemetry': task.telemetry_summary,
             'history': list(task.history[-6:]),
+            'landmark_notes': list(task.landmark_notes[-6:]),
+            'server_pid': os.getpid(),
+            'code_stale': is_code_stale(),
         }
         if action:
             payload['action'] = action

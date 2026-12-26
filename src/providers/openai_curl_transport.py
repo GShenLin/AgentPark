@@ -32,6 +32,9 @@ class OpenAICurlTransport(CurlHttpTransport):
                 headers=response.headers,
                 retry_scope="request",
             )
+        recorder = getattr(self, "_record_responses_response_headers", None)
+        if callable(recorder):
+            recorder(response.headers)
         try:
             return json.loads(response.body)
         except Exception as exc:
@@ -62,6 +65,9 @@ class OpenAICurlTransport(CurlHttpTransport):
                             headers=item.headers,
                             retry_scope="request" if not stream_started else "stream",
                         )
+                    recorder = getattr(self, "_record_responses_response_headers", None)
+                    if callable(recorder):
+                        recorder(item.headers)
                     continue
                 stream_started = True
                 yield item

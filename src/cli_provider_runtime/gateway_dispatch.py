@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import threading
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -37,7 +39,52 @@ class GatewayDispatchResult:
             raise ValueError("Gateway dispatch result requires exactly one body representation.")
 
 
-def dispatch_responses(config: dict[str, Any], payload: dict[str, Any]) -> GatewayDispatchResult:
+_CODEX_TURN_STATE_LOCK = threading.Lock()
+_CODEX_TURN_STATE_BY_SESSION: OrderedDict[str, str] = OrderedDict()
+_MAX_CODEX_TURN_STATE_ENTRIES = 512
+
+
+def _header_value(headers: dict[str, str] | None, name: str) -> str:
+    if not isinstance(headers, dict):
+        return ""
+    target = name.lower()
+    for key, value in headers.items():
+        if str(key).strip().lower() == target:
+            text = str(value or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def _get_codex_turn_state(session_id: str) -> str:
+    if not session_id:
+        return ""
+    with _CODEX_TURN_STATE_LOCK:
+        value = _CODEX_TURN_STATE_BY_SESSION.get(session_id, "")
+        if value:
+            _CODEX_TURN_STATE_BY_SESSION.move_to_end(session_id)
+        return value
+
+
+def _remember_codex_turn_state(session_id: str, response_headers: dict[str, str] | None) -> None:
+    if not session_id:
+        return
+    turn_state = _header_value(response_headers, "x-codex-turn-state")
+    if not turn_state:
+        return
+    with _CODEX_TURN_STATE_LOCK:
+        _CODEX_TURN_STATE_BY_SESSION[session_id] = turn_state
+        _CODEX_TURN_STATE_BY_SESSION.move_to_end(session_id)
+        while len(_CODEX_TURN_STATE_BY_SESSION) > _MAX_CODEX_TURN_STATE_ENTRIES:
+            _CODEX_TURN_STATE_BY_SESSION.popitem(last=False)
+
+
+def dispatch_responses(
+    config: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    client_headers: dict[str, str] | None = None,
+) -> GatewayDispatchResult:
     model, request_payload = _provider_request(config, payload)
     if provider_protocol(config) == "responses":
         passthrough = ResponsesPassthrough(config)
@@ -45,7 +92,7 @@ def dispatch_responses(config: dict[str, Any], payload: dict[str, Any]) -> Gatew
         requested_stream = bool(prepared.payload.get("stream"))
         if uses_openai_oauth(config):
             def open_stream(body):
-                response = _open_responses(config, body)
+                response = _open_responses(config, body, client_headers=client_headers)
                 return passthrough.transform_stream(
                     response, prepared.tools_by_wire_name, seed_tools=prepared.seed_tools,
                 )
@@ -57,7 +104,7 @@ def dispatch_responses(config: dict[str, Any], payload: dict[str, Any]) -> Gatew
                 status=200, content_type="application/json", json_body=collect_responses_stream(frames),
             )
 
-        response = _open_responses(config, prepared.payload)
+        response = _open_responses(config, prepared.payload, client_headers=client_headers)
         if requested_stream:
             return GatewayDispatchResult(
                 status=response.status,
@@ -142,19 +189,36 @@ def _provider_request(
 def _open_responses(
     config: dict[str, Any],
     payload: dict[str, Any],
+    *,
+    client_headers: dict[str, str] | None = None,
 ):
     # Credentials are refreshed by their owner before sending. Never replay a
     # rejected model request here; its caller owns recovery from the response.
     credentials = resolve_provider_request_credentials(config)
     base_url = credentials.base_url.rstrip("/")
     url = base_url if base_url.endswith("/responses") else f"{base_url}/responses"
+    headers = dict(credentials.headers)
+    on_response_headers = None
+    if uses_openai_oauth(config):
+        session_id = _header_value(client_headers, "session-id") or str(payload.get("prompt_cache_key") or "").strip()
+        thread_id = _header_value(client_headers, "thread-id") or session_id
+        client_request_id = _header_value(client_headers, "x-client-request-id") or thread_id
+        if session_id:
+            headers["session-id"] = session_id
+            headers["thread-id"] = thread_id
+            headers["x-client-request-id"] = client_request_id
+            turn_state = _header_value(client_headers, "x-codex-turn-state") or _get_codex_turn_state(session_id)
+            if turn_state:
+                headers["x-codex-turn-state"] = turn_state
+            on_response_headers = lambda resp_headers: _remember_codex_turn_state(session_id, resp_headers)
     return open_json_request(
         url=url,
-        headers=credentials.headers,
+        headers=headers,
         payload=payload,
         policy=resolve_upstream_request_policy(config),
         stream=bool(payload.get("stream")),
         responses_egress=True,
+        on_response_headers=on_response_headers,
     )
 
 

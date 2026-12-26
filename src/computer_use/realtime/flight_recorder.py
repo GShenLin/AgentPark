@@ -11,33 +11,17 @@ import numpy as np
 
 from .capture import Frame
 from .contracts import Box, InputSummary
-from .local_reflex import _measure_bar_fill, _measure_luma, _slice_roi
+from .frame_metrics import (
+    RoiMetrics,
+    downsample_gray as _downsample_gray,
+    estimate_camera_and_world_shift,
+    measure_ui_prompt_score,
+    probe_roi,
+)
 from .session import encode_frame_jpeg
 
-_STUCK_MOTION_THRESHOLD = 0.018
-_STUCK_HOLD_SEC = 0.85
-
-
-@dataclass(frozen=True)
-class RoiMetrics:
-    bar_fill: float
-    luma: float
-    red: float
-    blue: float
-    purple: float
-    white: float
-
-    def to_brief(self) -> dict[str, float]:
-        out: dict[str, float] = {'bar': self.bar_fill, 'luma': self.luma}
-        if self.red >= 0.005:
-            out['red'] = self.red
-        if self.blue >= 0.005:
-            out['blue'] = self.blue
-        if self.purple >= 0.002:
-            out['purple'] = self.purple
-        if self.white >= 0.05:
-            out['white'] = self.white
-        return out
+_STUCK_MOTION_THRESHOLD = 0.015
+_STUCK_HOLD_SEC = 0.60
 
 
 @dataclass(frozen=True)
@@ -73,76 +57,15 @@ class FlightKeyframe:
     height: int = 0
 
 
-def _downsample_gray(bgra: np.ndarray) -> np.ndarray:
-    """Fast 64x36 grayscale thumbnail (~0.04ms) for 5Hz inter-frame motion estimation."""
-    fh, fw = bgra.shape[:2]
-    sy = max(1, fh // 36)
-    sx = max(1, fw // 64)
-    small = bgra[::sy, ::sx, :3].astype(np.float32)
-    return 0.114 * small[:, :, 0] + 0.587 * small[:, :, 1] + 0.299 * small[:, :, 2]
+def estimate_pan_and_world_shift(start_thumb: np.ndarray, end_thumb: np.ndarray) -> tuple[float, float]:
+    """Estimate horizontal camera pan (% width, +right/-left) and pan-aligned upper-scene translation (0..1)."""
+    pan_pct, _tilt_pct, world_shift = estimate_camera_and_world_shift(start_thumb, end_thumb)
+    return pan_pct, world_shift
 
 
 def estimate_pan_shift_pct(start_thumb: np.ndarray, end_thumb: np.ndarray) -> float:
     """Estimate horizontal camera pan (% of screen width, +right / -left) from two grayscale thumbnails."""
-    if start_thumb.shape != end_thumb.shape or start_thumb.shape[1] < 16:
-        return 0.0
-    # Use upper 60% of frame to minimize foreground player avatar interference.
-    h_cut = max(4, int(start_thumb.shape[0] * 0.6))
-    p0 = start_thumb[:h_cut, :].mean(axis=0)
-    p1 = end_thumb[:h_cut, :].mean(axis=0)
-    p0 = p0 - p0.mean()
-    p1 = p1 - p1.mean()
-    if float(np.abs(p0).mean()) < 1.5 or float(np.abs(p1).mean()) < 1.5:
-        return 0.0
-    w = len(p0)
-    max_lag = w // 2
-    best_lag = 0
-    best_err = float('inf')
-    for lag in range(-max_lag, max_lag + 1):
-        if lag >= 0:
-            err = float(np.abs(p0[:w - lag] - p1[lag:]).mean())
-        else:
-            k = -lag
-            err = float(np.abs(p0[k:] - p1[:w - k]).mean())
-        if err < best_err:
-            best_err = err
-            best_lag = lag
-    # Scene shifts left (lag < 0) when camera pans right (+).
-    return round((-best_lag / float(w)) * 100.0, 1)
-
-
-def probe_roi(bgra: np.ndarray, image_size: tuple[int, int], region: Box) -> RoiMetrics:
-    """Measure generic bar fill, luma, and combat-flash color ratios inside a screenshot-space Box."""
-    fh, fw = bgra.shape[:2]
-    if fw <= 0 or fh <= 0:
-        return RoiMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    sx = fw / max(1, image_size[0])
-    sy = fh / max(1, image_size[1])
-    max_dim = 60 if (region.width >= 300 and region.height >= 200) else 0
-    roi = _slice_roi(bgra, region, sx, sy, max_dim=max_dim)
-    if roi.size == 0:
-        return RoiMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-
-    bar_fill = _measure_bar_fill(roi)
-    luma = _measure_luma(roi)
-    b = roi[:, :, 0].astype(np.int16)
-    g = roi[:, :, 1].astype(np.int16)
-    r = roi[:, :, 2].astype(np.int16)
-    red = float(((r >= 180) & (r - g >= 70) & (r - b >= 70)).mean())
-    blue = float(((b >= 170) & (b - r >= 55) & (g >= 110) & (g >= r + 15)).mean())
-    purple = float(((r >= 170) & (b >= 205) & (b - g >= 45) & (r - g >= 25)).mean())
-    max_c = np.maximum(np.maximum(r, g), b)
-    min_c = np.minimum(np.minimum(r, g), b)
-    chroma = float((max_c - min_c).mean())
-    white = float((min_c >= 220).mean()) if chroma <= 11.0 else 0.0
-    return RoiMetrics(
-        bar_fill=round(bar_fill, 3),
-        luma=round(luma, 3),
-        red=round(red, 4),
-        blue=round(blue, 4),
-        purple=round(purple, 4),
-        white=round(white, 4),
-    )
+    return estimate_camera_and_world_shift(start_thumb, end_thumb)[0]
 
 
 class FlightRecorder:
@@ -187,6 +110,14 @@ class FlightRecorder:
         self._low_motion_since: float | None = None
         self.stuck_event = threading.Event()
 
+        self._prompt_monitor_active = False
+        self._prompt_roi: Box | None = None
+        self._prompt_baseline: float | None = None
+        self._prompt_streak = 0
+        self._last_prompt_check_at = 0.0
+        self._last_prompt_score = 0.0
+        self.prompt_event = threading.Event()
+
     def reset_round(
         self,
         probe_rois: dict[str, Box] | None = None,
@@ -194,6 +125,8 @@ class FlightRecorder:
         monitor_move: bool = False,
         move_duration_sec: float = 0.0,
         grace_sec: float = 0.45,
+        monitor_prompt: bool = False,
+        prompt_roi: Box | None = None,
     ) -> None:
         now = time.monotonic()
         with self._lock:
@@ -209,10 +142,20 @@ class FlightRecorder:
             self._prev_thumb = None
             self._events.clear()
             self._move_monitor_active = bool(monitor_move)
-            self._move_grace_until = now + max(0.0, float(grace_sec))
+            eff_grace = max(0.0, float(grace_sec))
+            if move_duration_sec > 0:
+                eff_grace = min(eff_grace, max(0.20, float(move_duration_sec) * 0.30))
+            self._move_grace_until = now + eff_grace
             self._move_monitor_until = (now + float(move_duration_sec)) if move_duration_sec > 0 else float('inf')
             self._low_motion_since = None
             self.stuck_event.clear()
+            self._prompt_monitor_active = bool(monitor_prompt)
+            self._prompt_roi = prompt_roi
+            self._prompt_baseline = None
+            self._prompt_streak = 0
+            self._last_prompt_check_at = 0.0
+            self._last_prompt_score = 0.0
+            self.prompt_event.clear()
 
     def set_probe_rois(self, probe_rois: dict[str, Box]) -> None:
         with self._lock:
@@ -220,6 +163,19 @@ class FlightRecorder:
 
     def is_stuck(self) -> bool:
         return self.stuck_event.is_set()
+
+    def is_prompt_detected(self) -> bool:
+        return self.prompt_event.is_set()
+
+    def capture_boundary_frame(self, frame: Frame | None, *, as_start: bool = False) -> None:
+        """Synchronously record a round start/end thumbnail without waiting for 5Hz throttling."""
+        if frame is None:
+            return
+        thumb = _downsample_gray(frame.pixels)
+        with self._lock:
+            if as_start or self._start_thumb is None:
+                self._start_thumb = thumb
+            self._prev_thumb = thumb
 
     def record_summary(self, summary: InputSummary) -> None:
         """Attach driver mode switches and reflex logs harvested on the control thread."""
@@ -245,8 +201,38 @@ class FlightRecorder:
 
     def record_frame(self, frame: Frame, summary: InputSummary | None = None) -> None:
         now = time.monotonic()
+        # Fast 25Hz interact-prompt brake check runs ahead of 5Hz telemetry throttling.
+        prompt_fired = False
+        prompt_score = 0.0
         with self._lock:
-            has_activity = bool(summary and (summary.mode_switches or summary.reflex_log))
+            check_prompt = (
+                self._prompt_monitor_active
+                and not self.prompt_event.is_set()
+                and (now - self._last_prompt_check_at) >= 0.04
+            )
+            prompt_roi = self._prompt_roi
+            if check_prompt:
+                self._last_prompt_check_at = now
+        if check_prompt:
+            prompt_score = measure_ui_prompt_score(frame.pixels, self._image_size, prompt_roi)
+            with self._lock:
+                self._last_prompt_score = prompt_score
+                if self._prompt_baseline is None:
+                    self._prompt_baseline = prompt_score
+                else:
+                    # Fire on a crisp localized UI keycap surge above the round-start baseline.
+                    threshold = max(self._prompt_baseline * 1.65 + 0.0012, 0.0018)
+                    if prompt_score >= threshold:
+                        self._prompt_streak += 1
+                        if self._prompt_streak >= 2:
+                            self.prompt_event.set()
+                            prompt_fired = True
+                    else:
+                        self._prompt_streak = 0
+                        self._prompt_baseline = 0.85 * self._prompt_baseline + 0.15 * prompt_score
+
+        with self._lock:
+            has_activity = bool(summary and (summary.mode_switches or summary.reflex_log)) or prompt_fired
             if not has_activity and (now - self._last_sample_at) < self._sample_interval:
                 return
             self._last_sample_at = now
@@ -267,7 +253,8 @@ class FlightRecorder:
             if self._start_thumb is None:
                 self._start_thumb = thumb
             if self._prev_thumb is not None and self._prev_thumb.shape == thumb.shape:
-                motion = round(float(np.abs(thumb - self._prev_thumb).mean()) / 255.0, 4)
+                h_cut = max(4, int(thumb.shape[0] * 0.6))
+                motion = round(float(np.abs(thumb[:h_cut, :] - self._prev_thumb[:h_cut, :]).mean()) / 255.0, 4)
             else:
                 motion = 0.0
             self._prev_thumb = thumb
@@ -302,6 +289,11 @@ class FlightRecorder:
                         key_reason = ev
                 else:
                     self._low_motion_since = None
+
+            if prompt_fired:
+                ev = f'interact_prompt(score={prompt_score:.4f})'
+                self._events.append(f't={t_sec}s {ev}')
+                key_reason = ev
 
             if summary and summary.mode_switches:
                 ev = f'mode:{",".join(summary.mode_switches[-2:])}'
@@ -340,12 +332,13 @@ class FlightRecorder:
             samples = [s.to_brief() for s in self._samples]
             motions = [s.motion for s in self._samples if s.t_sec >= 0.2]
             avg_motion = round(sum(motions) / len(motions), 4) if motions else 0.0
-            pan_shift_pct = (
-                estimate_pan_shift_pct(self._start_thumb, self._prev_thumb)
+            pan_shift_pct, tilt_shift_pct, world_shift = (
+                estimate_camera_and_world_shift(self._start_thumb, self._prev_thumb)
                 if (self._start_thumb is not None and self._prev_thumb is not None)
-                else 0.0
+                else (0.0, 0.0, 0.0)
             )
             stuck = self.stuck_event.is_set()
+            prompt_detected = self.prompt_event.is_set()
             events = list(self._events)
             kfs = list(self._keyframes)
             max_kf = self._max_keyframes
@@ -374,7 +367,10 @@ class FlightRecorder:
             'sample_count': len(samples),
             'avg_motion': avg_motion,
             'pan_shift_pct': pan_shift_pct,
+            'tilt_shift_pct': tilt_shift_pct,
+            'world_shift': world_shift,
             'stuck': stuck,
+            'prompt_detected': prompt_detected,
             'events': events[-16:],
             'recent_samples': samples[-10:],
             'keyframe_reasons': [f't={k.t_sec}s:{k.reason}' for k in selected],

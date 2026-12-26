@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 from datetime import timedelta
+from pathlib import Path
 import threading
 from typing import Any, Callable
 
@@ -18,17 +19,49 @@ from src.runtime_cancellation import is_cancel_requested
 DEFAULT_STDIO_SESSION_IDLE_TIMEOUT_SECONDS = 300.0
 
 
+def _local_python_module_mtime(key: StdioSessionKey) -> float:
+    """Return latest source mtime for local `-m src.<pkg>` stdio MCP servers so code edits auto-recycle stale processes."""
+    args = key.args
+    if len(args) < 2 or args[0] != "-m":
+        return 0.0
+    mod = str(args[1] or "").strip()
+    if not mod.startswith("src."):
+        return 0.0
+    base_root = Path(key.cwd) if key.cwd else Path.cwd()
+    parts = mod.split(".")
+    pkg_dir = base_root.joinpath(*parts)
+    search_dirs: list[Path] = []
+    if pkg_dir.is_dir():
+        search_dirs.append(pkg_dir)
+    if len(parts) >= 2:
+        parent_dir = base_root.joinpath(*parts[:2])
+        if parent_dir.is_dir() and parent_dir not in search_dirs:
+            search_dirs.append(parent_dir)
+    latest = 0.0
+    for folder in search_dirs:
+        for py_file in folder.rglob("*.py"):
+            try:
+                mt = py_file.stat().st_mtime
+                if mt > latest:
+                    latest = mt
+            except OSError:
+                pass
+    return latest
+
+
 class StdioMcpSessionPool:
     """Thread-safe pool of persistent stdio MCP sessions keyed by server launch config."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[StdioSessionKey, PersistentStdioSession] = {}
+        self._session_mtimes: dict[StdioSessionKey, float] = {}
 
     def _on_session_closed(self, key: StdioSessionKey, session: PersistentStdioSession) -> None:
         with self._lock:
             if self._sessions.get(key) is session:
                 del self._sessions[key]
+                self._session_mtimes.pop(key, None)
 
     def _acquire(
         self,
@@ -38,15 +71,29 @@ class StdioMcpSessionPool:
         cancel_source: Any = None,
         prefer_any_existing_base: bool = False,
     ) -> tuple[PersistentStdioSession, bool]:
+        cur_mtime = _local_python_module_mtime(key)
+        stale_to_close: list[PersistentStdioSession] = []
         with self._lock:
             existing = self._sessions.get(key)
             if existing is not None and existing.is_alive:
-                return existing, True
+                started_mt = self._session_mtimes.get(key, 0.0)
+                if cur_mtime > 0.0 and started_mt > 0.0 and cur_mtime > started_mt + 1e-6:
+                    del self._sessions[key]
+                    self._session_mtimes.pop(key, None)
+                    stale_to_close.append(existing)
+                else:
+                    return existing, True
             if prefer_any_existing_base:
                 base = key.base_identity()
                 for candidate_key, candidate in list(self._sessions.items()):
                     if candidate_key.base_identity() == base and candidate.is_alive:
-                        return candidate, True
+                        started_mt = self._session_mtimes.get(candidate_key, 0.0)
+                        if cur_mtime > 0.0 and started_mt > 0.0 and cur_mtime > started_mt + 1e-6:
+                            del self._sessions[candidate_key]
+                            self._session_mtimes.pop(candidate_key, None)
+                            stale_to_close.append(candidate)
+                        else:
+                            return candidate, True
             created = PersistentStdioSession(
                 key,
                 idle_timeout_seconds=idle_timeout_seconds,
@@ -54,12 +101,16 @@ class StdioMcpSessionPool:
                 startup_cancel=cancel_source,
             )
             self._sessions[key] = created
-            return created, False
+            self._session_mtimes[key] = cur_mtime
+        for stale in stale_to_close:
+            stale.close(join_timeout=1.5)
+        return created, False
 
     def _discard(self, key: StdioSessionKey, session: PersistentStdioSession) -> None:
         with self._lock:
             if self._sessions.get(key) is session:
                 del self._sessions[key]
+                self._session_mtimes.pop(key, None)
         session.close(join_timeout=1.5)
 
     def run_operation_sync(

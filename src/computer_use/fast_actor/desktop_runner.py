@@ -84,6 +84,7 @@ def run_desktop_loop(
     pending_roi: dict[str, Any] | None = None
     last_thumb: bytes | None = None
     stalled = 0
+    stale_obs_retries = 0
     steps_executed = 0
     llm_turns = 0
     limit = config.max_steps or 12
@@ -173,6 +174,16 @@ def run_desktop_loop(
                 last_obs = None
                 continue
             timing.outcome = 'cancelled'
+            raise
+        except ComputerUseError as exc:
+            _close_stream_if_active(service, stream_session)
+            if 'Observation is missing, expired, or already consumed' in str(exc) and stale_obs_retries < 2:
+                stale_obs_retries += 1
+                timing.decision_ms = elapsed_ms(dec_t0)
+                timing.total_ms = elapsed_ms(turn_started)
+                timing.outcome = 'stale_obs_retry'
+                last_obs = None
+                continue
             raise
         except Exception:
             _close_stream_if_active(service, stream_session)
@@ -290,6 +301,15 @@ def run_desktop_loop(
                 if turn_cancel.invalidated:
                     timing.outcome = 'invalidated'
                 last_obs = None
+            except ComputerUseError as exc:
+                if 'Observation is missing, expired, or already consumed' in str(exc) and stale_obs_retries < 2:
+                    stale_obs_retries += 1
+                    timing.execute_ms = elapsed_ms(exec_t0)
+                    timing.total_ms = elapsed_ms(turn_started)
+                    timing.outcome = 'stale_obs_retry'
+                    last_obs = None
+                    continue
+                raise
             else:
                 if repeat_guard.observe(decision.steps, img_sz):
                     timing.execute_ms = elapsed_ms(exec_t0)

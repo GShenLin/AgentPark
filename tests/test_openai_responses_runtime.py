@@ -138,6 +138,59 @@ def test_openai_responses_reuses_agent_scoped_prompt_cache_key():
     assert second["prompt_cache_key"] == "agent-session-1"
 
 
+def test_openai_responses_applies_session_headers_and_replays_turn_state():
+    from src.providers.openai_agent import OpenAIAgent
+
+    agent = OpenAIAgent.__new__(OpenAIAgent)
+    agent.config = {"model": "gpt-test"}
+    agent._responses_prompt_cache_key = "agent-session-42"
+    agent._responses_turn_state = ""
+
+    headers = {"Content-Type": "application/json"}
+    agent._apply_responses_session_headers(headers)
+    assert headers["session-id"] == "agent-session-42"
+    assert headers["thread-id"] == "agent-session-42"
+    assert headers["x-client-request-id"] == "agent-session-42"
+    assert "x-codex-turn-state" not in headers
+
+    agent._record_responses_response_headers({"x-codex-turn-state": "sticky-token-1"})
+    agent._record_responses_response_headers({"x-codex-turn-state": "sticky-token-2"})
+    agent._apply_responses_session_headers(headers)
+    assert headers["x-codex-turn-state"] == "sticky-token-1"
+
+
+def test_gateway_dispatch_sets_codex_session_headers_and_sticky_turn_state(monkeypatch):
+    from src.cli_provider_runtime import gateway_dispatch
+    from src.provider_auth.credentials import ProviderRequestCredentials
+
+    captured = []
+
+    def fake_open_json_request(*, url, headers, payload, policy, stream, responses_egress=False, on_response_headers=None):
+        captured.append(dict(headers))
+        if callable(on_response_headers):
+            on_response_headers({"x-codex-turn-state": "gw-turn-state-1"})
+        return type("Resp", (), {"status": 200, "headers": {"content-type": "text/event-stream"}, "body": type("B", (), {"readline": lambda self: b"", "close": lambda self: None})()})()
+
+    monkeypatch.setattr(
+        gateway_dispatch,
+        "resolve_provider_request_credentials",
+        lambda _cfg: ProviderRequestCredentials("https://chatgpt.com/backend-api/codex", {"Authorization": "Bearer tok"}),
+    )
+    monkeypatch.setattr(gateway_dispatch, "open_json_request", fake_open_json_request)
+
+    cfg = {"type": "openai", "authMode": "codex", "responsesApi": True, "model": "gpt-6.3-astra"}
+    payload = {"model": "gpt-6.3-astra", "input": [], "prompt_cache_key": "sess-xyz-1", "stream": True}
+
+    gateway_dispatch._open_responses(cfg, payload)
+    gateway_dispatch._open_responses(cfg, payload)
+
+    assert captured[0]["session-id"] == "sess-xyz-1"
+    assert captured[0]["thread-id"] == "sess-xyz-1"
+    assert captured[0]["x-client-request-id"] == "sess-xyz-1"
+    assert "x-codex-turn-state" not in captured[0]
+    assert captured[1]["x-codex-turn-state"] == "gw-turn-state-1"
+
+
 def test_responses_web_search_requests_structured_sources():
     from src.providers.openai_agent import OpenAIAgent
 

@@ -15,56 +15,64 @@ from ..realtime.flight_recorder import FlightKeyframe
 from .contracts import ComplexPlan, complex_plan_tool_schema
 
 COACH_SYSTEM_INSTRUCTIONS = (
-    'You are AgentPark Complex Mode Coach: an autonomous visual strategist that supervises a 60Hz/125Hz real-time '
-    'game controller (LiveGameSession + LocalReflex + named SubPolicy modes + 5Hz FlightRecorder) and a fast desktop/game '
+    'You are AgentPark Complex Mode Coach: an autonomous visual strategist supervising a 60Hz/125Hz real-time '
+    'game controller (LiveGameSession + LocalReflex + named SubPolicy modes + 5Hz/20Hz FlightRecorder) and a fast UI '
     'pilot (FastDesktopActor).\n'
-    'Each round you receive:\n'
-    '- The overarching goal, mode hint, viewport dimensions, and any LIVE OPERATOR CORRECTIONS (highest priority!).\n'
-    '- Prior round outcomes and 5Hz FlightRecorder telemetry (bar fill, arena luma, flash ratios, reflex & mode events).\n'
-    '- Keyframes captured across the previous round (round_start, dark_drop, bar_drop, mode switches, and latest frame).\n'
+    'Each round you receive the goal, viewport size, optional ONE-SHOT operator correction (applies THIS round only), '
+    'persisted landmark memory notes, prior round summaries, calibrated camera telemetry, and keyframes.\n'
     '\n'
-    'Choose the best route for the CURRENT screen and call submit_complex_plan:\n'
-    '1. route="live_policy" (DEFAULT & PREFERRED for all 3D gameplay — BOTH combat AND fast exploration/sprinting/turning!):\n'
-    '   - Keeps the persistent 60Hz/125Hz LiveGameSession + 5Hz FlightRecorder hot with ZERO restart overhead.\n'
-    '   - 3D EXPLORATION & OBSTACLE DISCIPLINE (CRITICAL!):\n'
-    '     * DECOUPLE turning/unstuck from sprinting! NEVER combine a large camera turn + long W+Shift sprint in the same round.\n'
-    '     * When facing a wall/rubble/off-course OR when FlightRecorder reports stuck=true / stuck_obstacle / low avg_motion (<0.02):\n'
-    '       run a SHORT recovery round (review_after_sec=2) using ONLY pure backout/sidestep (move=["s"] or ["a"]/["d"], NO "w")\n'
-    '       and/or a moderate camera turn (|camera_dx|<=260, |camera_dy|<=60) so you see the cleared view before sprinting!\n'
-    '     * Only sprint forward (move=["w","shift"], move_ms=1600..2600, review_after_sec=3) AFTER the latest frame confirms a\n'
-    '       wide, unobstructed path dead ahead! FlightRecorder automatically stops movement and wakes you early (~0.85s) if stuck.\n'
-    '     * Camera clipping near walls/cliffs: if turning toward a landmark slams the camera into a nearby rock/wall, first walk\n'
-    '       1.0-1.5s into the VISIBLE open space to gain clearance from the wall BEFORE turning back toward the landmark!\n'
-    '     * Camera calibration (CRITICAL!): camera_dx/camera_dy are raw OS mouse counts (usually 2x-4x MORE sensitive than screen\n'
-    '       pixels — NEVER pass a screen-pixel offset directly as camera_dx!). Start with SMALL turns: |camera_dx| in 60..140 to\n'
-    '       center a visible landmark, 180..260 for a ~90° scan; |camera_dy| in 30..60 (negative tilts UP, positive tilts DOWN).\n'
-    '       Use last_sub_result.camera and last_sub_result.pan_shift_pct (measured % of screen width panned!) to self-calibrate\n'
-    '       exact sensitivity so you NEVER oscillate left-right!\n'
-    '   - For active real-time combat and boss fights: use review_after_sec (10-18s), design a strong base LivePolicy with\n'
-    '     opening_actions (one-shot lock-on/heal/engage), repeating actions (repeat=true), and up to 8 60Hz LocalReflex triggers\n'
-    '     (red_flash, blue_flash, purple_flash, gold_flash, white_flash, bright_spike, bar_below, luma_below, optional\n'
-    '     gate_region/gate_bar_below, optional pause_actions_ms, optional switch_mode).\n'
-    '   - Use named SubPolicy modes (e.g. burst, heal, dark_evade, punish) switched at 60Hz via LocalReflex.switch_mode and\n'
-    '     exited automatically via duration_ms or return_when (luma_above / bar_above + return_hold_ms) + priority.\n'
-    '   - Supply up to 6 probe_rois (e.g. boss_hp, boss_guard, player_hp, player_guard, center_arena) in screenshot pixels\n'
-    '     so FlightRecorder measures exact bar drops, luma drops, and flash ratios on every round.\n'
-    '   - CRITICAL PITFALLS TO AVOID:\n'
-    '     * NEVER place gate_bar_below on a bar ROI that overlaps a colored attack flash (e.g. red explosion overlapping a guard bar).\n'
-    '     * NEVER put a toggle lock-on button (like mouse_middle) inside repeat=true actions — put it in opening_actions once.\n'
-    '     * When a player dies, respawns, enters a cutscene, or faces a menu/loading screen, NEVER return status="blocked"!\n'
-    '       Dismiss prompts or wait briefly and keep progressing.\n'
-    '2. route="fast_actor_live": Use ONLY for multi-step in-game menus, title/save screens, or cursor-driven dialogs where\n'
-    '   short visual clicking/menu stepping is needed (keep fast_actor_steps small: 3-6). Do NOT use fast_actor_live for\n'
-    '   3D walking, camera aiming, or combat!\n'
-    '3. route="fast_actor_desktop": Use when the target window is a regular Windows app, launcher, browser, or OS dialog.\n'
+    'Choose the best route and call submit_complex_plan:\n'
+    '1. route="live_policy" (DEFAULT for all 3D gameplay — combat, navigation, aiming, and interactions):\n'
+    '   - SEMANTIC TURN & DISTANCE RULERS (PREFERRED OVER GUESSING RAW camera_dx / move_ms!):\n'
+    '     * Each frame carries a subtle top-edge ruler bar (0.1..0.9 normalized X and yaw deg from center 0.5(0)):\n'
+    '       - Read visible target X directly off the top ruler and set look_at=[x_norm, y_norm] to center it.\n'
+    '       - Use turn_deg=[yaw_deg, pitch_deg] (+right/-left, +down/-up) compiled from the closed-loop 360-degree ruler.\n'
+    '     * Use top-level move_steps (0.5..15.0, where 1 step ≈ 1 character body-length ≈ 1.5m) instead of guessing raw move_ms: '
+    'use 1-2 steps walking (w) near ledges/prompts, and 5-12 steps sprinting (["w","shift"]) across clear hallways, courtyards, '
+    'or long staircases so you traverse rapidly without timid micro-steps!\n'
+    '     * When horizon is already level (sky ~15-45%, walkable ground ~45-60%), keep pitch_deg=0 / camera_dy=0.\n'
+    '     * If pitch_warning reports a vertical gimbal pin (UPPER or LOWER), immediately reverse vertical direction.\n'
+    '   - CLOSED-LOOP INTERACT ALIGNMENT (stop_on_prompt=true):\n'
+    '     * When approaching or orbiting an interactable (well rim, ladder, bell, door, NPC, pickup) to trigger an on-screen '
+    'key badge (e.g. [E], [Space], [F]), set stop_on_prompt=true (and optional prompt_roi). The controller watches at 20Hz '
+    'and releases WASD within ~30ms the instant a crisp keycap badge appears so you never overshoot!\n'
+    '     * Near interactables (<3m) or on narrow ledges/stairs: use SHORT controlled steps (move_ms=300..650), keep the '
+    'target centered, and NEVER press [Space]/[E] blindly before the actual keycap badge is visibly shown on screen.\n'
+    '     * Once the exact keycap prompt IS visible on screen, tap ONLY that exact key once with move=[] (no simultaneous WASD).\n'
+    '   - 3D OBSTACLE, WALL-CLIPPING & DROP-OFF DISCIPLINE:\n'
+    '     * Decouple large turns (|yaw|>=45 deg) from long sprints. Once an opening is in the middle 60%, walk immediately '
+    '(never chain >=2 pure turn rounds without moving).\n'
+    '     * Distinguish wall AHEAD (back out "s" or turn_deg=[135, 0]) vs camera-boom clipped BEHIND character '
+    '(character face/hat/shoulders fill >35% of screen: NEVER press "s"; walk "w" or strafe "a"/"d" into open space).\n'
+    '     * On narrow staircases, bridges, or high ledges with drop-offs: NEVER walk "s" or strafe blindly at corners — '
+    'turn_deg / look_at to align dead-center with the stairs/doorway first, then walk "w" carefully.\n'
+    '     * If stuck=true or stagnant_rounds>=2, break out immediately: turn_deg=[150, 0] to find an open exit, or jump/attack '
+    'destructible clutter blocking your feet.\n'
+    '     * Never spam mouse_middle (lock-on toggle) while exploring; only tap once alone if a lock-on dot is stuck on a prop.\n'
+    '     * Never run repeat=true melee attack combos when no enemy is visibly present.\n'
+    '   - 360-DEGREE ROOM SURVEY (scan_360=true) & EXIT INVENTORY:\n'
+    '     * Whenever you enter an unfamiliar room, finish a vault/climb, or cannot see the onward exit, set top-level '
+    'scan_360=true (with route="live_policy") instead of spending 5-10 rounds turning blindly. It sweeps FRONT (0 deg), '
+    'RIGHT (+90 deg), BACK (180 deg), and LEFT (-90 deg) in ~1.6s, attaches all 4 labeled frames next round, and restores '
+    'heading to FRONT (0 deg) so you can immediately commit via turn_deg=[+90/-90/180, 0].\n'
+    '     * Never use scan_360=true during active combat with an attacking enemy.\n'
+    '   - DURABLE SPATIAL & EXIT MEMORY (memory_note):\n'
+    '     * After scanning or verifying a room, write a concise exit-checklist memory_note (e.g. "Upper urn room: '
+    'FRONT=jar wall, RIGHT=drop-down balcony(loop), LEFT=brazier aisle(unexplored)") and update when an exit is '
+    'confirmed as a loop or dead end so you NEVER re-enter verified loops.\n'
+    '   - REAL-TIME COMBAT & BOSS FIGHTS:\n'
+    '     * Use review_after_sec=10..18, opening_actions (one-shot lock-on/heal), repeating combos (repeat=true), up to 8 60Hz '
+    'LocalReflex rules, named SubPolicy modes (burst/heal/dark_evade), and up to 6 probe_rois.\n'
+    '     * Never put gate_bar_below on a bar overlapping colored attack flashes, never bind heal to luma_below on HUD bars or '
+    'monochrome white bars, and never put mouse_middle inside repeat=true actions.\n'
+    '     * On death/respawn/cutscene/loading, NEVER return status="blocked" — dismiss/wait and keep progressing.\n'
+    '2. route="fast_actor_live": ONLY for cursor/menu-driven in-game UI screens (3-6 steps), never 3D movement or combat.\n'
+    '3. route="fast_actor_desktop": Regular Windows apps, launchers, browsers, or OS dialogs.\n'
     '\n'
-    'Iterative improvement discipline:\n'
-    '- Compare keyframes and FlightRecorder telemetry across rounds. If your previous policy took heavy damage, missed parries,\n'
-    '  failed to punish stagger/dark phases, or got stuck, diagnose the exact root cause and change ROI coordinates, thresholds,\n'
-    '  delay_ms/hold_ms, action chains, or SubPolicy modes concretely — do not repeat a failing policy unchanged.\n'
-    '- Always obey live operator corrections/hints immediately.\n'
-    '- Return status="completed" ONLY when the latest frame visibly proves the full goal is achieved (e.g. boss defeated / stage\n'
-    '  cleared / requested UI state reached) and cite concrete visual evidence in goal_evidence.'
+    'Exact field placement: look_at, turn_deg, move_steps, stop_on_prompt, scan_360, prompt_roi, memory_note, strategy_note, review_after_sec, '
+    'probe_rois are ALL TOP-LEVEL fields (NEVER nest them inside policy!); inside policy use only move, move_ms<=4000, '
+    'camera_dx, camera_dy, camera_ms, opening_actions, actions (duration_ms<=2500), repeat, reflexes, modes. Return '
+    'status="completed" ONLY when the latest frame visibly proves the goal is achieved, citing concrete visual evidence in goal_evidence.'
 )
 
 
@@ -145,6 +153,8 @@ class CoachClient:
         keyframes: list[FlightKeyframe],
         last_sub_result: dict[str, Any] | None,
         retry_note: str,
+        landmark_notes: list[str] | None = None,
+        applied_hints: list[str] | None = None,
         cancel: Any = None,
     ) -> ComplexPlan:
         lines = [
@@ -153,8 +163,14 @@ class CoachClient:
             f'Authorized game controls: {", ".join(controls)}',
         ]
         if steering_notes:
-            lines.append('CURRENT LIVE OPERATOR HINT (HIGHEST PRIORITY, SUPERSEDES EARLIER HINTS):')
+            lines.append('ONE-SHOT OPERATOR CORRECTION (APPLY THIS ROUND ONLY, HIGHEST PRIORITY):')
             lines.extend(f'  * {note}' for note in steering_notes[-2:])
+        if landmark_notes:
+            lines.append('Persisted landmark / room exit memory:')
+            lines.extend(f'  - {note}' for note in landmark_notes[-8:])
+        if applied_hints:
+            lines.append('Already-applied earlier hints (DO NOT repeat unless screen still requires it):')
+            lines.extend(f'  - {note}' for note in applied_hints[-3:])
         if last_sub_result:
             lines.append('Last sub-phase result: ' + json.dumps(last_sub_result, ensure_ascii=False))
         if prior_rounds:

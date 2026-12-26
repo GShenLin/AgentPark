@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import chain
-from typing import Any, BinaryIO, Iterable, Iterator
+from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 from src.providers.curl_transport import CurlHttpTransport
 from src.providers.curl_transport import CurlResponse
@@ -200,6 +200,7 @@ def open_json_request(
     policy: UpstreamRequestPolicy,
     stream: bool,
     responses_egress: bool = False,
+    on_response_headers: Callable[[dict[str, str]], None] | None = None,
 ) -> UpstreamResponse:
     from src.peer_network.egress_origin import EgressRetry
     from .egress_stream import open_egress_stream
@@ -212,6 +213,7 @@ def open_json_request(
         def stream_once():
             return iter(_stream_request(
                 url=url, headers=request_headers, payload_json=payload_json, policy=policy,
+                on_response_headers=on_response_headers,
             ))
 
         chunks = (open_egress_stream(stream_once, retry, url, responses=responses_egress,
@@ -266,6 +268,8 @@ def open_json_request(
                 raise
             finally:
                 attempt.finish(outcome)
+    if callable(on_response_headers):
+        on_response_headers(dict(response.headers))
     return UpstreamResponse(
         status=response.status_code,
         headers=dict(response.headers),
@@ -305,6 +309,7 @@ def _stream_request(
     headers: dict[str, str],
     payload_json: str,
     policy: UpstreamRequestPolicy,
+    on_response_headers: Callable[[dict[str, str]], None] | None = None,
 ) -> Iterator[bytes]:
     raise_if_cancel_requested(_CANCEL_SOURCE.get())
     events = None
@@ -326,6 +331,8 @@ def _stream_request(
                         if item.status_code == 401 else None,
                         output_started=output_started,
                     )
+                if callable(on_response_headers):
+                    on_response_headers(dict(item.headers))
                 return
             output_started = True
             yield _sse_frame(item)

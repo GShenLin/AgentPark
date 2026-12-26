@@ -37,6 +37,9 @@ class InputDriver:
         self._active_repeat_gap_ms: int = 80
         self._move_held: set[str] = set()
         self._move_end: float | None = None
+        self._move_pending: set[str] = set()
+        self._move_start: float | None = None
+        self._move_pending_ms: int | None = None
         self._action_held: set[str] = set()
         self._opening_queue: list[ScheduledHold] = []
         self._queue: list[ScheduledHold] = []
@@ -146,11 +149,23 @@ class InputDriver:
         self._active_repeat_gap_ms = repeat_gap_ms
 
         target_move = set(move)
-        for key in list(self._move_held - target_move):
-            self._release(key, from_move=True)
-        for key in sorted(target_move - self._move_held):
-            self._press(key, for_move=True)
-        self._move_end = (now + move_ms / 1000.0) if (target_move and move_ms is not None) else None
+        self._move_pending.clear()
+        self._move_start = None
+        self._move_pending_ms = None
+        defer_move = bool(target_move) and not repeat and camera_ms > 0 and (abs(camera_dx) >= 60 or abs(camera_dy) >= 60)
+        if defer_move:
+            for key in list(self._move_held):
+                self._release(key, from_move=True)
+            self._move_end = None
+            self._move_pending = set(target_move)
+            self._move_start = now + camera_ms / 1000.0 + 0.08
+            self._move_pending_ms = move_ms
+        else:
+            for key in list(self._move_held - target_move):
+                self._release(key, from_move=True)
+            for key in sorted(target_move - self._move_held):
+                self._press(key, for_move=True)
+            self._move_end = (now + move_ms / 1000.0) if (target_move and move_ms is not None) else None
 
         for key in list(self._action_held):
             if key not in self._move_held:
@@ -212,6 +227,16 @@ class InputDriver:
         now = self.clock()
         self.device.check()
 
+        if self._move_start is not None and now >= self._move_start:
+            pending = sorted(self._move_pending)
+            self._move_pending.clear()
+            self._move_start = None
+            pending_ms = self._move_pending_ms
+            self._move_pending_ms = None
+            for key in pending:
+                self._press(key, for_move=True)
+            self._move_end = (now + pending_ms / 1000.0) if (pending and pending_ms is not None) else None
+
         if self._move_end is not None and now >= self._move_end:
             self._move_end = None
             for key in list(self._move_held):
@@ -265,6 +290,9 @@ class InputDriver:
         held = list(self._move_held | self._action_held)
         self._move_held.clear()
         self._move_end = None
+        self._move_pending.clear()
+        self._move_start = None
+        self._move_pending_ms = None
         self._action_held.clear()
         self._opening_queue.clear()
         self._queue.clear()

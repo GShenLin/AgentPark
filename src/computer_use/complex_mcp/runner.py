@@ -123,8 +123,9 @@ class ComplexTaskRunner:
             and (req_task_id == existing.task_id or existing.window_id == win.get('id'))
         ):
             with existing.state_cond:
+                goal_changed = goal != existing.goal
                 note_parts: list[str] = []
-                if goal != existing.goal:
+                if goal_changed:
                     note_parts.append(f'Updated goal: {goal}')
                     existing.goal = goal
                 if hint:
@@ -132,13 +133,14 @@ class ComplexTaskRunner:
                 if not note_parts:
                     note_parts.append(f'Re-confirmed goal: {goal}')
                 joined = ' | '.join(note_parts)
-                # Replace obsolete tactical hints when operator sends a fresh correction so old directions
-                # (e.g. "turn 180 degrees") never keep overriding newer visual evidence.
-                if hint or goal != existing.goal:
-                    existing.steering_notes = [joined]
+                # Queue fresh tactical hint for ONE-SHOT consumption on the next round and clear stale
+                # landmark notes when operator corrects course so prior visual hallucinations cannot persist.
+                if hint or goal_changed:
+                    existing.pending_hints = [joined]
+                    existing.landmark_notes.clear()
                     existing.fast_steering.drain()
                 else:
-                    existing.steering_notes.append(joined)
+                    existing.pending_hints.append(joined)
                 existing.controls = controls
                 existing.revision += 1
                 existing.max_rounds = max(existing.max_rounds, existing.round + max(4, cfg.complex.max_rounds // 2))
@@ -168,7 +170,7 @@ class ComplexTaskRunner:
             controls=controls,
             record_path=record_path,
             max_rounds=cfg.complex.max_rounds,
-            steering_notes=[f'Initial hint: {hint}'] if hint else [],
+            pending_hints=[f'Initial hint: {hint}'] if hint else [],
         )
         with self._lock:
             self._tasks[task_id] = task

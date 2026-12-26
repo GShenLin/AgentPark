@@ -70,3 +70,15 @@ def test_resolve_agent_default_instructions_ignores_codex_model_path_keys(monkey
     )
 
     assert instructions.resolve_agent_default_instructions(agent) == "Default catalog"
+
+
+def test_load_default_instructions_falls_back_to_repo_default_file(monkeypatch, tmp_path):
+    from src.providers import instructions
+
+    missing_catalog = tmp_path / "missing_models.json"
+    monkeypatch.setattr(instructions, "_models_catalog_path", lambda: str(missing_catalog))
+
+    text = instructions.load_default_instructions(model="gpt-6.3-astra")
+    assert text
+    assert "Verification Before Finishing" in text
+    assert "Skepticism Toward Anomalous Results" in text

@@ -145,12 +145,15 @@ class Node(BaseNode):
             })
             if workspace_skill_root is not None:
                 load_skills = partial(load_node_skills, workspace_skill_root=workspace_skill_root)
+        interaction_disabled = ctx.get("user_interaction_enabled") is False
         filtered_tool_names = (
             nondeveloper_filtered_tools()
             if is_nondeveloper_context(ctx)
             else ()
         )
         interaction_tools = ("user_interaction_tools", "ask_user", "tips")
+        if interaction_disabled:
+            filtered_tool_names = tuple(dict.fromkeys((*filtered_tool_names, *interaction_tools)))
         host = ctx.get("agent_host")
         if host is not None and not isinstance(host, AgentHost):
             raise TypeError("agent_host must be a live AgentHost.")
@@ -162,7 +165,8 @@ class Node(BaseNode):
                 host_servers=host.mcp_servers if host is not None else None,
                 requested_references=selected_skills if callable(attach_skills) else (),
                 include_default_interaction=(
-                    not str(ctx.get("active_group_dispatch_id") or "").strip()
+                    not interaction_disabled
+                    and not str(ctx.get("active_group_dispatch_id") or "").strip()
                     and filter_configured_tool_modules(interaction_tools, filtered_tool_names) == interaction_tools
                 ),
                 load_skills=load_skills,
@@ -189,6 +193,10 @@ class Node(BaseNode):
             model_id=selected_model_id,
             agent_config=node_agent_config(run_request, run_mode, provider_config, self.config_defaults),
         )
+        if hasattr(agent, "_responses_prompt_cache_key") and memory_path:
+            session_id = str(ctx.get("session_id") or "default").strip() or "default"
+            cache_seed = f"agentpark:{run_request.graph_id}:{run_request.agent_id}:{session_id}:{os.path.abspath(memory_path)}"
+            agent._responses_prompt_cache_key = str(uuid.uuid5(uuid.NAMESPACE_URL, cache_seed))
         if host is not None:
             agent._agentpark_host = host
         resolved_public_base_url = resolve_public_base_url(run_request.public_base_url, run_request.provider_id)

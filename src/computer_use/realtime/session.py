@@ -4,10 +4,12 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import io
+import math
 import threading
 from time import perf_counter, sleep
 from typing import Any, Callable
 
+import numpy as np
 from PIL import Image
 
 from src.runtime_cancellation import CancellationRequested, is_cancel_requested
@@ -34,8 +36,44 @@ class CapturedView:
     input_summary: InputSummary
 
 
-def encode_frame_jpeg(bgra: Any, *, max_width: int = _MAX_ENCODE_WIDTH, quality: int = _JPEG_QUALITY) -> tuple[str, int, int]:
-    """Convert BGRA numpy buffer into a fast RGB JPEG base64 string."""
+_DARK_LUMA_MIN = 0.018
+_DARK_LUMA_TRIGGER = 0.17
+_DARK_LUMA_TARGET = 0.28
+
+
+def _enhance_dark_rgb_for_vision(rgb: np.ndarray) -> np.ndarray:
+    """Apply fast (<0.5ms) adaptive gamma + soft-shoulder highlight lift purely to dark vision-model JPEGs."""
+    sample = rgb[::8, ::8]
+    if sample.size == 0:
+        return rgb
+    mean_luma = float(
+        (0.299 * sample[:, :, 0] + 0.587 * sample[:, :, 1] + 0.114 * sample[:, :, 2]).mean() / 255.0
+    )
+    if mean_luma < _DARK_LUMA_MIN or mean_luma >= _DARK_LUMA_TRIGGER:
+        return rgb
+    gamma = max(0.46, min(0.84, math.log(_DARK_LUMA_TARGET) / math.log(max(mean_luma, 0.03))))
+    p98_raw = float(np.percentile(sample, 98))
+    p98_lifted = ((p98_raw / 255.0) ** gamma) * 255.0
+    scale = 232.0 / max(120.0, p98_lifted) if p98_lifted < 215.0 else 1.0
+    scale = min(1.30, max(1.0, scale))
+    ramp = np.arange(256, dtype=np.float32) / 255.0
+    raw_lifted = (ramp ** gamma) * 255.0 * scale
+    # Soft highlight rolloff above 215 prevents whiteout so crisp white UI badges ([Space]/[E]/O) stay legible.
+    knee = 215.0
+    over = np.maximum(0.0, raw_lifted - knee)
+    soft = np.where(raw_lifted > knee, knee + 40.0 * np.tanh(over / 55.0), raw_lifted)
+    lifted = np.clip(soft, 0.0, 255.0).astype(np.uint8)
+    return lifted[rgb]
+
+
+def encode_frame_jpeg(
+    bgra: Any,
+    *,
+    max_width: int = _MAX_ENCODE_WIDTH,
+    quality: int = _JPEG_QUALITY,
+    ruler_hfov_deg: float | None = None,
+) -> tuple[str, int, int]:
+    """Convert BGRA numpy buffer into a fast RGB JPEG base64 string (auto-lifting very dark scenes for vision)."""
     h, w = bgra.shape[:2]
     # BGRA -> RGB via slice view (no extra cv2 dependency required).
     rgb = bgra[:, :, 2::-1]
@@ -43,6 +81,13 @@ def encode_frame_jpeg(bgra: Any, *, max_width: int = _MAX_ENCODE_WIDTH, quality:
     if w > max_width:
         scale = max_width / float(w)
         img = img.resize((max_width, max(1, int(round(h * scale)))), Image.Resampling.BILINEAR)
+    arr = np.asarray(img)
+    enhanced = _enhance_dark_rgb_for_vision(arr)
+    if enhanced is not arr:
+        img = Image.fromarray(enhanced, mode='RGB')
+    if ruler_hfov_deg is not None and ruler_hfov_deg > 0:
+        from ..complex_mcp.nav_ruler import draw_vision_ruler_overlay
+        img = draw_vision_ruler_overlay(img, hfov_deg=float(ruler_hfov_deg))
     buf = io.BytesIO()
     img.save(buf, format='JPEG', quality=quality, optimize=False)
     return base64.b64encode(buf.getvalue()).decode('ascii'), img.width, img.height
@@ -73,6 +118,7 @@ class LiveGameSession:
         self._on_frame = on_frame
         self._max_encode_width = max(320, int(max_encode_width))
         self._jpeg_quality = max(40, min(95, int(jpeg_quality)))
+        self._ruler_hfov_deg: float | None = None
         self.area = Box(x=0, y=0, width=observation.image_width, height=observation.image_height)
 
         self._lock = threading.Lock()
@@ -120,6 +166,13 @@ class LiveGameSession:
             self._thread.join(timeout=3.0)
             self._thread = None
 
+    def set_ruler_hfov_deg(self, hfov_deg: float | None) -> None:
+        self._ruler_hfov_deg = float(hfov_deg) if (hfov_deg is not None and hfov_deg > 0) else None
+
+    def latest_frame(self) -> Frame | None:
+        with self._lock:
+            return self._latest_frame
+
     def apply_policy(self, policy: LivePolicy) -> int:
         policy.check_controls(self.allowed_controls)
         with self._lock:
@@ -157,6 +210,7 @@ class LiveGameSession:
             frame.pixels,
             max_width=self._max_encode_width,
             quality=self._jpeg_quality,
+            ruler_hfov_deg=self._ruler_hfov_deg,
         )
         at_ms = max(0, round((frame.captured - self._origin) * 1000))
         return CapturedView(

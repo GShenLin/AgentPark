@@ -24,6 +24,7 @@ class OpenAIAgent(ToolFeedbackMixin, ServiceHost, BaseAgent):
         # stable for this agent conversation and distinct across agent instances.
         self._responses_prompt_cache_key = str(uuid.uuid4())
         self.config = self._read_provider_config_from_file()
+        self._responses_turn_state = ""
         self.system_prompt = system_prompt
         self._service_targets_cache = None
 
@@ -71,6 +72,7 @@ class OpenAIAgent(ToolFeedbackMixin, ServiceHost, BaseAgent):
         mode_options=None,
     ):
         self.config = self._read_provider_config_from_file()
+        self._responses_turn_state = ""
         if str(mode).strip().lower() == "image_generation":
             return OpenAIImageGeneration(self).send(mode_options)
         if str(mode or "chat").strip().lower() != "chat":

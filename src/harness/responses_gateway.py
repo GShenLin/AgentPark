@@ -294,8 +294,11 @@ class HarnessResponsesGateway:
                     provider_model=model,
                     payload=payload,
                 )
-                dispatch = dispatch_chat_completions if self._chat else dispatch_responses
-                result = dispatch(config, payload)
+                if self._chat:
+                    result = dispatch_chat_completions(config, payload)
+                else:
+                    client_headers = {key.lower(): value for key, value in self.headers.items()}
+                    result = dispatch_responses(config, payload, client_headers=client_headers)
                 if result.stream is not None:
                     with primed_stream(result.stream) as chunks:
                         self._streaming = True
