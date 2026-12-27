@@ -52,6 +52,8 @@ class VisualRouteMemory:
         self._nodes: dict[int, LandmarkNode] = {}
         self._next_id = 1
         self._last_node_id: int | None = None
+        self._replay_history: dict[int, list[float]] = {}
+        self._node_cooldown_until: dict[int, float] = {}
         self._load()
 
     def _load(self) -> None:
@@ -225,6 +227,8 @@ class VisualRouteMemory:
         nid, inliers, mdx, mdy = self._find_matching_node(sig, min_inliers=min_inliers)
         if nid is None:
             return None
+        if time.monotonic() < self._node_cooldown_until.get(nid, 0.0):
+            return None
         path = self._shortest_path_to_goal(nid)
         if not path:
             return None
@@ -249,11 +253,22 @@ class VisualRouteMemory:
         calibrator: Any,
         lease: Any = None,
         stop_bar_rois: dict[str, Any] | None = None,
+        armed_combat_policy: Any = None,
         max_steps: int = 5,
     ) -> dict[str, Any]:
-        """Auto-align from ORB geometric shift and replay shortest BFS path with 4Hz depth steering."""
+        """Auto-align from ORB geometric shift and replay shortest BFS path with 8Hz SegFormer lane-keeping."""
+        from .event_handoff import is_combat_hud_present, trigger_combat_handoff_if_needed
+        from .semantic_lane import SemanticLanePilot
+
         started = time.monotonic()
+        init_f = getattr(live_session, 'latest_frame', lambda: None)()
+        hud_present_at_start = is_combat_hud_present(init_f.pixels if init_f is not None else None, flight=flight, stop_bar_rois=stop_bar_rois)
         nid = int(match.get('matched_node') or 0)
+        hist = [t for t in self._replay_history.get(nid, []) if (started - t) < 30.0]
+        hist.append(started)
+        self._replay_history[nid] = hist
+        if len(hist) >= 2:
+            self._node_cooldown_until[nid] = started + 35.0
         path = self._shortest_path_to_goal(nid)
         if not path:
             return {'route': 'live_policy', 'action': 'replay_route', 'steps_executed': 0, 'stop_reason': 'no_path'}
@@ -270,7 +285,7 @@ class VisualRouteMemory:
 
         executed = 0
         stop_reason = 'batch_done'
-        pilot = DepthCorridorPilot((0.5, 0.45))
+        pilot = SemanticLanePilot((0.5, 0.45))
         for edge in path[: max(1, int(max_steps))]:
             if task.stop_event.is_set() or task.wake_event.is_set():
                 stop_reason = 'interrupted'
@@ -296,12 +311,17 @@ class VisualRouteMemory:
             slid = False
             while time.monotonic() < step_deadline and not task.stop_event.is_set() and not task.wake_event.is_set():
                 cur_f = getattr(live_session, 'latest_frame', lambda: None)()
-                if stop_bar_rois and cur_f is not None and self._any_bar_present(cur_f.pixels, stop_bar_rois, getattr(flight, '_image_size', (960, 540))):
-                    live_session.apply_policy(LivePolicy(move=[], actions=[], repeat=False, keep_reflexes=True, keep_modes=True))
-                    stop_reason = 'combat_hud_appeared'
-                    break
+                if stop_bar_rois and cur_f is not None and not hud_present_at_start:
+                    fired, handoff_reason = trigger_combat_handoff_if_needed(
+                        task, frame_pixels=cur_f.pixels, live_session=live_session, flight=flight,
+                        stop_bar_rois=stop_bar_rois, armed_combat_policy=armed_combat_policy,
+                        hud_present_at_start=hud_present_at_start,
+                    )
+                    if fired:
+                        stop_reason = handoff_reason
+                        break
                 if cur_f is not None and time.monotonic() >= next_depth:
-                    next_depth = time.monotonic() + 0.28
+                    next_depth = time.monotonic() + 0.14
                     sdx = pilot.step(cur_f.pixels, counts_per_screen_x=cpx, counts_per_360=calibrator.counts_per_360)
                     if sdx != 0 and callable(getattr(live_session, 'nudge_camera', None)):
                         live_session.nudge_camera(sdx, 0, 120)
@@ -318,7 +338,7 @@ class VisualRouteMemory:
                         stop_reason = 'stuck_during_replay'
                         break
                 task.wake_event.wait(timeout=min(0.08, max(0.015, step_deadline - time.monotonic())))
-            if stop_reason in ('combat_hud_appeared', 'stuck_during_replay', 'interrupted', 'lease_preempted'):
+            if stop_reason in ('combat_hud_appeared', 'auto_combat_handoff', 'stuck_during_replay', 'interrupted', 'lease_preempted'):
                 break
 
         return {
@@ -339,7 +359,8 @@ class VisualRouteMemory:
         sx = fw / max(1, image_size[0])
         sy = fh / max(1, image_size[1])
         for name, raw_box in rois.items():
-            if 'boss' not in str(name).lower():
+            lname = str(name).lower()
+            if 'boss' not in lname and 'enemy' not in lname:
                 continue
             box = raw_box if isinstance(raw_box, Box) else (Box(**raw_box) if isinstance(raw_box, dict) else None)
             if box is None:

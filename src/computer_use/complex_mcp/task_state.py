@@ -76,6 +76,7 @@ class ComplexTask:
     pending_hints: list[str] = field(default_factory=list)
     applied_hints: list[str] = field(default_factory=list)
     landmark_notes: list[str] = field(default_factory=list)
+    armed_combat_policy: Any = None
     created_at: float = field(default_factory=time.monotonic)
     updated_at: float = field(default_factory=time.monotonic)
 

@@ -9,8 +9,10 @@ from ..contracts import ComputerUseError
 from ..realtime.contracts import LivePolicy
 from ..realtime.flight_recorder import FlightRecorder
 from ..realtime.frame_metrics import downsample_gray, estimate_camera_and_world_shift
-from .local_nav import DepthCorridorPilot, choose_clearance_side, execute_obstacle_slide
+from .event_handoff import is_combat_hud_present, trigger_combat_handoff_if_needed, trigger_prompt_handoff
+from .local_nav import choose_clearance_side, execute_obstacle_slide
 from .nav_ruler import estimate_forward_expansion
+from .semantic_lane import SemanticLanePilot
 from .task_state import ComplexTask
 
 
@@ -71,6 +73,9 @@ def hold_live_policy_round(
     approach_target: list[float] | None = None,
     auto_avoid: bool = False,
     calibrator: Any = None,
+    stop_bar_rois: dict[str, Any] | None = None,
+    armed_combat_policy: LivePolicy | None = None,
+    on_prompt_key: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Apply a LivePolicy and wait until deadline, operator wakeup, stop, stuck-obstacle, or interact-prompt detection."""
     is_locomotion = bool(policy.move) and not policy.repeat
@@ -113,14 +118,14 @@ def hold_live_policy_round(
     turn_sample_at = (time.monotonic() + cam_dur + 0.065) if (turn_then_move and pre_thumb is not None) else None
     turn_only_pan_pct: float | None = None
     turn_only_tilt_pct: float | None = None
-    pilot: DepthCorridorPilot | None = None
+    pilot: SemanticLanePilot | None = None
     has_live_frames = callable(getattr(live_session, 'latest_frame', None))
     if has_live_frames and is_locomotion and ('w' in policy.move) and not watch_prompt:
         if approach_target is not None and len(approach_target) == 2:
             hint_xy = (0.5, float(approach_target[1])) if turn_then_move else (float(approach_target[0]), float(approach_target[1]))
-            pilot = DepthCorridorPilot(hint_xy)
-        elif auto_avoid and total_move_dur >= 0.9:
-            pilot = DepthCorridorPilot((0.5, 0.45))
+            pilot = SemanticLanePilot(hint_xy)
+        elif auto_avoid and total_move_dur >= 0.75:
+            pilot = SemanticLanePilot((0.5, 0.45))
     can_auto_avoid = bool(auto_avoid) and has_live_frames and is_locomotion and ('w' in policy.move) and not watch_prompt
     auto_slides: list[dict[str, Any]] = []
     last_slide_side = ''
@@ -137,6 +142,9 @@ def hold_live_policy_round(
     interrupted_by = ''
 
     has_auto_heal = any(r.trigger == 'bar_below' for r in (policy.reflexes or ()))
+    hud_at_start = is_combat_hud_present(
+        pre_frame.pixels if pre_frame is not None else None, flight=flight, stop_bar_rois=stop_bar_rois
+    )
     while time.monotonic() < deadline and not task.stop_event.is_set() and not task.wake_event.is_set():
         now_loop = time.monotonic()
         if turn_sample_at is not None and now_loop >= turn_sample_at:
@@ -147,7 +155,7 @@ def hold_live_policy_round(
                 move_start_thumb = mid_thumb
                 turn_only_pan_pct, turn_only_tilt_pct, _ = estimate_camera_and_world_shift(pre_thumb, mid_thumb)
         if pilot is not None and turn_sample_at is None and now_loop >= next_depth:
-            next_depth = now_loop + 0.25
+            next_depth = now_loop + 0.14
             tf = getattr(live_session, 'latest_frame', lambda: None)()
             if tf is not None:
                 steer_dx = pilot.step(tf.pixels, counts_per_screen_x=cpx_now, counts_per_360=cp360_now)
@@ -171,10 +179,18 @@ def hold_live_policy_round(
                 interrupted_by = 'lease_preempted'
                 break
         if watch_prompt and flight is not None and getattr(flight, 'is_prompt_detected', lambda: False)():
-            # Immediately release WASD on interact keycap badge appearance so character stops dead in trigger zone!
-            live_session.apply_policy(LivePolicy(keep_reflexes=True, keep_modes=True))
-            interrupted_by = 'interact_prompt_detected'
+            interrupted_by = trigger_prompt_handoff(task, live_session=live_session, on_prompt_key=on_prompt_key)
             break
+        if is_locomotion and stop_bar_rois and armed_combat_policy is not None:
+            cf_hud = getattr(live_session, 'latest_frame', lambda: None)()
+            fired, handoff_reason = trigger_combat_handoff_if_needed(
+                task, frame_pixels=cf_hud.pixels if cf_hud is not None else None,
+                live_session=live_session, flight=flight, stop_bar_rois=stop_bar_rois,
+                armed_combat_policy=armed_combat_policy, hud_present_at_start=hud_at_start,
+            )
+            if fired:
+                interrupted_by = handoff_reason
+                break
         if flight is not None and flight.is_stuck():
             if can_auto_avoid and len(auto_slides) < 2 and (deadline - now_loop) > 0.55:
                 sf = getattr(live_session, 'latest_frame', lambda: None)()
@@ -183,6 +199,7 @@ def hold_live_policy_round(
                 slide_info = execute_obstacle_slide(
                     task, live_session=live_session, flight=flight,
                     base_policy=policy, counts_per_360=cp360_now, slide_side=side,
+                    attempt=len(auto_slides) + 1,
                 )
                 auto_slides.append(slide_info)
                 if slide_info.get('resumed'):
@@ -286,7 +303,7 @@ def hold_live_policy_round(
         feedback['turn_only_pan_pct'] = turn_only_pan_pct
         feedback['turn_only_tilt_pct'] = turn_only_tilt_pct
     if pilot is not None and pilot.frames > 0:
-        feedback['depth_corridor'] = pilot.summary()
+        feedback['semantic_lane'] = pilot.summary()
     if auto_slides:
         feedback['auto_slides'] = [s.get('side') for s in auto_slides]
     return last_seq, feedback

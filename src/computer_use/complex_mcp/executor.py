@@ -14,6 +14,9 @@ from ..realtime.contracts import LivePolicy
 from ..realtime.flight_recorder import FlightKeyframe, FlightRecorder
 from .camera_calibration import CameraCalibrator
 from .live_hold import capture_window_frame_resilient, finalize_live_round_feedback, hold_live_policy_round
+from .local_nav import execute_nav_queue
+from .local_odometry import LocalOdometryMap
+from .semantic_lane import analyze_semantic_lane
 from .nav_ruler import calibrate_360_ruler
 from .panorama_scan import run_panorama_scan_360
 from .sub_actor import open_live_session, run_fast_actor_subphase, verify_plan_completion
@@ -46,6 +49,7 @@ def execute_complex_task(
     calibrator = CameraCalibrator(win_key)
     profile_store = WindowProfileStore(win_key)
     route_memory = VisualRouteMemory(win_key)
+    odometry = LocalOdometryMap()
     last_route_match: dict[str, Any] | None = None
     live_session: Any = None
     flight: FlightRecorder | None = None
@@ -164,7 +168,11 @@ def execute_complex_task(
             try:
                 cur_live_frame = getattr(live_session, 'latest_frame', lambda: None)() if live_session is not None else None
                 last_route_match = route_memory.match_frame(cur_live_frame.pixels if cur_live_frame is not None else None)
-                tel_payload = {**tele_summary, 'camera_cal': calibrator.telemetry()}
+                tel_payload = {**tele_summary, 'camera_cal': calibrator.telemetry(), 'odometry': odometry.telemetry()}
+                if cur_live_frame is not None:
+                    sem_g = analyze_semantic_lane(cur_live_frame.pixels, use_onnx=True)
+                    if sem_g.available and sem_g.foot_curb_blocked:
+                        tel_payload['foot_clearance'] = sem_g.to_brief()
                 if last_route_match is not None:
                     tel_payload['matched_route'] = last_route_match
                 plan_kwargs: dict[str, Any] = {
@@ -182,7 +190,9 @@ def execute_complex_task(
                     plan_kwargs['profile_block'] = prof_txt
                 if brief_now:
                     plan_kwargs['persistent_brief'] = brief_now
+                t_plan = time.perf_counter()
                 plan = coach.plan_round(**plan_kwargs)
+                coach_ms = round((time.perf_counter() - t_plan) * 1000.0, 1)
                 consecutive_errors = 0
                 retry_note = ''
             except CancellationRequested:
@@ -207,6 +217,10 @@ def execute_complex_task(
                 task.diagnosis = plan.diagnosis
                 task.strategy_note = plan.strategy_note or ''
                 task.last_error = ''
+                if plan.on_combat_policy is not None:
+                    p_arm = plan.on_combat_policy
+                    task.armed_combat_policy = p_arm if (p_arm.move or p_arm.actions or p_arm.reflexes or p_arm.modes) else None
+                task.telemetry_summary = {**task.telemetry_summary, 'coach_ms': coach_ms}
                 task.updated_at = time.monotonic()
                 mem = (plan.memory_note or '').strip()
                 if mem and (not task.landmark_notes or task.landmark_notes[-1] != mem):
@@ -220,21 +234,10 @@ def execute_complex_task(
             if plan.status == 'completed':
                 if cur_cfg.complex.verify_completion:
                     stopped_early, achieved, last_seq, win, reason = verify_plan_completion(
-                        task,
-                        plan=plan,
-                        goal_now=goal_now,
-                        coach=coach,
-                        live_session=live_session,
-                        last_seq=last_seq,
-                        win=win,
-                        cur_cfg=cur_cfg,
-                        service=service,
-                        owner=owner,
-                        resolve_window=resolve_window,
-                        cur_b64=cur_b64,
-                        cur_mime=cur_mime,
-                        cur_size=cur_size,
-                        cancel=cancel,
+                        task, plan=plan, goal_now=goal_now, coach=coach, live_session=live_session,
+                        last_seq=last_seq, win=win, cur_cfg=cur_cfg, service=service, owner=owner,
+                        resolve_window=resolve_window, cur_b64=cur_b64, cur_mime=cur_mime,
+                        cur_size=cur_size, cancel=cancel,
                     )
                     if stopped_early:
                         break
@@ -258,35 +261,46 @@ def execute_complex_task(
                 win = _ensure_live(win, cur_cfg)
                 pre_pitch = float(plan.turn_deg[1]) if (plan.turn_deg and len(plan.turn_deg) == 2) else 0.0
                 last_seq, pano_kfs, last_sub_result = run_panorama_scan_360(
-                    task,
-                    live_session=live_session,
-                    calibrator=calibrator,
-                    last_seq=last_seq,
-                    lease=lease,
-                    pre_pitch_deg=pre_pitch,
+                    task, live_session=live_session, calibrator=calibrator, last_seq=last_seq,
+                    lease=lease, pre_pitch_deg=pre_pitch,
                 )
                 set_ruler = getattr(live_session, 'set_ruler_hfov_deg', None)
                 if callable(set_ruler):
                     set_ruler(calibrator.est_hfov_deg)
                 if pano_kfs:
                     pending_keyframes = pano_kfs
-                turn_only_rounds = 0
-                stagnant_rounds = 0
+                turn_only_rounds, stagnant_rounds = 0, 0
                 continue
 
             if plan.route == 'live_policy' and plan.replay_route and last_route_match is not None:
                 win = _ensure_live(win, cur_cfg)
+                merged_bars = {**dict(profile_store.hud_rois or {}), **dict(plan.probe_rois or {})}
                 last_sub_result = route_memory.replay_from_match(
-                    task,
-                    match=last_route_match,
-                    live_session=live_session,
-                    flight=flight,
-                    calibrator=calibrator,
-                    lease=lease,
-                    stop_bar_rois=profile_store.hud_rois or None,
+                    task, match=last_route_match, live_session=live_session, flight=flight,
+                    calibrator=calibrator, lease=lease, stop_bar_rois=merged_bars or None,
+                    armed_combat_policy=task.armed_combat_policy,
                 )
-                turn_only_rounds = 0
-                stagnant_rounds = 0
+                turn_only_rounds, stagnant_rounds = 0, 0
+                continue
+
+            if plan.route == 'live_policy' and plan.nav_queue:
+                win = _ensure_live(win, cur_cfg)
+                merged_bars = {**dict(profile_store.hud_rois or {}), **dict(plan.probe_rois or {})}
+                last_sub_result = execute_nav_queue(
+                    task, segments=plan.nav_queue, live_session=live_session, flight=flight, calibrator=calibrator,
+                    lease=lease, stop_on_prompt=plan.stop_on_prompt, prompt_roi=plan.prompt_roi,
+                    auto_avoid=plan.auto_avoid, stop_bar_rois=merged_bars or None,
+                    armed_combat_policy=task.armed_combat_policy, on_prompt_key=plan.on_prompt_key,
+                )
+                for seg in plan.nav_queue[:3]:
+                    yaw_dx = int(round((float(seg.turn_deg[0]) / 360.0) * calibrator.counts_per_360)) if seg.turn_deg else 0
+                    odometry.observe_motion(
+                        camera_dx=yaw_dx, counts_per_360=calibrator.counts_per_360, move=seg.move,
+                        move_actual_sec=float(seg.move_steps or 1.0) * 0.28 if seg.move else 0.0,
+                        world_shift=0.06, forward_flow=0.08, stuck=(last_sub_result.get('stop_reason') == 'stuck_obstacle'),
+                        ms_per_step_walk=calibrator.ms_per_step_walk, ms_per_step_sprint=calibrator.ms_per_step_sprint,
+                    )
+                turn_only_rounds, stagnant_rounds = 0, 0
                 continue
 
             if plan.route == 'live_policy':
@@ -310,12 +324,15 @@ def execute_complex_task(
                     plan.policy, look_at=eff_look_at, turn_deg=plan.turn_deg, move_steps=plan.move_steps,
                 )
                 hold_sec = float(plan.review_after_sec or cur_cfg.complex.round_review_sec)
+                merged_bars = {**dict(profile_store.hud_rois or {}), **dict(plan.probe_rois or {})}
                 last_seq, last_sub_result = hold_live_policy_round(
                     task, live_session=live_session, flight=flight, policy=resolved_policy,
                     probe_rois=plan.probe_rois, hold_sec=hold_sec, last_seq=last_seq, lease=lease,
                     stop_on_prompt=plan.stop_on_prompt, prompt_roi=plan.prompt_roi,
                     on_wait_stance=plan.on_wait_stance, approach_target=plan.approach_target,
                     auto_avoid=plan.auto_avoid, calibrator=calibrator,
+                    stop_bar_rois=merged_bars or None, armed_combat_policy=task.armed_combat_policy,
+                    on_prompt_key=plan.on_prompt_key,
                 )
                 post_step_frame = getattr(live_session, 'latest_frame', lambda: None)()
                 if plan.probe_rois and flight is not None:
@@ -326,21 +343,24 @@ def execute_complex_task(
                             route_memory.mark_goal_reached(post_step_frame.pixels if post_step_frame is not None else None)
                 if pre_step_frame is not None and post_step_frame is not None and resolved_policy.move and not resolved_policy.repeat:
                     route_memory.record_transition(
-                        start_bgra=pre_step_frame.pixels,
-                        end_bgra=post_step_frame.pixels,
-                        policy=resolved_policy,
+                        start_bgra=pre_step_frame.pixels, end_bgra=post_step_frame.pixels, policy=resolved_policy,
                         world_shift=float(last_sub_result.get('world_shift', 0.0)),
                         forward_flow=float(last_sub_result.get('forward_flow', 0.0)),
                         stuck=bool(last_sub_result.get('stuck', False)),
                     )
+                if not resolved_policy.repeat:
+                    odometry.observe_motion(
+                        camera_dx=resolved_policy.camera_dx, counts_per_360=calibrator.counts_per_360,
+                        move=resolved_policy.move, move_actual_sec=float(last_sub_result.get('move_actual_sec', 0.0)),
+                        world_shift=float(last_sub_result.get('world_shift', 0.0)),
+                        forward_flow=float(last_sub_result.get('forward_flow', 0.0)),
+                        stuck=bool(last_sub_result.get('stuck', False)),
+                        ms_per_step_walk=calibrator.ms_per_step_walk, ms_per_step_sprint=calibrator.ms_per_step_sprint,
+                    )
                 turn_only_rounds, stagnant_rounds, stall_diag = finalize_live_round_feedback(
-                    resolved_policy=resolved_policy,
-                    cam_meta=cam_meta,
-                    calibrator=calibrator,
-                    feedback=last_sub_result,
-                    turn_only_rounds=turn_only_rounds,
-                    stagnant_rounds=stagnant_rounds,
-                    requested_steps=plan.move_steps,
+                    resolved_policy=resolved_policy, cam_meta=cam_meta, calibrator=calibrator,
+                    feedback=last_sub_result, turn_only_rounds=turn_only_rounds,
+                    stagnant_rounds=stagnant_rounds, requested_steps=plan.move_steps,
                 )
                 if stall_diag:
                     with task.state_cond:
@@ -350,17 +370,11 @@ def execute_complex_task(
                     break
                 continue
 
-            stagnant_rounds = 0
-            turn_only_rounds = 0
+            stagnant_rounds, turn_only_rounds = 0, 0
             _close_live()
             last_sub_result = run_fast_actor_subphase(
-                task,
-                plan=plan,
-                service=service,
-                owner=owner,
-                cur_cfg=cur_cfg,
-                cancel=cancel,
-                actor_runner=actor_runner,
+                task, plan=plan, service=service, owner=owner, cur_cfg=cur_cfg,
+                cancel=cancel, actor_runner=actor_runner,
             )
     except CancellationRequested:
         pass

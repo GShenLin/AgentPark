@@ -8,6 +8,16 @@ from pydantic import Field, model_validator
 from ..realtime.contracts import Box, Contract, LivePolicy, inline_schema
 
 
+class NavSegment(Contract):
+    """Single deterministic movement/turn segment inside ComplexPlan.nav_queue."""
+
+    turn_deg: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    look_at: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    move: list[Literal['w', 'a', 's', 'd', 'shift']] = Field(default_factory=list, max_length=3)
+    move_steps: float | None = Field(default=None, ge=0.5, le=15.0)
+    approach_target: list[float] | None = Field(default=None, min_length=2, max_length=2)
+
+
 class ComplexPlan(Contract):
     """Single tactical round plan emitted by the Coach model."""
 
@@ -64,6 +74,11 @@ class ComplexPlan(Contract):
         default=False,
         description='When true with route="live_policy" and telemetry reports a matched recorded visual route, fast-replay up to 5 verified breadcrumb steps locally (auto-stops if combat HUD appears).',
     )
+    nav_queue: list[NavSegment] | None = Field(
+        default=None,
+        max_length=3,
+        description='Optional 1-3 deterministic chained navigation segments (e.g. sidestep -> turn -> sprint N steps) executed back-to-back with ZERO LLM pause and ZERO overshoot.',
+    )
     stop_on_prompt: bool = Field(
         default=False,
         description='When true during non-repeating movement, immediately release WASD and wake Coach within ~30ms when a crisp on-screen interact key badge appears.',
@@ -88,6 +103,15 @@ class ComplexPlan(Contract):
     on_wait_stance: Literal['keep', 'brake', 'defensive'] = Field(
         default='keep',
         description='Input safety stance while waiting for next Coach plan: keep=leave current policy running; brake/defensive=stop advancing & blind combos while keeping 60Hz reflexes/modes armed.',
+    )
+    on_combat_policy: LivePolicy | None = Field(
+        default=None,
+        description='Optional pre-armed combat LivePolicy persisted across navigation rounds: the instant a verified boss/enemy HUD bar appears, the controller switches into this full 60Hz combat/reflex/heal policy in <20ms locally without waiting 5s for Coach!',
+    )
+    on_prompt_key: str | None = Field(
+        default=None,
+        max_length=24,
+        description='Optional pre-armed interact key (e.g. "space", "e", "f") to tap automatically once when stop_on_prompt=true detects an interact badge, saving a full Coach round.',
     )
     fast_actor_goal: str | None = Field(
         default=None,
@@ -130,7 +154,7 @@ class ComplexPlan(Contract):
         if self.status == 'continue':
             if (self.scan_360 or self.replay_route) and self.route != 'live_policy':
                 raise ValueError('scan_360/replay_route requires route="live_policy".')
-            if self.route == 'live_policy' and self.policy is None and not self.scan_360 and not self.replay_route:
+            if self.route == 'live_policy' and self.policy is None and not self.scan_360 and not self.replay_route and not self.nav_queue:
                 raise ValueError('route="live_policy" requires a non-null policy when status="continue".')
             if self.route in ('fast_actor_live', 'fast_actor_desktop') and not (self.fast_actor_goal or '').strip():
                 raise ValueError(f'route="{self.route}" requires a non-empty fast_actor_goal when status="continue".')

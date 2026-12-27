@@ -1,9 +1,12 @@
 """Coach-in-the-Loop visual strategist built on OpenAIResponsesFastVisionClient (CurlHttpTransport)."""
 from __future__ import annotations
 
+import base64
+from io import BytesIO
 import json
 from typing import Any
 
+from PIL import Image
 from pydantic import ValidationError
 
 from src.computer_use_settings import ComputerUseSettings
@@ -23,6 +26,15 @@ COACH_SYSTEM_INSTRUCTIONS = (
     '\n'
     'Choose the best route and call submit_complex_plan:\n'
     '1. route="live_policy" (DEFAULT for all 3D gameplay — combat, navigation, aiming, and interactions):\n'
+    '   - 8Hz SEMANTIC WALKABLE-SURFACE LANE-KEEPING & ANTI-LOOP 2D ODOMETRY:\n'
+    '     * During forward sprints and nav_queue, local 8Hz SegFormer-B0 ADE20K (~14.5ms CPU) automatically keeps you centered '
+    'on STAIRS, FLOORS, and DOORWAYS while steering clear of walls, rocks, and jar racks.\n'
+    '     * Check telemetry.odometry (pos_steps, cell_visits, dir_visits, unexplored_dirs, loop_warning): if loop_warning fires '
+    'or cell_visits >= 3, STOP re-entering visited corners and commit to an unexplored bearing (0 visits)!\n'
+    '   - MULTI-SEGMENT DETERMINISTIC QUEUE (nav_queue — PREFERRED FOR 2-3 STEP TURN/BYPASS/STAIR COMBOS!):\n'
+    '     * Whenever you see a clear 2-3 step maneuver (e.g. sidestep right -> turn -90 deg left -> sprint 7 steps up stairs), '
+    'pack all 2-3 segments into top-level nav_queue=[...] so they execute back-to-back with ZERO LLM pause and stop cleanly '
+    'at the target without overshooting!\n'
     '   - SEMANTIC TURN & DISTANCE RULERS (PREFERRED OVER GUESSING RAW camera_dx / move_ms!):\n'
     '     * Each frame carries subtle top-edge X/yaw (0.1..0.9 & deg) and left-edge Y (.2..8) ruler ticks:\n'
     '       - Read visible target [x_norm, y_norm] directly off both rulers for look_at=[x_norm, y_norm].\n'
@@ -42,6 +54,12 @@ COACH_SYSTEM_INSTRUCTIONS = (
     'path to target/arena after respawn), immediately set replay_route=true to auto-align and fast-replay verified steps!\n'
     '     * When horizon is already level (sky ~15-45%, walkable ground ~45-60%), keep pitch_deg=0 / camera_dy=0.\n'
     '     * If pitch_warning reports a vertical gimbal pin (UPPER or LOWER), immediately reverse vertical direction.\n'
+    '   - EVENT-DRIVEN PRE-ARMED HANDOFFS (on_combat_policy & on_prompt_key — ZERO 5s FREEZE ON BOSS/INTERACT!):\n'
+    '     * Once during exploration toward a known Boss/combat arena, set top-level on_combat_policy={...} (your full 60Hz '
+    'reflex + heal SubPolicy + lock-on + combo policy). It persists across navigation rounds: the instant a verified boss/enemy '
+    'bar appears on screen, the engine switches into full combat in <20ms locally instead of standing still for 5s taking hits!\n'
+    '     * When approaching a known interactable with stop_on_prompt=true, you may set on_prompt_key="space"/"e"/"f" so the '
+    'controller stops and taps the interact key immediately locally, saving an entire Coach round.\n'
     '   - CLOSED-LOOP INTERACT ALIGNMENT (stop_on_prompt=true):\n'
     '     * When approaching or orbiting an interactable (well rim, ladder, bell, door, NPC, pickup) to trigger an on-screen '
     'key badge (e.g. [E], [Space], [F]), set stop_on_prompt=true (and optional prompt_roi). The controller watches at 20Hz '
@@ -49,7 +67,13 @@ COACH_SYSTEM_INSTRUCTIONS = (
     '     * Near interactables (<3m) or on narrow ledges/stairs: use SHORT controlled steps (move_ms=300..650), keep the '
     'target centered, and NEVER press [Space]/[E] blindly before the actual keycap badge is visibly shown on screen.\n'
     '     * Once the exact keycap prompt IS visible on screen, tap ONLY that exact key once with move=[] (no simultaneous WASD).\n'
-    '   - 3D OBSTACLE, WALL-CLIPPING & DROP-OFF DISCIPLINE:\n'
+    '   - 3D OBSTACLE, FOOT-LEVEL CURB DETOUR & DROP-OFF DISCIPLINE:\n'
+    '     * FOOT-LEVEL CONNECTIVITY CHECK: Before pressing straight "w" toward stairs, doorways, or ledges, trace from the '
+    'character\'s FEET (bottom-center) to the lowest walkable entry! If a knee-high stone curb, stair sidewall, rubble shoulder, '
+    'or furniture corner sits in front of the character\'s feet (or telemetry.foot_clearance.foot_curb_blocked=true), DO NOT '
+    'walk straight "w" into it — emit ONE 3-segment nav_queue U-detour: 1) back out slightly (move=["s"], move_steps=1.0..1.5) '
+    '-> 2) sidestep clear around the open end (move=["d"] or ["a"] toward foot_open_side, move_steps=2.0..3.0) -> 3) align & '
+    'advance uphill (turn_deg + move=["w","shift"], move_steps=4..8) in a single round!\n'
     '     * Decouple large turns (|yaw|>=45 deg) from long sprints. Once an opening is in the middle 60%, walk immediately '
     '(never chain >=2 pure turn rounds without moving).\n'
     '     * Distinguish wall AHEAD (back out "s" or turn_deg=[135, 0]) vs camera-boom clipped BEHIND character '
@@ -83,11 +107,58 @@ COACH_SYSTEM_INSTRUCTIONS = (
     '2. route="fast_actor_live": ONLY for cursor/menu-driven in-game UI screens (3-6 steps), never 3D movement or combat.\n'
     '3. route="fast_actor_desktop": Regular Windows apps, launchers, browsers, or OS dialogs.\n'
     '\n'
-    'Exact field placement: look_at, turn_deg, move_steps, approach_target, auto_avoid, replay_route, stop_on_prompt, scan_360, prompt_roi, memory_note, strategy_note, review_after_sec, '
+    'Exact field placement: look_at, turn_deg, move_steps, approach_target, auto_avoid, replay_route, nav_queue, stop_on_prompt, on_prompt_key, on_combat_policy, scan_360, prompt_roi, memory_note, strategy_note, review_after_sec, '
     'probe_rois, on_wait_stance are ALL TOP-LEVEL fields (NEVER nest them inside policy!); inside policy use only move, move_ms<=4000, '
     'camera_dx, camera_dy, camera_ms, opening_actions, actions (duration_ms<=2500), repeat, reflexes, modes. Return '
     'status="completed" ONLY when the latest frame visibly proves the goal is achieved, citing concrete visual evidence in goal_evidence.'
 )
+
+
+def _downscale_jpeg_b64(b64_data: str, *, max_width: int = 640, quality: int = 65) -> tuple[str, int, int] | None:
+    try:
+        raw = base64.b64decode(b64_data)
+        with Image.open(BytesIO(raw)) as img:
+            w, h = img.size
+            if w <= max_width or w <= 0 or h <= 0:
+                return None
+            nh = max(1, int(round(h * (max_width / float(w)))))
+            buf = BytesIO()
+            img.convert('RGB').resize((max_width, nh), Image.Resampling.BILINEAR).save(buf, format='JPEG', quality=quality)
+            return base64.b64encode(buf.getvalue()).decode('ascii'), max_width, nh
+    except Exception:
+        return None
+
+
+def _select_coach_images(
+    keyframes: list[FlightKeyframe],
+    telemetry_summary: dict[str, Any],
+) -> list[tuple[str, str, str]]:
+    """Use 1 compact 640x360 frame on normal nav rounds (-22% Coach latency); keep full keyframes on scans/combat/stuck."""
+    valid_kfs = [kf for kf in keyframes if kf.b64_data]
+    if not valid_kfs:
+        return []
+    is_scan = len(valid_kfs) >= 4 or any('scan' in str(kf.reason).lower() or str(kf.reason).startswith(('FRONT', 'RIGHT', 'BACK', 'LEFT')) for kf in valid_kfs)
+    bars = telemetry_summary.get('bars') if isinstance(telemetry_summary, dict) else None
+    in_combat = bool(telemetry_summary.get('danger_reason')) or (
+        isinstance(bars, dict)
+        and any(
+            ('boss' in str(k).lower() or 'enemy' in str(k).lower())
+            and isinstance(v, dict) and v.get('valid') and float(v.get('fill') or 0.0) >= 0.12
+            for k, v in bars.items()
+        )
+    )
+    is_stuck = bool(telemetry_summary.get('stuck')) if isinstance(telemetry_summary, dict) else False
+    if is_scan or in_combat or is_stuck:
+        return [
+            (f'frame_{idx + 1} (t={kf.t_sec}s, reason={kf.reason}, {kf.width}x{kf.height})', kf.mime_type, kf.b64_data)
+            for idx, kf in enumerate(valid_kfs)
+        ]
+    kf = valid_kfs[-1]
+    compact = _downscale_jpeg_b64(kf.b64_data, max_width=640, quality=65)
+    if compact is not None:
+        b64, nw, nh = compact
+        return [(f'frame_1 (t={kf.t_sec}s, reason={kf.reason}, {nw}x{nh})', 'image/jpeg', b64)]
+    return [(f'frame_1 (t={kf.t_sec}s, reason={kf.reason}, {kf.width}x{kf.height})', kf.mime_type, kf.b64_data)]
 
 
 def resolve_coach_config(settings: ComputerUseSettings) -> FastActorConfig:
@@ -203,11 +274,7 @@ class CoachClient:
         if retry_note:
             lines.append(f'Validation/Verifier note: {retry_note}')
 
-        images: list[tuple[str, str, str]] = [
-            (f'frame_{idx + 1} (t={kf.t_sec}s, reason={kf.reason}, {kf.width}x{kf.height})', kf.mime_type, kf.b64_data)
-            for idx, kf in enumerate(keyframes)
-            if kf.b64_data
-        ]
+        images = _select_coach_images(keyframes, telemetry_summary)
         data = self._client._invoke_tool(
             instructions=COACH_SYSTEM_INSTRUCTIONS,
             tool=complex_plan_tool_schema(controls),
