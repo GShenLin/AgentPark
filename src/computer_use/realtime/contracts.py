@@ -110,6 +110,10 @@ class LocalReflex(Contract):
     )
     gate_region: Box | None = Field(default=None, description='Optional secondary HUD bar ROI that must satisfy gate_bar_below to allow firing.')
     gate_bar_below: float | None = Field(default=None, ge=0.0, le=1.0, description='Maximum fill ratio on gate_region required for this reflex to fire.')
+    active_when_bar_region: Box | None = Field(
+        default=None,
+        description='Optional HUD bar ROI that must be visibly present (bar-like fill) for this reflex to be active (auto-arms in combat, auto-mutes out of combat).',
+    )
 
     @model_validator(mode='after')
     def _validate_reflex(self) -> Self:
@@ -117,6 +121,9 @@ class LocalReflex(Contract):
             raise ValueError('LocalReflex requires either control or switch_mode.')
         if (self.gate_region is None) != (self.gate_bar_below is None):
             raise ValueError('gate_region and gate_bar_below must be set together.')
+        if self.trigger == 'bar_below' and self.switch_mode:
+            # Prevent double-consuming scarce recovery/buff resources before the bar finishes refilling.
+            self.cooldown_ms = max(self.cooldown_ms, 3200)
         return self
 
 
@@ -131,11 +138,11 @@ class SubPolicy(Contract):
     repeat_gap_ms: int = Field(default=60, ge=0, le=1000)
     duration_ms: int | None = Field(default=None, ge=100, le=20000, description='Auto-return timeout in ms.')
     min_duration_ms: int = Field(default=0, ge=0, le=10000, description='Minimum ms before return_when can exit.')
-    return_when: Literal['never', 'luma_above', 'bar_above'] = Field(
+    return_when: Literal['never', 'luma_above', 'bar_above', 'actions_done'] = Field(
         default='never',
-        description='Optional 60Hz visual exit condition returning to base policy.',
+        description='Optional 60Hz visual or action-completion exit condition returning to base policy.',
     )
-    return_region: Box | None = Field(default=None, description='ROI for return_when (required unless return_when=="never").')
+    return_region: Box | None = Field(default=None, description='ROI for return_when (required for luma_above/bar_above).')
     return_threshold: float = Field(default=0.12, ge=0.002, le=0.98)
     return_hold_ms: int = Field(default=0, ge=0, le=5000, description='Continuous ms return_when must hold before exiting.')
     allow_reflexes: list[str] = Field(
@@ -144,6 +151,14 @@ class SubPolicy(Contract):
         description='Reflex names/triggers allowed while active; empty allows all except re-entering this same mode.',
     )
     priority: int = Field(default=0, ge=0, le=10, description='Higher priority can preempt lower-priority active modes.')
+
+    def action_chain_ms(self) -> int:
+        """Return total scheduled duration in ms of opening_actions + actions."""
+        open_end = max(((a.at_ms + a.duration_ms) for a in self.opening_actions), default=0)
+        act_end = max(((a.at_ms + a.duration_ms) for a in self.actions), default=0)
+        if open_end > 0 and act_end > 0:
+            return open_end + 40 + act_end
+        return max(open_end, act_end)
 
     @model_validator(mode='after')
     def _validate_subpolicy(self) -> Self:
@@ -155,8 +170,12 @@ class SubPolicy(Contract):
             raise ValueError('Cannot hold both a and d simultaneously.')
         if not self.move and self.move_ms == 0:
             self.move_ms = None
-        if self.return_when != 'never' and self.return_region is None:
-            raise ValueError('return_region is required when return_when != "never".')
+        if self.return_when in ('luma_above', 'bar_above') and self.return_region is None:
+            raise ValueError('return_region is required when return_when is luma_above or bar_above.')
+        if not self.repeat and self.duration_ms is not None:
+            chain_ms = self.action_chain_ms()
+            if chain_ms > 0:
+                self.duration_ms = max(self.duration_ms, min(20000, chain_ms + 450))
         return self
 
     def check_controls(self, allowed: frozenset[str]) -> None:

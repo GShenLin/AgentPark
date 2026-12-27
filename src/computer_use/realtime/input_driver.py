@@ -68,6 +68,12 @@ class InputDriver:
     def record_focus_wait(self) -> None:
         self._telemetry.focus_waits += 1
 
+    def nudge_camera(self, dx: int, dy: int = 0, duration_ms: int = 90) -> None:
+        """Apply a smooth relative camera trim without resetting active movement, combos, or modes."""
+        if (dx == 0 and dy == 0) or 'move_relative' not in self.allowed:
+            return
+        self._camera.configure(int(dx), int(dy), max(40, min(400, int(duration_ms))), self.clock())
+
     def apply_policy(self, policy: LivePolicy) -> None:
         policy.check_controls(self.allowed)
         self._base_policy = policy

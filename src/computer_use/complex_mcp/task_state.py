@@ -72,6 +72,7 @@ class ComplexTask:
     telemetry_summary: dict[str, Any] = field(default_factory=dict)
     recording_info: dict[str, Any] | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
+    persistent_brief: str = ''
     pending_hints: list[str] = field(default_factory=list)
     applied_hints: list[str] = field(default_factory=list)
     landmark_notes: list[str] = field(default_factory=list)

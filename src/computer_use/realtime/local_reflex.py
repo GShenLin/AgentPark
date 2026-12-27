@@ -1,11 +1,12 @@
 """Fast (<0.5ms) 60Hz local pixel detector for combat flashes, HUD bars, dark arenas, and mode returns."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from .contracts import Box, LocalReflex, SubPolicy, TimedAction
+from .flash_detector import GridFlashTracker, flash_color_mask, measure_bar_fill_and_validity
 
 
 @dataclass
@@ -30,14 +31,20 @@ class _RuleState:
     below_streak: int = 0
     last_trigger_fill: float | None = None
     stalled_triggers: int = 0
+    flash_tracker: GridFlashTracker = field(default_factory=GridFlashTracker)
 
 
-def _slice_roi(bgra: np.ndarray, region: Box, sx: float, sy: float, *, max_dim: int = 0) -> np.ndarray:
+def _roi_bounds(bgra: np.ndarray, region: Box, sx: float, sy: float) -> tuple[int, int, int, int]:
     fh, fw = bgra.shape[:2]
     x0 = max(0, min(fw - 1, int(region.x * sx)))
     y0 = max(0, min(fh - 1, int(region.y * sy)))
     x1 = max(x0 + 1, min(fw, int((region.x + region.width) * sx)))
     y1 = max(y0 + 1, min(fh, int((region.y + region.height) * sy)))
+    return x0, y0, x1, y1
+
+
+def _slice_roi(bgra: np.ndarray, region: Box, sx: float, sy: float, *, max_dim: int = 0) -> np.ndarray:
+    x0, y0, x1, y1 = _roi_bounds(bgra, region, sx, sy)
     w, h = x1 - x0, y1 - y0
     if max_dim > 0:
         sx_step = max(2, w // max_dim) if w >= 8 else 1
@@ -49,17 +56,7 @@ def _slice_roi(bgra: np.ndarray, region: Box, sx: float, sy: float, *, max_dim: 
 
 
 def _measure_bar_fill(roi: np.ndarray) -> float:
-    b = roi[:, :, 0].astype(np.int16)
-    g = roi[:, :, 1].astype(np.int16)
-    r = roi[:, :, 2].astype(np.int16)
-    max_c = np.maximum(np.maximum(r, g), b)
-    min_c = np.minimum(np.minimum(r, g), b)
-    white_bar = (min_c >= 165) & ((max_c - min_c) <= 40)
-    red_bar = (r >= 180) & (r - g >= 65) & (r - b >= 65)
-    green_bar = (g >= 170) & (g - r >= 50) & (g - b >= 50)
-    gold_bar = (r >= 120) & (g >= 88) & (r - b >= 45) & (g - b >= 28)
-    col_filled = (white_bar | red_bar | green_bar | gold_bar).mean(axis=0) >= 0.35
-    return float(col_filled.mean())
+    return measure_bar_fill_and_validity(roi)[0]
 
 
 def _measure_luma(roi: np.ndarray) -> float:
@@ -86,7 +83,36 @@ class LocalReflexWatcher:
             new_rules = tuple(rules)
         if tuple(s.rule for s in self._states) == new_rules:
             return
-        self._states = [_RuleState(rule=r) for r in new_rules]
+        prev_by_roi: dict[tuple[Any, ...], float] = {
+            (s.rule.trigger, s.rule.region.x, s.rule.region.y, s.rule.region.width, s.rule.region.height): s.cooldown_until
+            for s in self._states
+            if s.cooldown_until > 0.0
+        }
+        prev_by_mode: dict[tuple[str, str], float] = {
+            (s.rule.trigger, str(s.rule.switch_mode)): s.cooldown_until
+            for s in self._states
+            if s.cooldown_until > 0.0 and s.rule.switch_mode
+        }
+        next_states: list[_RuleState] = []
+        for r in new_rules:
+            st = _RuleState(rule=r)
+            roi_key = (r.trigger, r.region.x, r.region.y, r.region.width, r.region.height)
+            cd = prev_by_roi.get(roi_key, 0.0)
+            if r.switch_mode:
+                cd = max(cd, prev_by_mode.get((r.trigger, str(r.switch_mode)), 0.0))
+            if cd > 0.0:
+                st.cooldown_until = cd
+            next_states.append(st)
+        self._states = next_states
+
+    def on_mode_exit(self, mode_name: str, now: float) -> None:
+        """Start post-mode recovery cooldown on bar_below rules targeting mode_name to prevent double triggers."""
+        if not mode_name:
+            return
+        for st in self._states:
+            if st.rule.trigger == 'bar_below' and st.rule.switch_mode == mode_name:
+                st.below_streak = 0
+                st.cooldown_until = max(st.cooldown_until, now + st.rule.cooldown_ms / 1000.0)
 
     def reset_mode_return(self) -> None:
         self._return_clear_since = None
@@ -96,6 +122,12 @@ class LocalReflexWatcher:
         if sub.duration_ms is not None and elapsed_ms >= sub.duration_ms:
             self._return_clear_since = None
             return 'timeout'
+        if sub.return_when == 'actions_done':
+            done_ms = max(sub.min_duration_ms, sub.action_chain_ms() + 450)
+            if elapsed_ms >= done_ms:
+                self._return_clear_since = None
+                return 'actions_done'
+            return None
         if sub.return_when == 'never' or sub.return_region is None or elapsed_ms < sub.min_duration_ms:
             self._return_clear_since = None
             return None
@@ -143,6 +175,11 @@ class LocalReflexWatcher:
                 continue
             if now < state.cooldown_until:
                 continue
+            if rule.active_when_bar_region is not None:
+                act_roi = _slice_roi(bgra, rule.active_when_bar_region, sx, sy)
+                act_bounds = _roi_bounds(bgra, rule.active_when_bar_region, sx, sy)
+                if act_roi.size == 0 or not measure_bar_fill_and_validity(act_roi, full_bgra=bgra, bounds=act_bounds)[1]:
+                    continue
 
             max_dim = 60 if rule.trigger == 'luma_below' else 0
             roi = _slice_roi(bgra, rule.region, sx, sy, max_dim=max_dim)
@@ -150,11 +187,12 @@ class LocalReflexWatcher:
                 continue
 
             if rule.trigger == 'bar_below':
-                fill = _measure_bar_fill(roi)
+                bar_bounds = _roi_bounds(bgra, rule.region, sx, sy)
+                fill, is_bar = measure_bar_fill_and_validity(roi, full_bgra=bgra, bounds=bar_bounds)
                 if fill >= 0.90:
                     state.stalled_triggers = 0
                     state.last_trigger_fill = None
-                if 0.008 <= fill < rule.threshold:
+                if is_bar and 0.008 <= fill < rule.threshold:
                     state.below_streak += 1
                 else:
                     state.below_streak = 0
@@ -194,27 +232,12 @@ class LocalReflexWatcher:
                     return self._make_hit(rule, round(mean_luma, 3))
                 continue
 
-            b = roi[:, :, 0].astype(np.int16)
-            g = roi[:, :, 1].astype(np.int16)
-            r = roi[:, :, 2].astype(np.int16)
-
-            if rule.trigger == 'red_flash':
-                mask = (r >= 180) & (r - g >= 70) & (r - b >= 70)
-                score = float(mask.mean())
-            elif rule.trigger == 'blue_flash':
-                mask = (b >= 170) & (b - r >= 55) & (g >= 110) & (g >= r + 15)
-                score = float(mask.mean())
-            elif rule.trigger == 'purple_flash':
-                mask = (r >= 170) & (b >= 205) & (b - g >= 45) & (r - g >= 25)
-                score = float(mask.mean())
-            elif rule.trigger == 'gold_flash':
-                mask = (r >= 195) & (g >= 150) & (b <= 115) & (r - b >= 85)
-                score = float(mask.mean())
+            if rule.trigger in ('red_flash', 'blue_flash', 'purple_flash', 'gold_flash'):
+                mask = flash_color_mask(roi, rule.trigger)
+                score, _global_ratio = state.flash_tracker.score(mask)
             elif rule.trigger == 'white_flash':
-                max_c = np.maximum(np.maximum(r, g), b)
-                min_c = np.minimum(np.minimum(r, g), b)
-                chroma = float((max_c - min_c).mean())
-                score = float((min_c >= 220).mean()) if chroma <= 11.0 else 0.0
+                mask = flash_color_mask(roi, 'white_flash')
+                score = float(mask.mean())
                 if score >= rule.threshold:
                     if not self._gate_ok(rule, bgra, sx, sy):
                         continue
@@ -222,6 +245,9 @@ class LocalReflexWatcher:
                     return self._make_hit(rule, round(score, 4))
                 continue
             else:
+                b = roi[:, :, 0].astype(np.int16)
+                g = roi[:, :, 1].astype(np.int16)
+                r = roi[:, :, 2].astype(np.int16)
                 luma = (0.114 * b + 0.587 * g + 0.299 * r) / 255.0
                 mean_luma = float(luma.mean())
                 if state.baseline_luma is None:

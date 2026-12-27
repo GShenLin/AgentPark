@@ -209,6 +209,8 @@ class CameraCalibrator:
         world_shift: float,
         stuck: bool,
         requested_steps: float | None = None,
+        abs_pan_pct: float = 0.0,
+        abs_tilt_pct: float = 0.0,
     ) -> dict[str, Any] | None:
         """Measure actual forward progress vs commanded move duration/steps and refine walk/sprint pace."""
         if 'w' not in move or move_dur_sec < 0.25:
@@ -217,18 +219,28 @@ class CameraCalibrator:
         ms_per_step = self.ms_per_step_sprint if is_sprint else self.ms_per_step_walk
         req_steps = round(requested_steps if requested_steps is not None else (move_dur_sec * 1000.0 / ms_per_step), 2)
 
-        # Calibrate empirical walk/sprint visual expansion rate on clear unobstructed moves.
-        if not stuck and forward_flow >= 0.012:
+        # Calibrate empirical walk/sprint visual expansion rate only on clean, low-rotation unobstructed moves,
+        # and enforce physical monotonicity (unobstructed sprint flow cannot be slower than walk flow).
+        clean_camera = abs_pan_pct <= 20.0 and abs_tilt_pct <= 25.0
+        if not stuck and clean_camera and forward_flow >= 0.012:
             rate = forward_flow / move_dur_sec
+            accepted = True
             if is_sprint:
-                self.flow_rate_sprint = rate if self.flow_rate_sprint <= 0 else (0.75 * self.flow_rate_sprint + 0.25 * rate)
+                if self.flow_rate_walk > 0.005 and rate < self.flow_rate_walk * 1.05:
+                    accepted = False
+                else:
+                    self.flow_rate_sprint = rate if self.flow_rate_sprint <= 0 else (0.75 * self.flow_rate_sprint + 0.25 * rate)
             else:
-                self.flow_rate_walk = rate if self.flow_rate_walk <= 0 else (0.75 * self.flow_rate_walk + 0.25 * rate)
-            self.move_samples += 1
-            if self.flow_rate_walk > 0.005 and self.flow_rate_sprint > 0.005:
-                ratio = _clamp(self.flow_rate_sprint / self.flow_rate_walk, 1.25, 2.5)
-                self.ms_per_step_sprint = _clamp(self.ms_per_step_walk / ratio, _MIN_SPRINT_MS, _MAX_SPRINT_MS)
-            self._save()
+                if self.flow_rate_sprint > 0.005 and rate > self.flow_rate_sprint * 0.95:
+                    accepted = False
+                else:
+                    self.flow_rate_walk = rate if self.flow_rate_walk <= 0 else (0.75 * self.flow_rate_walk + 0.25 * rate)
+            if accepted:
+                self.move_samples += 1
+                if self.flow_rate_walk > 0.005 and self.flow_rate_sprint > 0.005:
+                    ratio = _clamp(self.flow_rate_sprint / self.flow_rate_walk, 1.25, 2.5)
+                    self.ms_per_step_sprint = _clamp(self.ms_per_step_walk / ratio, _MIN_SPRINT_MS, _MAX_SPRINT_MS)
+                self._save()
 
         ref_rate = (self.flow_rate_sprint if is_sprint else self.flow_rate_walk) or (0.045 if is_sprint else 0.025)
         if stuck or world_shift < 0.015:

@@ -25,6 +25,41 @@ def owner(tmp_path):
         yield agent
 
 
+def test_task_control_tools_stay_deferred_until_handle_exposed(owner):
+    tools = BaseTool(owner)
+    owner.tools = tools
+    release = threading.Event()
+
+    def fast():
+        return {"status": "success", "value": 1}
+
+    def slow():
+        release.wait(5)
+        return {"status": "success", "value": 2}
+
+    tools.function_map["fast"] = fast
+    tools.function_map["slow"] = slow
+
+    declared = lambda: {d["function"]["name"] for d in tools.tool_declarations}
+    control_names = {"read_tool_task", "wait_tool_task", "stop_tool_task"}
+    assert control_names.isdisjoint(declared())
+    assert control_names <= set(tools.deferred_declarations)
+    assert control_names <= set(tools.function_map)
+
+    assert tools.execute_tool_result("fast", {}).status == "completed"
+    assert control_names.isdisjoint(declared())
+    assert not getattr(owner, "_agentpark_tool_registry_changed", False)
+
+    try:
+        first = tools.execute_tool_result("slow", {})
+        assert first.status == "running"
+        assert control_names <= declared()
+        assert getattr(owner, "_agentpark_tool_registry_changed", False) is True
+    finally:
+        release.set()
+    assert tools.execute_tool_result("wait_tool_task", {"task_id": payload(first)["task_id"], "wait_seconds": 2}).status == "completed"
+
+
 def test_generic_tool_is_resumed_once_and_wait_duration_is_model_selected(owner):
     tools = BaseTool(owner)
     release = threading.Event()

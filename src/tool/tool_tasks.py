@@ -46,10 +46,23 @@ def validate_wait_seconds(value):
     return float(value)
 
 
+def _promote_task_control_tools(agent) -> None:
+    if agent is None:
+        return
+    tools = getattr(agent, "tools", None)
+    promote = getattr(tools, "promote_deferred_tools", None)
+    if not callable(promote):
+        return
+    from .tool_task_tools import TASK_CONTROL_TOOLS
+    if promote(TASK_CONTROL_TOOLS.keys()):
+        setattr(agent, "_agentpark_tool_registry_changed", True)
+
+
 class ToolTask:
     def __init__(self, *, tool_name, agent, cancel_source, operation, exclusive_key=None):
         self.task_id = uuid.uuid4().hex
         self.tool_name = tool_name
+        self.agent = agent
         self.exclusive_key = (
             str(exclusive_key).strip()
             if isinstance(exclusive_key, str) and exclusive_key.strip()
@@ -142,7 +155,9 @@ class ToolTask:
             }
             if notice is not None:
                 payload["report_reason"] = notice
-            return ToolExecutionResult(status="running", result=payload, tool_name=self.tool_name)
+            result = ToolExecutionResult(status="running", result=payload, tool_name=self.tool_name)
+        _promote_task_control_tools(self.agent)
+        return result
 
     def lifecycle_summary(self):
         with self.condition:
@@ -196,9 +211,13 @@ class ToolTask:
                     self.condition.wait(0.5)
                     if not self.done.is_set():
                         self.handle_exposed = True
-                        return build_error_result("cancellation_failed", tool_name=self.tool_name,
-                                                  error="Cancellation requested; task has not stopped yet.",
-                                                  result={"task_id": self.task_id, "finished": False})
+                        error_result = build_error_result(
+                            "cancellation_failed", tool_name=self.tool_name,
+                            error="Cancellation requested; task has not stopped yet.",
+                            result={"task_id": self.task_id, "finished": False},
+                        )
+                        _promote_task_control_tools(self.agent)
+                        return error_result
                     break
                 if self.pending_notice is not None and not self.cancel.is_set():
                     notice, self.pending_notice = self.pending_notice, None
@@ -234,7 +253,9 @@ class ToolTaskRegistry:
                     with task.condition:
                         if not task.done.is_set():
                             task.handle_exposed = True
-                            return None, task, task._lifecycle_summary_locked()
+                            summary = task._lifecycle_summary_locked()
+                            _promote_task_control_tools(task.agent)
+                            return None, task, summary
             if sum(not task.done.is_set() for task in self.tasks.values()) >= 32:
                 raise ValueError("Too many running tool tasks (maximum 32)")
             if len(self.tasks) >= 256:

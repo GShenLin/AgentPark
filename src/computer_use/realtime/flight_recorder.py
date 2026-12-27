@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
 import threading
 import time
 from typing import Any
@@ -12,9 +11,14 @@ import numpy as np
 from .capture import Frame
 from .contracts import Box, InputSummary
 from .frame_metrics import (
+    FlightKeyframe,
+    FlightSample,
     RoiMetrics,
     downsample_gray as _downsample_gray,
     estimate_camera_and_world_shift,
+    estimate_forward_expansion,
+    estimate_pan_and_world_shift,
+    estimate_pan_shift_pct,
     measure_ui_prompt_score,
     probe_roi,
 )
@@ -22,50 +26,6 @@ from .session import encode_frame_jpeg
 
 _STUCK_MOTION_THRESHOLD = 0.015
 _STUCK_HOLD_SEC = 0.60
-
-
-@dataclass(frozen=True)
-class FlightSample:
-    t_sec: float
-    arena_luma: float
-    motion: float = 0.0
-    probes: dict[str, dict[str, float]] = field(default_factory=dict)
-    active_mode: str = ''
-    mode_switches: tuple[str, ...] = ()
-    reflex_log: tuple[str, ...] = ()
-
-    def to_brief(self) -> dict[str, Any]:
-        out: dict[str, Any] = {'t': self.t_sec, 'luma': self.arena_luma, 'mot': self.motion}
-        if self.active_mode:
-            out['mode'] = self.active_mode
-        if self.probes:
-            out['probes'] = self.probes
-        if self.mode_switches:
-            out['sw'] = list(self.mode_switches)
-        if self.reflex_log:
-            out['rfx'] = list(self.reflex_log)
-        return out
-
-
-@dataclass(frozen=True)
-class FlightKeyframe:
-    t_sec: float
-    reason: str
-    b64_data: str
-    mime_type: str = 'image/jpeg'
-    width: int = 0
-    height: int = 0
-
-
-def estimate_pan_and_world_shift(start_thumb: np.ndarray, end_thumb: np.ndarray) -> tuple[float, float]:
-    """Estimate horizontal camera pan (% width, +right/-left) and pan-aligned upper-scene translation (0..1)."""
-    pan_pct, _tilt_pct, world_shift = estimate_camera_and_world_shift(start_thumb, end_thumb)
-    return pan_pct, world_shift
-
-
-def estimate_pan_shift_pct(start_thumb: np.ndarray, end_thumb: np.ndarray) -> float:
-    """Estimate horizontal camera pan (% of screen width, +right / -left) from two grayscale thumbnails."""
-    return estimate_camera_and_world_shift(start_thumb, end_thumb)[0]
 
 
 class FlightRecorder:
@@ -99,16 +59,23 @@ class FlightRecorder:
         self._samples: deque[FlightSample] = deque(maxlen=180)
         self._keyframes: deque[FlightKeyframe] = deque(maxlen=self._max_keyframes * 3)
         self._last_bars: dict[str, float] = {}
+        self._last_bar_valid: dict[str, bool] = {}
+        self._verified_bar_peaks: dict[str, float] = {}
         self._last_luma: float | None = None
         self._start_thumb: np.ndarray | None = None
         self._prev_thumb: np.ndarray | None = None
         self._events: deque[str] = deque(maxlen=40)
 
         self._move_monitor_active = False
+        self._monitor_forward = False
         self._move_monitor_until = 0.0
         self._move_grace_until = 0.0
         self._low_motion_since: float | None = None
+        self._no_fwd_since: float | None = None
         self.stuck_event = threading.Event()
+        self.danger_event = threading.Event()
+        self._danger_reason = ''
+        self._cum_forward_flow = 0.0
 
         self._prompt_monitor_active = False
         self._prompt_roi: Box | None = None
@@ -123,6 +90,7 @@ class FlightRecorder:
         probe_rois: dict[str, Box] | None = None,
         *,
         monitor_move: bool = False,
+        monitor_forward: bool = False,
         move_duration_sec: float = 0.0,
         grace_sec: float = 0.45,
         monitor_prompt: bool = False,
@@ -137,18 +105,25 @@ class FlightRecorder:
             self._samples.clear()
             self._keyframes.clear()
             self._last_bars.clear()
+            self._last_bar_valid.clear()
+            self._verified_bar_peaks.clear()
             self._last_luma = None
             self._start_thumb = None
             self._prev_thumb = None
             self._events.clear()
             self._move_monitor_active = bool(monitor_move)
+            self._monitor_forward = bool(monitor_forward) and bool(monitor_move)
             eff_grace = max(0.0, float(grace_sec))
             if move_duration_sec > 0:
                 eff_grace = min(eff_grace, max(0.20, float(move_duration_sec) * 0.30))
             self._move_grace_until = now + eff_grace
             self._move_monitor_until = (now + float(move_duration_sec)) if move_duration_sec > 0 else float('inf')
             self._low_motion_since = None
+            self._no_fwd_since = None
             self.stuck_event.clear()
+            self.danger_event.clear()
+            self._danger_reason = ''
+            self._cum_forward_flow = 0.0
             self._prompt_monitor_active = bool(monitor_prompt)
             self._prompt_roi = prompt_roi
             self._prompt_baseline = None
@@ -166,6 +141,14 @@ class FlightRecorder:
 
     def is_prompt_detected(self) -> bool:
         return self.prompt_event.is_set()
+
+    def danger_reason(self) -> str:
+        with self._lock:
+            return self._danger_reason if self.danger_event.is_set() else ''
+
+    def verified_bar_names(self, *, min_fill: float = 0.0) -> set[str]:
+        with self._lock:
+            return {k for k, v in self._verified_bar_peaks.items() if v >= min_fill}
 
     def capture_boundary_frame(self, frame: Frame | None, *, as_start: bool = False) -> None:
         """Synchronously record a round start/end thumbnail without waiting for 5Hz throttling."""
@@ -198,6 +181,36 @@ class FlightRecorder:
                     mode_switches=tuple((*last.mode_switches, *summary.mode_switches)[-4:]),
                     reflex_log=tuple((*last.reflex_log, *summary.reflex_log)[-4:]),
                 )
+
+    def _record_probe_events_unlocked(
+        self, t_sec: float, probes_brief: dict[str, dict[str, float]], bar_valid_map: dict[str, bool]
+    ) -> str:
+        reason = ''
+        for name, m in probes_brief.items():
+            cur_bar, prev_bar = m['bar'], self._last_bars.get(name)
+            cur_valid, prev_valid = bool(bar_valid_map.get(name, False)), bool(self._last_bar_valid.get(name, False))
+            if cur_valid:
+                self._verified_bar_peaks[name] = max(cur_bar, self._verified_bar_peaks.get(name, 0.0))
+            if prev_bar is not None and (prev_valid or cur_valid) and (prev_bar - cur_bar) >= 0.14:
+                ev = f'bar_drop:{name}({prev_bar:.2f}->{cur_bar:.2f})'
+                self._events.append(f't={t_sec}s {ev}')
+                reason = reason or ev
+            lname = name.lower()
+            if (('player' in lname and 'hp' in lname) or lname in ('player_hp', 'hp', 'health')) and prev_bar is not None:
+                drop = prev_bar - cur_bar
+                # Gate danger wakeup on genuine left-anchored HUD bar presence to prevent stair/rock false alarms.
+                hud_ok = prev_valid and (cur_valid or cur_bar <= 0.01)
+                crossed_low = hud_ok and cur_valid and prev_bar > 0.48 and 0.02 < cur_bar <= 0.48
+                critical_hit = hud_ok and cur_valid and cur_bar <= 0.32 and drop >= 0.05
+                big_drop = hud_ok and drop >= 0.22 and (cur_valid or prev_bar >= 0.25)
+                if not self.danger_event.is_set() and (big_drop or crossed_low or critical_hit):
+                    self._danger_reason = f'player_hp_danger:{name}({prev_bar:.2f}->{cur_bar:.2f})'
+                    self.danger_event.set()
+                    self._events.append(f't={t_sec}s {self._danger_reason}')
+                    reason = self._danger_reason
+            self._last_bars[name] = cur_bar
+            self._last_bar_valid[name] = cur_valid
+        return reason
 
     def record_frame(self, frame: Frame, summary: InputSummary | None = None) -> None:
         now = time.monotonic()
@@ -243,18 +256,27 @@ class FlightRecorder:
         arena_luma = probe_roi(frame.pixels, self._image_size, full_box).luma
         thumb = _downsample_gray(frame.pixels)
         probes_brief: dict[str, dict[str, float]] = {}
+        bar_valid_map: dict[str, bool] = {}
         key_reason = ''
 
         for name, box in rois.items():
             metrics = probe_roi(frame.pixels, self._image_size, box)
             probes_brief[name] = metrics.to_brief()
+            bar_valid_map[name] = metrics.bar_valid
 
         with self._lock:
             if self._start_thumb is None:
                 self._start_thumb = thumb
+            step_ff = 0.0
+            step_ws = 0.0
             if self._prev_thumb is not None and self._prev_thumb.shape == thumb.shape:
                 h_cut = max(4, int(thumb.shape[0] * 0.6))
                 motion = round(float(np.abs(thumb[:h_cut, :] - self._prev_thumb[:h_cut, :]).mean()) / 255.0, 4)
+                if self._move_monitor_active and self._move_grace_until <= now <= self._move_monitor_until:
+                    step_ff = estimate_forward_expansion(self._prev_thumb, thumb)
+                    self._cum_forward_flow += step_ff
+                    if self._monitor_forward and step_ff < 0.008:
+                        _, _, step_ws = estimate_camera_and_world_shift(self._prev_thumb, thumb)
             else:
                 motion = 0.0
             self._prev_thumb = thumb
@@ -264,15 +286,9 @@ class FlightRecorder:
                 self._events.append(f't={t_sec}s {key_reason}')
             self._last_luma = arena_luma
 
-            for name, m in probes_brief.items():
-                cur_bar = m['bar']
-                prev_bar = self._last_bars.get(name)
-                if prev_bar is not None and (prev_bar - cur_bar) >= 0.14:
-                    ev = f'bar_drop:{name}({prev_bar:.2f}->{cur_bar:.2f})'
-                    self._events.append(f't={t_sec}s {ev}')
-                    if not key_reason:
-                        key_reason = ev
-                self._last_bars[name] = cur_bar
+            probe_reason = self._record_probe_events_unlocked(t_sec, probes_brief, bar_valid_map)
+            if probe_reason and (not key_reason or probe_reason.startswith('player_hp_danger:')):
+                key_reason = probe_reason
 
             if (
                 self._move_monitor_active
@@ -289,6 +305,18 @@ class FlightRecorder:
                         key_reason = ev
                 else:
                     self._low_motion_since = None
+
+                if self._monitor_forward and not self.stuck_event.is_set():
+                    if step_ff < 0.008 and step_ws < 0.028:
+                        if self._no_fwd_since is None:
+                            self._no_fwd_since = now
+                        elif (now - self._no_fwd_since) >= max(0.80, self._stuck_hold_sec):
+                            self.stuck_event.set()
+                            ev = f'stuck_obstacle(no_fwd_progress:ff={step_ff:.3f},ws={step_ws:.3f})'
+                            self._events.append(f't={t_sec}s {ev}')
+                            key_reason = ev
+                    else:
+                        self._no_fwd_since = None
 
             if prompt_fired:
                 ev = f'interact_prompt(score={prompt_score:.4f})'
@@ -319,11 +347,7 @@ class FlightRecorder:
                 self._samples.popleft()
 
         if key_reason:
-            b64, w, h = encode_frame_jpeg(
-                frame.pixels,
-                max_width=self._max_encode_width,
-                quality=self._jpeg_quality,
-            )
+            b64, w, h = encode_frame_jpeg(frame.pixels, max_width=self._max_encode_width, quality=self._jpeg_quality)
             with self._lock:
                 self._keyframes.append(FlightKeyframe(t_sec=t_sec, reason=key_reason, b64_data=b64, width=w, height=h))
 
@@ -339,6 +363,8 @@ class FlightRecorder:
             )
             stuck = self.stuck_event.is_set()
             prompt_detected = self.prompt_event.is_set()
+            danger = self._danger_reason if self.danger_event.is_set() else ''
+            cum_flow = round(self._cum_forward_flow, 4)
             events = list(self._events)
             kfs = list(self._keyframes)
             max_kf = self._max_keyframes
@@ -353,15 +379,8 @@ class FlightRecorder:
         if latest_b64 and (not selected or selected[-1].b64_data != latest_b64):
             if len(selected) >= max_kf:
                 selected = selected[-(max_kf - 1):] if max_kf > 1 else []
-            selected.append(
-                FlightKeyframe(
-                    t_sec=samples[-1]['t'] if samples else 0.0,
-                    reason='latest',
-                    b64_data=latest_b64,
-                    width=latest_size[0],
-                    height=latest_size[1],
-                )
-            )
+            t_last = samples[-1]['t'] if samples else 0.0
+            selected.append(FlightKeyframe(t_sec=t_last, reason='latest', b64_data=latest_b64, width=latest_size[0], height=latest_size[1]))
 
         summary: dict[str, Any] = {
             'sample_count': len(samples),
@@ -369,8 +388,10 @@ class FlightRecorder:
             'pan_shift_pct': pan_shift_pct,
             'tilt_shift_pct': tilt_shift_pct,
             'world_shift': world_shift,
+            'forward_flow': cum_flow,
             'stuck': stuck,
             'prompt_detected': prompt_detected,
+            'danger_reason': danger,
             'events': events[-16:],
             'recent_samples': samples[-10:],
             'keyframe_reasons': [f't={k.t_sec}s:{k.reason}' for k in selected],

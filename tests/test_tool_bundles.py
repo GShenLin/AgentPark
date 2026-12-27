@@ -50,16 +50,17 @@ def test_system_tools_excludes_curl():
         "read_file",
         "rg_search_text",
         "rg_list_files",
-        "get_task_direction",
-        "replace_task_direction",
-        "update_task_direction",
-        "workspace_exec",
+        "update_plan",
         "view_image",
         "start_console_session",
         "read_console_session",
         "wait_console_session",
         "stop_console_session",
     }
+    assert "workspace_exec" not in tool.function_map
+    assert "get_task_direction" not in tool.function_map
+    assert "replace_task_direction" not in tool.function_map
+    assert "update_task_direction" not in tool.function_map
     assert "run_analysis_verification" not in tool.function_map
     assert "finalize_analysis_report" not in tool.function_map
     assert "write_file" not in tool.function_map

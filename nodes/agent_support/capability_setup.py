@@ -23,6 +23,9 @@ from src.skills.message_selection import SkillSelectionError
 from src.workspace_settings import get_workspace_root
 
 
+SKILL_TOOL_MODULES = ("skill_activation_tools", "skill_resource_tools")
+
+
 @dataclass(frozen=True)
 class AgentCapabilityPlan:
     knowledge_libraries: tuple[dict, ...] = ()
@@ -40,6 +43,11 @@ class AgentCapabilityPlan:
             if memory_available or DEFAULT_AGENT_SKILLS.get(skill.name) != "chat_with_memory"
         }
         return tuple(by_name.values())
+
+    def effective_tool_names(self, *, memory_available: bool) -> tuple[str, ...]:
+        if self.deferred_skills(memory_available=memory_available):
+            return self.tool_names
+        return tuple(name for name in self.tool_names if name not in SKILL_TOOL_MODULES)
 
     def activation_names(self, references: tuple[str, ...], deferred: tuple[SkillDefinition, ...]) -> tuple[str, ...]:
         selected = {skill.reference: skill for skill in self.selected_skill_definitions}
@@ -94,8 +102,9 @@ def resolve_agent_capabilities(
     selected_skill_dependencies = collect_loaded_skill_dependencies(selected_skill_definitions)
     mcp_server_names = MCP_SERVER_NAME_LIST.parse(setting("mcp_servers", []))
     plugin_skill_dependencies = collect_loaded_skill_dependencies(plugin_capabilities.skill_definitions)
+    skill_tool_modules = SKILL_TOOL_MODULES if (selected_skill_definitions or plugin_capabilities.skill_definitions) else ()
     merged_tools = TOOL_NAME_LIST.parse([
-        *tool_names, *plugin_capabilities.tools, "skill_activation_tools", "skill_resource_tools",
+        *tool_names, *plugin_capabilities.tools, *skill_tool_modules,
     ])
     merged_mcp_server_names = MCP_SERVER_NAME_LIST.parse(
         [

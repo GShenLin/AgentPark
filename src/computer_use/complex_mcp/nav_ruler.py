@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ..realtime.contracts import LivePolicy
-from ..realtime.frame_metrics import downsample_gray
+from ..realtime.frame_metrics import downsample_gray, estimate_camera_and_world_shift, estimate_forward_expansion
 
 
 def upper_band_gray(bgra: np.ndarray) -> np.ndarray:
@@ -50,29 +50,6 @@ def match_horizontal_shift_2d(
         return 0.0, 0.0
     pan_pct = round((-best_lag / float(w)) * 100.0, 2)
     return round(best_c, 4), pan_pct
-
-
-def estimate_forward_expansion(start_thumb: np.ndarray, end_thumb: np.ndarray) -> float:
-    """Estimate pure forward camera translation via opposing outward horizontal flow on left vs right halves.
-
-    Moving forward pushes left-side scenery further left (lag < 0) and right-side scenery further right (lag > 0),
-    whereas pure camera pan pushes BOTH halves in the same direction (canceling out in right - left).
-    Returns non-negative normalized expansion magnitude (0.0 .. ~0.40).
-    """
-    if start_thumb.shape != end_thumb.shape or start_thumb.shape[1] < 24 or start_thumb.shape[0] < 12:
-        return 0.0
-    h, w = start_thumb.shape
-    y0, y1 = int(h * 0.25), int(h * 0.80)
-    mid = w // 2
-    left0, left1 = start_thumb[y0:y1, :mid], end_thumb[y0:y1, :mid]
-    right0, right1 = start_thumb[y0:y1, mid:], end_thumb[y0:y1, mid:]
-    c_l, pan_l = match_horizontal_shift_2d(left0, left1, max_lag_ratio=0.30)
-    c_r, pan_r = match_horizontal_shift_2d(right0, right1, max_lag_ratio=0.30)
-    if c_l < 0.25 or c_r < 0.25:
-        return 0.0
-    # pan_pct > 0 means scenery moved LEFT; moving forward pushes left-side left (pan_l > 0) and right-side right (pan_r < 0).
-    outward = (pan_l - pan_r) / 200.0
-    return round(max(0.0, outward), 4)
 
 
 def calibrate_360_ruler(
@@ -173,28 +150,61 @@ def calibrate_360_ruler(
         measured_cpx=est_cpx if step_pans else None,
         confidence=best_corr,
     )
+
+    # Quick ~0.45s self-cancelling vertical pitch probe (+55 then -55) so counts_per_screen_y calibrates too!
+    pitch_probe_pct = 0.0
+    if calibrator.samples_y == 0 and not task.stop_event.is_set() and not task.wake_event.is_set():
+        fp0 = getattr(live_session, 'latest_frame', lambda: None)()
+        if fp0 is not None:
+            t0 = downsample_gray(fp0.pixels)
+            probe_dy = 55
+            live_session.apply_policy(
+                LivePolicy(camera_dx=0, camera_dy=probe_dy, camera_ms=110, keep_reflexes=True, keep_modes=True)
+            )
+            task.wake_event.wait(timeout=0.22)
+            fp1 = getattr(live_session, 'latest_frame', lambda: None)()
+            live_session.apply_policy(
+                LivePolicy(camera_dx=0, camera_dy=-probe_dy, camera_ms=110, keep_reflexes=True, keep_modes=True)
+            )
+            task.wake_event.wait(timeout=0.20)
+            if fp1 is not None:
+                _, pitch_probe_pct, _ = estimate_camera_and_world_shift(t0, downsample_gray(fp1.pixels))
+                calibrator.observe_round(
+                    camera_dx=0,
+                    camera_dy=probe_dy,
+                    pan_shift_pct=0.0,
+                    tilt_shift_pct=pitch_probe_pct,
+                )
+
     return {
         'calibrated': True,
         'counts_per_360': round(calibrator.counts_per_360, 1),
         'counts_per_90deg': round(calibrator.counts_per_90deg, 1),
         'counts_per_screen_x': round(calibrator.counts_per_screen_x, 1),
+        'counts_per_screen_y': round(calibrator.counts_per_screen_y, 1),
+        'pitch_probe_tilt_pct': pitch_probe_pct,
         'closure_corr': round(best_corr, 3),
         'elapsed_sec': round(time.monotonic() - started, 2),
     }
 
 
 def draw_vision_ruler_overlay(img: Image.Image, *, hfov_deg: float = 85.0) -> Image.Image:
-    """Draw an unobtrusive 14px top-edge normalized-X & yaw-angle ruler bar purely on Coach JPEGs."""
+    """Draw unobtrusive top-edge X/yaw and left-edge Y/pitch ruler ticks purely on Coach JPEGs."""
     w, h = img.size
     if w < 320 or h < 180:
         return img
     bar_h = 15
+    side_w = 22
     out = img.copy()
-    # Darken only the top 15px strip slightly so ruler labels are crisp without touching gameplay/HUD.
     strip = np.asarray(out.crop((0, 0, w, bar_h)), dtype=np.float32) * 0.35
     out.paste(Image.fromarray(strip.astype(np.uint8), mode='RGB'), (0, 0))
+    # Subtle left-edge vertical ruler from y=0.14..0.82 (avoids top bar and bottom-left HUD bars).
+    vy0, vy1 = int(round(h * 0.14)), int(round(h * 0.82))
+    vstrip = np.asarray(out.crop((0, vy0, side_w, vy1)), dtype=np.float32) * 0.45
+    out.paste(Image.fromarray(vstrip.astype(np.uint8), mode='RGB'), (0, vy0))
     draw = ImageDraw.Draw(out)
     draw.line([(0, bar_h - 1), (w, bar_h - 1)], fill=(95, 110, 120), width=1)
+    draw.line([(side_w - 1, vy0), (side_w - 1, vy1)], fill=(85, 100, 110), width=1)
 
     for i in range(1, 10):
         x = int(round(w * (i / 10.0)))
@@ -205,4 +215,11 @@ def draw_vision_ruler_overlay(img: Image.Image, *, hfov_deg: float = 85.0) -> Im
         label = '0.5(0)' if is_center else (f'0.{i}({deg:+d})' if i in (2, 3, 7, 8) else f'.{i}')
         tx = max(2, min(w - 42, x - (16 if len(label) > 3 else 5)))
         draw.text((tx, 1), label, fill=color)
+
+    for j in (2, 3, 5, 7, 8):
+        y = int(round(h * (j / 10.0)))
+        is_mid = j == 5
+        color = (120, 245, 255) if is_mid else (200, 210, 215)
+        draw.line([(side_w - (7 if is_mid else 4), y), (side_w - 1, y)], fill=color, width=1)
+        draw.text((1, max(vy0, y - 6)), f'.{j}', fill=color)
     return out

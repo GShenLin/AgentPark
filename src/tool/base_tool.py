@@ -33,7 +33,6 @@ class BaseTool:
         "read_file",
         "rg_search_text",
         "rg_list_files",
-        "workspace_exec",
         "execute_console_command",
     }
 
@@ -49,7 +48,7 @@ class BaseTool:
         self.preflight_enabled = True
         for declaration in control_declarations():
             name = declaration["function"]["name"]
-            self.register_external_tool(declaration, TASK_CONTROL_TOOLS[name])
+            self.register_deferred_tool(declaration, TASK_CONTROL_TOOLS[name])
 
     def addTool(self, tool_name):
         try:
@@ -202,11 +201,18 @@ class BaseTool:
             return result
 
         dispatch.__name__ = name
-        return execute_local_tool_function(
+        result = execute_local_tool_function(
             func=dispatch, args={}, agent=self.agent, tool_name=name,
             timeout_seconds=timeout_seconds, cancel_source=cancel_source,
             exclusive_key=resolve_tool_exclusive_key(func, name),
         )
+        if (
+            result.status in {"running", "cancellation_failed"}
+            or (result.status == "blocked" and isinstance(result.result, dict) and result.result.get("existing_task_id"))
+        ):
+            if self.promote_deferred_tools(TASK_CONTROL_TOOLS.keys()) and self.agent is not None:
+                setattr(self.agent, "_agentpark_tool_registry_changed", True)
+        return result
 
     def execute_tool_call(self, call):
         if not isinstance(call, ToolCallEnvelope):
@@ -363,7 +369,7 @@ class BaseTool:
             "Before you start executing the task, you must first enter an information-gathering phase.\n"
             "Requirements:\n"
             "1) Use function tools to collect key information (prefer read-only tools: read_file/rg_list_files/rg_search_text; use execute_console_command only when necessary).\n"
-            "2) Parallelize independent function calls directly. For multi-stage workspace investigation, use workspace_exec: stages are sequential and operations inside a stage are concurrent.\n"
+            "2) Parallelize independent function calls directly.\n"
             "3) After gathering, output exactly one JSON object (no code fences, no explanations) containing: facts/assumptions/open_questions/plan.\n"
             "4) Do not deliver the final result in this phase.\n\n"
             f"Task: {task}\n"

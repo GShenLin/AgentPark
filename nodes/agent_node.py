@@ -34,7 +34,7 @@ from nodes.agent_provider_runtime import resolve_instruction_role
 from nodes.agent_provider_runtime import start_input_response, stream_callback
 from nodes.agent_provider_runtime import uses_responses_api_context
 from nodes.agent_stream_runtime import AgentStreamRuntime
-from nodes.agent_support.capability_setup import AgentCapabilityPlan, resolve_agent_capabilities
+from nodes.agent_support.capability_setup import AgentCapabilityPlan, SKILL_TOOL_MODULES, resolve_agent_capabilities
 from nodes.agent_mcp_loader import (
     McpServerLoadError,
     inject_mcp_server_context,
@@ -280,9 +280,11 @@ class Node(BaseNode):
         effective_system_prompt = str(run_request.system_prompt or "").strip()
         finish_phase("agent_initialization")
 
+        configured_tool_modules = filter_configured_tool_modules(capability_plan.tool_names, filtered_tool_names)
+        deferred_skill_tool_modules = [name for name in configured_tool_modules if name in SKILL_TOOL_MODULES]
         load_configured_tools(
             agent,
-            filter_configured_tool_modules(capability_plan.tool_names, filtered_tool_names),
+            [name for name in configured_tool_modules if name not in SKILL_TOOL_MODULES],
         )
         if capability_plan.plugin_capabilities.tool_definitions:
             register_plugin_tool_definitions(agent, capability_plan.plugin_capabilities.tool_definitions)
@@ -333,6 +335,10 @@ class Node(BaseNode):
         deferred_skills = capability_plan.deferred_skills(
             memory_available=getattr(agent, "_agentpark_memory_reader", None) is not None,
         )
+        if deferred_skills and deferred_skill_tool_modules:
+            load_configured_tools(agent, deferred_skill_tool_modules)
+            if filtered_tool_names:
+                filter_registered_agent_tools(agent, filtered_tool_names)
         activation_names = capability_plan.activation_names(selected_skills, deferred_skills)
         bind_deferred_skills(
             agent,

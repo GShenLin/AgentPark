@@ -438,10 +438,86 @@ def test_360_turn_ruler_closure_and_move_steps_pace_ruler(tmp_path: Any) -> None
     assert estimate_forward_expansion(base, forward) > 0.04
     assert estimate_forward_expansion(base, panned) < 0.01
 
-    # Vision ruler overlay preserves image dimensions cleanly.
+    # Vision ruler overlay preserves image dimensions cleanly (both top X and left Y rulers).
     img = Image.new('RGB', (960, 540), (40, 45, 50))
     ruled = draw_vision_ruler_overlay(img, hfov_deg=85.0)
     assert ruled.size == (960, 540)
+
+
+def test_player_hp_danger_early_wakeup_and_5hz_forward_flow() -> None:
+    from src.computer_use.realtime.contracts import Box
+
+    # Build two frames where player_hp white bar drops from 90% to 35%.
+    full_hp = np.full((360, 640, 4), 25, dtype=np.uint8)
+    full_hp[310:322, 40:220, :3] = 240  # ~90% of Box(x=40, y=310, width=200, height=12)
+    low_hp = np.full((360, 640, 4), 25, dtype=np.uint8)
+    low_hp[310:322, 40:110, :3] = 240   # ~35%
+
+    rec = FlightRecorder((640, 360), sample_interval_sec=0.08)
+    hp_box = Box(x=40, y=310, width=200, height=12)
+    rec.reset_round({'player_hp': hp_box}, monitor_move=False)
+    rec.record_frame(Frame(seq=1, captured=0.0, arrived=0.0, pixels=full_hp))
+    assert rec.danger_reason() == ''
+    time.sleep(0.09)
+    rec.record_frame(Frame(seq=2, captured=0.09, arrived=0.09, pixels=low_hp))
+    assert 'player_hp_danger:player_hp' in rec.danger_reason()
+
+    # Verify hold_live_policy_round wakes immediately on danger WITHOUT cancelling active combat reflexes.
+    class _CombatSess:
+        def __init__(self) -> None:
+            self.policies: list[LivePolicy] = []
+
+        def apply_policy(self, policy: LivePolicy) -> int:
+            self.policies.append(policy)
+            return len(self.policies)
+
+        def wait_for_frame(self, after_seq: int = 0, timeout_sec: float = 2.0) -> CapturedView:
+            return CapturedView(after_seq + 1, 16, 'image/jpeg', 'X==', 640, 360, InputSummary())
+
+    task = ComplexTask(
+        task_id='cx-boss', window={'id': 1, 'title': 'PBZ'}, goal='Fight boss',
+        mode_hint='game', controls=('w', 'r', 'mouse_left'), record_path='', max_rounds=4,
+    )
+
+    rec2 = FlightRecorder((640, 360), sample_interval_sec=0.08)
+    sess2 = _CombatSess()
+
+    def _trigger_danger() -> None:
+        time.sleep(0.08)
+        with rec2._lock:
+            rec2._danger_reason = 'player_hp_danger:player_hp(0.90->0.35)'
+            rec2.danger_event.set()
+
+    threading.Thread(target=_trigger_danger, daemon=True).start()
+    t1 = time.monotonic()
+    _, fb2 = hold_live_policy_round(
+        task,
+        live_session=sess2,
+        flight=rec2,
+        policy=LivePolicy(move=['w'], repeat=True),
+        probe_rois={'player_hp': hp_box},
+        hold_sec=8.0,
+        last_seq=0,
+    )
+    assert (time.monotonic() - t1) < 1.0
+    assert fb2['interrupted_by'] == 'player_hp_danger'
+    assert 'player_hp_danger' in fb2['danger_reason']
+    # Must NOT have overwritten active combat policy with an empty LivePolicy!
+    assert len(sess2.policies) == 1
+
+    # Verify 5Hz frame-by-frame forward_flow accumulates across sequential expanding frames.
+    rec3 = FlightRecorder((640, 360), sample_interval_sec=0.08)
+    rec3.reset_round(monitor_move=True, move_duration_sec=3.0, grace_sec=0.0)
+    rng = np.random.default_rng(11)
+    f_a = rng.integers(20, 220, size=(360, 640, 4), dtype=np.uint8)
+    f_b = f_a.copy()
+    f_b[:, :300, :] = f_a[:, 20:320, :]
+    f_b[:, 340:, :] = f_a[:, 320:620, :]
+    rec3.record_frame(Frame(seq=1, captured=0.0, arrived=0.0, pixels=f_a))
+    time.sleep(0.09)
+    rec3.record_frame(Frame(seq=2, captured=0.09, arrived=0.09, pixels=f_b))
+    snap, _ = rec3.snapshot()
+    assert snap['forward_flow'] > 0.02
 
 
 def test_panorama_scan_360_captures_four_cardinal_views_and_restores_front() -> None:

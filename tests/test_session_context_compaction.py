@@ -260,6 +260,7 @@ def test_responses_compaction_retries_strict_schema_then_continues_without_tools
 def test_responses_compaction_retries_strict_schema_then_restores_default_tools(
     deepseek_compaction_agent,
 ):
+    deepseek_compaction_agent.tools.promote_deferred_tools(_EXPECTED_DEFAULT_TASK_TOOLS)
     regular_declarations = copy.deepcopy(list(deepseek_compaction_agent.tool_declarations))
     regular_tool_names = [tool["function"]["name"] for tool in regular_declarations]
     assert regular_tool_names == _EXPECTED_DEFAULT_TASK_TOOLS

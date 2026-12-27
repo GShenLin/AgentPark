@@ -32,13 +32,13 @@ class _RemoteAgent:
     }
 
 
-def test_system_tools_exposes_workspace_exec_instead_of_parallel_wrapper():
+def test_system_tools_excludes_workspace_exec_and_parallel_wrapper_by_default():
     tools = BaseTool(_DummyAgent())
     tools.addTool("system_tools")
 
-    assert "workspace_exec" in tools.function_map
+    assert "workspace_exec" not in tools.function_map
     assert "multi_tool_use_parallel" not in tools.function_map
-    assert "workspace_exec" in system_tools.__all__
+    assert "workspace_exec" not in system_tools.__all__
     assert "multi_tool_use_parallel" not in system_tools.__all__
 
 

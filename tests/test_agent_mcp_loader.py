@@ -188,7 +188,6 @@ def test_asset_to_json_mcp_uses_read_only_default_allowlist(monkeypatch):
         if isinstance(item, dict) and isinstance(item.get("function"), dict)
     ]
     assert declaration_names == [
-        "read_tool_task", "wait_tool_task", "stop_tool_task",
         "mcp__asset-to-json__find_assets",
         "mcp__asset-to-json__read_asset_json",
         "mcp__asset-to-json__get_editor_context",

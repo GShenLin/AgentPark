@@ -33,12 +33,22 @@ def run_panorama_scan_360(
     calibrator: Any,
     last_seq: int,
     lease: Any = None,
+    pre_pitch_deg: float = 0.0,
 ) -> tuple[int, list[FlightKeyframe], dict[str, Any]]:
-    """Sweep exact FRONT/RIGHT/BACK/LEFT (90 deg each), restore FRONT heading, and check 360 closure."""
+    """Sweep exact FRONT/RIGHT/BACK/LEFT (90 deg each), optionally leveling pitch first, and check 360 closure."""
     started = time.monotonic()
     auto_cal: dict[str, Any] | None = None
     if not getattr(calibrator, 'calibrated_360', False) and callable(getattr(live_session, 'latest_frame', None)):
         auto_cal = calibrate_360_ruler(task, live_session=live_session, calibrator=calibrator, lease=lease)
+
+    if abs(float(pre_pitch_deg)) >= 5.0:
+        cpy = float(getattr(calibrator, 'counts_per_screen_y', 180.0))
+        pitch_dy = int(round(max(-400.0, min(400.0, (float(pre_pitch_deg) / 48.0) * cpy))))
+        if abs(pitch_dy) >= 12:
+            live_session.apply_policy(
+                LivePolicy(camera_dx=0, camera_dy=pitch_dy, camera_ms=140, keep_reflexes=True, keep_modes=True)
+            )
+            task.wake_event.wait(timeout=0.24)
 
     live_session.apply_policy(LivePolicy(keep_reflexes=True, keep_modes=True))
     step_dx = int(round(max(180.0, min(1400.0, float(calibrator.counts_per_90deg)))))

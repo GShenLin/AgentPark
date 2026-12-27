@@ -50,8 +50,21 @@ class WindowLease:
             'claimed_at': time.time(),
         }
         tmp_path = self._dir / f'{self._path.name}.{self.pid}.{uuid.uuid4().hex[:8]}.tmp'
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
-        os.replace(tmp_path, self._path)
+        replaced = False
+        try:
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, self._path)
+                    replaced = True
+                    break
+                except PermissionError:
+                    if attempt >= 4:
+                        raise
+                    time.sleep(0.025 * (attempt + 1))
+        finally:
+            if not replaced:
+                tmp_path.unlink(missing_ok=True)
         self._claimed = True
 
     def check_owner(self) -> tuple[bool, dict[str, Any] | None]:

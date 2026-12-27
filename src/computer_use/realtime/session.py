@@ -126,6 +126,7 @@ class LiveGameSession:
         self._latest_frame: Frame | None = None
         self._pending_policy: LivePolicy | None = None
         self._has_pending_policy = False
+        self._pending_nudge: tuple[int, int, int] | None = None
         self._policy_version = 0
         self._stop = threading.Event()
         self._error: Exception | None = None
@@ -184,6 +185,14 @@ class LiveGameSession:
                 self._reflex.configure(policy.all_reflexes())
             self._reflex.reset_mode_return()
             return self._policy_version
+
+    def nudge_camera(self, dx: int, dy: int = 0, camera_ms: int = 90) -> None:
+        """Queue a non-disruptive relative camera trim on the 125Hz input thread."""
+        if dx == 0 and dy == 0:
+            return
+        with self._lock:
+            self._check_error_unlocked()
+            self._pending_nudge = (int(dx), int(dy), max(40, min(400, int(camera_ms))))
 
     def wait_for_frame(self, after_seq: int = 0, timeout_sec: float = 2.0) -> CapturedView:
         deadline = perf_counter() + timeout_sec
@@ -260,7 +269,9 @@ class LiveGameSession:
                                         driver.active_mode_since,
                                     )
                                     if reason is not None:
+                                        exited_name = driver.active_mode_name
                                         driver.exit_mode(reason)
+                                        self._reflex.on_mode_exit(exited_name, now_rfx)
                                         self._reflex.reset_mode_return()
                                 cur_mode = driver.active_mode
                                 allowed_names = frozenset(cur_mode.allow_reflexes) if (cur_mode and cur_mode.allow_reflexes) else None
@@ -296,15 +307,22 @@ class LiveGameSession:
                             sleep(0.04)
                             continue
 
-                    # 4. Apply any newly published policy atomically on the driver thread.
+                    # 4. Apply any newly published policy or camera nudge atomically on the driver thread.
                     policy_to_apply: LivePolicy | None = None
+                    nudge_to_apply: tuple[int, int, int] | None = None
                     with self._lock:
                         if self._has_pending_policy:
                             policy_to_apply = self._pending_policy
                             self._has_pending_policy = False
+                            self._pending_nudge = None
+                        elif self._pending_nudge is not None:
+                            nudge_to_apply = self._pending_nudge
+                            self._pending_nudge = None
                     try:
                         if policy_to_apply is not None:
                             driver.apply_policy(policy_to_apply)
+                        elif nudge_to_apply is not None:
+                            driver.nudge_camera(*nudge_to_apply)
                         driver.tick()
                     except ForegroundLost:
                         self._enter_focus_wait(driver)

@@ -9,6 +9,7 @@ from ..contracts import ComputerUseError
 from ..realtime.contracts import LivePolicy
 from ..realtime.flight_recorder import FlightRecorder
 from ..realtime.frame_metrics import downsample_gray, estimate_camera_and_world_shift
+from .local_nav import DepthCorridorPilot, choose_clearance_side, execute_obstacle_slide
 from .nav_ruler import estimate_forward_expansion
 from .task_state import ComplexTask
 
@@ -66,6 +67,10 @@ def hold_live_policy_round(
     lease: Any = None,
     stop_on_prompt: bool = False,
     prompt_roi: Any = None,
+    on_wait_stance: str = 'keep',
+    approach_target: list[float] | None = None,
+    auto_avoid: bool = False,
+    calibrator: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     """Apply a LivePolicy and wait until deadline, operator wakeup, stop, stuck-obstacle, or interact-prompt detection."""
     is_locomotion = bool(policy.move) and not policy.repeat
@@ -89,13 +94,15 @@ def hold_live_policy_round(
     if flight is not None:
         reset_kwargs: dict[str, Any] = {
             'monitor_move': is_locomotion,
+            'monitor_forward': is_locomotion and ('w' in policy.move),
             'move_duration_sec': total_move_dur,
             'grace_sec': cam_grace,
         }
         if watch_prompt:
             reset_kwargs['monitor_prompt'] = True
             reset_kwargs['prompt_roi'] = prompt_roi
-        flight.reset_round(probe_rois if probe_rois else None, **reset_kwargs)
+        # Preserve explicit probe_rois={} so Coach can clear stale combat ROIs when leaving combat.
+        flight.reset_round(probe_rois, **reset_kwargs)
         pre_frame = getattr(live_session, 'latest_frame', lambda: None)()
         if pre_frame is not None and hasattr(flight, 'capture_boundary_frame'):
             flight.capture_boundary_frame(pre_frame, as_start=True)
@@ -106,6 +113,19 @@ def hold_live_policy_round(
     turn_sample_at = (time.monotonic() + cam_dur + 0.065) if (turn_then_move and pre_thumb is not None) else None
     turn_only_pan_pct: float | None = None
     turn_only_tilt_pct: float | None = None
+    pilot: DepthCorridorPilot | None = None
+    has_live_frames = callable(getattr(live_session, 'latest_frame', None))
+    if has_live_frames and is_locomotion and ('w' in policy.move) and not watch_prompt:
+        if approach_target is not None and len(approach_target) == 2:
+            hint_xy = (0.5, float(approach_target[1])) if turn_then_move else (float(approach_target[0]), float(approach_target[1]))
+            pilot = DepthCorridorPilot(hint_xy)
+        elif auto_avoid and total_move_dur >= 0.9:
+            pilot = DepthCorridorPilot((0.5, 0.45))
+    can_auto_avoid = bool(auto_avoid) and has_live_frames and is_locomotion and ('w' in policy.move) and not watch_prompt
+    auto_slides: list[dict[str, Any]] = []
+    last_slide_side = ''
+    cpx_now = float(getattr(calibrator, 'counts_per_screen_x', 620.0)) if calibrator is not None else 620.0
+    cp360_now = float(getattr(calibrator, 'counts_per_360', 2100.0)) if calibrator is not None else 2100.0
 
     live_session.apply_policy(policy)
     started = time.monotonic()
@@ -113,8 +133,10 @@ def hold_live_policy_round(
     if turn_sample_at is not None:
         turn_sample_at = started + cam_dur + 0.065
     next_poll = started + 0.45
+    next_depth = started + (move_offset + 0.22)
     interrupted_by = ''
 
+    has_auto_heal = any(r.trigger == 'bar_below' for r in (policy.reflexes or ()))
     while time.monotonic() < deadline and not task.stop_event.is_set() and not task.wake_event.is_set():
         now_loop = time.monotonic()
         if turn_sample_at is not None and now_loop >= turn_sample_at:
@@ -124,6 +146,24 @@ def hold_live_policy_round(
                 mid_thumb = downsample_gray(mid_frame.pixels)
                 move_start_thumb = mid_thumb
                 turn_only_pan_pct, turn_only_tilt_pct, _ = estimate_camera_and_world_shift(pre_thumb, mid_thumb)
+        if pilot is not None and turn_sample_at is None and now_loop >= next_depth:
+            next_depth = now_loop + 0.25
+            tf = getattr(live_session, 'latest_frame', lambda: None)()
+            if tf is not None:
+                steer_dx = pilot.step(tf.pixels, counts_per_screen_x=cpx_now, counts_per_360=cp360_now)
+                if steer_dx != 0:
+                    nudge_fn = getattr(live_session, 'nudge_camera', None)
+                    if callable(nudge_fn):
+                        nudge_fn(steer_dx, 0, 120)
+                    else:
+                        rem_ms = max(120, int(round((deadline - now_loop) * 1000.0)))
+                        live_session.apply_policy(
+                            LivePolicy(
+                                move=list(policy.move), move_ms=min(4000, rem_ms),
+                                camera_dx=steer_dx, camera_dy=0, camera_ms=120,
+                                keep_reflexes=True, keep_modes=True,
+                            )
+                        )
         if lease is not None:
             still_owner, _ = lease.check_owner()
             if not still_owner:
@@ -136,10 +176,39 @@ def hold_live_policy_round(
             interrupted_by = 'interact_prompt_detected'
             break
         if flight is not None and flight.is_stuck():
+            if can_auto_avoid and len(auto_slides) < 2 and (deadline - now_loop) > 0.55:
+                sf = getattr(live_session, 'latest_frame', lambda: None)()
+                side = choose_clearance_side(sf.pixels, prefer_alt=last_slide_side) if sf is not None else ('a' if last_slide_side == 'd' else 'd')
+                last_slide_side = side
+                slide_info = execute_obstacle_slide(
+                    task, live_session=live_session, flight=flight,
+                    base_policy=policy, counts_per_360=cp360_now, slide_side=side,
+                )
+                auto_slides.append(slide_info)
+                if slide_info.get('resumed'):
+                    continue
             # Immediately stop grinding into the wall/obstacle and wake Coach!
             live_session.apply_policy(LivePolicy(keep_reflexes=True, keep_modes=True))
             interrupted_by = 'stuck_obstacle'
             break
+        if flight is not None:
+            danger_now = getattr(flight, 'danger_reason', lambda: '')()
+            if danger_now:
+                # When 60Hz bar_below auto-heal is active, let it execute smoothly unless HP hits critical (<= 0.28).
+                allow_wakeup = not has_auto_heal
+                if has_auto_heal and '->' in danger_now:
+                    try:
+                        cur_v = float(danger_now.rsplit('->', 1)[1].rstrip(')'))
+                        allow_wakeup = cur_v <= 0.28
+                    except ValueError:
+                        allow_wakeup = True
+                if allow_wakeup:
+                    if on_wait_stance in ('brake', 'defensive'):
+                        live_session.apply_policy(
+                            LivePolicy(move=[], actions=[], repeat=False, keep_reflexes=True, keep_modes=True)
+                        )
+                    interrupted_by = 'player_hp_danger'
+                    break
         step_sleep = 0.025 if (watch_prompt or turn_sample_at is not None) else 0.15
         task.wake_event.wait(timeout=min(step_sleep, max(0.015, deadline - time.monotonic())))
         if task.stop_event.is_set() or task.wake_event.is_set():
@@ -165,16 +234,21 @@ def hold_live_policy_round(
             except ComputerUseError:
                 pass
 
+    if not interrupted_by and on_wait_stance in ('brake', 'defensive'):
+        live_session.apply_policy(LivePolicy(move=[], actions=[], repeat=False, keep_reflexes=True, keep_modes=True))
+
     elapsed_s = round(time.monotonic() - started, 2)
     end_frame = getattr(live_session, 'latest_frame', lambda: None)()
     if flight is not None and hasattr(flight, 'capture_boundary_frame') and end_frame is not None:
         flight.capture_boundary_frame(end_frame, as_start=False)
-    forward_flow = 0.0
-    if is_locomotion and 'w' in policy.move and move_start_thumb is not None and end_frame is not None:
+    t_final: dict[str, Any] = flight.snapshot()[0] if flight is not None else {}
+    cum_flow = float(t_final.get('forward_flow', 0.0))
+    forward_flow = cum_flow
+    if forward_flow <= 0.0 and is_locomotion and 'w' in policy.move and move_start_thumb is not None and end_frame is not None:
         end_thumb = downsample_gray(end_frame.pixels)
         forward_flow = estimate_forward_expansion(move_start_thumb, end_thumb)
-    t_final: dict[str, Any] = flight.snapshot()[0] if flight is not None else {}
     tilt_pct = float(t_final.get('tilt_shift_pct', 0.0))
+    danger_msg = str(t_final.get('danger_reason') or '')
     feedback: dict[str, Any] = {
         'route': 'live_policy',
         'elapsed_sec': elapsed_s,
@@ -206,9 +280,15 @@ def hold_live_policy_round(
             )
     if interrupted_by:
         feedback['interrupted_by'] = interrupted_by
+    if danger_msg:
+        feedback['danger_reason'] = danger_msg
     if turn_only_pan_pct is not None and turn_only_tilt_pct is not None:
         feedback['turn_only_pan_pct'] = turn_only_pan_pct
         feedback['turn_only_tilt_pct'] = turn_only_tilt_pct
+    if pilot is not None and pilot.frames > 0:
+        feedback['depth_corridor'] = pilot.summary()
+    if auto_slides:
+        feedback['auto_slides'] = [s.get('side') for s in auto_slides]
     return last_seq, feedback
 
 
@@ -244,6 +324,8 @@ def finalize_live_round_feedback(
             world_shift=float(feedback.get('world_shift', 0.0)),
             stuck=bool(feedback.get('stuck', False)),
             requested_steps=requested_steps,
+            abs_pan_pct=abs(float(feedback.get('pan_shift_pct', 0.0))),
+            abs_tilt_pct=abs(float(feedback.get('tilt_shift_pct', 0.0))),
         )
         if odo is not None:
             feedback['move_odometry'] = odo

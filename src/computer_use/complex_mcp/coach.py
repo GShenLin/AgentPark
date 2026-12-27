@@ -24,12 +24,22 @@ COACH_SYSTEM_INSTRUCTIONS = (
     'Choose the best route and call submit_complex_plan:\n'
     '1. route="live_policy" (DEFAULT for all 3D gameplay — combat, navigation, aiming, and interactions):\n'
     '   - SEMANTIC TURN & DISTANCE RULERS (PREFERRED OVER GUESSING RAW camera_dx / move_ms!):\n'
-    '     * Each frame carries a subtle top-edge ruler bar (0.1..0.9 normalized X and yaw deg from center 0.5(0)):\n'
-    '       - Read visible target X directly off the top ruler and set look_at=[x_norm, y_norm] to center it.\n'
-    '       - Use turn_deg=[yaw_deg, pitch_deg] (+right/-left, +down/-up) compiled from the closed-loop 360-degree ruler.\n'
+    '     * Each frame carries subtle top-edge X/yaw (0.1..0.9 & deg) and left-edge Y (.2..8) ruler ticks:\n'
+    '       - Read visible target [x_norm, y_norm] directly off both rulers for look_at=[x_norm, y_norm].\n'
+    '       - Use turn_deg=[yaw_deg, pitch_deg] (+right/-left, +down/-up) compiled from the calibrated 360/pitch rulers; '
+    'if the view pitches sharply into ceiling or floor, immediately level it with turn_deg=[0, +18] or [0, -18].\n'
     '     * Use top-level move_steps (0.5..15.0, where 1 step ≈ 1 character body-length ≈ 1.5m) instead of guessing raw move_ms: '
     'use 1-2 steps walking (w) near ledges/prompts, and 5-12 steps sprinting (["w","shift"]) across clear hallways, courtyards, '
     'or long staircases so you traverse rapidly without timid micro-steps!\n'
+    '     * DEPTH-GUIDED 3D CORRIDOR STEERING (approach_target=[x, y]) & AUTO-AVOID: when sprinting through stairs, '
+    'corridors, or doorways, set approach_target=[x_norm, y_norm] on your chosen opening — a 4Hz monocular 3D depth pilot '
+    'steers away from close walls/boulders toward the deepest open lane (+/-22 deg bounded) without drifting on stone textures! '
+    'Keep auto_avoid=true (default) on corridors/stairs for automatic depth-guided lateral step-around; set auto_avoid=false '
+    'ONLY on narrow cliff drops.\n'
+    '     * If pitched sharply into ceiling/roof/floor, immediately level via turn_deg=[0, +25] or [0, -25] '
+    '(you may combine turn_deg=[0, +25] directly with scan_360=true to level first and sweep in one round).\n'
+    '     * SPARSE ORB LANDMARK RUNBACK (replay_route=true): if telemetry reports matched_route (ORB landmark graph shortest '
+    'path to target/arena after respawn), immediately set replay_route=true to auto-align and fast-replay verified steps!\n'
     '     * When horizon is already level (sky ~15-45%, walkable ground ~45-60%), keep pitch_deg=0 / camera_dy=0.\n'
     '     * If pitch_warning reports a vertical gimbal pin (UPPER or LOWER), immediately reverse vertical direction.\n'
     '   - CLOSED-LOOP INTERACT ALIGNMENT (stop_on_prompt=true):\n'
@@ -61,16 +71,20 @@ COACH_SYSTEM_INSTRUCTIONS = (
     'FRONT=jar wall, RIGHT=drop-down balcony(loop), LEFT=brazier aisle(unexplored)") and update when an exit is '
     'confirmed as a loop or dead end so you NEVER re-enter verified loops.\n'
     '   - REAL-TIME COMBAT & BOSS FIGHTS:\n'
-    '     * Use review_after_sec=10..18, opening_actions (one-shot lock-on/heal), repeating combos (repeat=true), up to 8 60Hz '
-    'LocalReflex rules, named SubPolicy modes (burst/heal/dark_evade), and up to 6 probe_rois.\n'
-    '     * Never put gate_bar_below on a bar overlapping colored attack flashes, never bind heal to luma_below on HUD bars or '
-    'monochrome white bars, and never put mouse_middle inside repeat=true actions.\n'
+    '     * On the VERY FIRST frame a Boss bar or aggressive enemy appears (or when approaching a known arena), configure:\n'
+    '       (a) probe_rois with verified player_hp & boss_hp pixel Boxes (or pass probe_rois={} during pure exploration to clear stale combat probes),\n'
+    '       (b) 60Hz LocalReflex rules for blue-flash parry (mouse_right) and red-flash dodge (shift) — optionally set active_when_bar_region to boss_hp/player_hp so reflexes stay silently armed during approach and instant-fire within 16ms on enemy entry,\n'
+    '       (c) a priority-10 60Hz heal SubPolicy triggered by bar_below on player_hp (dodge + tap heal key) with return_when="actions_done" or duration_ms>=1400 so healing animations NEVER self-abort early,\n'
+    '       (d) on_wait_stance="defensive" and review_after_sec=8..12 so think-gaps stay protected.\n'
+    '     * Use opening_actions (one-shot lock-on mouse_middle / immediate heal if HP < 55%), repeating combos '
+    '(repeat=true), and up to 6 probe_rois. Never put mouse_middle inside repeat=true actions.\n'
+    '     * Never put gate_bar_below on a bar overlapping colored attack flashes, and never bind heal to luma_below on HUD bars.\n'
     '     * On death/respawn/cutscene/loading, NEVER return status="blocked" — dismiss/wait and keep progressing.\n'
     '2. route="fast_actor_live": ONLY for cursor/menu-driven in-game UI screens (3-6 steps), never 3D movement or combat.\n'
     '3. route="fast_actor_desktop": Regular Windows apps, launchers, browsers, or OS dialogs.\n'
     '\n'
-    'Exact field placement: look_at, turn_deg, move_steps, stop_on_prompt, scan_360, prompt_roi, memory_note, strategy_note, review_after_sec, '
-    'probe_rois are ALL TOP-LEVEL fields (NEVER nest them inside policy!); inside policy use only move, move_ms<=4000, '
+    'Exact field placement: look_at, turn_deg, move_steps, approach_target, auto_avoid, replay_route, stop_on_prompt, scan_360, prompt_roi, memory_note, strategy_note, review_after_sec, '
+    'probe_rois, on_wait_stance are ALL TOP-LEVEL fields (NEVER nest them inside policy!); inside policy use only move, move_ms<=4000, '
     'camera_dx, camera_dy, camera_ms, opening_actions, actions (duration_ms<=2500), repeat, reflexes, modes. Return '
     'status="completed" ONLY when the latest frame visibly proves the goal is achieved, citing concrete visual evidence in goal_evidence.'
 )
@@ -155,13 +169,21 @@ class CoachClient:
         retry_note: str,
         landmark_notes: list[str] | None = None,
         applied_hints: list[str] | None = None,
+        profile_block: str = '',
+        persistent_brief: str = '',
         cancel: Any = None,
     ) -> ComplexPlan:
+        # Place stable per-window profile and persistent playbook in the static prefix to maximize KV-cache hits
+        # and ensure calibrated ROIs / rules are never forgotten on later rounds or after respawn.
         lines = [
             f'Goal: {goal}',
-            f'Round: {round_index}/{max_rounds} | Mode hint: {mode_hint} | Viewport: {viewport[0]}x{viewport[1]}',
             f'Authorized game controls: {", ".join(controls)}',
         ]
+        if profile_block:
+            lines.append(profile_block)
+        if persistent_brief:
+            lines.append('Persistent task playbook (ALWAYS active across rounds):\n' + persistent_brief)
+        lines.append(f'Round: {round_index}/{max_rounds} | Mode hint: {mode_hint} | Viewport: {viewport[0]}x{viewport[1]}')
         if steering_notes:
             lines.append('ONE-SHOT OPERATOR CORRECTION (APPLY THIS ROUND ONLY, HIGHEST PRIORITY):')
             lines.extend(f'  * {note}' for note in steering_notes[-2:])

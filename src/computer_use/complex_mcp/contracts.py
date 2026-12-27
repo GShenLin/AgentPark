@@ -50,6 +50,20 @@ class ComplexPlan(Contract):
         le=15.0,
         description='Optional semantic travel distance in character body-lengths (1 step ≈ 1.5m; 0.5..15.0) compiled into calibrated move_ms based on walk vs sprint (shift) pace ruler.',
     )
+    approach_target: list[float] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=2,
+        description='Optional normalized [x, y] (0.0..1.0) visual landmark/opening to lock onto with 8Hz closed-loop steering while walking/sprinting (eliminates drift on curved stairs/doorways).',
+    )
+    auto_avoid: bool = Field(
+        default=True,
+        description='When true during forward locomotion, automatically performs up to 2 brief 340ms lateral obstacle slides on snag before waking Coach (set false on narrow cliff edges).',
+    )
+    replay_route: bool = Field(
+        default=False,
+        description='When true with route="live_policy" and telemetry reports a matched recorded visual route, fast-replay up to 5 verified breadcrumb steps locally (auto-stops if combat HUD appears).',
+    )
     stop_on_prompt: bool = Field(
         default=False,
         description='When true during non-repeating movement, immediately release WASD and wake Coach within ~30ms when a crisp on-screen interact key badge appears.',
@@ -69,7 +83,11 @@ class ComplexPlan(Contract):
     )
     probe_rois: dict[str, Box] | None = Field(
         default=None,
-        description='Optional up to 6 named screenshot-pixel ROIs (e.g. boss_hp, player_hp, boss_guard, arena) for 5Hz FlightRecorder telemetry.',
+        description='Optional up to 6 named screenshot-pixel ROIs (e.g. boss_hp, player_hp, arena) for 5Hz telemetry. Pass {} to clear stale combat ROIs during exploration.',
+    )
+    on_wait_stance: Literal['keep', 'brake', 'defensive'] = Field(
+        default='keep',
+        description='Input safety stance while waiting for next Coach plan: keep=leave current policy running; brake/defensive=stop advancing & blind combos while keeping 60Hz reflexes/modes armed.',
     )
     fast_actor_goal: str | None = Field(
         default=None,
@@ -104,12 +122,15 @@ class ComplexPlan(Contract):
         if self.turn_deg is not None:
             if not (-180.0 <= float(self.turn_deg[0]) <= 180.0 and -60.0 <= float(self.turn_deg[1]) <= 60.0):
                 raise ValueError('turn_deg must be within yaw [-180, 180] and pitch [-60, 60].')
+        if self.approach_target is not None:
+            if not (0.0 <= float(self.approach_target[0]) <= 1.0 and 0.0 <= float(self.approach_target[1]) <= 1.0):
+                raise ValueError('approach_target coordinates must be normalized in [0.0, 1.0].')
         if self.probe_rois is not None and len(self.probe_rois) > 6:
             raise ValueError('At most 6 probe_rois are allowed.')
         if self.status == 'continue':
-            if self.scan_360 and self.route != 'live_policy':
-                raise ValueError('scan_360=true requires route="live_policy".')
-            if self.route == 'live_policy' and self.policy is None and not self.scan_360:
+            if (self.scan_360 or self.replay_route) and self.route != 'live_policy':
+                raise ValueError('scan_360/replay_route requires route="live_policy".')
+            if self.route == 'live_policy' and self.policy is None and not self.scan_360 and not self.replay_route:
                 raise ValueError('route="live_policy" requires a non-null policy when status="continue".')
             if self.route in ('fast_actor_live', 'fast_actor_desktop') and not (self.fast_actor_goal or '').strip():
                 raise ValueError(f'route="{self.route}" requires a non-empty fast_actor_goal when status="continue".')

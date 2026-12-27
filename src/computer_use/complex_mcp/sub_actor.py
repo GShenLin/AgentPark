@@ -5,12 +5,127 @@ import time
 from typing import Any, Callable
 
 from src.computer_use_settings import ComputerUseSettings
+from ..contracts import ComputerUseError
 from ..fast_actor.loop import FastDesktopActor
 from ..fast_actor.vision_client import OpenAIResponsesFastVisionClient
 from ..human_guard import HumanInterruptToken
+from ..mcp.recorder import AsyncMp4Recorder
+from ..realtime.contracts import LivePolicy
+from ..realtime.flight_recorder import FlightRecorder
 from .coach import resolve_actor_config
 from .contracts import ComplexPlan
+from .live_hold import capture_window_frame_resilient
 from .task_state import ComplexTask
+
+
+def open_live_session(
+    task: ComplexTask,
+    *,
+    target_win: dict[str, Any],
+    cur_cfg: ComputerUseSettings,
+    service: Any,
+    owner: str,
+    resolve_window: Callable[[str], dict[str, Any]],
+    session_factory: Callable[..., Any],
+    calibrator: Any,
+    flight: FlightRecorder | None,
+    recorder: AsyncMp4Recorder | None,
+    cancel: Any,
+) -> tuple[dict[str, Any], Any, FlightRecorder, AsyncMp4Recorder | None]:
+    """Ensure target window is foreground and initialize LiveGameSession, FlightRecorder, and optional MP4 recorder."""
+    if not target_win.get('is_foreground'):
+        service.call('activate_window', owner, {'window': target_win}, cancel)
+        target_win = resolve_window(str(target_win.get('title') or ''))
+    for attempt in range(2):
+        target_win, obs_state, b64, mime, size = capture_window_frame_resilient(
+            service, owner, target_win, cur_cfg, resolve_window, cancel
+        )
+        try:
+            target_win, obs = service.actor_reference(owner, obs_state, cancel)
+            break
+        except ComputerUseError:
+            if attempt >= 1:
+                raise
+            target_win = resolve_window(str(target_win.get('title') or ''))
+    enc_w = min(obs.image_width, cur_cfg.mcp.max_image_width)
+    enc_h = max(1, int(round(obs.image_height * (enc_w / float(max(1, obs.image_width))))))
+    if flight is None:
+        flight = FlightRecorder(
+            (enc_w, enc_h), window_sec=cur_cfg.complex.flight_recorder_sec,
+            max_keyframes=cur_cfg.complex.max_keyframes_per_review,
+            max_encode_width=cur_cfg.mcp.max_image_width, jpeg_quality=cur_cfg.mcp.jpeg_quality,
+        )
+    if task.record_path and recorder is None:
+        recorder = AsyncMp4Recorder(task.record_path, fps=cur_cfg.mcp.default_record_fps, out_width=cur_cfg.mcp.default_record_width)
+
+    def _on_frame(frame: Any) -> None:
+        if recorder is not None:
+            recorder.push_frame(frame)
+        if flight is not None:
+            flight.record_frame(frame)
+
+    live_session = session_factory(
+        service.backend, target_win, obs, frozenset(task.controls), cancel,
+        on_frame=_on_frame, max_encode_width=cur_cfg.mcp.max_image_width, jpeg_quality=cur_cfg.mcp.jpeg_quality,
+    )
+    live_session.start()
+    set_ruler = getattr(live_session, 'set_ruler_hfov_deg', None)
+    if callable(set_ruler):
+        set_ruler(calibrator.est_hfov_deg)
+    if b64:
+        with task.state_cond:
+            task.latest_b64, task.latest_mime, task.latest_size = b64, mime, size
+            task.state_cond.notify_all()
+    return target_win, live_session, flight, recorder
+
+
+def verify_plan_completion(
+    task: ComplexTask,
+    *,
+    plan: ComplexPlan,
+    goal_now: str,
+    coach: Any,
+    live_session: Any,
+    last_seq: int,
+    win: dict[str, Any],
+    cur_cfg: ComputerUseSettings,
+    service: Any,
+    owner: str,
+    resolve_window: Callable[[str], dict[str, Any]],
+    cur_b64: str,
+    cur_mime: str,
+    cur_size: tuple[int, int],
+    cancel: Any,
+) -> tuple[bool, bool, int, dict[str, Any], str]:
+    """Capture a fresh post-settle frame and run independent goal verification.
+
+    Returns (stopped_early, achieved, next_last_seq, next_win, reason).
+    """
+    if live_session is not None:
+        live_session.apply_policy(LivePolicy())
+    if task.stop_event.wait(0.45):
+        return True, False, last_seq, win, ''
+    if live_session is not None:
+        vview = live_session.wait_for_frame(after_seq=last_seq, timeout_sec=2.0)
+        last_seq = vview.seq
+        vb64, vmime, vsize = vview.b64_data, vview.mime_type, (vview.width, vview.height)
+    else:
+        win, _, vb64, vmime, vsize = capture_window_frame_resilient(
+            service, owner, win, cur_cfg, resolve_window, cancel
+        )
+    with task.state_cond:
+        if vb64:
+            task.latest_b64, task.latest_mime, task.latest_size = vb64, vmime, vsize
+    verify_imgs = [(f'verify_frame ({vsize[0]}x{vsize[1]})', vmime, vb64)] if vb64 else []
+    if cur_b64 and cur_b64 != vb64:
+        verify_imgs.insert(0, (f'claim_frame ({cur_size[0]}x{cur_size[1]})', cur_mime, cur_b64))
+    check = coach.verify_goal(
+        goal=goal_now,
+        claim=f'{plan.diagnosis} ({plan.goal_evidence or ""})',
+        images=verify_imgs,
+        cancel=cancel,
+    )
+    return False, bool(check.achieved), last_seq, win, str(check.reason or '')
 
 
 def run_fast_actor_subphase(

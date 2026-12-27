@@ -1,9 +1,13 @@
 """Line-delimited JSON-RPC 2.0 Stdio MCP server for Computer Use Complex Mode."""
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 from pathlib import Path
 import sys
+import threading
+import time
 from typing import Any, TextIO
 
 from src.computer_use_settings import ComputerUseComplexSettings, load_computer_use_settings
@@ -39,6 +43,26 @@ def build_computer_use_complex_stdio_mcp_config(
         'cwd': root,
         'env': env,
     }
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return True
+    if sys.platform == 'win32':
+        SYNCHRONIZE = 0x00100000
+        handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+        if not handle:
+            return False
+        try:
+            # WAIT_TIMEOUT (0x102) means process is still running; WAIT_OBJECT_0 (0) means exited.
+            return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x00000102
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 class ComputerUseComplexStdioMcpServer:
@@ -132,13 +156,31 @@ class ComputerUseComplexStdioMcpServer:
         reply = self.handle_message(parsed)
         return json.dumps(reply, ensure_ascii=False) if reply is not None else None
 
+    def _start_parent_watchdog(self, stop_event: threading.Event) -> None:
+        parent_pid = os.getppid()
+        if parent_pid <= 1:
+            return
+
+        def _watch() -> None:
+            while not stop_event.wait(2.0):
+                if not _is_pid_alive(parent_pid):
+                    try:
+                        self.runner.close_all()
+                    finally:
+                        os._exit(0)
+
+        threading.Thread(target=_watch, name='cu-mcp-parent-watchdog', daemon=True).start()
+
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+        watch_stop = threading.Event()
         if stdin is None and hasattr(sys.stdin, 'reconfigure'):
             sys.stdin.reconfigure(encoding='utf-8')
         if stdout is None and hasattr(sys.stdout, 'reconfigure'):
             sys.stdout.reconfigure(encoding='utf-8', newline='\n')
         if stdin is None and stdout is None and hasattr(sys.stderr, 'reconfigure'):
             sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+        if stdin is None:
+            self._start_parent_watchdog(watch_stop)
         in_stream = stdin or sys.stdin
         out_stream = stdout or sys.stdout
         try:
@@ -148,6 +190,7 @@ class ComputerUseComplexStdioMcpServer:
                     out_stream.write(reply + '\n')
                     out_stream.flush()
         finally:
+            watch_stop.set()
             self.runner.close_all()
         return 0
 

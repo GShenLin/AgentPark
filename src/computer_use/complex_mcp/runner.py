@@ -17,6 +17,7 @@ from ..runtime import get_service
 from .coach import CoachClient
 from .executor import execute_complex_task
 from .task_state import ComplexTask, image_result, snapshot_task, text_result
+from .window_profile import WindowProfileStore
 
 _SAFE_LIVE_CONTROLS: frozenset[str] = frozenset(c for c in LIVE_ALL_CONTROLS if c not in ('esc', 'tab'))
 
@@ -105,6 +106,8 @@ class ComplexTaskRunner:
             raise ComputerUseError('cu_complex_start requires a non-empty goal.')
         window_hint = str(args.get('window_hint') or '').strip()
         hint = str(args.get('hint') or '').strip()
+        playbook = str(args.get('playbook') or '').strip()
+        profile_arg = args.get('profile') if isinstance(args.get('profile'), dict) else None
         mode_hint = str(args.get('mode') or 'auto').strip() or 'auto'
         restart = bool(args.get('restart', False))
         req_task_id = str(args.get('task_id') or '').strip()
@@ -112,6 +115,12 @@ class ComplexTaskRunner:
         cfg = self.settings()
         win = self._resolve_window(window_hint)
         controls = self._allowed_controls(args.get('controls'), cfg)
+        if profile_arg:
+            WindowProfileStore(str(win.get('title') or win.get('id') or '')).merge_profile(
+                controls_map=profile_arg.get('controls_map') if isinstance(profile_arg.get('controls_map'), dict) else None,
+                hud_rois=profile_arg.get('hud_rois') if isinstance(profile_arg.get('hud_rois'), dict) else None,
+                notes=profile_arg.get('notes') if isinstance(profile_arg.get('notes'), list) else None,
+            )
 
         with self._lock:
             existing = self._tasks.get(req_task_id) if req_task_id else self._tasks.get(self._active_task_id)
@@ -128,6 +137,9 @@ class ComplexTaskRunner:
                 if goal_changed:
                     note_parts.append(f'Updated goal: {goal}')
                     existing.goal = goal
+                if playbook:
+                    existing.persistent_brief = playbook[:2400]
+                    note_parts.append('Updated persistent playbook.')
                 if hint:
                     note_parts.append(f'Correction hint: {hint}')
                 if not note_parts:
@@ -153,6 +165,53 @@ class ComplexTaskRunner:
             payload, b64, mime = snapshot_task(existing, action='updated')
             return image_result(payload, b64, mime) if b64 else text_result(payload)
 
+        # Seamlessly resume a task that stopped at max_rounds when restart=False, preserving playbook & memory.
+        if (
+            not restart
+            and existing is not None
+            and existing.state == 'stopped'
+            and (req_task_id == existing.task_id or existing.window_id == win.get('id'))
+            and (existing.thread is None or not existing.thread.is_alive())
+        ):
+            with existing.state_cond:
+                existing.goal = goal
+                if playbook:
+                    existing.persistent_brief = playbook[:2400]
+                elif hint and not existing.persistent_brief:
+                    existing.persistent_brief = hint[:2400]
+                if hint:
+                    existing.pending_hints = [f'Resume hint: {hint}']
+                existing.controls = controls
+                existing.stop_event.clear()
+                existing.wake_event.clear()
+                existing.state = 'running'
+                existing.revision += 1
+                existing.max_rounds = existing.round + cfg.complex.max_rounds
+                existing.updated_at = time.monotonic()
+                existing.diagnosis = 'Resuming Complex Mode task with preserved memory.'
+                existing.state_cond.notify_all()
+            thread = threading.Thread(
+                target=execute_complex_task,
+                args=(existing,),
+                kwargs={
+                    'service': self._svc(),
+                    'owner': self._owner,
+                    'resolve_window': self._resolve_window,
+                    'settings_loader': self._settings_loader,
+                    'session_factory': self._session_factory,
+                    'coach_factory': self._coach_factory,
+                    'actor_runner': self._actor_runner,
+                },
+                name=f'cu-complex-{existing.task_id}',
+                daemon=True,
+            )
+            existing.thread = thread
+            thread.start()
+            with existing.state_cond:
+                existing.state_cond.wait_for(lambda: bool(existing.latest_b64) or existing.state != 'running', timeout=0.35)
+            payload, b64, mime = snapshot_task(existing, action='resumed')
+            return image_result(payload, b64, mime) if b64 else text_result(payload)
+
         if existing is not None and existing.state == 'running':
             self._stop_task_sync(existing)
 
@@ -170,6 +229,7 @@ class ComplexTaskRunner:
             controls=controls,
             record_path=record_path,
             max_rounds=cfg.complex.max_rounds,
+            persistent_brief=playbook[:2400] if playbook else '',
             pending_hints=[f'Initial hint: {hint}'] if hint else [],
         )
         with self._lock:

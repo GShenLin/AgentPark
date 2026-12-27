@@ -61,7 +61,11 @@ def test_external_and_control_tools_use_override_without_changing_execution(sett
         tools.register_external_tool(declaration, callback)
         assert tools.function_map[name] is callback
         assert declaration["function"]["description"] == "From external tool"
-    assert description(tools, name) == "Custom instructions"
+        assert description(tools, name) == "Custom instructions"
+    else:
+        assert tools.deferred_declarations[name]["function"]["description"] == "Custom instructions"
+        assert tools.promote_deferred_tools([name]) == [name]
+        assert description(tools, name) == "Custom instructions"
 
 
 def test_skill_registration_keeps_the_original_run_snapshot(settings):

@@ -91,6 +91,11 @@ def test_agent_node_disables_user_interaction_when_explicitly_non_interactive(mo
 
         def Send(self, **_kwargs):
             captured["tools"] = set(self.tools.function_map.keys())
+            captured["declared_tools"] = {
+                item["function"]["name"]
+                for item in self.tools.tool_declarations
+                if isinstance(item, dict) and isinstance(item.get("function"), dict)
+            }
             captured["skills"] = list(getattr(self, "_agentpark_deferred_skills", ()))
             captured["messages"] = list(self.messages)
             return "ok"
@@ -105,6 +110,7 @@ def test_agent_node_disables_user_interaction_when_explicitly_non_interactive(mo
         "get_provider_config",
         lambda _self, _provider_id: {"type": "openai", "responsesApi": True, "supportmode": ["chat"], "model": ["gpt-test"]},
     )
+    monkeypatch.setattr(agent_node_module, "prepare_node_memory", lambda *_args, **_kwargs: None)
 
     result = agent_node_module.Node().on_input(
         "hello",
@@ -120,6 +126,21 @@ def test_agent_node_disables_user_interaction_when_explicitly_non_interactive(mo
     assert str(result.get("display") or "") == "ok"
     assert "ask_user" not in captured["tools"]
     assert "tips" not in captured["tools"]
+    assert "activate_skill" not in captured["tools"]
+    assert "list_skill_resources" not in captured["tools"]
+    assert captured["declared_tools"] == {
+        "apply_patch",
+        "execute_console_command",
+        "read_file",
+        "rg_search_text",
+        "rg_list_files",
+        "update_plan",
+        "view_image",
+        "start_console_session",
+        "read_console_session",
+        "wait_console_session",
+        "stop_console_session",
+    }
     assert all("user-interaction" not in str(m.get("content") or "") for m in captured["messages"])
 
 

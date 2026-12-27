@@ -61,25 +61,25 @@ def test_skill_changes_preserve_unique_base_and_memory_tools(tmp_path, activatio
     agent = make_agent(tmp_path, definitions, base_tools=("skill_resource_tools",))
     base_declarations = list(agent.tools.tool_declarations)
     base_functions = dict(agent.tools.function_map)
-    assert len(base_declarations) == 7
+    assert len(base_declarations) == 4
 
     def assert_registry(target, expected_count):
         names = [d["function"]["name"] for d in target.tools.tool_declarations]
         assert len(names) == len(set(names)) == expected_count
-        assert set(names) == set(target.tools.function_map)
-        assert target.tools.tool_declarations[:7] == base_declarations
+        assert set(names) | set(target.tools.deferred_declarations) == set(target.tools.function_map)
+        assert target.tools.tool_declarations[:4] == base_declarations
         for name, function in base_functions.items():
             assert target.tools.function_map[name] is function
 
     for _ in range(2):
         assert change(agent, "node-memory")["status"] == "success"
-        assert_registry(agent, 11)
+        assert_registry(agent, 8)
         assert change(agent, "node-memory")["already_active"] is True
-        assert_registry(agent, 11)
+        assert_registry(agent, 8)
         restored = make_agent(tmp_path, definitions, base_tools=("skill_resource_tools",))
-        assert_registry(restored, 11 if activation_scope == "conversation" else 7)
+        assert_registry(restored, 8 if activation_scope == "conversation" else 4)
         assert change(agent, "node-memory", False)["status"] == "success"
-        assert_registry(agent, 7)
+        assert_registry(agent, 4)
         assert agent.tools.tool_declarations == base_declarations
         assert agent.tools.function_map == base_functions
 
