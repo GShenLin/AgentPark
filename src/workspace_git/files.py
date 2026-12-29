@@ -87,9 +87,14 @@ def _diff_indicates_binary(patch: str) -> bool:
     return False
 
 
-def read_repo_file(workspace_path: Path, rel_path: str) -> GitFileContentResponse:
-    repo_root = require_repo_root(workspace_path)
-    normalized, target = validate_repo_relative_path(repo_root, rel_path)
+def read_repo_file(
+    workspace_path: Path,
+    rel_path: str,
+    *,
+    repo_root: Path | None = None,
+) -> GitFileContentResponse:
+    root = repo_root if repo_root is not None else require_repo_root(workspace_path)
+    normalized, target = validate_repo_relative_path(root, rel_path)
     if not target.exists() or not target.is_file():
         raise GitWorkspaceError(f"File does not exist: {normalized}")
     if target.stat().st_size > MAX_EDIT_BYTES:
@@ -116,13 +121,16 @@ def write_repo_file(
     rel_path: str,
     content: str,
     expected_sha256: str,
+    *,
+    repo_root: Path | None = None,
+    before_write=None,
 ) -> GitFileContentResponse:
-    repo_root = require_repo_root(workspace_path)
-    normalized, target = validate_repo_relative_path(repo_root, rel_path)
+    root = repo_root if repo_root is not None else require_repo_root(workspace_path)
+    normalized, target = validate_repo_relative_path(root, rel_path)
     if not expected_sha256:
         raise GitWorkspaceError("expected_sha256 is required to save file safely.")
 
-    with repo_operation_lock(repo_root):
+    with repo_operation_lock(root):
         if not target.exists() or not target.is_file():
             raise GitConflictError(f"File no longer exists on disk: {normalized}")
         current_raw = target.read_bytes()
@@ -137,6 +145,8 @@ def write_repo_file(
         if len(encoded_bytes) > MAX_EDIT_BYTES:
             raise GitWorkspaceError(f"Content exceeds the {MAX_EDIT_BYTES // 1024}KB inline editor limit.")
 
+        if before_write is not None:
+            before_write(root, normalized, target)
         atomic_write_bytes(target, encoded_bytes)
         new_sha = hashlib.sha256(encoded_bytes).hexdigest()
 

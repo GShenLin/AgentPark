@@ -1,3 +1,49 @@
+.git-vcs-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+
+.git-vcs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 6px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.git-vcs-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.git-vcs-btn.is-active {
+  background: color-mix(in srgb, var(--accent-blue, #3b82f6) 22%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.git-vcs-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.git-vcs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+}
+
 .git-section-toggle {
   flex: none;
   display: flex;

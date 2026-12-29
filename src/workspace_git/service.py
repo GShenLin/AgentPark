@@ -18,11 +18,101 @@ from .contracts import (
 from .files import get_diff, read_repo_file, write_repo_file
 from .history import get_commit_detail, get_commit_file_diff, get_history
 from .paths import require_repo_root, resolve_git_dir, resolve_repo_root, validate_repo_relative_path
+from .perforce_service import (
+    get_perforce_commit_detail,
+    get_perforce_commit_diff,
+    get_perforce_diff,
+    get_perforce_history,
+    get_perforce_status,
+    perforce_revert_file,
+    perforce_stage_files,
+    perforce_submit_changes,
+    perforce_sync,
+    read_perforce_file,
+    write_perforce_file,
+)
 from .runner import repo_operation_lock, run_git, run_git_network, run_git_raw
 from .status_parser import parse_porcelain_v2_z
+from .svn_service import (
+    get_svn_commit_detail,
+    get_svn_commit_diff,
+    get_svn_diff,
+    get_svn_history,
+    get_svn_status,
+    read_svn_file,
+    svn_add_files,
+    svn_commit_changes,
+    svn_revert_file,
+    svn_update,
+    write_svn_file,
+)
+from .vcs_detect import resolve_vcs_provider
 
 
 NETWORK_TIMEOUT_SECONDS = 90.0
+
+
+def _attach_vcs_meta(data: dict[str, Any], vcs: str, available: list[str]) -> dict[str, Any]:
+    if isinstance(data.get("status"), dict):
+        data["status"] = {**data["status"], "vcs": vcs, "available_vcs": available}
+    if "is_repo" in data:
+        data = {**data, "vcs": vcs, "available_vcs": available}
+    return data
+
+
+def _execute_svn_operation(root: Path, request: GitOperationRequest) -> dict[str, Any]:
+    action = request.action
+    if action == "status":
+        return get_svn_status(root).model_dump()
+    if action == "diff":
+        return get_svn_diff(root, request.path, request.scope).model_dump()
+    if action == "history":
+        return get_svn_history(root, limit=request.limit, skip=request.skip).model_dump()
+    if action == "commit_detail":
+        return get_svn_commit_detail(root, request.commit).model_dump()
+    if action == "commit_diff":
+        return get_svn_commit_diff(root, request.commit, request.path).model_dump()
+    if action == "stage":
+        return svn_add_files(root, request.paths, all_files=request.all).model_dump()
+    if action == "discard":
+        return svn_revert_file(root, request.path, request.scope).model_dump()
+    if action == "commit":
+        return svn_commit_changes(root, request.message).model_dump()
+    if action == "pull":
+        return svn_update(root).model_dump()
+    if action == "read_file":
+        return read_svn_file(root, request.path).model_dump()
+    if action == "write_file":
+        return write_svn_file(root, request.path, request.content, request.expected_sha256).model_dump()
+    raise GitWorkspaceError(f"Unsupported SVN action: {action}")
+
+
+def _execute_perforce_operation(root: Path, request: GitOperationRequest) -> dict[str, Any]:
+    action = request.action
+    cfg = request.p4_config
+    if action == "status":
+        return get_perforce_status(root, cfg).model_dump()
+    if action == "diff":
+        return get_perforce_diff(root, request.path, request.scope, cfg).model_dump()
+    if action == "history":
+        return get_perforce_history(root, limit=request.limit, skip=request.skip, p4_config=cfg).model_dump()
+    if action == "commit_detail":
+        return get_perforce_commit_detail(root, request.commit, cfg).model_dump()
+    if action == "commit_diff":
+        return get_perforce_commit_diff(root, request.commit, request.path, request.original_path, cfg).model_dump()
+    if action == "stage":
+        return perforce_stage_files(root, request.paths, all_files=request.all, p4_config=cfg).model_dump()
+    if action == "discard":
+        return perforce_revert_file(root, request.path, request.scope, cfg).model_dump()
+    if action == "commit":
+        return perforce_submit_changes(root, request.message, cfg).model_dump()
+    if action == "pull":
+        return perforce_sync(root, cfg).model_dump()
+    if action == "read_file":
+        return read_perforce_file(root, request.path, cfg).model_dump()
+    if action == "write_file":
+        return write_perforce_file(root, request.path, request.content, request.expected_sha256, cfg).model_dump()
+    raise GitWorkspaceError(f"Unsupported Perforce action: {action}")
 
 
 def execute_git_operation(workspace_path: str | Path, request: GitOperationRequest) -> dict[str, Any]:
@@ -30,9 +120,15 @@ def execute_git_operation(workspace_path: str | Path, request: GitOperationReque
     if not root.exists() or not root.is_dir():
         raise GitWorkspaceError(f"Workspace directory does not exist: {workspace_path}")
 
+    vcs, available = resolve_vcs_provider(root, request.vcs, request.p4_config)
+    if vcs == "svn":
+        return _attach_vcs_meta(_execute_svn_operation(root, request), vcs, available)
+    if vcs == "perforce":
+        return _attach_vcs_meta(_execute_perforce_operation(root, request), vcs, available)
+
     action = request.action
     if action == "status":
-        return get_status(root).model_dump()
+        return _attach_vcs_meta(get_status(root).model_dump(), vcs, available)
     if action == "diff":
         return get_diff(root, request.path, request.scope).model_dump()
     if action == "history":
@@ -42,21 +138,21 @@ def execute_git_operation(workspace_path: str | Path, request: GitOperationReque
     if action == "commit_diff":
         return get_commit_file_diff(root, request.commit, request.path, request.original_path).model_dump()
     if action == "stage":
-        return stage_files(root, request.paths, all_files=request.all).model_dump()
+        return _attach_vcs_meta(stage_files(root, request.paths, all_files=request.all).model_dump(), vcs, available)
     if action == "unstage":
-        return unstage_files(root, request.paths, all_files=request.all).model_dump()
+        return _attach_vcs_meta(unstage_files(root, request.paths, all_files=request.all).model_dump(), vcs, available)
     if action == "discard":
-        return discard_file(root, request.path, request.scope).model_dump()
+        return _attach_vcs_meta(discard_file(root, request.path, request.scope).model_dump(), vcs, available)
     if action == "commit":
-        return commit_changes(root, request.message).model_dump()
+        return _attach_vcs_meta(commit_changes(root, request.message).model_dump(), vcs, available)
     if action == "fetch":
-        return fetch_remote(root).model_dump()
+        return _attach_vcs_meta(fetch_remote(root).model_dump(), vcs, available)
     if action == "pull":
-        return pull_remote(root).model_dump()
+        return _attach_vcs_meta(pull_remote(root).model_dump(), vcs, available)
     if action == "push":
-        return push_remote(root).model_dump()
+        return _attach_vcs_meta(push_remote(root).model_dump(), vcs, available)
     if action == "set_remote_url":
-        return set_remote_url(root, request.remote_name, request.remote_url).model_dump()
+        return _attach_vcs_meta(set_remote_url(root, request.remote_name, request.remote_url).model_dump(), vcs, available)
     if action == "read_file":
         return read_repo_file(root, request.path).model_dump()
     if action == "write_file":

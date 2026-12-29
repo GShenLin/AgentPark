@@ -22,10 +22,10 @@ from src.workspace_git import (
     execute_git_operation,
     unwrap_git_envelope,
 )
-from src.workspace_git.contracts import GitDiffScope
+from src.workspace_git.contracts import GitDiffScope, PerforceConnectionConfig, VcsProvider
 
 from .service_host import HostBoundService
-from .shared import _read_json_dict
+from .shared import _read_json_dict, _write_json_dict
 
 
 SUPPORTED_GIT_NODE_TYPES = frozenset({"agent_node", "codex_node", "claude_node", "acp_agent_node"})
@@ -38,12 +38,14 @@ class GitFileWriteBody(BaseModel):
     path: str
     content: str
     expected_sha256: str
+    vcs: VcsProvider = "auto"
 
 
 class GitActionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: str
+    vcs: VcsProvider = "auto"
     path: str = ""
     paths: list[str] = Field(default_factory=list)
     scope: GitDiffScope = "unstaged"
@@ -51,6 +53,30 @@ class GitActionBody(BaseModel):
     message: str = ""
     remote_name: str = ""
     remote_url: str = ""
+    p4_config: PerforceConnectionConfig | None = None
+
+
+def _read_saved_p4_config(config: dict) -> PerforceConnectionConfig | None:
+    raw = config.get("p4_config")
+    if not isinstance(raw, dict):
+        return None
+    cleaned = PerforceConnectionConfig(
+        p4port=str(raw.get("p4port") or "").strip(),
+        p4user=str(raw.get("p4user") or "").strip(),
+        p4client=str(raw.get("p4client") or "").strip(),
+    )
+    if not (cleaned.p4port or cleaned.p4user or cleaned.p4client):
+        return None
+    return cleaned
+
+
+def _validate_p4_field(value: str, label: str) -> str:
+    cleaned = str(value or "").strip()
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise HTTPException(422, f"{label} cannot contain line breaks.")
+    if cleaned.startswith("-"):
+        raise HTTPException(422, f"{label} cannot start with '-'.")
+    return cleaned
 
 
 class NodeGitApi(HostBoundService):
@@ -84,6 +110,10 @@ class NodeGitApi(HostBoundService):
         git_request: GitOperationRequest,
     ) -> tuple[dict, dict, bool]:
         path, config, agent = self._resolve_node_context(node_id, graph_id, request)
+        if git_request.p4_config is None:
+            saved_p4 = _read_saved_p4_config(config)
+            if saved_p4 is not None:
+                git_request = git_request.model_copy(update={"p4_config": saved_p4})
         try:
             agent.config["working_path"] = resolve_agent_configured_working_path(agent)
             target = remote_workspace_target(agent, "read_file")
@@ -130,12 +160,19 @@ class NodeGitApi(HostBoundService):
         except (OSError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    def get_node_git_status(self, node_id: str, graph_id: str = "", request: Request = None):
+    def get_node_git_status(
+        self,
+        node_id: str,
+        graph_id: str = "",
+        vcs: VcsProvider = Query(default="auto"),
+        request: Request = None,
+    ):
         data, config, is_remote = self._dispatch(
-            node_id, graph_id, request, GitOperationRequest(action="status")
+            node_id, graph_id, request, GitOperationRequest(action="status", vcs=vcs)
         )
         return {
             **data,
+            "p4_config": (_read_saved_p4_config(config) or PerforceConnectionConfig()).model_dump(),
             "remote_enabled": is_remote,
             "remote_worker_id": str(config.get("remote_worker_id") or "") if is_remote else "",
             "node_working": str(config.get("state") or "") == "working",
@@ -146,6 +183,7 @@ class NodeGitApi(HostBoundService):
         node_id: str,
         path: str = Query(...),
         scope: GitDiffScope = Query(default="unstaged"),
+        vcs: VcsProvider = Query(default="auto"),
         graph_id: str = "",
         request: Request = None,
     ):
@@ -153,7 +191,7 @@ class NodeGitApi(HostBoundService):
             node_id,
             graph_id,
             request,
-            GitOperationRequest(action="diff", path=path, scope=scope),
+            GitOperationRequest(action="diff", vcs=vcs, path=path, scope=scope),
         )
         return data
 
@@ -162,6 +200,7 @@ class NodeGitApi(HostBoundService):
         node_id: str,
         limit: int = Query(default=80, ge=1, le=200),
         skip: int = Query(default=0, ge=0),
+        vcs: VcsProvider = Query(default="auto"),
         graph_id: str = "",
         request: Request = None,
     ):
@@ -169,7 +208,7 @@ class NodeGitApi(HostBoundService):
             node_id,
             graph_id,
             request,
-            GitOperationRequest(action="history", limit=limit, skip=skip),
+            GitOperationRequest(action="history", vcs=vcs, limit=limit, skip=skip),
         )
         return data
 
@@ -177,6 +216,7 @@ class NodeGitApi(HostBoundService):
         self,
         node_id: str,
         commit: str = Query(...),
+        vcs: VcsProvider = Query(default="auto"),
         graph_id: str = "",
         request: Request = None,
     ):
@@ -184,7 +224,7 @@ class NodeGitApi(HostBoundService):
             node_id,
             graph_id,
             request,
-            GitOperationRequest(action="commit_detail", commit=commit),
+            GitOperationRequest(action="commit_detail", vcs=vcs, commit=commit),
         )
         return data
 
@@ -194,36 +234,7 @@ class NodeGitApi(HostBoundService):
         commit: str = Query(...),
         path: str = Query(...),
         original_path: str = Query(default=""),
-        graph_id: str = "",
-        request: Request = None,
-    ):
-        data, _, _ = self._dispatch(
-            node_id,
-            graph_id,
-            request,
-            GitOperationRequest(action="commit_diff", commit=commit, path=path, original_path=original_path),
-        )
-        return data
-
-    def read_node_git_file(
-        self,
-        node_id: str,
-        path: str = Query(...),
-        graph_id: str = "",
-        request: Request = None,
-    ):
-        data, _, _ = self._dispatch(
-            node_id,
-            graph_id,
-            request,
-            GitOperationRequest(action="read_file", path=path),
-        )
-        return data
-
-    def write_node_git_file(
-        self,
-        node_id: str,
-        body: GitFileWriteBody,
+        vcs: VcsProvider = Query(default="auto"),
         graph_id: str = "",
         request: Request = None,
     ):
@@ -232,7 +243,47 @@ class NodeGitApi(HostBoundService):
             graph_id,
             request,
             GitOperationRequest(
+                action="commit_diff",
+                vcs=vcs,
+                commit=commit,
+                path=path,
+                original_path=original_path,
+            ),
+        )
+        return data
+
+    def read_node_git_file(
+        self,
+        node_id: str,
+        path: str = Query(...),
+        vcs: VcsProvider = Query(default="auto"),
+        graph_id: str = "",
+        request: Request = None,
+    ):
+        data, _, _ = self._dispatch(
+            node_id,
+            graph_id,
+            request,
+            GitOperationRequest(action="read_file", vcs=vcs, path=path),
+        )
+        return data
+
+    def write_node_git_file(
+        self,
+        node_id: str,
+        body: GitFileWriteBody,
+        vcs: VcsProvider = Query(default="auto"),
+        graph_id: str = "",
+        request: Request = None,
+    ):
+        effective_vcs = body.vcs if body.vcs != "auto" else vcs
+        data, _, _ = self._dispatch(
+            node_id,
+            graph_id,
+            request,
+            GitOperationRequest(
                 action="write_file",
+                vcs=effective_vcs,
                 path=body.path,
                 content=body.content,
                 expected_sha256=body.expected_sha256,
@@ -244,14 +295,40 @@ class NodeGitApi(HostBoundService):
         self,
         node_id: str,
         body: GitActionBody,
+        vcs: VcsProvider = Query(default="auto"),
         graph_id: str = "",
         request: Request = None,
     ):
+        effective_vcs = body.vcs if body.vcs != "auto" else vcs
+        if body.action == "set_p4_config":
+            path, config, _ = self._resolve_node_context(node_id, graph_id, request)
+            incoming = body.p4_config or PerforceConnectionConfig()
+            cleaned = PerforceConnectionConfig(
+                p4port=_validate_p4_field(incoming.p4port, "P4PORT"),
+                p4user=_validate_p4_field(incoming.p4user, "P4USER"),
+                p4client=_validate_p4_field(incoming.p4client, "P4CLIENT"),
+            )
+            if cleaned.p4port or cleaned.p4user or cleaned.p4client:
+                config["p4_config"] = cleaned.model_dump()
+            else:
+                config.pop("p4_config", None)
+            _write_json_dict(path, config)
+            status = self.get_node_git_status(node_id, graph_id=graph_id, vcs="perforce", request=request)
+            return {
+                "ok": True,
+                "action": "set_p4_config",
+                "summary": "Perforce connection settings updated.",
+                "stdout": "",
+                "stderr": "",
+                "status": status,
+            }
+
         allowed = {"stage", "unstage", "discard", "commit", "fetch", "pull", "push", "set_remote_url"}
         if body.action not in allowed:
-            raise HTTPException(422, f"Unsupported Git action: {body.action}")
+            raise HTTPException(422, f"Unsupported VCS action: {body.action}")
         git_request = GitOperationRequest(
             action=body.action,
+            vcs=effective_vcs,
             path=body.path,
             paths=body.paths,
             scope=body.scope,
@@ -259,11 +336,13 @@ class NodeGitApi(HostBoundService):
             message=body.message,
             remote_name=body.remote_name,
             remote_url=body.remote_url,
+            p4_config=body.p4_config,
         )
         data, config, is_remote = self._dispatch(node_id, graph_id, request, git_request)
         if isinstance(data.get("status"), dict):
             data["status"] = {
                 **data["status"],
+                "p4_config": (_read_saved_p4_config(config) or PerforceConnectionConfig()).model_dump(),
                 "remote_enabled": is_remote,
                 "remote_worker_id": str(config.get("remote_worker_id") or "") if is_remote else "",
                 "node_working": str(config.get("state") or "") == "working",

@@ -7,6 +7,9 @@ import {
   type GitDiffResponse,
   type GitHistoryCommit,
   type GitStatusResponse,
+  type PerforceConnectionConfig,
+  type ResolvedVcsProvider,
+  type VcsProvider,
 } from '../../api/git'
 import { appErrorMessage } from '../../appErrorMessage'
 import { t } from '../../i18n'
@@ -18,6 +21,7 @@ import GitConfirmOverlay, { type GitPendingConfirm } from './GitConfirmOverlay.v
 import GitDiffEditorPane from './GitDiffEditorPane.vue'
 import GitFileListPane from './GitFileListPane.vue'
 import GitHistoryPane from './GitHistoryPane.vue'
+import GitP4ConfigOverlay from './GitP4ConfigOverlay.vue'
 import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
 import type { GitFileSelection } from './types'
 import { useGitHistory } from './useGitHistory'
@@ -53,9 +57,45 @@ const diffEditorRef = ref<InstanceType<typeof GitDiffEditorPane> | null>(null)
 const pendingConfirm = ref<GitPendingConfirm | null>(null)
 const remoteUrlDialogOpen = ref(false)
 const remoteUrlError = ref('')
+const p4ConfigDialogOpen = ref(false)
+const p4ConfigError = ref('')
 const historyExpanded = ref(true)
 const sideChatRequest = ref<SelectionSideChatRequest | null>(null)
 let sideChatNonce = 0
+
+const VCS_OPTIONS: ResolvedVcsProvider[] = ['git', 'svn', 'perforce']
+
+function vcsStorageKey(graphId: string, nodeId: string): string {
+  return `agentpark:vcs-provider:${graphId}:${nodeId}`
+}
+
+function readSavedVcs(graphId: string, nodeId: string): VcsProvider {
+  if (typeof window === 'undefined') return 'auto'
+  try {
+    const raw = window.localStorage.getItem(vcsStorageKey(graphId, nodeId))
+    if (raw === 'git' || raw === 'svn' || raw === 'perforce') return raw
+  } catch {
+    // Storage is optional.
+  }
+  return 'auto'
+}
+
+function saveSelectedVcs(graphId: string, nodeId: string, vcs: ResolvedVcsProvider) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(vcsStorageKey(graphId, nodeId), vcs)
+  } catch {
+    // Storage is optional.
+  }
+}
+
+const requestedVcs = ref<VcsProvider>(readSavedVcs(props.graphId, props.nodeId))
+const activeVcs = computed<ResolvedVcsProvider>(() => {
+  if (status.value?.vcs) return status.value.vcs
+  if (requestedVcs.value !== 'auto') return requestedVcs.value
+  return 'git'
+})
+const availableVcs = computed<ResolvedVcsProvider[]>(() => status.value?.available_vcs ?? [])
 
 provide(SelectionSideChatOpenKey, request => {
   sideChatRequest.value = { ...request, nonce: ++sideChatNonce }
@@ -64,6 +104,7 @@ provide(SelectionSideChatOpenKey, request => {
 const history = useGitHistory({
   nodeId: () => props.nodeId,
   graphId: () => props.graphId,
+  vcs: () => activeVcs.value,
 })
 const inspectingCommit = computed(() => Boolean(history.selectedCommitHash.value))
 
@@ -71,9 +112,35 @@ let diffRequestVersion = 0
 
 const isWorking = computed(() => status.value?.node_working === true)
 const isRemote = computed(() => status.value?.remote_enabled === true)
+const dialogTitle = computed(() => {
+  if (activeVcs.value === 'svn') return t('git.dialogTitleSvn')
+  if (activeVcs.value === 'perforce') return t('git.dialogTitlePerforce')
+  return t('git.dialogTitle')
+})
 const branchLabel = computed(() => {
   if (!status.value?.is_repo) return ''
+  if (activeVcs.value === 'svn') {
+    const rev = status.value.remote_name
+    return rev ? `${status.value.branch || 'SVN'} · ${rev}` : (status.value.branch || 'SVN')
+  }
+  if (activeVcs.value === 'perforce') {
+    return status.value.branch || status.value.remote_name || 'Perforce'
+  }
   return status.value.branch || '(HEAD)'
+})
+const emptyRepoTitle = computed(() => {
+  const reason = status.value?.unavailable_reason || ''
+  if (activeVcs.value === 'svn') {
+    return reason === 'svn_not_installed' ? t('git.svnNotInstalled') : t('git.notAnSvnRepo')
+  }
+  if (activeVcs.value === 'perforce') {
+    if (reason === 'p4_not_installed') return t('git.p4NotInstalled')
+    if (reason && reason !== 'not_p4_workspace' && reason !== 'outside_p4_client_root') {
+      return t('git.p4ConnectionError', { detail: reason })
+    }
+    return t('git.notAPerforceRepo')
+  }
+  return t('git.notAGitRepo')
 })
 const totalChangedCount = computed(() => status.value?.entries.length ?? 0)
 const currentRemoteTitle = computed(() => {
@@ -109,20 +176,21 @@ function pickFallbackSelection(nextStatus: GitStatusResponse): GitFileSelection 
   return null
 }
 
-async function loadStatus(options?: { keepFeedback?: boolean }) {
+async function loadStatus(options?: { keepFeedback?: boolean; vcs?: VcsProvider }) {
   loadingStatus.value = true
   errorMessage.value = ''
   if (!options?.keepFeedback) {
     feedbackMessage.value = ''
     feedbackOutput.value = ''
   }
+  const targetVcs = options?.vcs ?? requestedVcs.value
   try {
-    const next = await getNodeGitStatus(props.nodeId, props.graphId)
+    const next = await getNodeGitStatus(props.nodeId, props.graphId, targetVcs)
     status.value = next
     if (next.is_repo) {
       const nextSelection = pickFallbackSelection(next)
       selectedFile.value = nextSelection
-      if (nextSelection) await loadDiff(nextSelection)
+      if (nextSelection) await loadDiff(nextSelection, next.vcs ?? activeVcs.value)
       else {
         diffData.value = null
         diffError.value = ''
@@ -140,12 +208,18 @@ async function loadStatus(options?: { keepFeedback?: boolean }) {
   }
 }
 
-async function loadDiff(file: GitFileSelection) {
+async function loadDiff(file: GitFileSelection, vcsOverride?: ResolvedVcsProvider) {
   const version = ++diffRequestVersion
   loadingDiff.value = true
   diffError.value = ''
   try {
-    const res = await getNodeGitDiff(props.nodeId, props.graphId, file.path, file.scope)
+    const res = await getNodeGitDiff(
+      props.nodeId,
+      props.graphId,
+      file.path,
+      file.scope,
+      vcsOverride ?? activeVcs.value,
+    )
     if (version !== diffRequestVersion) return
     diffData.value = res
   } catch (error) {
@@ -202,6 +276,32 @@ function returnToWorkingTree() {
   }
 }
 
+function switchVcsImmediate(nextVcs: ResolvedVcsProvider) {
+  requestedVcs.value = nextVcs
+  saveSelectedVcs(props.graphId, props.nodeId, nextVcs)
+  selectedFile.value = null
+  diffData.value = null
+  diffError.value = ''
+  history.resetHistory()
+  void loadStatus({ vcs: nextVcs })
+}
+
+function handleSwitchVcs(nextVcs: ResolvedVcsProvider) {
+  if (actionBusy.value || loadingStatus.value) return
+  if (activeVcs.value === nextVcs && requestedVcs.value === nextVcs) return
+  if (!inspectingCommit.value && diffEditorRef.value?.hasUnsavedChanges()) {
+    pendingConfirm.value = { kind: 'switch-vcs-unsaved', vcs: nextVcs }
+    return
+  }
+  switchVcsImmediate(nextVcs)
+}
+
+function vcsOptionLabel(vcs: ResolvedVcsProvider): string {
+  if (vcs === 'svn') return t('git.vcsSvn')
+  if (vcs === 'perforce') return t('git.vcsPerforce')
+  return t('git.vcsGit')
+}
+
 async function applyAction(
   action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push',
   payload: Record<string, unknown> = {},
@@ -213,7 +313,11 @@ async function applyAction(
   feedbackMessage.value = ''
   feedbackOutput.value = ''
   try {
-    const res = await runNodeGitAction(props.nodeId, props.graphId, { action, ...payload })
+    const res = await runNodeGitAction(props.nodeId, props.graphId, {
+      action,
+      vcs: activeVcs.value,
+      ...payload,
+    })
     feedbackMessage.value = res.summary || t('git.actionSucceeded')
     feedbackOutput.value = [res.stdout, res.stderr].filter((s) => s && s.trim()).join('\n').trim()
     if (action === 'commit') commitMessage.value = ''
@@ -221,7 +325,7 @@ async function applyAction(
       status.value = res.status
       const nextSelection = pickFallbackSelection(res.status)
       selectedFile.value = nextSelection
-      if (nextSelection) await loadDiff(nextSelection)
+      if (nextSelection) await loadDiff(nextSelection, res.status.vcs ?? activeVcs.value)
       else {
         diffData.value = null
         diffError.value = ''
@@ -262,6 +366,59 @@ function closeRemoteUrlDialog() {
   if (actionBusy.value) return
   remoteUrlDialogOpen.value = false
   remoteUrlError.value = ''
+}
+
+function openP4ConfigDialog() {
+  if (actionBusy.value) return
+  p4ConfigError.value = ''
+  p4ConfigDialogOpen.value = true
+}
+
+function closeP4ConfigDialog() {
+  if (actionBusy.value) return
+  p4ConfigDialogOpen.value = false
+  p4ConfigError.value = ''
+}
+
+async function saveP4Config(config: PerforceConnectionConfig) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  activeAction.value = 'set_p4_config'
+  p4ConfigError.value = ''
+  errorMessage.value = ''
+  feedbackMessage.value = ''
+  feedbackOutput.value = ''
+  try {
+    const res = await runNodeGitAction(props.nodeId, props.graphId, {
+      action: 'set_p4_config',
+      vcs: 'perforce',
+      p4_config: config,
+    })
+    p4ConfigDialogOpen.value = false
+    feedbackMessage.value = res.summary || t('git.p4ConfigSaved')
+    if (res.status) {
+      status.value = res.status
+      requestedVcs.value = 'perforce'
+      saveSelectedVcs(props.graphId, props.nodeId, 'perforce')
+      if (res.status.is_repo) {
+        const nextSelection = pickFallbackSelection(res.status)
+        selectedFile.value = nextSelection
+        if (nextSelection) await loadDiff(nextSelection, 'perforce')
+        void history.loadHistory()
+      } else {
+        selectedFile.value = null
+        diffData.value = null
+        history.resetHistory()
+      }
+    } else {
+      await loadStatus({ keepFeedback: true, vcs: 'perforce' })
+    }
+  } catch (error) {
+    p4ConfigError.value = appErrorMessage(error, t('git.actionFailed'))
+  } finally {
+    actionBusy.value = false
+    activeAction.value = ''
+  }
 }
 
 async function saveRemoteUrl(payload: { remoteName: string; remoteUrl: string }) {
@@ -308,6 +465,8 @@ async function confirmPendingAction() {
     selectFileImmediate(pending.file)
   } else if (pending.kind === 'switch-commit-unsaved') {
     selectCommitImmediate(pending.commit)
+  } else if (pending.kind === 'switch-vcs-unsaved') {
+    switchVcsImmediate(pending.vcs)
   }
 }
 
@@ -344,6 +503,11 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (p4ConfigDialogOpen.value) {
+      event.preventDefault()
+      closeP4ConfigDialog()
+      return
+    }
     if (remoteUrlDialogOpen.value) {
       event.preventDefault()
       closeRemoteUrlDialog()
@@ -373,7 +537,8 @@ function onKeydown(event: KeyboardEvent) {
     && !event.shiftKey
   ) {
     if (
-      remoteUrlDialogOpen.value
+      p4ConfigDialogOpen.value
+      || remoteUrlDialogOpen.value
       || pendingConfirm.value
       || inspectingCommit.value
       || fileListRef.value?.hasContextMenu()
@@ -393,7 +558,10 @@ function onKeydown(event: KeyboardEvent) {
 watch(() => [props.nodeId, props.graphId], () => {
   remoteUrlDialogOpen.value = false
   remoteUrlError.value = ''
+  p4ConfigDialogOpen.value = false
+  p4ConfigError.value = ''
   sideChatRequest.value = null
+  requestedVcs.value = readSavedVcs(props.graphId, props.nodeId)
   history.resetHistory()
   void loadStatus()
 })
@@ -411,17 +579,33 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="git-dialog-backdrop" @mousedown.self="requestClose">
-      <section :class="['git-dialog', sideChatRequest && 'has-side-chat']" role="dialog" aria-modal="true" :aria-label="t('git.dialogTitle')">
+      <section :class="['git-dialog', sideChatRequest && 'has-side-chat']" role="dialog" aria-modal="true" :aria-label="dialogTitle">
         <header class="git-dialog-header">
           <div class="git-dialog-identity">
             <div class="git-dialog-title-row">
-              <h2>{{ t('git.dialogTitle') }}</h2>
+              <h2>{{ dialogTitle }}</h2>
+              <div class="git-vcs-switch" role="group" :aria-label="t('git.vcsSwitcherLabel')">
+                <button
+                  v-for="option in VCS_OPTIONS"
+                  :key="option"
+                  type="button"
+                  :data-vcs-option="option"
+                  :aria-pressed="activeVcs === option"
+                  :class="['git-vcs-btn', activeVcs === option && 'is-active']"
+                  :title="availableVcs.includes(option) ? `${vcsOptionLabel(option)} (${t('git.vcsDetectedTooltip')})` : vcsOptionLabel(option)"
+                  :disabled="actionBusy || loadingStatus"
+                  @click="handleSwitchVcs(option)"
+                >
+                  <span v-if="availableVcs.includes(option)" class="git-vcs-dot" aria-hidden="true" />
+                  <span>{{ vcsOptionLabel(option) }}</span>
+                </button>
+              </div>
               <span class="git-node-pill">{{ nodeName }}</span>
               <span v-if="isRemote" class="git-remote-pill">{{ t('git.remoteBadge') }}</span>
               <span v-if="branchLabel" class="git-branch-pill">
                 <span>{{ branchLabel }}</span>
-                <span v-if="status && status.ahead > 0" class="git-ab-ahead">↑{{ status.ahead }}</span>
-                <span v-if="status && status.behind > 0" class="git-ab-behind">↓{{ status.behind }}</span>
+                <span v-if="activeVcs === 'git' && status && status.ahead > 0" class="git-ab-ahead">↑{{ status.ahead }}</span>
+                <span v-if="activeVcs === 'git' && status && status.behind > 0" class="git-ab-behind">↓{{ status.behind }}</span>
               </span>
               <span v-if="status?.merging" class="git-state-warn">{{ t('git.mergingBadge') }}</span>
               <span v-if="status?.rebasing" class="git-state-warn">{{ t('git.rebasingBadge') }}</span>
@@ -435,7 +619,7 @@ onBeforeUnmount(() => {
             <ActionButton compact :disabled="loadingStatus || actionBusy" @click="loadStatus()">
               {{ loadingStatus ? t('common.loading') : t('git.refresh') }}
             </ActionButton>
-            <template v-if="status?.is_repo">
+            <template v-if="activeVcs === 'git' && status?.is_repo">
               <ActionButton compact :disabled="actionBusy" :title="currentRemoteTitle" @click="openRemoteUrlDialog">
                 {{ t('git.changeRemoteUrl') }}
               </ActionButton>
@@ -447,6 +631,19 @@ onBeforeUnmount(() => {
               </ActionButton>
               <ActionButton variant="primary" compact :disabled="actionBusy" @click="applyAction('push')">
                 {{ activeAction === 'push' ? t('git.pushing') : t('git.push') }}
+              </ActionButton>
+            </template>
+            <template v-else-if="activeVcs === 'svn' && status?.is_repo">
+              <ActionButton variant="primary" compact :disabled="actionBusy" @click="requestPull">
+                {{ activeAction === 'pull' ? t('git.svnUpdating') : t('git.svnUpdate') }}
+              </ActionButton>
+            </template>
+            <template v-else-if="activeVcs === 'perforce'">
+              <ActionButton compact :disabled="actionBusy" @click="openP4ConfigDialog">
+                {{ t('git.p4Config') }}
+              </ActionButton>
+              <ActionButton v-if="status?.is_repo" variant="primary" compact :disabled="actionBusy" @click="requestPull">
+                {{ activeAction === 'pull' ? t('git.p4Syncing') : t('git.p4Sync') }}
               </ActionButton>
             </template>
             <DialogCloseButton :aria-label="t('common.close')" @click="requestClose" />
@@ -498,13 +695,17 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="status && !status.is_repo" class="git-empty-state">
-          <strong>{{ t('git.notAGitRepo') }}</strong>
+          <strong>{{ emptyRepoTitle }}</strong>
           <p>{{ status.workspace_path }}</p>
+          <ActionButton v-if="activeVcs === 'perforce'" compact @click="openP4ConfigDialog">
+            {{ t('git.p4Config') }}
+          </ActionButton>
         </div>
 
         <div v-else-if="status?.is_repo" :class="['git-workspace-body', `mobile-pane-${mobilePane}`]">
           <GitFileListPane
             ref="fileListRef"
+            :vcs="activeVcs"
             :entries="status.entries"
             :selected="inspectingCommit ? null : selectedFile"
             :busy="actionBusy"
@@ -539,6 +740,7 @@ onBeforeUnmount(() => {
             v-if="inspectingCommit"
             :node-id="nodeId"
             :graph-id="graphId"
+            :vcs="activeVcs"
             :detail="history.commitDetail.value"
             :loading="history.loadingCommitDetail.value"
             :error="history.commitDetailError.value"
@@ -552,6 +754,7 @@ onBeforeUnmount(() => {
             ref="diffEditorRef"
             :node-id="nodeId"
             :graph-id="graphId"
+            :vcs="activeVcs"
             :selected="selectedFile"
             :diff="diffData"
             :loading-diff="loadingDiff"
@@ -585,6 +788,15 @@ onBeforeUnmount(() => {
           :error="remoteUrlError"
           @cancel="closeRemoteUrlDialog"
           @save="saveRemoteUrl"
+        />
+
+        <GitP4ConfigOverlay
+          v-if="p4ConfigDialogOpen"
+          :initial-config="status?.p4_config"
+          :saving="activeAction === 'set_p4_config'"
+          :error="p4ConfigError"
+          @cancel="closeP4ConfigDialog"
+          @save="saveP4Config"
         />
       </section>
     </div>

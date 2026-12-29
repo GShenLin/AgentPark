@@ -250,8 +250,8 @@ describe('NodeGitDialog left History Tree & Commit Inspector', () => {
     historyRows[1]!.click()
     await flushPromises()
 
-    expect(getNodeGitCommitDetailMock).toHaveBeenCalledWith('agent-a', 'g1', 'cccc3333')
-    expect(getNodeGitCommitDiffMock).toHaveBeenCalledWith('agent-a', 'g1', 'cccc3333', 'src/tree.ts', '')
+    expect(getNodeGitCommitDetailMock).toHaveBeenCalledWith('agent-a', 'g1', 'cccc3333', 'git')
+    expect(getNodeGitCommitDiffMock).toHaveBeenCalledWith('agent-a', 'g1', 'cccc3333', 'src/tree.ts', '', 'git')
 
     const commitPane = document.body.querySelector<HTMLElement>('.git-commit-pane')
     expect(commitPane).not.toBeNull()
@@ -292,5 +292,114 @@ describe('NodeGitDialog left History Tree & Commit Inspector', () => {
     await flushPromises()
     expect(document.body.querySelector('.git-commit-pane')).toBeNull()
     expect(document.body.querySelector('.git-mode-switch')).not.toBeNull()
+  })
+
+  it('switches VCS between Git, SVN, and Perforce from header switcher and opens P4 config dialog', async () => {
+    getNodeGitStatusMock.mockImplementation((_nodeId: string, _graphId: string, vcs = 'auto') => {
+      if (vcs === 'svn') {
+        return Promise.resolve({
+          vcs: 'svn',
+          available_vcs: ['git', 'svn'],
+          is_repo: true,
+          workspace_path: 'E:/Project/Demo',
+          repo_root: 'E:/Project/Demo',
+          branch: 'trunk',
+          upstream: 'https://svn.example.com/repo/trunk',
+          ahead: 0,
+          behind: 0,
+          detached: false,
+          has_commits: true,
+          merging: false,
+          rebasing: false,
+          remote_name: 'r42',
+          remote_url: 'https://svn.example.com/repo/trunk',
+          entries: [
+            {
+              path: 'src/app.ts',
+              staged: true,
+              unstaged: false,
+              untracked: false,
+              conflicted: false,
+              index_status: 'M',
+              worktree_status: '',
+            },
+          ],
+        })
+      }
+      if (vcs === 'perforce') {
+        return Promise.resolve({
+          vcs: 'perforce',
+          available_vcs: ['git', 'svn'],
+          is_repo: false,
+          workspace_path: 'E:/Project/Demo',
+          repo_root: '',
+          branch: '',
+          upstream: '',
+          ahead: 0,
+          behind: 0,
+          detached: false,
+          has_commits: false,
+          merging: false,
+          rebasing: false,
+          entries: [],
+          p4_config: { p4port: 'ssl:p4:1666', p4user: 'dev', p4client: '' },
+          unavailable_reason: 'not_p4_workspace',
+        })
+      }
+      return Promise.resolve({
+        vcs: 'git',
+        available_vcs: ['git', 'svn'],
+        is_repo: true,
+        workspace_path: 'E:/Project/Demo',
+        repo_root: 'E:/Project/Demo',
+        branch: 'main',
+        upstream: '',
+        ahead: 0,
+        behind: 0,
+        detached: false,
+        has_commits: true,
+        merging: false,
+        rebasing: false,
+        entries: [],
+      })
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp({
+      setup() {
+        return () => h(NodeGitDialog, {
+          nodeId: 'agent-a',
+          graphId: 'g1',
+          nodeName: '主智能体',
+        })
+      },
+    })
+    app.mount(host)
+    disposers.push(() => app.unmount())
+    await flushPromises()
+
+    const vcsButtons = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.git-vcs-btn'))
+    expect(vcsButtons.map(b => b.dataset.vcsOption)).toEqual(['git', 'svn', 'perforce'])
+    expect(vcsButtons[0]!.getAttribute('aria-pressed')).toBe('true')
+
+    // Switch to SVN
+    vcsButtons[1]!.click()
+    await flushPromises()
+    expect(getNodeGitStatusMock).toHaveBeenCalledWith('agent-a', 'g1', 'svn')
+    expect(document.body.querySelector('.git-dialog-title-row h2')?.textContent).toBe('SVN 工作区')
+    expect(document.body.querySelector('.git-branch-pill')?.textContent).toContain('trunk · r42')
+
+    // Switch to Perforce -> shows P4 Config button even before connected, and opens overlay on click
+    vcsButtons[2]!.click()
+    await flushPromises()
+    expect(getNodeGitStatusMock).toHaveBeenCalledWith('agent-a', 'g1', 'perforce')
+    expect(document.body.querySelector('.git-dialog-title-row h2')?.textContent).toBe('Perforce 工作区')
+    const p4Btn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.git-dialog-toolbar button'))
+      .find(btn => btn.textContent?.includes('P4 连接配置'))
+    expect(p4Btn).not.toBeUndefined()
+    p4Btn!.click()
+    await nextTick()
+    expect(document.body.querySelector<HTMLInputElement>('#git-p4-port-input')?.value).toBe('ssl:p4:1666')
   })
 })

@@ -5,6 +5,7 @@ import {
   type GitCommitDetailResponse,
   type GitCommitFileEntry,
   type GitDiffResponse,
+  type ResolvedVcsProvider,
 } from '../../api/git'
 import { appErrorMessage } from '../../appErrorMessage'
 import { copyText } from '../../clipboard'
@@ -19,6 +20,7 @@ import { formatCommitTimestamp } from './gitHistoryGraph'
 const props = defineProps<{
   nodeId: string
   graphId: string
+  vcs?: ResolvedVcsProvider
   detail: GitCommitDetailResponse | null
   loading: boolean
   error: string
@@ -68,6 +70,7 @@ async function loadFileDiff(commitHash: string, file: GitCommitFileEntry) {
       commitHash,
       file.path,
       file.original_path || '',
+      props.vcs ?? 'git',
     )
     if (version !== diffVersion) return
     diffData.value = res

@@ -4,6 +4,7 @@ import {
   readNodeGitFile,
   writeNodeGitFile,
   type GitDiffResponse,
+  type ResolvedVcsProvider,
 } from '../../api/git'
 import { ApiHttpError } from '../../api/http'
 import { appErrorMessage } from '../../appErrorMessage'
@@ -19,6 +20,7 @@ import type { GitFileSelection } from './types'
 const props = defineProps<{
   nodeId: string
   graphId: string
+  vcs?: ResolvedVcsProvider
   selected: GitFileSelection | null
   diff: GitDiffResponse | null
   loadingDiff: boolean
@@ -66,7 +68,9 @@ const canInlineEditInDiff = computed(
 const lineCount = computed(() => Math.max(1, draftContent.value.split('\n').length))
 const scopeLabel = computed(() => {
   if (!props.selected) return ''
-  if (props.selected.scope === 'staged') return t('git.scopeStaged')
+  if (props.selected.scope === 'staged') {
+    return (props.vcs ?? 'git') === 'git' ? t('git.scopeStaged') : t('git.scopePending')
+  }
   if (props.selected.scope === 'untracked') return t('git.scopeUntracked')
   return t('git.scopeUnstaged')
 })
@@ -106,7 +110,7 @@ async function ensureFileLoaded(force = false): Promise<boolean> {
   fileError.value = ''
   conflictError.value = false
   try {
-    const res = await readNodeGitFile(props.nodeId, props.graphId, file.path)
+    const res = await readNodeGitFile(props.nodeId, props.graphId, file.path, props.vcs ?? 'git')
     savedContent.value = res.content
     draftContent.value = res.content
     fileSha256.value = res.sha256
@@ -184,6 +188,7 @@ async function saveActiveEdits() {
       path: file.path,
       content: contentToSave,
       expected_sha256: fileSha256.value,
+      vcs: props.vcs ?? 'git',
     })
     savedContent.value = res.content
     draftContent.value = res.content

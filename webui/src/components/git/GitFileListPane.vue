@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { GitDiffScope, GitStatusEntry } from '../../api/git'
+import type { GitDiffScope, GitStatusEntry, ResolvedVcsProvider } from '../../api/git'
 import { copyText } from '../../clipboard'
 import { useTouchLongPress } from '../../composables/useTouchLongPress'
 import { t } from '../../i18n'
@@ -10,6 +10,7 @@ import { stepFileListIndex } from './inlineDiffEdits'
 import type { GitFileSelection } from './types'
 
 const props = defineProps<{
+  vcs?: ResolvedVcsProvider
   entries: GitStatusEntry[]
   selected: GitFileSelection | null
   busy: boolean
@@ -79,7 +80,23 @@ const orderedRows = computed<FileRowItem[]>(() => [
 ])
 const fileGroupsRef = ref<HTMLElement | null>(null)
 const changesExpanded = ref(true)
+const isGit = computed(() => (props.vcs ?? 'git') === 'git')
+const isPerforce = computed(() => props.vcs === 'perforce')
 const hasUnstagedOrUntracked = computed(() => unstagedRows.value.length + untrackedRows.value.length > 0)
+const showStageAllButton = computed(() =>
+  isGit.value ? hasUnstagedOrUntracked.value : (isPerforce.value || untrackedRows.value.length > 0),
+)
+const stageAllLabel = computed(() => {
+  if (isGit.value) return t('git.stageAllShort')
+  if (isPerforce.value) return t('git.reconcileAll')
+  return t('git.addAllToVcs')
+})
+const commitButtonLabel = computed(() => {
+  if (props.committing) return isPerforce.value ? t('git.submitting') : t('git.committing')
+  return isPerforce.value
+    ? t('git.submitWithCount', { count: stagedRows.value.length })
+    : t('git.commitWithCount', { count: stagedRows.value.length })
+})
 const canCommit = computed(
   () => !props.busy && !props.committing && stagedRows.value.length > 0 && props.commitMessage.trim().length > 0,
 )
@@ -251,7 +268,7 @@ onBeforeUnmount(() => {
       <textarea
         class="git-commit-input"
         :value="commitMessage"
-        :placeholder="t('git.commitPlaceholder')"
+        :placeholder="isPerforce ? t('git.submitPlaceholder') : t('git.commitPlaceholder')"
         :disabled="busy || committing"
         rows="3"
         @input="emit('update:commitMessage', ($event.target as HTMLTextAreaElement).value)"
@@ -265,19 +282,19 @@ onBeforeUnmount(() => {
           :disabled="!canCommit"
           @click="emit('commit')"
         >
-          {{ committing ? t('git.committing') : t('git.commitWithCount', { count: stagedRows.length }) }}
+          {{ commitButtonLabel }}
         </ActionButton>
         <ActionButton
-          v-if="hasUnstagedOrUntracked"
+          v-if="showStageAllButton"
           compact
           :disabled="busy"
-          :title="t('git.stageAll')"
+          :title="isGit ? t('git.stageAll') : stageAllLabel"
           @click="emit('stage-all')"
         >
-          {{ t('git.stageAllShort') }}
+          {{ stageAllLabel }}
         </ActionButton>
         <ActionButton
-          v-if="stagedRows.length > 0"
+          v-if="isGit && stagedRows.length > 0"
           compact
           :disabled="busy"
           :title="t('git.unstageAll')"
@@ -345,7 +362,7 @@ onBeforeUnmount(() => {
 
       <section v-if="stagedRows.length" class="git-group">
         <header class="git-group-head">
-          <span>{{ t('git.groupStaged') }}</span>
+          <span>{{ isGit ? t('git.groupStaged') : t('git.groupPendingChanges') }}</span>
           <span class="git-group-count">{{ stagedRows.length }}</span>
         </header>
         <div
@@ -369,7 +386,22 @@ onBeforeUnmount(() => {
             <span v-if="item.dirPath" class="git-file-dir">{{ item.dirPath }}</span>
           </span>
           <span class="git-row-actions">
-            <button type="button" class="git-row-icon" :disabled="busy" :title="t('git.unstage')" @click.stop="emit('unstage', [item.path])">−</button>
+            <button
+              v-if="isGit"
+              type="button"
+              class="git-row-icon"
+              :disabled="busy"
+              :title="t('git.unstage')"
+              @click.stop="emit('unstage', [item.path])"
+            >−</button>
+            <button
+              v-else
+              type="button"
+              class="git-row-icon"
+              :disabled="busy"
+              :title="t('git.discardChanges')"
+              @click.stop="emit('discard', { path: item.path, scope: item.scope, statusCode: item.statusCode, originalPath: item.originalPath, conflicted: item.conflicted })"
+            >↩</button>
             <button type="button" class="git-row-icon git-row-more" :aria-label="t('mobile.moreActions')" @click="onRowMoreClick($event, item)">···</button>
           </span>
         </div>
@@ -457,10 +489,10 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="triggerMenuStage(contextMenu.item)"
         >
-          {{ t('git.stage') }}
+          {{ isGit ? t('git.stage') : t('git.addToVcs') }}
         </ActionButton>
         <ActionButton
-          v-else
+          v-else-if="isGit"
           variant="menu"
           :disabled="busy"
           @click="triggerMenuUnstage(contextMenu.item)"

@@ -1,6 +1,14 @@
 import { readActiveApiBase, requestApiJson } from './http'
 
+export type VcsProvider = 'auto' | 'git' | 'svn' | 'perforce'
+export type ResolvedVcsProvider = 'git' | 'svn' | 'perforce'
 export type GitDiffScope = 'unstaged' | 'staged' | 'untracked' | 'commit'
+
+export type PerforceConnectionConfig = {
+  p4port: string
+  p4user: string
+  p4client: string
+}
 
 export type GitStatusEntry = {
   path: string
@@ -19,6 +27,8 @@ export type GitRemoteInfo = {
 }
 
 export type GitStatusResponse = {
+  vcs?: ResolvedVcsProvider
+  available_vcs?: ResolvedVcsProvider[]
   is_repo: boolean
   workspace_path: string
   repo_root: string
@@ -34,6 +44,9 @@ export type GitStatusResponse = {
   remote_url?: string
   remotes?: GitRemoteInfo[]
   entries: GitStatusEntry[]
+  p4_config?: PerforceConnectionConfig | null
+  cli_available?: boolean
+  unavailable_reason?: string
   remote_enabled?: boolean
   remote_worker_id?: string
   node_working?: boolean
@@ -109,7 +122,8 @@ export type GitCommitDetailResponse = {
 }
 
 export type GitActionPayload = {
-  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url'
+  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url' | 'set_p4_config'
+  vcs?: VcsProvider
   path?: string
   paths?: string[]
   scope?: GitDiffScope
@@ -117,6 +131,7 @@ export type GitActionPayload = {
   message?: string
   remote_name?: string
   remote_url?: string
+  p4_config?: PerforceConnectionConfig
 }
 
 function gitEndpoint(nodeId: string, suffix: string, query: Record<string, string>) {
@@ -129,8 +144,14 @@ function gitEndpoint(nodeId: string, suffix: string, query: Record<string, strin
   return qs ? `${base}?${qs}` : base
 }
 
-export async function getNodeGitStatus(nodeId: string, graphId = ''): Promise<GitStatusResponse> {
-  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'status', { graph_id: graphId }))
+export async function getNodeGitStatus(
+  nodeId: string,
+  graphId = '',
+  vcs: VcsProvider = 'auto',
+): Promise<GitStatusResponse> {
+  const query: Record<string, string> = { graph_id: graphId }
+  if (vcs && vcs !== 'auto') query.vcs = vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'status', query))
 }
 
 export async function getNodeGitDiff(
@@ -138,34 +159,36 @@ export async function getNodeGitDiff(
   graphId: string,
   path: string,
   scope: GitDiffScope,
+  vcs: VcsProvider = 'auto',
 ): Promise<GitDiffResponse> {
-  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'diff', { graph_id: graphId, path, scope }))
+  const query: Record<string, string> = { graph_id: graphId, path, scope }
+  if (vcs && vcs !== 'auto') query.vcs = vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'diff', query))
 }
 
 export async function getNodeGitHistory(
   nodeId: string,
   graphId: string,
-  options?: { limit?: number; skip?: number },
+  options?: { limit?: number; skip?: number; vcs?: VcsProvider },
 ): Promise<GitHistoryResponse> {
-  return requestApiJson(
-    readActiveApiBase(),
-    gitEndpoint(nodeId, 'history', {
-      graph_id: graphId,
-      limit: String(options?.limit ?? 80),
-      skip: String(options?.skip ?? 0),
-    }),
-  )
+  const query: Record<string, string> = {
+    graph_id: graphId,
+    limit: String(options?.limit ?? 80),
+    skip: String(options?.skip ?? 0),
+  }
+  if (options?.vcs && options.vcs !== 'auto') query.vcs = options.vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'history', query))
 }
 
 export async function getNodeGitCommitDetail(
   nodeId: string,
   graphId: string,
   commit: string,
+  vcs: VcsProvider = 'auto',
 ): Promise<GitCommitDetailResponse> {
-  return requestApiJson(
-    readActiveApiBase(),
-    gitEndpoint(nodeId, 'commit', { graph_id: graphId, commit }),
-  )
+  const query: Record<string, string> = { graph_id: graphId, commit }
+  if (vcs && vcs !== 'auto') query.vcs = vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'commit', query))
 }
 
 export async function getNodeGitCommitDiff(
@@ -174,32 +197,37 @@ export async function getNodeGitCommitDiff(
   commit: string,
   path: string,
   originalPath = '',
+  vcs: VcsProvider = 'auto',
 ): Promise<GitDiffResponse> {
-  return requestApiJson(
-    readActiveApiBase(),
-    gitEndpoint(nodeId, 'commit-diff', {
-      graph_id: graphId,
-      commit,
-      path,
-      original_path: originalPath,
-    }),
-  )
+  const query: Record<string, string> = {
+    graph_id: graphId,
+    commit,
+    path,
+    original_path: originalPath,
+  }
+  if (vcs && vcs !== 'auto') query.vcs = vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'commit-diff', query))
 }
 
 export async function readNodeGitFile(
   nodeId: string,
   graphId: string,
   path: string,
+  vcs: VcsProvider = 'auto',
 ): Promise<GitFileContentResponse> {
-  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'file', { graph_id: graphId, path }))
+  const query: Record<string, string> = { graph_id: graphId, path }
+  if (vcs && vcs !== 'auto') query.vcs = vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'file', query))
 }
 
 export async function writeNodeGitFile(
   nodeId: string,
   graphId: string,
-  payload: { path: string; content: string; expected_sha256: string },
+  payload: { path: string; content: string; expected_sha256: string; vcs?: VcsProvider },
 ): Promise<GitFileContentResponse> {
-  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'file', { graph_id: graphId }), {
+  const query: Record<string, string> = { graph_id: graphId }
+  if (payload.vcs && payload.vcs !== 'auto') query.vcs = payload.vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'file', query), {
     method: 'PUT',
     body: JSON.stringify(payload),
   })
@@ -210,7 +238,9 @@ export async function runNodeGitAction(
   graphId: string,
   payload: GitActionPayload,
 ): Promise<GitCommandResponse> {
-  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'action', { graph_id: graphId }), {
+  const query: Record<string, string> = { graph_id: graphId }
+  if (payload.vcs && payload.vcs !== 'auto') query.vcs = payload.vcs
+  return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'action', query), {
     method: 'POST',
     body: JSON.stringify(payload),
   })

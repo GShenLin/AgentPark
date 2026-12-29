@@ -8,6 +8,7 @@ import { setLocale } from '../src/i18n'
 vi.mock('../src/api/git', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/api/git')>()),
   getNodeGitStatus: vi.fn(),
+  getNodeGitHistory: vi.fn().mockResolvedValue({ commits: [], has_more: false }),
   runNodeGitAction: vi.fn(),
 }))
 

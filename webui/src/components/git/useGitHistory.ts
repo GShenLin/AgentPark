@@ -13,6 +13,7 @@ const HISTORY_PAGE_SIZE = 60
 export function useGitHistory(options: {
   nodeId: () => string
   graphId: () => string
+  vcs: () => 'auto' | 'git' | 'svn' | 'perforce'
 }) {
   const commits = ref<GitHistoryCommit[]>([])
   const hasMore = ref(false)
@@ -36,6 +37,7 @@ export function useGitHistory(options: {
       const res = await getNodeGitHistory(options.nodeId(), options.graphId(), {
         limit: HISTORY_PAGE_SIZE,
         skip: 0,
+        vcs: options.vcs(),
       })
       if (version !== historyVersion) return
       commits.value = res.commits
@@ -57,6 +59,7 @@ export function useGitHistory(options: {
       const res = await getNodeGitHistory(options.nodeId(), options.graphId(), {
         limit: HISTORY_PAGE_SIZE,
         skip: commits.value.length,
+        vcs: options.vcs(),
       })
       if (version !== historyVersion) return
       const existing = new Set(commits.value.map(item => item.hash))
@@ -80,7 +83,7 @@ export function useGitHistory(options: {
       commitDetail.value = null
     }
     try {
-      const res = await getNodeGitCommitDetail(options.nodeId(), options.graphId(), commit.hash)
+      const res = await getNodeGitCommitDetail(options.nodeId(), options.graphId(), commit.hash, options.vcs())
       if (version !== detailVersion) return
       commitDetail.value = res
     } catch (error) {

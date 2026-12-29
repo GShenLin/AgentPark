@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+VcsProvider = Literal["auto", "git", "svn", "perforce"]
+ResolvedVcsProvider = Literal["git", "svn", "perforce"]
 GitDiffScope = Literal["unstaged", "staged", "untracked", "commit"]
 GitActionName = Literal[
     "status",
@@ -20,6 +22,7 @@ GitActionName = Literal[
     "pull",
     "push",
     "set_remote_url",
+    "set_p4_config",
     "read_file",
     "write_file",
 ]
@@ -63,9 +66,19 @@ class GitRemoteInfo(BaseModel):
     url: str
 
 
+class PerforceConnectionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    p4port: str = ""
+    p4user: str = ""
+    p4client: str = ""
+
+
 class GitStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    vcs: ResolvedVcsProvider = "git"
+    available_vcs: list[ResolvedVcsProvider] = Field(default_factory=list)
     is_repo: bool
     workspace_path: str
     repo_root: str = ""
@@ -81,6 +94,9 @@ class GitStatusResponse(BaseModel):
     remote_url: str = ""
     remotes: list[GitRemoteInfo] = Field(default_factory=list)
     entries: list[GitStatusEntry] = Field(default_factory=list)
+    p4_config: PerforceConnectionConfig | None = None
+    cli_available: bool = True
+    unavailable_reason: str = ""
 
 
 class GitDiffResponse(BaseModel):
@@ -172,6 +188,7 @@ class GitOperationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: GitActionName
+    vcs: VcsProvider = "auto"
     path: str = ""
     original_path: str = ""
     paths: list[str] = Field(default_factory=list)
@@ -185,6 +202,7 @@ class GitOperationRequest(BaseModel):
     commit: str = ""
     limit: int = 80
     skip: int = 0
+    p4_config: PerforceConnectionConfig | None = None
 
 
 class GitRemoteEnvelope(BaseModel):
