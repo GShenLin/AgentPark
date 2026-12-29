@@ -305,6 +305,10 @@ from .custom_endpoints_store import (
     save_custom_endpoint,
     update_custom_endpoint,
 )
+from .model_settings_store import (
+    get_model_settings,
+    update_model_settings,
+)
 
 __all__ = [
     "AUTH_DIRECTORY",
@@ -313,6 +317,7 @@ __all__ = [
     "auth_root",
     "get_account",
     "get_active_account_id",
+    "get_model_settings",
     "list_accounts",
     "list_custom_endpoints",
     "provider_auth_dir",
@@ -323,4 +328,5 @@ __all__ = [
     "set_active_account",
     "update_account_credential",
     "update_custom_endpoint",
+    "update_model_settings",
 ]

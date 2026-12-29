@@ -11,8 +11,7 @@ import {
   type ProviderLimitEntry,
   type ProviderLimitTestJob,
 } from '../../settingsApi'
-import { runProviderJob, type ProviderJobRequest } from './providerTestJobs'
-import ProviderDiscoveryNote from './ProviderDiscoveryNote.vue'
+import { runProviderJob } from './providerTestJobs'
 import ActionButton from '../ActionButton.vue'
 import SelectionButton from '../SelectionButton.vue'
 
@@ -21,8 +20,7 @@ const { detailOpen, openDetail, closeDetail } = useSettingsDetail()
 const limits = ref<ProviderLimitDocument | null>(null)
 const selectedProviderId = ref('')
 const loading = ref(false)
-const pending = ref<ProviderJobRequest | null>(null)
-const waiting = ref(false)
+const testing = ref(false)
 const error = ref('')
 const activeJob = ref<ProviderLimitTestJob | null>(null)
 let disposed = false
@@ -31,7 +29,6 @@ const providerIds = computed(() => Object.keys(limits.value?.providers || {}))
 const selectedProvider = computed<ProviderLimitEntry | null>(() => {
   return limits.value?.providers?.[selectedProviderId.value] || null
 })
-const selectedModelIds = computed(() => selectedProvider.value?.available_model_ids || [])
 const selectedChannelResults = computed<Array<{ channel: string; result: ProviderLimitChannelEntry }>>(() => {
   const provider = selectedProvider.value
   if (!provider) return []
@@ -42,25 +39,14 @@ const selectedChannelResults = computed<Array<{ channel: string; result: Provide
   }
   return [{ channel: provider.test_channel || 'native', result: provider }]
 })
-const busy = computed(() => loading.value || pending.value !== null)
-const refreshingSelected = computed(() => pending.value?.kind === 'model_refresh'
-  && pending.value.providerIds?.includes(selectedProviderId.value))
+const busy = computed(() => loading.value || testing.value)
 const progressLine = computed(() => {
   if (activeJob.value?.status === 'running') {
-    const isModelRefresh = activeJob.value.kind === 'model_refresh'
     return {
-      label: isModelRefresh ? t('settingsDetail.gettingModels') : t('settingsDetail.testing'),
+      label: t('settingsDetail.testing'),
       index: activeJob.value.index || 0,
       total: activeJob.value.total || 0,
       providerId: activeJob.value.provider_id || '',
-    }
-  }
-  if (limits.value?.model_refresh_status === 'running') {
-    return {
-      label: t('settingsDetail.gettingModels'),
-      index: limits.value.model_refresh_completed_providers || 0,
-      total: limits.value.model_refresh_total_providers || 0,
-      providerId: limits.value.model_refresh_current_provider_id || '',
     }
   }
   if (limits.value?.status === 'running') {
@@ -105,31 +91,26 @@ async function loadLimits() {
   }
 }
 
-async function start(request: ProviderJobRequest) {
+async function startLimitTest() {
   if (busy.value) return
-  pending.value = request
+  testing.value = true
   error.value = ''
   try {
-    const result = await runProviderJob(request, {
+    const result = await runProviderJob({ kind: 'limit_test' }, {
       interval: 1200,
       disposed: () => disposed,
       progress(job, snapshot) {
         activeJob.value = job
-        waiting.value = snapshot === null
         if (snapshot) showLimits(snapshot)
       },
     })
     if (!result) return
     showLimits(result)
-    if (request.kind === 'model_refresh' && request.providerIds?.some(id => !result.providers[id]?.model_discovery)) {
-      error.value = t('provider.modelDiscoveryNoResult')
-    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     activeJob.value = null
-    pending.value = null
-    waiting.value = false
+    testing.value = false
   }
 }
 
@@ -163,11 +144,8 @@ onUnmounted(() => { disposed = true })
     <template #list>
       <aside class="settings-split__side">
         <div class="test-actions">
-          <ActionButton variant="primary" compact :disabled="busy" @click="start({kind: 'limit_test'})">
-            {{ t(pending?.kind === 'limit_test' ? 'settingsDetail.testing' : 'settingsDetail.testAll') }}
-          </ActionButton>
-          <ActionButton compact :disabled="busy" @click="start({kind: 'model_refresh'})">
-            {{ t(pending?.kind === 'model_refresh' && !pending.providerIds ? 'settingsDetail.getting' : 'settingsDetail.models') }}
+          <ActionButton variant="primary" compact :disabled="busy" @click="startLimitTest">
+            {{ t(testing ? 'settingsDetail.testing' : 'settingsDetail.testAll') }}
           </ActionButton>
           <ActionButton compact :disabled="busy" @click="loadLimits">{{ t('settings.reload') }}</ActionButton>
         </div>
@@ -225,14 +203,9 @@ onUnmounted(() => { disposed = true })
           <h2>{{ selectedProviderId || t('settingsDetail.limitSnapshot') }}</h2>
           <span>{{ limits?.path || '' }}</span>
         </div>
-        <ActionButton v-if="selectedProvider" compact :disabled="busy"
-          @click="start({ kind: 'model_refresh', providerIds: [selectedProviderId] })">
-          {{ t(refreshingSelected ? 'settingsDetail.gettingModels' : 'settingsDetail.refreshProviderModels') }}
-        </ActionButton>
       </div>
 
-      <div v-if="waiting" class="job-line" role="status">{{ t('settingsDetail.modelRefreshWaiting') }}</div>
-      <div v-else-if="progressLine" class="job-line" role="status">
+      <div v-if="progressLine" class="job-line" role="status">
         <strong>{{ progressLine.label }}</strong>
         <span>{{ progressLine.index }} / {{ progressLine.total }}</span>
         <span>{{ progressLine.providerId }}</span>
@@ -299,35 +272,6 @@ onUnmounted(() => { disposed = true })
               {{ t('settingsDetail.noUnsupportedAttributes') }}
             </div>
           </article>
-        </div>
-
-        <div v-if="selectedProvider.model_discovery" class="channel-summary">
-          <div>
-            <span>{{ t('settingsDetail.modelQuery') }}</span>
-            <code :class="{ 'query-error': !selectedProvider.model_discovery.supported }">
-              {{ t(selectedProvider.model_discovery.supported ? 'settingsDetail.succeeded' : 'settingsDetail.failed') }}
-              <template v-if="selectedProvider.model_discovery.tested_at"> · {{ selectedProvider.model_discovery.tested_at }}</template>
-            </code>
-          </div>
-          <div v-if="selectedProvider.model_discovery.endpoint">
-            <span>{{ t('settingsDetail.endpoint') }}</span>
-            <code>{{ selectedProvider.model_discovery.endpoint }}</code>
-          </div>
-          <div v-if="selectedProvider.model_discovery.reason">
-            <span>{{ t('settingsDetail.reason') }}</span>
-            <code>{{ selectedProvider.model_discovery.reason }}</code>
-          </div>
-          <ProviderDiscoveryNote :discovery="selectedProvider.model_discovery" />
-        </div>
-
-        <div v-if="selectedModelIds.length" class="model-list">
-          <div class="model-list-head">
-            <strong>{{ t('settingsDetail.models') }}</strong>
-            <span>{{ selectedModelIds.length }}</span>
-          </div>
-          <div class="model-grid">
-            <span v-for="modelId in selectedModelIds" :key="modelId">{{ modelId }}</span>
-          </div>
         </div>
 
       </template>

@@ -7,10 +7,11 @@ from typing import Any
 from src.provider_auth.store import (
     AuthStoreError,
     get_active_account_id,
+    get_model_settings,
     list_accounts,
     list_custom_endpoints,
 )
-from src.provider_models import provider_model_ids
+from src.provider_models import account_discovery_binding, provider_model_ids
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,9 @@ OFFICIAL_PROVIDER_SPECS: tuple[OfficialProviderSpec, ...] = (
 )
 
 _SPEC_BY_ID: dict[str, OfficialProviderSpec] = {spec.id: spec for spec in OFFICIAL_PROVIDER_SPECS}
+_SPEC_BY_STORE_ID: dict[str, OfficialProviderSpec] = {
+    spec.store_provider_id: spec for spec in OFFICIAL_PROVIDER_SPECS
+}
 
 
 def _select_active_account(spec: OfficialProviderSpec) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -168,7 +172,7 @@ def _select_active_account(spec: OfficialProviderSpec) -> tuple[dict[str, Any] |
     return active, endpoints
 
 
-def _discovered_models_for_account(
+def _fallback_models_for_account(
     spec: OfficialProviderSpec,
     *,
     auth_mode: str,
@@ -190,6 +194,76 @@ def _discovered_models_for_account(
     if candidates:
         return candidates
     return list(spec.default_models)
+
+
+def _resolve_active_connection(
+    spec: OfficialProviderSpec,
+    active: dict[str, Any] | None,
+) -> tuple[str, str, str]:
+    if active is None:
+        return "", "", ""
+    kind = str(active.get("kind") or "")
+    account_id = str(active.get("id") or "")
+    if kind == "oauth":
+        auth_mode = spec.oauth_auth_mode
+        base_url = spec.oauth_base_url
+    else:
+        auth_mode = "api_key"
+        base_url = str(active.get("baseUrl") or "").strip() or spec.official_api_base_url
+    return auth_mode, account_id, base_url
+
+
+def _safe_model_settings(store_provider_id: str) -> dict[str, Any]:
+    try:
+        return get_model_settings(store_provider_id)
+    except AuthStoreError:
+        return {"modelsUrlOverride": "", "customModels": []}
+
+
+def official_provider_model_settings_view(store_provider_id: str) -> dict[str, Any]:
+    from src.provider_model_discovery import default_model_list_url
+
+    normalized_store_id = str(store_provider_id or "").strip().lower()
+    settings = _safe_model_settings(normalized_store_id)
+    spec = _SPEC_BY_STORE_ID.get(normalized_store_id)
+    if spec is None:
+        return {
+            "officialProviderId": "",
+            "hasActiveAccount": False,
+            "activeAuthMode": "",
+            "activeBaseUrl": "",
+            "defaultModelsUrl": "",
+            "modelsUrlOverride": settings["modelsUrlOverride"],
+            "customModels": settings["customModels"],
+            "defaultModels": [],
+        }
+
+    active, _ = _select_active_account(spec)
+    auth_mode, account_id, base_url = _resolve_active_connection(spec, active)
+    has_active = active is not None and bool(base_url)
+    probe_mode = auth_mode or (spec.oauth_auth_mode if spec.oauth_auth_mode else "api_key")
+    probe_base_url = base_url or (
+        spec.oauth_base_url if probe_mode in {"codex", "oauth"} and spec.oauth_base_url else spec.official_api_base_url
+    )
+    default_url = default_model_list_url(
+        {
+            "type": spec.provider_type,
+            "authMode": probe_mode,
+            "authProvider": spec.store_provider_id,
+            "authAccountId": account_id,
+            "baseUrl": probe_base_url,
+        }
+    )
+    return {
+        "officialProviderId": spec.id,
+        "hasActiveAccount": has_active,
+        "activeAuthMode": auth_mode,
+        "activeBaseUrl": base_url,
+        "defaultModelsUrl": default_url,
+        "modelsUrlOverride": settings["modelsUrlOverride"],
+        "customModels": settings["customModels"],
+        "defaultModels": list(spec.default_models),
+    }
 
 
 def _describe_active(
@@ -221,29 +295,45 @@ def build_official_provider_config(
     active, endpoints = _select_active_account(spec)
     if active is None:
         return None
-    kind = str(active.get("kind") or "")
-    account_id = str(active.get("id") or "")
-    if kind == "oauth":
-        auth_mode = spec.oauth_auth_mode
-        base_url = spec.oauth_base_url
-    else:
-        auth_mode = "api_key"
-        base_url = str(active.get("baseUrl") or "").strip() or spec.official_api_base_url
+    auth_mode, account_id, base_url = _resolve_active_connection(spec, active)
     if not base_url:
         return None
 
-    models = _discovered_models_for_account(
-        spec,
-        auth_mode=auth_mode,
-        account_id=account_id,
-        existing_providers=existing_providers,
+    model_settings = _safe_model_settings(spec.store_provider_id)
+    models_url_override = str(model_settings.get("modelsUrlOverride") or "").strip()
+    custom_models = list(model_settings.get("customModels") or [])
+
+    binding = account_discovery_binding(
+        {
+            "type": spec.provider_type,
+            "authProvider": spec.store_provider_id,
+            "authMode": auth_mode,
+            "authAccountId": account_id,
+            "baseUrl": base_url,
+            **({"modelsUrl": models_url_override} if models_url_override else {}),
+        }
     )
+    from src.provider_limits.model_snapshot import read_provider_account_models
+
+    discovered = read_provider_account_models(spec.id, binding)
+    base_models = (
+        discovered
+        if discovered
+        else _fallback_models_for_account(
+            spec,
+            auth_mode=auth_mode,
+            account_id=account_id,
+            existing_providers=existing_providers,
+        )
+    )
+    models = list(dict.fromkeys([*base_models, *custom_models]))
+
     payload: dict[str, Any] = {
         "type": spec.provider_type,
         "label": spec.label,
         "official": True,
         "description": _describe_active(active, endpoints),
-        "model": models,
+        "model": models if models else "",
         "supportmode": ["chat"],
         "private": False,
         "authMode": auth_mode,
@@ -251,6 +341,8 @@ def build_official_provider_config(
         "authAccountId": account_id,
         "baseUrl": base_url,
     }
+    if models_url_override:
+        payload["modelsUrl"] = models_url_override
     if spec.responses_api:
         payload["responsesApi"] = True
         payload["responsesWebSocket"] = spec.responses_web_socket
@@ -284,4 +376,5 @@ __all__ = [
     "build_official_provider_config",
     "build_official_providers",
     "get_official_provider_spec",
+    "official_provider_model_settings_view",
 ]

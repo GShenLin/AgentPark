@@ -463,6 +463,17 @@ export type ProviderStoredAccount = {
   needsReauth: boolean
 }
 
+export type OfficialProviderModelSettings = {
+  officialProviderId: string
+  hasActiveAccount: boolean
+  activeAuthMode: string
+  activeBaseUrl: string
+  defaultModelsUrl: string
+  modelsUrlOverride: string
+  customModels: string[]
+  defaultModels: string[]
+}
+
 export type CodexAuthStatus = {
   provider?: string
   authorized: boolean
@@ -478,6 +489,7 @@ export type CodexAuthStatus = {
   authModes?: string[]
   accounts?: ProviderStoredAccount[]
   customEndpoints?: ProviderCustomEndpoint[]
+  modelSettings?: OfficialProviderModelSettings
 }
 
 export type CodexLoginStart = {
@@ -724,6 +736,16 @@ export async function submitProviderLoginCode(provider: string, code: string): P
 
 export async function activateProviderAccount(provider: string, accountId: string): Promise<CodexAuthStatus> {
   return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/accounts/${encodeURIComponent(accountId)}/activate`, { method: 'POST' }) as Promise<CodexAuthStatus>
+}
+
+export async function updateProviderModelSettings(
+  provider: string,
+  payload: { modelsUrlOverride?: string; customModels?: string[] },
+): Promise<CodexAuthStatus> {
+  return requestJson(`/api/provider-auth/${encodeURIComponent(provider)}/model-settings`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  }) as Promise<CodexAuthStatus>
 }
 
 export async function deleteProviderAccount(provider: string, accountId: string): Promise<CodexAuthStatus> {

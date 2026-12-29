@@ -235,6 +235,7 @@ class ApiRouteRegistry:
         ("put", "/api/provider-auth/{provider_id}/endpoints/{endpoint_id}", lambda core: core.provider_auth_api.update_provider_custom_endpoint),
         ("delete", "/api/provider-auth/{provider_id}/endpoints/{endpoint_id}", lambda core: core.provider_auth_api.delete_provider_custom_endpoint),
         ("post", "/api/provider-auth/{provider_id}/accounts/{account_id}/activate", lambda core: core.provider_auth_api.activate_provider_account),
+        ("put", "/api/provider-auth/{provider_id}/model-settings", lambda core: core.provider_auth_api.update_provider_model_settings),
         ("delete", "/api/provider-auth/{provider_id}/accounts/{account_id}", lambda core: core.provider_auth_api.delete_provider_account),
         ("get", "/api/gateway", lambda core: core.public_gateway_api.get_settings),
         ("get", "/api/gateway/access", lambda core: core.public_gateway_api.get_access),

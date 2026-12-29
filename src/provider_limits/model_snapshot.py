@@ -33,6 +33,22 @@ def account_catalog(entry: dict, binding: list[str]) -> tuple[list[str], str]:
     return verified, stamp
 
 
+def read_provider_account_models(provider_id: str, binding: list[str]) -> list[str]:
+    """Return verified discovered models for one provider and exact account binding."""
+    if not provider_id or not binding:
+        return []
+    snapshots = read_provider_limit_file().get("providers")
+    if not isinstance(snapshots, dict):
+        raise ValueError("ProviderLimit.json field 'providers' must be an object")
+    entry = snapshots.get(provider_id)
+    if entry is None:
+        return []
+    if not isinstance(entry, dict):
+        raise ValueError(f"ProviderLimit.json provider '{provider_id}' must be an object")
+    ids, _ = account_catalog(entry, binding)
+    return ids
+
+
 def read_account_model_ids(catalog: dict[str, dict]) -> dict[str, list[str]]:
     """Join one snapshot to the already loaded catalog without resolving any credentials."""
     result = {}

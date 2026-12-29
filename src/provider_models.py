@@ -80,4 +80,7 @@ def account_discovery_binding(provider: dict[str, object]) -> list[str]:
     binding = [str(provider.get(key) or "") for key in ("type", "authProvider")] + [mode, account]
     if mode == "api_key":
         binding.append(str(provider.get("baseUrl") or ""))
+    models_url = str(provider.get("modelsUrl") or "").strip()
+    if models_url:
+        binding.append(f"models_url:{models_url}")
     return binding

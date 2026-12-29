@@ -16,7 +16,11 @@ import AndroidModelSignIn from './AndroidModelSignIn.vue'
 import LocalNativeAccountDetail from './LocalNativeAccountDetail.vue'
 import ProviderAuthFields from './ProviderAuthFields.vue'
 import ProviderAccountModels from './ProviderAccountModels.vue'
-import { accountModelDiscoveryBinding, providersInDocument } from './useAccountModelDiscovery'
+import {
+  accountModelDiscoveryBinding,
+  providerModelDiscoveryKey,
+  providersInDocument,
+} from './useAccountModelDiscovery'
 import DoubaoSpeechManagementPanel from './DoubaoSpeechManagementPanel.vue'
 import { BUILTIN_NATIVE_ACCOUNTS } from '../../nativeAccountApi'
 import { applyResponsesApiDefaults, createProviderTypeDrafts } from './providerConfigDefaults'
@@ -105,10 +109,14 @@ const isDoubaoAudioProvider = computed(() => (
   && selectedProvider.value.supportmode.includes('audio_generation')
 ))
 const selectedBinding = computed(() => accountModelDiscoveryBinding(selectedProvider.value))
-const savedBinding = computed(() => accountModelDiscoveryBinding(providersInDocument(props.savedData)[selectedProviderId.value]))
-const bindingChanged = computed(() => selectedBinding.value !== savedBinding.value)
+const selectedDiscoveryKey = computed(() => providerModelDiscoveryKey(selectedProvider.value))
+const savedDiscoveryKey = computed(() => providerModelDiscoveryKey(providersInDocument(props.savedData)[selectedProviderId.value]))
+const discoveryNeedsSave = computed(() => (
+  selectedDiscoveryKey.value === null
+  || selectedDiscoveryKey.value !== savedDiscoveryKey.value
+))
 const selectedLimit = computed(() => {
-  if (bindingChanged.value) return null
+  if (discoveryNeedsSave.value) return null
   return (props.discoveryLimits || providerLimits.value)?.providers?.[selectedProviderId.value] || null
 })
 const availableModelIds = computed(() => {
@@ -614,7 +622,11 @@ onMounted(() => {
     <LocalNativeAccountDetail
       v-if="selectedNativeAccountId"
       :account-id="selectedNativeAccountId"
+      :discovery-limits="discoveryLimits || providerLimits"
+      :discovery-busy-ids="discoveryBusyIds"
+      :discovery-errors="discoveryErrors"
       @accounts-changed="emit('accounts-changed')"
+      @refresh-models="emit('refresh-models', $event)"
       @open-node="emit('openNode', $event)"
     />
 
@@ -683,9 +695,9 @@ onMounted(() => {
       <SettingsFieldGroup :title="t('provider.models')" expanded>
         <div class="model-field">
           <ProviderAccountModels
-            v-if="selectedBinding"
+            v-if="selectedDiscoveryKey"
             :key="selectedProviderId"
-            :needs-save="bindingChanged"
+            :needs-save="discoveryNeedsSave"
             :busy="Boolean(discoveryBusyIds?.includes(selectedProviderId))"
             :saving="saving"
             :error="discoveryErrors?.[selectedProviderId]"

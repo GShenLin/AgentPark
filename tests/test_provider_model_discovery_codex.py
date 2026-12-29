@@ -160,3 +160,40 @@ def test_api_key_provider_does_not_query_codex_registry(monkeypatch):
     )
     assert result["supported"] is True
     assert result["endpoint"] == "https://example.test/v1/models"
+
+
+def test_codex_custom_models_url_override_queries_override_directly(monkeypatch):
+    def unexpected_registry(self, **kwargs):
+        raise AssertionError("Custom modelsUrl override must not query the Codex version registry")
+
+    monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport.request", unexpected_registry)
+    monkeypatch.setattr("src.provider_model_discovery.local_client_version", unexpected_registry)
+    monkeypatch.setattr(
+        "src.provider_model_discovery.resolve_provider_request_credentials",
+        lambda provider: ProviderRequestCredentials(
+            base_url=_CODEX_URL,
+            headers={"Authorization": "Bearer test", "ChatGPT-Account-ID": "acct-1"},
+        ),
+    )
+
+    seen_urls = []
+
+    def model_request(self, *, url, headers, timeout_sec, marker):
+        seen_urls.append(url)
+        assert headers["Authorization"] == "Bearer test"
+        return CurlResponse('{"data":[{"id":"custom-codex-model"}]}', 200)
+
+    monkeypatch.setattr("src.providers.curl_transport.CurlHttpTransport._curl_get_text_once_raw", model_request)
+    result = discover_provider_models(
+        {
+            **_CODEX_PROVIDER,
+            "authAccountId": "bound",
+            "modelsUrl": "https://proxy.example.test/custom/models",
+        },
+        timeout_seconds=2,
+    )
+    assert result["supported"] is True
+    assert result["source"] == "api"
+    assert result["endpoint"] == "https://proxy.example.test/custom/models"
+    assert result["model_ids"] == ["custom-codex-model"]
+    assert seen_urls == ["https://proxy.example.test/custom/models"]

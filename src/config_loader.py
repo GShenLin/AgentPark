@@ -296,6 +296,12 @@ class ConfigLoader:
                     f"Provider '{provider_name}' has invalid xApiKey; expected a string."
                 )
             provider["xApiKey"] = provider["xApiKey"].strip()
+        if "modelsUrl" in provider:
+            if not isinstance(provider.get("modelsUrl"), str):
+                raise ValueError(
+                    f"Provider '{provider_name}' has invalid modelsUrl; expected a string."
+                )
+            provider["modelsUrl"] = provider["modelsUrl"].strip()
         for speech_key in (
             "speechAccessKeyId",
             "speechSecretAccessKey",

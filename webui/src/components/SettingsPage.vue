@@ -96,7 +96,31 @@ const editorContent = ref('')
 const advancedMode = ref(false)
 const loading = ref(false)
 const saving = ref(false)
-const { limits: accountModelLimits, busyIds: modelDiscoveryBusyIds, errors: modelDiscoveryErrors, refresh: refreshAccountModels } = useAccountModelDiscovery()
+const {
+  limits: accountModelLimits,
+  busyIds: modelDiscoveryBusyIds,
+  errors: modelDiscoveryErrors,
+  refresh: refreshAccountModels,
+} = useAccountModelDiscovery(async (refreshedIds) => {
+  emit('providersUpdated')
+  await loadCatalogForForms()
+  if (
+    activeSection.value === 'model-provider'
+    && !dirty.value
+    && !saving.value
+    && refreshedIds.some(id => !id.startsWith('official:'))
+  ) {
+    try {
+      const latest = await getSettingsSection('model-provider')
+      if (activeSection.value === 'model-provider' && !dirty.value && !saving.value) {
+        loadedDocument.value = latest
+        editorContent.value = loadedContent.value
+      }
+    } catch {
+      // Ignore background reload failure; user can still reload manually.
+    }
+  }
+})
 const error = ref('')
 const status = ref('')
 const providers = ref<ProviderInfo[]>([])

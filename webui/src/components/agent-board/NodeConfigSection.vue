@@ -492,6 +492,20 @@ watch(
   },
 )
 
+const selectedProviderModelsSignature = computed(() => {
+  const { providerId } = resolveAgentProviderSchemaContext(props.providers, draftFields.value)
+  if (!providerId) return ''
+  const provider = props.providers.find((item) => String(item.id || '').trim() === providerId)
+  if (!provider) return ''
+  return JSON.stringify([providerId, provider.model || '', provider.models || []])
+})
+
+function handleModelsRefreshed() {
+  const typeId = String(props.node?.typeId || '').trim()
+  if (loading.value || (typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(typeId))) return
+  void loadTemplate(typeId, draftFields.value, true)
+}
+
 watch(
   () => loading.value ? '' : schemaContextKey(draftFields.value),
   (contextKey) => {
@@ -499,6 +513,16 @@ watch(
     if (typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(typeId)) return
     if (loading.value || !contextKey || contextKey === loadedSchemaContextKey) return
     void loadTemplate(String(props.node?.typeId || '').trim(), draftFields.value, true)
+  },
+)
+
+watch(
+  selectedProviderModelsSignature,
+  (nextSig, prevSig) => {
+    if (!nextSig || !prevSig || nextSig === prevSig) return
+    const typeId = String(props.node?.typeId || '').trim()
+    if (loading.value || (typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(typeId))) return
+    void loadTemplate(typeId, draftFields.value, true)
   },
 )
 </script>
@@ -548,6 +572,7 @@ watch(
       @field-drop="onFieldDrop"
       @field-error="showError"
       @apply-field="applyField"
+      @models-refreshed="handleModelsRefreshed"
     />
 
     <div v-if="isChannelReceiver" class="channel-controls">

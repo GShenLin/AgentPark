@@ -82,6 +82,26 @@ def run_provider_model_discovery(
     return {**output, "path": path}
 
 
+def default_model_list_url(provider: dict[str, Any]) -> str:
+    """Return the default HTTP model-list URL for a provider config, or '' when non-HTTP."""
+    provider_type = str(provider.get("type") or "").strip().lower()
+    auth_mode = str(provider.get("authMode") or "api_key").strip().lower()
+    if provider_type == "openai" and auth_mode == "chatgpt_plan":
+        from src.provider_auth import chatgpt_plan
+        return chatgpt_plan.RESOURCE + "/models"
+    if provider_type in {"doubao", "ark", "volcengine"} and auth_mode == "oauth":
+        return ""
+    if provider_type not in {"openai", "deepseek", "kimi", "claude", "doubao", "grok", "zhipu", "gemini"}:
+        return ""
+    if uses_openai_oauth(provider):
+        base_url = RESPONSES_BASE_URL
+    else:
+        base_url = str(provider.get("baseUrl") or "").strip()
+    if not base_url:
+        return ""
+    return base_url.rstrip("/") + "/models"
+
+
 def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any]:
     provider_type = str(provider.get("type") or "").strip()
     tested_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -90,8 +110,9 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
     source = "api"
     client_version = None
     version_source = None
+    explicit_models_url = str(provider.get("modelsUrl") or "").strip()
     try:
-        if provider_type == "openai" and provider.get("authMode") == "chatgpt_plan":
+        if not explicit_models_url and provider_type == "openai" and provider.get("authMode") == "chatgpt_plan":
             from src.provider_auth import chatgpt_plan
             source = "chatgpt_plan"
             endpoint = chatgpt_plan.RESOURCE + "/models"
@@ -100,29 +121,40 @@ def discover_provider_models(provider: dict[str, Any], *, timeout_seconds: float
             model_ids = chatgpt_plan.models(token, timeout=timeout_seconds)
             return _model_result(True, tested_at=tested_at, endpoint=endpoint, model_ids=model_ids,
                                  status_code=200, source=source)
-        if provider_type in {"doubao", "ark", "volcengine"} and provider.get("authMode") == "oauth":
+        if not explicit_models_url and provider_type in {"doubao", "ark", "volcengine"} and provider.get("authMode") == "oauth":
             source = "ark_cli"
             model_ids = discover_ark_profile_models(provider, timeout_seconds=timeout_seconds)
             return _model_result(True, tested_at=tested_at, model_ids=model_ids, source=source)
-        if provider_type not in {"openai", "deepseek", "kimi", "claude", "doubao", "grok", "zhipu", "gemini"}:
+        if not explicit_models_url and provider_type not in {"openai", "deepseek", "kimi", "claude", "doubao", "grok", "zhipu", "gemini"}:
             return _model_result(False, tested_at=tested_at, reason=f"provider type '{provider_type}' has no model discovery endpoint")
         suffix = "/models"
-        if uses_openai_oauth(provider):
+        is_codex_official_endpoint = uses_openai_oauth(provider) and (
+            not explicit_models_url
+            or explicit_models_url.partition("?")[0].rstrip("/") == RESPONSES_BASE_URL + "/models"
+        )
+        if is_codex_official_endpoint:
             source = "codex"
-            # Use the installed client's compatibility version. Authentication
-            # still comes exclusively from the account bound to this provider.
-            version_source = "local_cli"
-            client_version = local_client_version(timeout_seconds=timeout_seconds)
-            if client_version is None:
-                version_source = "npm"
-                client_version = _latest_codex_client_version(timeout_seconds=timeout_seconds)
-            suffix += "?" + urlencode({"client_version": client_version})
+            if not explicit_models_url or "client_version=" not in explicit_models_url:
+                # Use the installed client's compatibility version. Authentication
+                # still comes exclusively from the account bound to this provider.
+                version_source = "local_cli"
+                client_version = local_client_version(timeout_seconds=timeout_seconds)
+                if client_version is None:
+                    version_source = "npm"
+                    client_version = _latest_codex_client_version(timeout_seconds=timeout_seconds)
+                suffix += "?" + urlencode({"client_version": client_version})
         if str(provider.get("authMode") or "api_key").lower() == "api_key" and not provider.get("apiKey") and not provider.get("authAccountId"):
             raise ValueError("provider.apiKey is required")
         credentials = resolve_provider_request_credentials(provider)
-        if not credentials.base_url:
-            raise ValueError("provider.baseUrl is required")
-        endpoint = credentials.base_url.rstrip("/") + suffix
+        if explicit_models_url:
+            endpoint = explicit_models_url
+            if is_codex_official_endpoint and client_version and "client_version=" not in endpoint:
+                separator = "&" if "?" in endpoint else "?"
+                endpoint = f"{endpoint}{separator}{urlencode({'client_version': client_version})}"
+        else:
+            if not credentials.base_url:
+                raise ValueError("provider.baseUrl is required")
+            endpoint = credentials.base_url.rstrip("/") + suffix
         headers = dict(credentials.headers)
         response = _CURL._curl_get_text_once_raw(
             url=endpoint,

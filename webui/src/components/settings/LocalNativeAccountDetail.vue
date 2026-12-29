@@ -15,21 +15,32 @@ import {
   type LocalCodexQuotaResult,
   type LocalCodexQuotaWindow,
 } from '../../nativeAccountApi'
-import { activateProviderAccount, type CodexAuthStatus, type ProviderStoredAccount } from '../../settingsApi'
+import {
+  activateProviderAccount,
+  getProviderLimits,
+  type CodexAuthStatus,
+  type ProviderLimitDocument,
+  type ProviderStoredAccount,
+} from '../../settingsApi'
 import ActionButton from '../ActionButton.vue'
 import AccountCliManagementSection from './AccountCliManagementSection.vue'
 import AntigravityNativeAccount from './AntigravityNativeAccount.vue'
+import OfficialAccountModelsSection from './OfficialAccountModelsSection.vue'
 import ProviderCredentialsManager from './ProviderCredentialsManager.vue'
 import SettingsFieldGroup from './SettingsFieldGroup.vue'
 import { useCodexOfficialAuth } from './useCodexOfficialAuth'
 
 const props = defineProps<{
   accountId: string
+  discoveryLimits?: ProviderLimitDocument | null
+  discoveryBusyIds?: string[]
+  discoveryErrors?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
   openNode: [target: { graphId: string; nodeId: string }]
   'accounts-changed': []
+  'refresh-models': [providerId: string]
 }>()
 
 const descriptor = computed(() =>
@@ -66,6 +77,49 @@ const activeStoredAccountId = computed(() => {
   const active = (oauthStatus.value?.accounts ?? []).find(a => a.kind === 'oauth' && a.active)
   return active?.id ?? ''
 })
+const officialProviderId = computed(() => (
+  String(oauthStatus.value?.modelSettings?.officialProviderId || '').trim()
+  || (storeProviderId.value ? `official:${storeProviderId.value}` : '')
+))
+const localLimits = ref<ProviderLimitDocument | null>(null)
+const officialLimit = computed(() => {
+  const id = officialProviderId.value
+  if (!id) return null
+  return (props.discoveryLimits || localLimits.value)?.providers?.[id] || null
+})
+const officialRefreshBusy = computed(() => Boolean(
+  officialProviderId.value && props.discoveryBusyIds?.includes(officialProviderId.value),
+))
+const officialRefreshError = computed(() => (
+  officialProviderId.value ? (props.discoveryErrors?.[officialProviderId.value] || '') : ''
+))
+
+function officialConnectionSignature(next: CodexAuthStatus | null | undefined): string {
+  const ms = next?.modelSettings
+  if (!ms?.officialProviderId || !ms.hasActiveAccount) return ''
+  return JSON.stringify([
+    ms.officialProviderId,
+    next?.activeAccountId || '',
+    ms.activeAuthMode || '',
+    ms.activeBaseUrl || '',
+    ms.modelsUrlOverride || '',
+  ])
+}
+
+async function loadLocalLimits() {
+  if (props.discoveryLimits !== undefined) return
+  try {
+    localLimits.value = await getProviderLimits()
+  } catch {
+    localLimits.value = null
+  }
+}
+
+function triggerOfficialModelRefresh() {
+  const id = officialProviderId.value
+  if (!id || !oauthStatus.value?.modelSettings?.hasActiveAccount) return
+  emit('refresh-models', id)
+}
 
 const status = ref<LocalCliAccountStatus | null>(null)
 const loading = ref(false)
@@ -148,6 +202,35 @@ function handleOAuthStatus(next: CodexAuthStatus) {
   setOAuthStatus(next)
   emit('accounts-changed')
 }
+
+function handleModelSettingsStatus(next: CodexAuthStatus) {
+  setOAuthStatus(next)
+  emit('accounts-changed')
+}
+
+let observedStoreProvider = ''
+let observedConnectionSig = ''
+watch(
+  oauthStatus,
+  (next) => {
+    const provider = storeProviderId.value
+    if (!provider || !next) return
+    const nextSig = officialConnectionSignature(next)
+    if (observedStoreProvider !== provider) {
+      observedStoreProvider = provider
+      observedConnectionSig = nextSig
+      return
+    }
+    if (nextSig && nextSig !== observedConnectionSig) {
+      observedConnectionSig = nextSig
+      emit('accounts-changed')
+      const id = next.modelSettings?.officialProviderId
+      if (id) emit('refresh-models', id)
+      return
+    }
+    observedConnectionSig = nextSig
+  },
+)
 
 function consumeLocalSyncResult(result: LocalCliSyncResult): CodexAuthStatus {
   status.value = result.localAccount
@@ -232,10 +315,13 @@ function windowLabel(window: LocalCodexQuotaWindow) {
 
 watch(() => props.accountId, () => {
   accountRevision++
+  observedStoreProvider = ''
+  observedConnectionSig = ''
   cliLoginBusy.value = false
   status.value = null
   void loadStatus()
   void loadOAuthStatus(storeProviderId.value)
+  void loadLocalLimits()
 }, { immediate: true })
 
 onBeforeUnmount(() => {
@@ -299,6 +385,22 @@ onBeforeUnmount(() => {
         @login="beginOAuthLogin(storeProviderId)"
         @submit-login-code="submitOAuthLoginCode(storeProviderId)"
         @status="handleOAuthStatus"
+      />
+    </SettingsFieldGroup>
+
+    <SettingsFieldGroup
+      v-if="storeProviderId && oauthStatus?.modelSettings?.officialProviderId"
+      :title="t('provider.officialModelsTitle')"
+      expanded
+    >
+      <OfficialAccountModelsSection
+        :store-provider-id="storeProviderId"
+        :model-settings="oauthStatus?.modelSettings"
+        :limit="officialLimit"
+        :refresh-busy="officialRefreshBusy"
+        :refresh-error="officialRefreshError"
+        @status="handleModelSettingsStatus"
+        @refresh="triggerOfficialModelRefresh"
       />
     </SettingsFieldGroup>
 

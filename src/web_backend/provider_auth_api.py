@@ -37,7 +37,9 @@ from src.provider_auth.service import (
     start_login,
     submit_login_code,
     update_custom_endpoint,
+    update_model_settings,
 )
+from src.web_backend.catalog_events import publish_model_list_changed
 from src.provider_api_key_store import (
     ApiKeyAliasValidationError,
     add_api_key_alias,
@@ -323,6 +325,25 @@ class ProviderAuthApiDomain(DomainBase):
             return activate_account(provider_id, account_id)
         except ProviderAuthorizationError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def update_provider_model_settings(self, provider_id: str, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="payload must be an object")
+        url_override = payload["modelsUrlOverride"] if "modelsUrlOverride" in payload else None
+        custom_models = payload["customModels"] if "customModels" in payload else None
+        if url_override is not None and not isinstance(url_override, str):
+            raise HTTPException(status_code=400, detail="modelsUrlOverride must be a string")
+        try:
+            status = update_model_settings(
+                provider_id,
+                models_url_override=url_override,
+                custom_models=custom_models,
+            )
+        except ProviderAuthorizationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        official_id = str((status.get("modelSettings") or {}).get("officialProviderId") or "").strip() or None
+        publish_model_list_changed(provider_id=official_id, reason="official_model_settings_updated")
+        return status
 
     def delete_provider_account(self, provider_id: str, account_id: str) -> dict:
         try:

@@ -17,6 +17,7 @@ from .store import (
     save_custom_endpoint,
     set_active_account,
     update_custom_endpoint as store_update_custom_endpoint,
+    update_model_settings as store_update_model_settings,
 )
 
 
@@ -27,14 +28,26 @@ class ProviderAuthorizationError(RuntimeError):
     pass
 
 
+def _with_official_model_settings(provider_id: str, payload: dict) -> dict:
+    from src.official_providers import official_provider_model_settings_view
+
+    return {
+        **payload,
+        "modelSettings": official_provider_model_settings_view(provider_id),
+    }
+
+
 def provider_status(provider: str) -> dict:
     provider_id = str(provider or "").strip().lower()
     if provider_id == "openai":
         pending = codex_oauth.login_manager.login_pending()
-        return {
-            "provider": provider_id, "authModes": ["oauth", "api_key"],
-            "loginPending": pending, **codex_oauth.authorization_status(),
-        }
+        return _with_official_model_settings(
+            provider_id,
+            {
+                "provider": provider_id, "authModes": ["oauth", "api_key"],
+                "loginPending": pending, **codex_oauth.authorization_status(),
+            },
+        )
     accounts = list_accounts(provider_id)
     custom_endpoints = list_custom_endpoints(provider_id)
     active = next((item for item in accounts if item["active"]), None)
@@ -62,16 +75,19 @@ def provider_status(provider: str) -> dict:
             xai_oauth.XaiOAuthError,
         ) as exc:
             error = str(exc)
-    return {
-        "provider": provider_id,
-        "authorized": active is not None and not error,
-        "authModes": ["oauth", "api_key"] if provider_id in SUPPORTED_OAUTH_PROVIDERS else ["api_key"],
-        "activeAccountId": str(active["id"] if active else ""),
-        "accounts": accounts,
-        "customEndpoints": custom_endpoints,
-        "authPath": provider_auth_dir(provider_id),
-        "error": error,
-    }
+    return _with_official_model_settings(
+        provider_id,
+        {
+            "provider": provider_id,
+            "authorized": active is not None and not error,
+            "authModes": ["oauth", "api_key"] if provider_id in SUPPORTED_OAUTH_PROVIDERS else ["api_key"],
+            "activeAccountId": str(active["id"] if active else ""),
+            "accounts": accounts,
+            "customEndpoints": custom_endpoints,
+            "authPath": provider_auth_dir(provider_id),
+            "error": error,
+        },
+    )
 
 
 def start_login(provider: str) -> dict:
@@ -184,6 +200,24 @@ def activate_account(provider: str, account_id: str) -> dict:
     return provider_status(provider)
 
 
+def update_model_settings(
+    provider: str,
+    *,
+    models_url_override: str | None = None,
+    custom_models: list[str] | None = None,
+) -> dict:
+    provider_id = str(provider or "").strip().lower()
+    try:
+        store_update_model_settings(
+            provider_id,
+            models_url_override=models_url_override,
+            custom_models=custom_models,
+        )
+    except AuthStoreError as exc:
+        raise ProviderAuthorizationError(str(exc)) from exc
+    return provider_status(provider_id)
+
+
 def delete_account(provider: str, account_id: str) -> dict:
     if not remove_account(provider, account_id):
         raise ProviderAuthorizationError(f"Unknown account '{account_id}' for provider '{provider}'.")
@@ -202,4 +236,5 @@ __all__ = [
     "start_login",
     "submit_login_code",
     "update_custom_endpoint",
+    "update_model_settings",
 ]

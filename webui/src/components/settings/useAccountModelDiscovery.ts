@@ -5,6 +5,10 @@ import { t } from '../../i18n'
 
 type Provider = Record<string, unknown>
 
+const DISCOVERABLE_PROVIDER_TYPES = new Set([
+  'openai', 'deepseek', 'kimi', 'claude', 'doubao', 'grok', 'zhipu', 'gemini',
+])
+
 export function accountModelDiscoveryBinding(provider?: Provider | null): string | null {
   if (!provider) return null
   const type = String(provider.type || '').trim().toLowerCase()
@@ -13,6 +17,24 @@ export function accountModelDiscoveryBinding(provider?: Provider | null): string
   const account = String(provider.authAccountId || '').trim()
   if (mode !== 'codex' && mode !== 'oauth' && !account) return null
   return JSON.stringify([type, mode, authProvider, account, mode === 'api_key' ? String(provider.baseUrl || '').trim() : ''])
+}
+
+export function providerModelDiscoveryKey(provider?: Provider | null): string | null {
+  if (!provider) return null
+  const binding = accountModelDiscoveryBinding(provider)
+  if (binding) return binding
+  const type = String(provider.type || '').trim().toLowerCase()
+  if (!DISCOVERABLE_PROVIDER_TYPES.has(type)) return null
+  const mode = String(provider.authMode || 'api_key').trim().toLowerCase()
+  if (mode === 'none' || mode === 'vertex_adc') return null
+  return JSON.stringify([
+    'plain',
+    type,
+    mode,
+    String(provider.baseUrl || '').trim(),
+    String(provider.apiKey || '').trim(),
+    String(provider.modelsUrl || '').trim(),
+  ])
 }
 
 export function providersInDocument(data?: Record<string, unknown> | null): Record<string, Provider> {
@@ -30,7 +52,9 @@ export function changedAccountDiscoveryProviders(before: Record<string, unknown>
   }).map(([id]) => id)
 }
 
-export function useAccountModelDiscovery() {
+export function useAccountModelDiscovery(
+  onComplete?: (ids: string[], result: ProviderLimitDocument) => void | Promise<void>,
+) {
   const limits = ref<ProviderLimitDocument | null>(null)
   const busyIds = ref<string[]>([])
   const errors = ref<Record<string, string>>({})
@@ -59,6 +83,7 @@ export function useAccountModelDiscovery() {
           for (const id of batch) {
             if (!result.providers[id]?.model_discovery) errors.value[id] = t('provider.modelDiscoveryNoResult')
           }
+          await onComplete?.(batch, result)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           for (const id of batch) errors.value[id] = message

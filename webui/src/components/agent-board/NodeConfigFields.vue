@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { voiceFieldChanges, voiceFieldOptions, voiceProviderHint } from '../../voice/voiceSettingsFields'
 import { useGatewayVoiceDiscovery } from '../../voice/useGatewayVoiceDiscovery'
 import type { ProviderInfo } from '../../api'
+import { appErrorMessage } from '../../appErrorMessage'
 import { useNodePromptLibrary } from './useNodePromptLibrary'
+import { useProviderModelRefresh } from './useProviderModelRefresh'
 import { ASSET_FIELD_KEYS } from '../../composables/droppedPaths'
 import {
   AGENT_SUPPORT_MODE_ORDER,
@@ -88,9 +90,18 @@ const emit = defineEmits<{
   'field-drop': [key: string, event: DragEvent]
   'field-error': [message: string]
   'apply-field': [key: string]
+  'models-refreshed': [providerId: string]
 }>()
 
 const multiSelectSearchQueries = ref<Record<string, string>>({})
+const {
+  busyProviderId: modelRefreshBusyProviderId,
+  errorMessage: modelRefreshError,
+  refreshedOptions: refreshedModelOptions,
+  clearError: clearModelRefreshError,
+  clearProviderCache: clearRefreshedModelCache,
+  refresh: runProviderModelRefresh,
+} = useProviderModelRefresh()
 const { promptEditorRef, promptActionBusy, promptActionMessage, promptLibraryMode, promptLibraryField, promptLibraryFiles, promptSaveFilename, isPromptLibraryField, isPromptLibraryOpen, defaultPromptFilename, promptLibrarySelectValue, selectPromptLibraryFile, saveSystemPrompt, loadSystemPrompt, openPromptLibraryForField, clearPromptMessage } = useNodePromptLibrary(props, getFieldLabel, message => emit('field-error', message))
 const schemaKeys = computed(() => Object.keys(props.schema || {}).filter((key) => (
   shouldShowField(key)
@@ -200,6 +211,20 @@ function isComboboxField(key: string) {
   return String(props.schema?.[key]?.type || '').trim().toLowerCase() === 'combobox'
 }
 
+function isModelRefreshableField(key: string) {
+  if (key !== 'model' || props.forPreset) return false
+  if (props.typeId !== 'agent_node' && !PROVIDER_HARNESS_NODE_TYPES.includes(props.typeId)) return false
+  return Boolean(getSelectedProvider()) && !unavailableProviderId.value
+}
+
+async function refreshSelectedProviderModels() {
+  const provider = getSelectedProvider()
+  const providerId = String(provider?.id || '').trim()
+  if (!providerId) return
+  const updated = await runProviderModelRefresh(providerId)
+  if (updated) emit('models-refreshed', providerId)
+}
+
 function getSelectedProvider() {
   const providerId = String(props.fields.provider_id ?? '').trim()
   if (!providerId) return null
@@ -264,6 +289,11 @@ function getFieldOptions(key: string) {
   if (key === 'model' && unavailableProviderId.value) {
     const savedModel = String(props.fields.model ?? '').trim()
     return savedModel ? [{ value: savedModel, label: savedModel }] : []
+  }
+  if (key === 'model') {
+    const providerId = String(props.fields.provider_id ?? '').trim()
+    const refreshed = providerId ? refreshedModelOptions.value[providerId] : undefined
+    if (refreshed?.length) return refreshed
   }
   if (props.typeId === 'agent_node') {
     const options = voiceFieldOptions(voiceSchema.value, props.fields, key, checkingSelected.value)
@@ -391,7 +421,23 @@ watch(
   [() => props.resetKey, () => props.typeId],
   () => {
     multiSelectSearchQueries.value = {}
+    clearModelRefreshError()
     resetFieldGroups()
+  },
+)
+
+watch(
+  () => String(props.fields.provider_id ?? '').trim(),
+  () => {
+    clearModelRefreshError()
+  },
+)
+
+watch(
+  () => props.schema?.model?.options,
+  () => {
+    const providerId = String(props.fields.provider_id ?? '').trim()
+    if (providerId) clearRefreshedModelCache(providerId)
   },
 )
 
@@ -481,6 +527,27 @@ watch(
 
       <AcpConfigFields v-if="typeId === 'acp_agent_node' && key === 'acp_config'"
         :key="resetKey" :value="fields[key]" @ready="emit('ready', $event)" @change="setField(key, $event)" />
+      <div v-else-if="isComboboxField(key) && isModelRefreshableField(key)" class="field-model-row">
+        <FieldCombobox
+          :id="`node-config-${typeId}-${key}`"
+          :value="String(fields[key] ?? '')"
+          :options="getFieldOptions(key)"
+          :reset-key="`${resetKey}:${key}`"
+          @update-value="setField(key, $event)"
+        />
+        <ActionButton
+          compact
+          type="button"
+          class="field-model-refresh"
+          data-action="refresh-node-models"
+          :disabled="Boolean(modelRefreshBusyProviderId)"
+          :title="t('provider.refreshNodeModels')"
+          :aria-label="t('provider.refreshNodeModels')"
+          @click.prevent.stop="refreshSelectedProviderModels"
+        >
+          {{ modelRefreshBusyProviderId === String(fields.provider_id ?? '').trim() ? '…' : '↻' }}
+        </ActionButton>
+      </div>
       <FieldCombobox
         v-else-if="isComboboxField(key)"
         :id="`node-config-${typeId}-${key}`"
@@ -554,6 +621,30 @@ watch(
         @update-value="setField(key, $event)"
         @update-aspect-ratio="setField('image_aspect_ratio', $event)"
       />
+
+      <div v-else-if="isSelectField(key) && isModelRefreshableField(key)" class="field-model-row">
+        <FormSelect
+          class="field-input"
+          :model-value="String(fields[key] ?? '')"
+          @change="setField(key, $event)"
+        >
+          <option v-for="option in getFieldOptions(key)" :key="`option-${key}-${option.value}`" :value="option.value">
+            {{ option.label }}
+          </option>
+        </FormSelect>
+        <ActionButton
+          compact
+          type="button"
+          class="field-model-refresh"
+          data-action="refresh-node-models"
+          :disabled="Boolean(modelRefreshBusyProviderId)"
+          :title="t('provider.refreshNodeModels')"
+          :aria-label="t('provider.refreshNodeModels')"
+          @click.prevent.stop="refreshSelectedProviderModels"
+        >
+          {{ modelRefreshBusyProviderId === String(fields.provider_id ?? '').trim() ? '…' : '↻' }}
+        </ActionButton>
+      </div>
 
       <FormSelect
         v-else-if="isSelectField(key)"
@@ -677,6 +768,9 @@ watch(
       </div>
 
           <span v-if="getFieldHint(key)" class="field-hint">{{ getFieldHint(key) }}</span>
+          <span v-if="key === 'model' && modelRefreshError" class="field-hint voice-error" role="alert">
+            {{ appErrorMessage(modelRefreshError) }}
+          </span>
           <template v-if="key === 'voice_provider_id'">
             <span v-if="voiceProgress" class="field-hint" role="status">{{ voiceProgress }}</span>
             <span v-for="message in voiceErrors" :key="message" class="field-hint voice-error" role="alert">{{ message }}</span>
@@ -736,6 +830,19 @@ watch(
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
+}
+
+.field-model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+
+.field-model-refresh {
+  min-width: 34px;
+  height: var(--ui-control-height, 36px);
+  padding: 0 8px;
 }
 
 .field-label {
