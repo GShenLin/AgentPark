@@ -25,6 +25,10 @@
   box-shadow: var(--ui-dialog-shadow, 0 24px 64px rgba(0, 0, 0, 0.45));
 }
 
+.git-dialog.has-side-chat {
+  width: min(1720px, 98vw);
+}
+
 .git-dialog-header {
   display: flex;
   flex-wrap: wrap;
@@ -191,15 +195,18 @@
 }
 
 .git-workspace-body {
-  display: grid;
-  grid-template-columns: minmax(260px, 330px) minmax(0, 1fr);
+  position: relative;
+  display: flex;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .git-sidebar {
+  flex: 0 0 clamp(240px, 24vw, 320px);
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   border-inline-end: 1px solid var(--border-light);
   background: var(--bg-secondary);
@@ -366,6 +373,7 @@
 }
 
 .git-main-pane {
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -585,7 +593,8 @@
     padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
   }
 
-  .git-dialog {
+  .git-dialog,
+  .git-dialog.has-side-chat {
     width: 100%;
     height: 100%;
     border-radius: 0;
@@ -616,7 +625,13 @@
   }
 
   .git-workspace-body {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+  }
+
+  .git-sidebar {
+    flex: 1 1 auto;
+    width: 100%;
+    border-inline-end: 0;
   }
 
   .git-workspace-body.mobile-pane-files .git-main-pane {

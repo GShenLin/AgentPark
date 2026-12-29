@@ -7,6 +7,12 @@ from src.user_interaction_schema import InteractionValidationError, normalize_in
 
 OTHER_OPTION_VALUE = "__other__"
 MAX_QUESTION_FIELDS = 19
+_RECOMMENDED_PREFIXES = ("(recommended)", "（推荐）", "(推荐)")
+
+
+def _is_recommended_option(option_text: object) -> bool:
+    cleaned = str(option_text or "").lstrip().lower()
+    return any(cleaned.startswith(prefix) for prefix in _RECOMMENDED_PREFIXES)
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -115,7 +121,7 @@ def build_question_interaction_schema(
                     (
                         str(opt_idx)
                         for opt_idx, opt_text in enumerate(raw_options[:max_opts], 1)
-                        if str(opt_text).lstrip().lower().startswith("(recommended)")
+                        if _is_recommended_option(opt_text)
                     ),
                     "",
                 )
@@ -237,3 +243,70 @@ def format_question_answers(
     if not answered_any:
         return "", structured
     return "\n\n".join(blocks), structured
+
+
+def build_default_question_response(
+    questions: list[dict[str, Any]],
+    schema: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve default option values for structured questions; return None if any question lacks a default."""
+    visible_questions = questions[:MAX_QUESTION_FIELDS]
+    if not visible_questions:
+        return None
+    fields_by_id: dict[str, dict[str, Any]] = {}
+    if isinstance(schema, dict) and isinstance(schema.get("fields"), list):
+        for field in schema["fields"]:
+            if isinstance(field, dict) and isinstance(field.get("id"), str):
+                fields_by_id[field["id"]] = field
+
+    values: dict[str, Any] = {}
+    for idx, item in enumerate(visible_questions, 1):
+        field_id = f"q_{idx}"
+        field = fields_by_id.get(field_id, {})
+        raw_options = item.get("options") if isinstance(item.get("options"), list) else []
+        if raw_options:
+            max_opts = 100 if item.get("is_multi_select") else 99
+            usable_options = raw_options[:max_opts]
+            valid_indices = {str(opt_idx) for opt_idx in range(1, len(usable_options) + 1)}
+            if item.get("is_multi_select"):
+                schema_default = field.get("default")
+                if (
+                    isinstance(schema_default, list)
+                    and schema_default
+                    and all(isinstance(v, str) and v in valid_indices for v in schema_default)
+                ):
+                    values[field_id] = list(dict.fromkeys(schema_default))
+                else:
+                    recommended = [
+                        str(opt_idx)
+                        for opt_idx, opt_text in enumerate(usable_options, 1)
+                        if _is_recommended_option(opt_text)
+                    ]
+                    values[field_id] = recommended or ["1"]
+            else:
+                schema_default = field.get("default")
+                if (
+                    isinstance(schema_default, str)
+                    and schema_default != OTHER_OPTION_VALUE
+                    and schema_default in valid_indices
+                ):
+                    values[field_id] = schema_default
+                else:
+                    recommended = next(
+                        (
+                            str(opt_idx)
+                            for opt_idx, opt_text in enumerate(usable_options, 1)
+                            if _is_recommended_option(opt_text)
+                        ),
+                        "",
+                    )
+                    values[field_id] = recommended or "1"
+        else:
+            schema_default = field.get("default")
+            if isinstance(schema_default, str) and schema_default.strip():
+                values[field_id] = schema_default.strip()
+            else:
+                return None
+
+    values["custom_note"] = ""
+    return {"values": values, "files": {}}

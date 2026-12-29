@@ -11,6 +11,8 @@ import {
   readSelectionFromContainer,
   SelectionSideChatOpenKey,
   type ContextMenuTouchState,
+  type SelectionContextMenuTarget,
+  type SelectionSideChatPayload,
   type SelectionSideChatRequest,
 } from './selectionSend'
 
@@ -20,6 +22,8 @@ const props = defineProps<{
   container: HTMLElement | null
   graphId?: string
   nodeId?: string
+  allowEditable?: boolean
+  resolveTarget?: (event: MouseEvent, container: HTMLElement) => SelectionContextMenuTarget | null
 }>()
 
 const mobile = inject(mobileWorkspaceKey, false)
@@ -27,7 +31,7 @@ const deleteDisabled = inject(memoryDeleteDisabled, null)
 const openWorkspaceSideChat = inject(SelectionSideChatOpenKey, null)
 const { lastError } = useGlobalState()
 
-const menuState = ref<{ text: string; anchor: { x: number; y: number } } | null>(null)
+const menuState = ref<{ target: SelectionContextMenuTarget; anchor: { x: number; y: number } } | null>(null)
 const fallbackRequest = ref<SelectionSideChatRequest | null>(null)
 const touchState: ContextMenuTouchState = { active: false, lastEndedAt: 0 }
 
@@ -59,14 +63,21 @@ function onPointerEnd(event: PointerEvent) {
 }
 
 function onContextMenu(event: MouseEvent) {
-  if (mobile || deleteDisabled?.value || isEditableTarget(event.target)) return
+  if (mobile || deleteDisabled?.value) return
+  if (!props.allowEditable && isEditableTarget(event.target)) return
   if (isTouchInitiatedContextMenu(event, touchState)) return
-  const selectedText = readSelectionFromContainer(props.container)
-  if (!selectedText) return
+  if (!props.container) return
+  const resolved = props.resolveTarget
+    ? props.resolveTarget(event, props.container)
+    : (() => {
+        const selectedText = readSelectionFromContainer(props.container)
+        return selectedText ? { text: selectedText } : null
+      })()
+  if (!resolved?.text) return
   event.preventDefault()
   event.stopPropagation()
   menuState.value = {
-    text: selectedText,
+    target: resolved,
     anchor: { x: event.clientX, y: event.clientY },
   }
 }
@@ -78,19 +89,21 @@ function closeMenu() {
 function openSideChat() {
   const current = menuState.value
   menuState.value = null
-  if (!current?.text) return
+  if (!current?.target.text) return
+  const payload: SelectionSideChatPayload = {
+    text: current.target.text,
+    kind: current.target.kind,
+    code: current.target.code,
+    defaultPrompt: current.target.defaultPrompt,
+    sourceGraphId: props.graphId,
+    sourceNodeId: props.nodeId,
+  }
   if (openWorkspaceSideChat) {
-    openWorkspaceSideChat({
-      text: current.text,
-      sourceGraphId: props.graphId,
-      sourceNodeId: props.nodeId,
-    })
+    openWorkspaceSideChat(payload)
     return
   }
   fallbackRequest.value = {
-    text: current.text,
-    sourceGraphId: props.graphId,
-    sourceNodeId: props.nodeId,
+    ...payload,
     nonce: Date.now(),
   }
 }
@@ -98,9 +111,10 @@ function openSideChat() {
 async function copySelectedText() {
   const current = menuState.value
   menuState.value = null
-  if (!current?.text) return
+  const textToCopy = current?.target.copyText ?? current?.target.text
+  if (!textToCopy) return
   try {
-    await copyText(current.text)
+    await copyText(textToCopy)
   } catch (error) {
     lastError.value = appErrorMessage(error)
   }

@@ -6,11 +6,16 @@ from typing import Any
 
 from src.harness.contracts import HarnessDetachRequested
 from src.runtime_cancellation import raise_if_cancel_requested
-from src.user_interaction_schema import normalize_interaction_schema
+from src.user_interaction_schema import (
+    InteractionValidationError,
+    normalize_interaction_schema,
+    validate_interaction_response,
+)
 from src.user_interaction_notice import interaction_notice
 from src.user_interaction_questions import (
     MAX_QUESTION_FIELDS,
     OTHER_OPTION_VALUE,
+    build_default_question_response,
     build_question_interaction_schema,
     format_question_answers,
     normalize_question_items,
@@ -43,7 +48,10 @@ def build_acp_question_schema(
         description_lines.append(f"目标：{target_label}")
     if cwd:
         description_lines.append(f"工作目录：{cwd}")
-    description_lines.append("提交后将自动发送给 Agent 继续执行；点击取消可在对话中手动回复。")
+    if build_default_question_response(questions) is not None:
+        description_lines.append("提交后将自动发送给 Agent 继续执行；点击取消可在对话中手动回复；超时未选择将按默认选项自动继续。")
+    else:
+        description_lines.append("提交后将自动发送给 Agent 继续执行；点击取消可在对话中手动回复。")
     if len(questions) > MAX_QUESTION_FIELDS:
         description_lines.append(f"注意：共 {len(questions)} 个问题，当前弹窗展示前 {MAX_QUESTION_FIELDS} 个。")
     return build_question_interaction_schema(
@@ -82,21 +90,81 @@ class NodeQuestion:
             target_label=target_label,
             cwd=str(getattr(req, "cwd", "") or ""),
         )
-        item = self._wait(schema, interrupted)
-        if item is None or item["status"] != "submitted":
+        default_response = build_default_question_response(questions, schema)
+        timeout_message = (
+            "等待超时，已按默认选项自动继续执行。"
+            if default_response is not None
+            else "ACP question dialog timed out; reply in chat to continue."
+        )
+        timeout_extra = (
+            {"values": default_response["values"], "files": {}, "default_applied": True}
+            if default_response is not None
+            else None
+        )
+        item = self._wait(
+            schema,
+            interrupted,
+            timeout_message=timeout_message,
+            timeout_response_extra=timeout_extra,
+        )
+        if item is None:
             return None
-        answer = format_acp_question_answer(questions, item["response"])
-        return answer or None
+        if item["status"] == "submitted":
+            answer = format_acp_question_answer(questions, item["response"])
+            return answer or None
+        if (
+            item["status"] == "expired"
+            and default_response is not None
+            and isinstance(item.get("response"), dict)
+            and item["response"].get("default_applied") is True
+        ):
+            answer = format_acp_question_answer(questions, default_response)
+            if answer:
+                return f"等待用户选择超时，以下按默认选项继续：\n\n{answer}"
+        return None
 
     def elicit(self, params: dict, interrupted) -> dict:
-        item = self._wait(_agentpark_form(params), interrupted)
-        if item is None or item["status"] == "expired":
+        schema = _agentpark_form(params)
+        default_values = _default_form_values(schema)
+        timeout_message = (
+            "等待超时，已按默认选项自动继续执行。"
+            if default_values is not None
+            else "ACP question dialog timed out; reply in chat to continue."
+        )
+        timeout_extra = (
+            {"values": default_values, "files": {}, "default_applied": True}
+            if default_values is not None
+            else None
+        )
+        item = self._wait(
+            schema,
+            interrupted,
+            timeout_message=timeout_message,
+            timeout_response_extra=timeout_extra,
+        )
+        if item is None:
             return {"action": "cancel"}
-        if item["status"] != "submitted":
-            return {"action": "decline"}
-        return {"action": "accept", "content": item["response"]["values"]}
+        if item["status"] == "submitted":
+            return {"action": "accept", "content": item["response"]["values"]}
+        if (
+            item["status"] == "expired"
+            and default_values is not None
+            and isinstance(item.get("response"), dict)
+            and item["response"].get("default_applied") is True
+        ):
+            return {"action": "accept", "content": default_values}
+        if item["status"] == "expired":
+            return {"action": "cancel"}
+        return {"action": "decline"}
 
-    def _wait(self, schema: dict, interrupted) -> dict | None:
+    def _wait(
+        self,
+        schema: dict,
+        interrupted,
+        *,
+        timeout_message: str = "ACP question dialog timed out; reply in chat to continue.",
+        timeout_response_extra: dict[str, Any] | None = None,
+    ) -> dict | None:
         req = self.request
         item = create_node_interaction(
             schema=schema,
@@ -119,20 +187,74 @@ class NodeQuestion:
                 if interrupted():
                     return None
                 item = read_interaction_request(item["id"])
+                if item["status"] != "pending":
+                    return item
                 if time.monotonic() >= deadline:
+                    close_kwargs: dict[str, Any] = {"status": "expired"}
+                    if timeout_response_extra is not None:
+                        close_kwargs["response_extra"] = timeout_response_extra
                     item = close_pending_interaction(
                         item["id"],
-                        "ACP question dialog timed out; reply in chat to continue.",
-                        status="expired",
+                        timeout_message,
+                        **close_kwargs,
                     )
-                    return None
-                if item["status"] != "pending":
                     return item
                 time.sleep(0.15)
         finally:
             if item["status"] == "pending":
                 item = close_pending_interaction(item["id"], "ACP question dialog is no longer pending.")
             self.events.emit(interaction_notice(item, "user_interaction_" + item["status"]))
+
+
+def _default_form_values(schema: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve valid default values for an ACP form; return None if any required field lacks a safe default."""
+    fields = schema.get("fields")
+    if not isinstance(fields, list) or not fields:
+        return None
+    values: dict[str, Any] = {}
+    has_explicit_or_choice_default = False
+    for field in fields:
+        if not isinstance(field, dict):
+            return None
+        field_id = field["id"]
+        kind = field["type"]
+        if kind == "file":
+            if field.get("required"):
+                return None
+            continue
+        if "default" in field:
+            values[field_id] = field["default"]
+            has_explicit_or_choice_default = True
+            continue
+        if kind == "select":
+            enabled = [
+                opt["value"]
+                for opt in field.get("options", [])
+                if not opt.get("disabled") and opt.get("value") != OTHER_OPTION_VALUE
+            ]
+            if enabled:
+                values[field_id] = enabled[0]
+                has_explicit_or_choice_default = True
+            else:
+                values[field_id] = ""
+        elif kind == "multiselect":
+            enabled = [opt["value"] for opt in field.get("options", []) if not opt.get("disabled")]
+            if field.get("required") and enabled:
+                values[field_id] = [enabled[0]]
+                has_explicit_or_choice_default = True
+            else:
+                values[field_id] = []
+        elif kind == "checkbox":
+            values[field_id] = False
+        else:
+            values[field_id] = ""
+    if not has_explicit_or_choice_default:
+        return None
+    try:
+        validated = validate_interaction_response(schema, {"values": values, "files": {}})
+    except InteractionValidationError:
+        return None
+    return validated["values"]
 
 
 def _agentpark_form(params: dict) -> dict:

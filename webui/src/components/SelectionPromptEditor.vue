@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { t } from '../i18n'
+import type { SelectionQuoteKind } from './selectionSend'
 
 const props = withDefaults(defineProps<{
   selectedText: string
+  excerptKind?: SelectionQuoteKind
+  excerptLabel?: string
   modelValue: string
   defaultPrompt: string
   disabled?: boolean
   ariaLabel?: string
 }>(), {
+  excerptKind: 'text',
+  excerptLabel: '',
   disabled: false,
   ariaLabel: '',
 })
@@ -215,10 +220,35 @@ function onPromptKeydown(event: KeyboardEvent) {
   <div
     ref="editorBox"
     class="selection-editor-box"
-    :class="{ 'is-disabled': disabled }"
+    :class="{ 'is-disabled': disabled, 'is-code-mode': excerptKind === 'code' }"
     @click="onEditorBoxClick"
   >
+    <div
+      v-if="excerptKind === 'code'"
+      class="selection-excerpt selection-excerpt-code"
+      :class="{ 'is-armed': excerptArmed }"
+      contenteditable="false"
+      @mousedown.prevent
+      @click.stop="onExcerptClick"
+    >
+      <div class="selection-excerpt-code-head">
+        <span class="selection-excerpt-code-label" :title="excerptLabel || t('memory.selectionSend.codeExcerpt')">
+          {{ excerptLabel || t('memory.selectionSend.codeExcerpt') }}
+        </span>
+        <button
+          v-if="!disabled"
+          type="button"
+          class="selection-excerpt-remove"
+          :aria-label="t('memory.selectionSend.removeExcerpt')"
+          :title="t('memory.selectionSend.removeExcerpt')"
+          @mousedown.prevent
+          @click.stop="removeExcerpt"
+        >×</button>
+      </div>
+      <pre class="selection-excerpt-code-body"><code class="selection-excerpt-text">{{ selectedText }}</code></pre>
+    </div>
     <span
+      v-else
       class="selection-excerpt"
       :class="{ 'is-armed': excerptArmed }"
       contenteditable="false"
@@ -258,103 +288,4 @@ function onPromptKeydown(event: KeyboardEvent) {
   </div>
 </template>
 
-<style scoped>
-.selection-editor-box {
-  min-height: 78px;
-  max-height: 200px;
-  overflow-y: auto;
-  padding: 9px 11px;
-  border: 1px solid var(--ui-control-border, var(--border-medium));
-  border-radius: 10px;
-  background: var(--ui-control-background, var(--bg-primary));
-  color: var(--ui-control-text, var(--text-primary));
-  font-size: 13.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-  cursor: text;
-  transition: border-color var(--transition-fast, 120ms ease), box-shadow var(--transition-fast, 120ms ease);
-}
-
-.selection-editor-box:focus-within {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
-}
-
-.selection-editor-box.is-disabled {
-  opacity: 0.65;
-  cursor: default;
-}
-
-.selection-excerpt {
-  display: inline;
-  padding: 1px 6px;
-  margin-right: 6px;
-  border-radius: 5px;
-  background: var(--selection-excerpt-bg, rgba(59, 130, 246, 0.16));
-  color: var(--selection-excerpt-text, #1d4ed8);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-  user-select: none;
-  cursor: pointer;
-  transition: box-shadow var(--transition-fast, 120ms ease), background-color var(--transition-fast, 120ms ease);
-}
-
-.selection-excerpt.is-armed {
-  background: var(--selection-excerpt-armed-bg, rgba(239, 68, 68, 0.16));
-  color: var(--selection-excerpt-armed-text, var(--accent-red));
-  box-shadow: 0 0 0 1.5px var(--accent-red);
-}
-
-.selection-excerpt-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  margin-left: 4px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  line-height: 1;
-  vertical-align: -2px;
-  opacity: 0.55;
-  cursor: pointer;
-}
-
-.selection-excerpt-remove:hover,
-.selection-excerpt.is-armed .selection-excerpt-remove {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 16%, transparent);
-}
-
-.selection-prompt-slot {
-  display: inline;
-}
-
-.selection-prompt-input {
-  display: inline;
-  outline: none;
-  color: var(--text-primary);
-  caret-color: var(--text-primary);
-}
-
-.selection-prompt-input.is-empty {
-  display: inline-block;
-  min-width: 2px;
-  height: 1.25em;
-  vertical-align: text-bottom;
-}
-
-.selection-default-prompt {
-  display: inline;
-  color: var(--text-tertiary, var(--text-secondary));
-  opacity: 0.85;
-  pointer-events: none;
-  user-select: none;
-}
-</style>
+<style scoped src="./selectionPromptEditor.css"></style>

@@ -375,3 +375,265 @@ def test_node_question_dialog_interrupted_by_direct_chat_input(tmp_path, monkeyp
     assert sent_prompts == ["start", "选 1"]
     assert len(created_ids) == 1
     assert store.read_interaction_request(created_ids[0])["status"] == "cancelled"
+
+
+def test_node_question_timeout_continues_with_default_options(tmp_path, monkeypatch):
+    import src.harness.acp_question as acp_question_mod
+
+    monkeypatch.setattr(store, "get_memories_root", lambda: tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(acp_question_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(acp_question_mod.time, "sleep", lambda _s: now.__setitem__(0, now[0] + 400.0))
+
+    payload = {
+        "questions": [
+            {
+                "is_multi_select": False,
+                "options": ["方案 A", "(Recommended) 方案 B"],
+                "question": "优先用哪个方案？",
+            },
+            {
+                "is_multi_select": True,
+                "options": ["出战宠", "携带栏全部宠物"],
+                "question": "哪些宠物生效？",
+            },
+        ]
+    }
+    sent_prompts: list[str] = []
+    emitted: list[dict] = []
+    pending_snapshots: list[dict] = []
+
+    class FakeClient:
+        def __init__(self):
+            self.on_update = None
+
+        def is_alive(self):
+            return True
+
+        def request(self, method, params, **kwargs):
+            assert method == "session/prompt"
+            sent_prompts.append(params["prompt"][0]["text"])
+            if len(sent_prompts) == 1:
+                self.on_update({
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call_timeout_1",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "title": "Run ask_question",
+                        "rawInput": payload,
+                    },
+                })
+                self.on_update({
+                    "sessionId": "s1",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "请选择方案"}},
+                })
+                return {"stopReason": "end_turn"}
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_timeout_1",
+                    "name": "ask_question",
+                    "status": "completed",
+                },
+            })
+            self.on_update({
+                "sessionId": "s1",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "已按默认选项继续完成"}},
+            })
+            return {"stopReason": "end_turn"}
+
+    req = SimpleNamespace(
+        instruction="",
+        consume_user_inputs=None,
+        input_envelope=None,
+        acp_config=("antigravity", {}),
+        cwd=str(tmp_path),
+        graph_id="default",
+        node_instance_id="ACP Agent",
+        cancel_source=None,
+    )
+    client = FakeClient()
+    events = HarnessEvents("acp_agent", "acp:native", emitted.append)
+    result = run_acp_turn(
+        client,
+        "s1",
+        "开始执行",
+        req,
+        events,
+        on_question=NodeQuestion(req, events, client.is_alive),
+        on_pending_tools_update=lambda tools: pending_snapshots.append(dict(tools)),
+    )
+    assert result.text == "已按默认选项继续完成"
+    assert len(sent_prompts) == 2
+    assert "等待用户选择超时，以下按默认选项继续" in sent_prompts[1]
+    assert "[2] (Recommended) 方案 B" in sent_prompts[1]
+    assert "[1] 出战宠" in sent_prompts[1]
+    assert pending_snapshots[-1] == {}
+
+    expired_notices = [
+        json.loads(ev["message"])
+        for ev in emitted
+        if ev.get("type") == "runtime_notice" and ev.get("stage") == "user_interaction_expired"
+    ]
+    assert len(expired_notices) == 1
+    saved = store.read_interaction_request(expired_notices[0]["request_id"])
+    assert saved["status"] == "expired"
+    assert saved["response"]["default_applied"] is True
+    assert saved["response"]["values"]["q_1"] == "2"
+    assert saved["response"]["values"]["q_2"] == ["1"]
+
+
+def test_node_question_timeout_ends_turn_when_free_text_has_no_default(tmp_path, monkeypatch):
+    import src.harness.acp_question as acp_question_mod
+
+    monkeypatch.setattr(store, "get_memories_root", lambda: tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(acp_question_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(acp_question_mod.time, "sleep", lambda _s: now.__setitem__(0, now[0] + 400.0))
+
+    sent_prompts: list[str] = []
+
+    class FakeClient:
+        def __init__(self):
+            self.on_update = None
+
+        def is_alive(self):
+            return True
+
+        def request(self, method, params, **kwargs):
+            sent_prompts.append(params["prompt"][0]["text"])
+            self.on_update({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_free_1",
+                    "name": "ask_question",
+                    "status": "pending",
+                    "title": "Run ask_question",
+                    "rawInput": {"questions": [{"question": "请输入你的自定义分支名", "options": []}]},
+                },
+            })
+            self.on_update({
+                "sessionId": "s1",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "请回复分支名"}},
+            })
+            return {"stopReason": "end_turn"}
+
+    req = SimpleNamespace(
+        instruction="",
+        consume_user_inputs=None,
+        input_envelope=None,
+        acp_config=("antigravity", {}),
+        cwd=str(tmp_path),
+        graph_id="default",
+        node_instance_id="ACP Agent",
+        cancel_source=None,
+    )
+    client = FakeClient()
+    events = HarnessEvents("acp_agent", "acp:native", None)
+    result = run_acp_turn(
+        client,
+        "s1",
+        "开始",
+        req,
+        events,
+        on_question=NodeQuestion(req, events, client.is_alive),
+    )
+    assert result.text == "请回复分支名"
+    assert sent_prompts == ["开始"]
+    expired = store.list_interaction_requests(status="expired")
+    assert len(expired) == 1
+    assert "default_applied" not in expired[0]["response"]
+
+
+def test_node_question_timeout_preserves_concurrent_user_submission(tmp_path, monkeypatch):
+    import src.harness.acp_question as acp_question_mod
+
+    monkeypatch.setattr(store, "get_memories_root", lambda: tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(acp_question_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(acp_question_mod.time, "sleep", lambda _s: now.__setitem__(0, now[0] + 400.0))
+
+    original_close = acp_question_mod.close_pending_interaction
+
+    def racing_close(request_id, reason, **kwargs):
+        store.submit_interaction_response(
+            request_id,
+            {"values": {"q_1": "2", "q_2": ["2"], "custom_note": "用户抢先提交"}, "files": {}},
+            "submitted",
+        )
+        return original_close(request_id, reason, **kwargs)
+
+    monkeypatch.setattr(acp_question_mod, "close_pending_interaction", racing_close)
+    req = SimpleNamespace(
+        acp_config=("antigravity", {}),
+        cwd=str(tmp_path),
+        graph_id="default",
+        node_instance_id="ACP Agent",
+        cancel_source=None,
+    )
+    events = HarnessEvents("acp_agent", "acp:native", None)
+    question = NodeQuestion(req, events, lambda: True)
+    answer = question({"c1": {"name": "ask_question", "arguments": QUESTIONS_PAYLOAD}}, lambda: False)
+    assert answer is not None
+    assert "等待用户选择超时" not in answer
+    assert "[2] 方案 B" in answer
+    assert "用户抢先提交" in answer
+
+
+def test_node_question_elicit_timeout_applies_choice_defaults_but_fails_closed_for_unsafe_forms(tmp_path, monkeypatch):
+    import src.harness.acp_question as acp_question_mod
+
+    monkeypatch.setattr(store, "get_memories_root", lambda: tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(acp_question_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(acp_question_mod.time, "sleep", lambda _s: now.__setitem__(0, now[0] + 400.0))
+
+    req = SimpleNamespace(
+        acp_config=("agentpark", {}),
+        cwd=str(tmp_path),
+        graph_id="default",
+        node_instance_id="ACP Agent",
+        cancel_source=None,
+    )
+    events = HarnessEvents("acp_agent", "acp:native", None)
+    question = NodeQuestion(req, events, lambda: True)
+
+    choice_res = question.elicit(
+        {
+            "mode": "form",
+            "message": "请选择方案",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q_1": {
+                        "type": "string",
+                        "title": "方案",
+                        "default": "2",
+                        "oneOf": [{"const": "1", "title": "方案 1"}, {"const": "2", "title": "方案 2"}],
+                    },
+                    "custom_note": {"type": "string", "title": "备注"},
+                },
+                "required": ["q_1"],
+            },
+        },
+        lambda: False,
+    )
+    assert choice_res == {"action": "accept", "content": {"q_1": "2", "custom_note": ""}}
+
+    unsafe_res = question.elicit(
+        {
+            "mode": "form",
+            "message": "确认删除数据库？",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"confirm": {"type": "boolean", "title": "确认", "default": False}},
+                "required": ["confirm"],
+            },
+        },
+        lambda: False,
+    )
+    assert unsafe_res == {"action": "cancel"}

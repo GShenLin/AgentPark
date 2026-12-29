@@ -198,6 +198,33 @@ def test_interactive_permissions_elicitation_and_user_input_handlers(monkeypatch
     assert empty_router.route("item/tool/requestUserInput", {"questions": []}) == ({"answers": {}}, None, True)
 
 
+def test_codex_user_input_timeout_applies_default_options(tmp_path, monkeypatch):
+    import nodes.codex_node.runtime.interaction_handlers as handlers_mod
+    from src import user_interaction_store as store
+
+    monkeypatch.setattr(store, "get_memories_root", lambda: tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(handlers_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(handlers_mod.time, "sleep", lambda _s: now.__setitem__(0, now[0] + 400.0))
+
+    handler = build_interactive_user_input_handler(graph_id="g1", node_id="n1", cwd="/repo", timeout_sec=300.0)
+    result = handler({
+        "questions": [
+            {"id": "framework", "question": "Pick framework", "options": [{"label": "FastAPI"}, {"label": "(Recommended) Starlette"}]},
+            {"id": "db", "question": "Pick database", "options": [{"label": "Postgres"}, {"label": "SQLite"}]},
+        ]
+    })
+    assert result == {
+        "answers": {
+            "framework": {"answers": ["(Recommended) Starlette"]},
+            "db": {"answers": ["Postgres"]},
+        }
+    }
+    expired = store.list_interaction_requests(status="expired")
+    assert len(expired) == 1
+    assert expired[0]["response"]["default_applied"] is True
+
+
 def test_codex_adapter_wires_all_handlers_dynamic_tools_and_trust_framed_context(tmp_path, monkeypatch):
     node_dir = tmp_path / "Codex"
     node_dir.mkdir()

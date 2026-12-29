@@ -96,7 +96,13 @@ def submit_interaction_response(request_id: str, response: Any, status: str = "s
     return run_with_interprocess_lock(path + ".lock", transition)
 
 
-def close_pending_interaction(request_id: str, reason: str, *, status: str = "cancelled") -> dict:
+def close_pending_interaction(
+    request_id: str,
+    reason: str,
+    *,
+    status: str = "cancelled",
+    response_extra: dict[str, Any] | None = None,
+) -> dict:
     """Internal cancellation never overwrites an already accepted answer."""
     if status not in {"cancelled", "expired"}:
         raise ValueError("invalid closing status")
@@ -105,7 +111,10 @@ def close_pending_interaction(request_id: str, reason: str, *, status: str = "ca
     def transition() -> dict:
         payload = _read(path)
         if payload["status"] == "pending":
-            payload.update(status=status, updated_at=_now_iso(), response={"error": reason})
+            closed_response: dict[str, Any] = {"error": reason}
+            if isinstance(response_extra, dict):
+                closed_response.update(response_extra)
+            payload.update(status=status, updated_at=_now_iso(), response=closed_response)
             _write(path, payload)
         return payload
 

@@ -203,6 +203,7 @@ const messages: Record<string, readonly [string, string]> = {
   'memory.selectionSend.followUpPlaceholder': ['Ask a follow-up question… (Enter to send, Shift+Enter for new line)', '继续针对这段内容追问…（Enter 发送，Shift+Enter 换行）'],
   'memory.selectionSend.promptHint': ['Enter to send, Shift+Enter for new line. Press Backspace twice at the start to remove the excerpt. Leaving blank sends “{prompt}”.', 'Enter 发送，Shift+Enter 换行；在开头连按两次 Backspace 可删除引用；不输入默认发送“{prompt}”。'],
   'memory.selectionSend.removeExcerpt': ['Remove excerpt', '删除引用'],
+  'memory.selectionSend.codeExcerpt': ['Code snippet', '代码片段'],
   'memory.selectionSend.emptyState': ['Send the selected passage below to start an independent conversation here.', '在下方直接按 Enter 发送选中内容，即可在右侧开启独立对话。'],
   'memory.selectionSend.send': ['Send', '发送'],
   'memory.selectionSend.sending': ['Sending…', '发送中…'],

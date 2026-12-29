@@ -93,7 +93,7 @@ onScopeDispose(() => {
 .selection-menu-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1500;
 }
 
 .selection-menu {

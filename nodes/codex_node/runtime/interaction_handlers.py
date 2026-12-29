@@ -13,6 +13,7 @@ from src.user_interaction_notice import interaction_notice
 from src.user_interaction_questions import (
     MAX_QUESTION_FIELDS,
     OTHER_OPTION_VALUE,
+    build_default_question_response,
     build_question_interaction_schema,
 )
 from src.user_interaction_schema import InteractionValidationError, normalize_interaction_schema
@@ -35,6 +36,7 @@ def _poll_interaction_dialog(
     *, schema: dict[str, Any], graph_id: str, node_id: str, timeout_sec: float,
     timeout_message: str, close_message: str, emit_notice: Callable[[dict[str, Any]], None] | None = None,
     is_alive: Callable[[], bool] | None = None, cancel_source: object = None,
+    timeout_response_extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Create and poll a durable WebUI interaction; always close pending state on exit."""
     if is_cancel_requested(cancel_source):
@@ -57,12 +59,15 @@ def _poll_interaction_dialog(
             if callable(is_alive) and not is_alive():
                 return item, "disconnected"
             item = read_interaction_request(item["id"])
-            if time.monotonic() >= deadline:
-                item = close_pending_interaction(item["id"], timeout_message, status="expired")
-                return item, "expired"
             status = str(item.get("status") or "")
             if status != "pending":
                 return item, status
+            if time.monotonic() >= deadline:
+                close_kwargs: dict[str, Any] = {"status": "expired"}
+                if timeout_response_extra is not None:
+                    close_kwargs["response_extra"] = timeout_response_extra
+                item = close_pending_interaction(item["id"], timeout_message, **close_kwargs)
+                return item, str(item.get("status") or "expired")
             time.sleep(0.15)
     finally:
         if item.get("status") == "pending":
@@ -324,21 +329,29 @@ def build_interactive_user_input_handler(
         questions = _extract_codex_questions(params)
         if not questions:
             return {"answers": {}}
-        desc_lines = ([f"工作目录：{cwd}"] if cwd else []) + ["请回答以下问题后提交；取消或超时将返回空回答。"]
+        default_response = build_default_question_response(questions)
+        has_default = default_response is not None
+        hint = "请回答以下问题后提交；点击取消将返回空回答，超时未选择将按默认选项自动继续。" if has_default else "请回答以下问题后提交；取消或超时将返回空回答。"
+        desc = "\n".join(([f"工作目录：{cwd}"] if cwd else []) + [hint])
         schema = build_question_interaction_schema(
-            questions, title="Codex 需要你的输入", description="\n".join(desc_lines),
+            questions, title="Codex 需要你的输入", description=desc,
             confirm_label="提交回答", cancel_label="取消", kind="codex_user_input",
         )
+        default_response = build_default_question_response(questions, schema)
+        timeout_extra = {"values": default_response["values"], "files": {}, "default_applied": True} if default_response is not None else None
         item, status = _poll_interaction_dialog(
             schema=schema, graph_id=graph_id, node_id=node_id, timeout_sec=timeout_sec,
-            timeout_message="Codex user input request timed out.",
+            timeout_message="等待超时，已按默认选项自动继续执行。" if default_response is not None else "Codex user input request timed out.",
             close_message="Codex user input request is no longer pending.",
-            emit_notice=emit_notice, is_alive=is_alive, cancel_source=cancel_source,
+            emit_notice=emit_notice, is_alive=is_alive, cancel_source=cancel_source, timeout_response_extra=timeout_extra,
         )
-        if status != "submitted":
-            return {"answers": {}}
         resp = item.get("response")
-        values = resp.get("values") if isinstance(resp, dict) else None
+        if status == "expired" and default_response is not None and isinstance(resp, dict) and resp.get("default_applied") is True:
+            values = default_response["values"]
+        elif status == "submitted" and isinstance(resp, dict):
+            values = resp.get("values")
+        else:
+            return {"answers": {}}
         if not isinstance(values, dict):
             return {"answers": {}}
         custom_note = str(values.get("custom_note") or "").strip()

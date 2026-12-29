@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
   getNodeGitDiff,
   getNodeGitStatus,
@@ -11,11 +11,14 @@ import { appErrorMessage } from '../../appErrorMessage'
 import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
 import DialogCloseButton from '../DialogCloseButton.vue'
+import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from '../selectionSend'
 import GitConfirmOverlay, { type GitPendingConfirm } from './GitConfirmOverlay.vue'
 import GitDiffEditorPane from './GitDiffEditorPane.vue'
 import GitFileListPane from './GitFileListPane.vue'
 import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
 import type { GitFileSelection } from './types'
+
+const SelectionSideChatPanel = defineAsyncComponent(() => import('../SelectionSideChatPanel.vue'))
 
 const props = defineProps<{
   nodeId: string
@@ -46,6 +49,12 @@ const diffEditorRef = ref<InstanceType<typeof GitDiffEditorPane> | null>(null)
 const pendingConfirm = ref<GitPendingConfirm | null>(null)
 const remoteUrlDialogOpen = ref(false)
 const remoteUrlError = ref('')
+const sideChatRequest = ref<SelectionSideChatRequest | null>(null)
+let sideChatNonce = 0
+
+provide(SelectionSideChatOpenKey, request => {
+  sideChatRequest.value = { ...request, nonce: ++sideChatNonce }
+})
 
 let diffRequestVersion = 0
 
@@ -296,6 +305,11 @@ function onKeydown(event: KeyboardEvent) {
       return
     }
     if (diffEditorRef.value?.isEditingInline()) return
+    if (sideChatRequest.value) {
+      event.preventDefault()
+      sideChatRequest.value = null
+      return
+    }
     event.preventDefault()
     requestClose()
     return
@@ -328,6 +342,7 @@ function onKeydown(event: KeyboardEvent) {
 watch(() => [props.nodeId, props.graphId], () => {
   remoteUrlDialogOpen.value = false
   remoteUrlError.value = ''
+  sideChatRequest.value = null
   void loadStatus()
 })
 
@@ -344,7 +359,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="git-dialog-backdrop" @mousedown.self="requestClose">
-      <section class="git-dialog" role="dialog" aria-modal="true" :aria-label="t('git.dialogTitle')">
+      <section :class="['git-dialog', sideChatRequest && 'has-side-chat']" role="dialog" aria-modal="true" :aria-label="t('git.dialogTitle')">
         <header class="git-dialog-header">
           <div class="git-dialog-identity">
             <div class="git-dialog-title-row">
@@ -465,6 +480,11 @@ onBeforeUnmount(() => {
             :has-parallel-unstaged="selectedHasParallelUnstaged"
             @saved="onFileSaved"
             @back-to-files="mobilePane = 'files'"
+          />
+          <SelectionSideChatPanel
+            v-if="sideChatRequest"
+            :request="sideChatRequest"
+            @close="sideChatRequest = null"
           />
         </div>
 

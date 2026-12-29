@@ -10,7 +10,9 @@ import { appErrorMessage } from '../../appErrorMessage'
 import { t } from '../../i18n'
 import { parseFilePatches } from '../../utils/responseMetadataDiff'
 import ActionButton from '../ActionButton.vue'
+import MessageSelectionSendHost from '../MessageSelectionSendHost.vue'
 import ResponseFileDiff from '../ResponseFileDiff.vue'
+import { resolveGitDiffContextTarget } from './gitDiffSelection'
 import { applyLineEdits, pruneUnchangedLineEdits } from './inlineDiffEdits'
 import type { GitFileSelection } from './types'
 
@@ -43,6 +45,7 @@ const fileLineEnding = ref<'lf' | 'crlf'>('lf')
 const activeEditLine = ref<number | null>(null)
 const inlineLineEdits = ref<Record<number, string>>({})
 
+const paneRef = ref<HTMLElement | null>(null)
 const editorRef = ref<HTMLTextAreaElement | null>(null)
 const gutterRef = ref<HTMLElement | null>(null)
 
@@ -246,6 +249,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
 })
 
+function resolveContextMenuTarget(event: MouseEvent, container: HTMLElement) {
+  if (!props.selected) return null
+  return resolveGitDiffContextTarget({
+    event,
+    container,
+    mode: mode.value,
+    patches: patches.value,
+    filePath: props.selected.path,
+    lineEdits: inlineLineEdits.value,
+    changeDefaultPrompt: t('git.askAiDefaultPromptChange'),
+    codeDefaultPrompt: t('git.askAiDefaultPromptCode'),
+  })
+}
+
 defineExpose({
   hasUnsavedChanges: () => isDirty.value,
   isEditingInline: () => activeEditLine.value !== null,
@@ -253,7 +270,7 @@ defineExpose({
 </script>
 
 <template>
-  <section class="git-main-pane">
+  <section ref="paneRef" class="git-main-pane">
     <div v-if="!selected" class="git-main-empty">
       <p>{{ t('git.selectFileHint') }}</p>
     </div>
@@ -370,5 +387,13 @@ defineExpose({
         </div>
       </div>
     </template>
+
+    <MessageSelectionSendHost
+      :container="paneRef"
+      :graph-id="graphId"
+      :node-id="nodeId"
+      allow-editable
+      :resolve-target="resolveContextMenuTarget"
+    />
   </section>
 </template>

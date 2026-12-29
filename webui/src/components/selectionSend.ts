@@ -2,14 +2,36 @@ import type { InjectionKey } from 'vue'
 
 export const NEW_SIDE_CHAT_SESSION = '__new__'
 
-export type SelectionSideChatRequest = {
+export type SelectionQuoteKind = 'text' | 'code'
+
+export type SelectionCodeQuote = {
+  filePath?: string
+  language?: string
+  lineLabel?: string
+}
+
+export type SelectionContextMenuTarget = {
   text: string
+  copyText?: string
+  kind?: SelectionQuoteKind
+  code?: SelectionCodeQuote
+  defaultPrompt?: string
+}
+
+export type SelectionSideChatPayload = {
+  text: string
+  kind?: SelectionQuoteKind
+  code?: SelectionCodeQuote
+  defaultPrompt?: string
   sourceGraphId?: string
   sourceNodeId?: string
+}
+
+export type SelectionSideChatRequest = SelectionSideChatPayload & {
   nonce: number
 }
 
-export type SelectionSideChatOpenFn = (request: Omit<SelectionSideChatRequest, 'nonce'>) => void
+export type SelectionSideChatOpenFn = (request: SelectionSideChatPayload) => void
 
 export const SelectionSideChatOpenKey: InjectionKey<SelectionSideChatOpenFn> = Symbol('SelectionSideChatOpenKey')
 
@@ -68,13 +90,59 @@ export function readSelectionFromContainer(container: HTMLElement | null): strin
   return selection.toString().trim()
 }
 
+export type ComposeSelectionOptions = {
+  kind?: SelectionQuoteKind
+  code?: SelectionCodeQuote
+}
+
+export function normalizeCodeExcerpt(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  let start = 0
+  let end = lines.length
+  while (start < end && !lines[start]!.trim()) start += 1
+  while (end > start && !lines[end - 1]!.trim()) end -= 1
+  return lines.slice(start, end).join('\n')
+}
+
+function codeFenceFor(content: string): string {
+  let longest = 0
+  const matches = content.match(/`+/g)
+  if (matches) {
+    for (const run of matches) {
+      if (run.length > longest) longest = run.length
+    }
+  }
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+export function formatCodeQuoteLabel(code?: SelectionCodeQuote): string {
+  if (!code) return ''
+  const parts: string[] = []
+  if (code.filePath?.trim()) parts.push(code.filePath.trim())
+  if (code.lineLabel?.trim()) parts.push(code.lineLabel.trim())
+  return parts.join(' · ')
+}
+
 export function composeSelectionMessage(
   selectedText: string,
   customPrompt: string,
   defaultPrompt: string,
+  options?: ComposeSelectionOptions,
 ): string {
-  const excerpt = selectedText.trim()
   const prompt = customPrompt.trim() || defaultPrompt.trim()
+  if (options?.kind === 'code') {
+    const excerpt = normalizeCodeExcerpt(selectedText)
+    if (!excerpt) return prompt
+    const fence = codeFenceFor(excerpt)
+    const lang = options.code?.language?.trim() || ''
+    const headerParts: string[] = []
+    if (options.code?.filePath?.trim()) headerParts.push(`\`${options.code.filePath.trim()}\``)
+    if (options.code?.lineLabel?.trim()) headerParts.push(`(${options.code.lineLabel.trim()})`)
+    const header = headerParts.length ? `${headerParts.join(' ')}\n` : ''
+    const fenced = `${header}${fence}${lang}\n${excerpt}\n${fence}`
+    return prompt ? `${fenced}\n\n${prompt}` : fenced
+  }
+  const excerpt = selectedText.trim()
   if (!excerpt) return prompt
   const quoted = excerpt
     .split(/\r?\n/)

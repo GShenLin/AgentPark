@@ -18,12 +18,16 @@ import MemorySaveDialog from './MemorySaveDialog.vue'
 import SelectionPromptEditor from './SelectionPromptEditor.vue'
 import {
   composeSelectionMessage,
+  formatCodeQuoteLabel,
   MAX_SIDE_CHAT_WIDTH,
   MIN_SIDE_CHAT_WIDTH,
   NEW_SIDE_CHAT_SESSION,
+  normalizeCodeExcerpt,
   readSideChatWidth,
   saveSelectionSendPreference,
   saveSideChatWidth,
+  type SelectionCodeQuote,
+  type SelectionQuoteKind,
   type SelectionSideChatRequest,
 } from './selectionSend'
 import { useSelectionSendTargets } from './useSelectionSendTargets'
@@ -48,6 +52,9 @@ const openFlag = ref(true)
 const panelWidth = ref(readSideChatWidth())
 const resizing = ref(false)
 const pendingSelection = ref('')
+const pendingKind = ref<SelectionQuoteKind>('text')
+const pendingCode = ref<SelectionCodeQuote | undefined>(undefined)
+const pendingDefaultPrompt = ref('')
 const promptText = ref('')
 const followUpText = ref('')
 const sending = ref(false)
@@ -100,7 +107,8 @@ const {
   openSaveMessageDialog, confirmSaveMessageDialog, cancelSaveMessageDialog, copyMessage,
 } = useMemoryMessageExport(() => targetNodeId.value || '')
 
-const defaultPrompt = computed(() => t('memory.selectionSend.defaultPrompt'))
+const defaultPrompt = computed(() => pendingDefaultPrompt.value || t('memory.selectionSend.defaultPrompt'))
+const excerptLabel = computed(() => formatCodeQuoteLabel(pendingCode.value))
 const hasSelectionDraft = computed(() => !!pendingSelection.value.trim())
 const canSend = computed(() => {
   if (sending.value || loadingAgents.value || !targetGraphId.value || !selectedAgent.value) return false
@@ -118,7 +126,12 @@ function focusComposer() {
 }
 
 watch(() => props.request, async nextRequest => {
-  pendingSelection.value = nextRequest.text.trim()
+  pendingKind.value = nextRequest.kind === 'code' ? 'code' : 'text'
+  pendingCode.value = nextRequest.code
+  pendingDefaultPrompt.value = nextRequest.defaultPrompt?.trim() || ''
+  pendingSelection.value = pendingKind.value === 'code'
+    ? normalizeCodeExcerpt(nextRequest.text)
+    : nextRequest.text.trim()
   promptText.value = ''
   sendError.value = ''
   if (!initialized) {
@@ -134,6 +147,9 @@ function removeExcerpt() {
   // Keep anything already typed after the excerpt; it becomes a plain follow-up.
   const carried = promptText.value
   pendingSelection.value = ''
+  pendingKind.value = 'text'
+  pendingCode.value = undefined
+  pendingDefaultPrompt.value = ''
   promptText.value = ''
   if (carried.trim()) followUpText.value = carried
   void nextTick(() => {
@@ -166,7 +182,10 @@ async function submitSend() {
   const agent = selectedAgent.value
   const fromSelection = hasSelectionDraft.value
   const payload = fromSelection
-    ? composeSelectionMessage(pendingSelection.value, promptText.value, defaultPrompt.value)
+    ? composeSelectionMessage(pendingSelection.value, promptText.value, defaultPrompt.value, {
+        kind: pendingKind.value,
+        code: pendingCode.value,
+      })
     : followUpText.value.trim()
   try {
     let sessionId: string | undefined
@@ -183,6 +202,9 @@ async function submitSend() {
     saveSelectionSendPreference({ graphId, nodeId: agent.id })
     if (fromSelection) {
       pendingSelection.value = ''
+      pendingKind.value = 'text'
+      pendingCode.value = undefined
+      pendingDefaultPrompt.value = ''
       promptText.value = ''
     } else {
       followUpText.value = ''
@@ -357,6 +379,8 @@ onBeforeUnmount(() => {
           ref="promptEditor"
           v-model="promptText"
           :selected-text="pendingSelection"
+          :excerpt-kind="pendingKind"
+          :excerpt-label="excerptLabel"
           :default-prompt="defaultPrompt"
           :disabled="sending"
           :aria-label="t('memory.selectionSend.messageLabel')"

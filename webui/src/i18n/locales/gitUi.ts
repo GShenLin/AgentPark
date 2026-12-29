@@ -83,6 +83,8 @@ export const gitUiEn: Record<string, string> = {
   'git.confirmSwitchUnsavedTitle': 'Discard unsaved edits?',
   'git.confirmSwitchUnsavedBody': 'You have unsaved changes in the current file. Switch files without saving?',
   'git.discardAndSwitch': 'Discard & switch',
+  'git.askAiDefaultPromptChange': 'Explain this code change',
+  'git.askAiDefaultPromptCode': 'Explain this code',
 }
 
 export const gitUiZh: Record<string, string> = {
@@ -170,4 +172,6 @@ export const gitUiZh: Record<string, string> = {
   'git.confirmSwitchUnsavedTitle': '放弃当前文件的未保存改动？',
   'git.confirmSwitchUnsavedBody': '当前文件还有未保存的编辑，切换文件将丢弃这些改动。',
   'git.discardAndSwitch': '放弃并切换',
+  'git.askAiDefaultPromptChange': '解释一下这段代码修改',
+  'git.askAiDefaultPromptCode': '解释一下这段代码',
 }

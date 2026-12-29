@@ -99,6 +99,26 @@ describe('selectionSend utilities', () => {
     expect(composeSelectionMessage('Hello world', '解释一下这段报错', '翻译一下这段话')).toBe('> Hello world\n\n解释一下这段报错')
   })
 
+  it('formats code excerpts as fenced markdown blocks preserving indentation and escaping backticks', () => {
+    expect(
+      composeSelectionMessage(
+        '\n  const x = 1\n  return x\n',
+        '',
+        '解释一下这段代码',
+        { kind: 'code', code: { filePath: 'src/demo.ts', lineLabel: 'L10-L11', language: 'ts' } },
+      ),
+    ).toBe('`src/demo.ts` (L10-L11)\n```ts\n  const x = 1\n  return x\n```\n\n解释一下这段代码')
+
+    expect(
+      composeSelectionMessage(
+        '```ts\nconst a = 1\n```',
+        '检查这段 markdown',
+        '解释一下这段代码',
+        { kind: 'code', code: { filePath: 'README.md', lineLabel: 'L1-L3', language: 'markdown' } },
+      ),
+    ).toBe('`README.md` (L1-L3)\n````markdown\n```ts\nconst a = 1\n```\n````\n\n检查这段 markdown')
+  })
+
   it('reads selected text only when selection is inside the target container', () => {
     const feed = document.createElement('div')
     const outside = document.createElement('div')

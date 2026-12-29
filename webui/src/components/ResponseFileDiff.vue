@@ -46,9 +46,16 @@ function lineRows(text: string): number {
   return Math.max(1, text.split('\n').length)
 }
 
+function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
+  const selection = window.getSelection()
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0)
+}
+
 function handleAfterLineClick(path: string, value: number | undefined, fallbackText: string) {
   if (!isLineInteractive(value) || value === undefined) return
   if (isLineActive(value)) return
+  if (hasActiveTextSelection()) return
   emit('line-click', { path, lineNumber: value, text: displayAfterText(value, fallbackText) })
 }
 
@@ -100,13 +107,24 @@ watch(
 
 <template>
   <div class="file-diffs">
-    <section v-for="(patch, patchIndex) in patches" :key="`${patch.path}-${patchIndex}`" class="file-diff">
+    <section
+      v-for="(patch, patchIndex) in patches"
+      :key="`${patch.path}-${patchIndex}`"
+      class="file-diff"
+      :data-diff-patch-index="patchIndex"
+      :data-diff-path="patch.path"
+    >
       <header class="diff-header">
         <strong>{{ patch.path }}</strong>
         <span>{{ memoryFileOperationLabel(patch.operation) }}</span>
       </header>
       <div v-if="!patch.hunks.length" class="diff-empty">{{ t('memory.file.noLineChanges') }}</div>
-      <section v-for="(hunk, hunkIndex) in patch.hunks" :key="hunkIndex" class="diff-hunk">
+      <section
+        v-for="(hunk, hunkIndex) in patch.hunks"
+        :key="hunkIndex"
+        class="diff-hunk"
+        :data-diff-hunk-index="hunkIndex"
+      >
         <div class="hunk-title">
           <span>{{ hunk.header || t('memory.file.changedLines') }}</span>
           <small v-if="!hunk.hasLineNumbers">{{ t('memory.file.noLineNumbers') }}</small>
@@ -115,13 +133,22 @@ watch(
           <div class="column-label">{{ t('memory.file.before', { path: patch.path }) }}</div>
           <div class="column-label">{{ t('memory.file.after', { path: patch.path }) }}</div>
         </div>
-        <div v-for="(row, rowIndex) in hunk.rows" :key="rowIndex" class="diff-row">
-          <div :class="['diff-cell', row.before?.kind === 'removed' && 'removed', !row.before && 'empty']">
+        <div
+          v-for="(row, rowIndex) in hunk.rows"
+          :key="rowIndex"
+          class="diff-row"
+          :data-diff-row-index="rowIndex"
+        >
+          <div
+            data-diff-side="before"
+            :class="['diff-cell', row.before?.kind === 'removed' && 'removed', !row.before && 'empty']"
+          >
             <span class="line-number">{{ lineNumber(row.before?.lineNumber) }}</span>
             <span class="line-marker">{{ row.before?.kind === 'removed' ? '−' : ' ' }}</span>
             <code>{{ row.before?.text ?? '' }}</code>
           </div>
           <div
+            data-diff-side="after"
             :class="[
               'diff-cell',
               row.after?.kind === 'added' && 'added',
