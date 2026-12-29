@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 EGRESS_CHANNEL = "agentpark.egress.v1"
 EGRESS_LOAD_CHANNEL = "agentpark.egress.load.v1"
+MODEL_CHANNEL = "agentpark.models.v1"
 TUNNEL_CAPACITY = 8
 PER_PEER_CAPACITY = 2
 OPEN_SECONDS = 8

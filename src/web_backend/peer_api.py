@@ -41,10 +41,13 @@ class PeerApiDomain:
     @property
     def service(self) -> PeerNetworkService:
         if self._service is None:
+            from src.public_gateway.peer import PeerModelGateway
+
             root = Path(runtime_paths._get_runtime_root()) / ".auth" / "peer-network"
             self._service = PeerNetworkService(root, PeerOperations(self.core, DeliveryJournal(root / "deliveries.sqlite3")),
                                                device_chat=True)
             self._service.board_dispatch = self.board_dispatch
+            self._service.model_gateway = PeerModelGateway(self._service, self.core.public_gateway_api.service)
             remote_api = getattr(self.core, "remote_workspace_api", None)
             if remote_api is not None and remote_api.peer_bridge is not None:
                 remote_api.peer_bridge.install(self._service, runtime_paths._get_runtime_root())

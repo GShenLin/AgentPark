@@ -24,6 +24,7 @@ import {
 import DoubaoSpeechManagementPanel from './DoubaoSpeechManagementPanel.vue'
 import { BUILTIN_NATIVE_ACCOUNTS } from '../../nativeAccountApi'
 import { applyResponsesApiDefaults, createProviderTypeDrafts } from './providerConfigDefaults'
+import { peerModelId } from './peerModelDevices'
 import {
   normalizeProviderAuthId,
   oauthProviderForType,
@@ -208,6 +209,13 @@ function reorderProviders(ids: string[]) {
 }
 
 function emitProvider(providerId: string, nextProvider: Record<string, unknown>) {
+  if (nextProvider.type === 'openai' && peerModelId(String(nextProvider.baseUrl || ''))
+    && nextProvider.baseUrl !== providers.value[providerId]?.baseUrl) {
+    nextProvider.responsesApi = false
+    delete nextProvider.responsesWebSocket
+    delete nextProvider.serviceTier
+    delete nextProvider.fastMode
+  }
   const next = cloneData()
   const nextProviders = {
     ...(next.providers && typeof next.providers === 'object' && !Array.isArray(next.providers)
@@ -818,7 +826,7 @@ onMounted(() => {
       <SettingsFieldGroup :title="t('settings.providerProtocol')" collapsed>
       <div class="switch-grid">
         <label class="switch-field" :title="t('provider.privateHelp')"><span>{{ t('provider.private') }}</span><FormCheckbox :model-value="booleanValue('private')" @update:model-value="setField('private', $event)" /></label>
-        <label class="switch-field"><span>{{ t('provider.responsesApi') }}</span><FormCheckbox :model-value="booleanValue('responsesApi')" @update:model-value="setField('responsesApi', $event)" /></label>
+        <label class="switch-field"><span>{{ t('provider.responsesApi') }}</span><FormCheckbox :model-value="booleanValue('responsesApi')" :disabled="isOpenAIProvider && !!peerModelId(stringValue('baseUrl')) && !booleanValue('responsesApi')" @update:model-value="setField('responsesApi', $event)" /></label>
         <label v-if="booleanValue('responsesApi')" class="switch-field"><span>{{ t('provider.responsesWebSocket') }}</span><FormCheckbox :model-value="booleanValue('responsesWebSocket')" @update:model-value="setField('responsesWebSocket', $event)" /></label>
         <label class="switch-field"><span>{{ t('provider.replayReasoning') }}</span><FormCheckbox :model-value="booleanValue('responsesReplayReasoningItems')" @update:model-value="setField('responsesReplayReasoningItems', $event)" /></label>
         <label class="switch-field"><span>{{ t('provider.itemStreaming') }}</span><FormCheckbox :model-value="booleanValue('responsesItemLevelStreaming')" @update:model-value="setField('responsesItemLevelStreaming', $event)" /></label>

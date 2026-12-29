@@ -7,6 +7,11 @@ import ModelProviderSettingsForm from '../src/components/settings/ModelProviderS
 import ProviderCredentialsManager from '../src/components/settings/ProviderCredentialsManager.vue'
 import type { CodexAuthStatus } from '../src/settingsApi'
 
+vi.mock('../src/api', async original => ({
+  ...await original<typeof import('../src/api')>(),
+  requestApiJson: vi.fn().mockResolvedValue({ pending: false, devices: [] }),
+}))
+
 const nativeApi = vi.hoisted(() => ({
   getLocalNativeAccount: vi.fn(),
   getLocalCodexQuota: vi.fn(),

@@ -81,12 +81,16 @@ class EgressChannel:
 
     async def _upload(self, reader) -> None:
         while chunk := await reader.read(CHUNK_BYTES):
+            await self.send_bytes(chunk)
+        self.control("eof")
+
+    async def send_bytes(self, data: bytes) -> None:
+        for offset in range(0, len(data), CHUNK_BYTES):
             await self.credit.acquire()
             if not self.is_open:
                 raise ConnectionError("Peer egress channel closed.")
             self.inflight += 1
-            self.channel.send(chunk)
-        self.control("eof")
+            self.channel.send(data[offset:offset + CHUNK_BYTES])
 
     async def _download(self, writer) -> None:
         while True:

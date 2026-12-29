@@ -1,0 +1,9 @@
+{
+  "id": "peer-model",
+  "name": "设备模型通道",
+  "description": "通过已配对的 AgentPark 设备访问对方的模型网关。",
+  "version": "1.0.0",
+  "tools": [],
+  "serverApi": ["./server_api.py"],
+  "skills": []
+}

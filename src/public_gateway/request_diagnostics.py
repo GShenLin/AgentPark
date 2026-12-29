@@ -63,6 +63,9 @@ class GatewayRequestDiagnostics:
             authorization = await run_in_threadpool(
                 self.authorize, request.headers.get("authorization", ""), request.headers.get("x-api-key", ""),
             )
+            if scope.get("agentpark.model_peer") and not authorization.key_id:
+                from .service import GatewayAuthorization
+                authorization = GatewayAuthorization(False)
             request.state.gateway_authorization = authorization
             fields.update(keyId=authorization.key_id, keyName=authorization.key_name,
                           assignedProviderId=authorization.provider_id, stage="gateway")

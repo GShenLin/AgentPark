@@ -16,7 +16,7 @@ from .identity import SIGNAL_TTL_SECONDS, verify_signal
 from .portal_ice import PORTAL_SIGNAL, PortalIceCandidate, PortalIceOrder, apply_candidate
 from .connection_cleanup import ConnectionCleanup
 from .candidate_pool import CandidatePool
-from .egress_contract import EGRESS_CHANNEL, EGRESS_LOAD_CHANNEL
+from .egress_contract import EGRESS_CHANNEL, EGRESS_LOAD_CHANNEL, MODEL_CHANNEL
 from .rtc_backend import get_rtc_backend
 
 
@@ -116,6 +116,13 @@ class PeerConnections:
         @pc.on("datachannel")
         def on_channel(channel):
             if not link.portal and self.links.get(peer) is link:
+                if channel.label == MODEL_CHANNEL:
+                    gateway = getattr(self.service, "model_gateway", None)
+                    if gateway is None or not channel.ordered or not self.service.paired(peer, lan=link.lan):
+                        channel.close()
+                    else:
+                        gateway.accept(peer, link, channel)
+                    return
                 if channel.label == EGRESS_CHANNEL:
                     self.service.egress.accept(peer, channel)
                     return

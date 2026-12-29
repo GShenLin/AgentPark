@@ -15,9 +15,12 @@ import {
 import ActionButton from '../ActionButton.vue'
 import DangerButton from '../DangerButton.vue'
 import FormTextInput from '../FormTextInput.vue'
+import ProviderEndpointAddress from './ProviderEndpointAddress.vue'
+import type { PeerModelDirectory } from './peerModelDevices'
 
 const props = defineProps<{
   providerAuthId: string
+  directory?: PeerModelDirectory
   endpoints: ProviderCustomEndpoint[]
   accounts: ProviderStoredAccount[]
   activeAccountId: string
@@ -227,16 +230,10 @@ async function removeKey(accountId: string) {
     </div>
 
     <form v-if="addingEndpoint" class="credential-inline-form" data-form="add-custom-endpoint" @submit.prevent="submitAddEndpoint">
-      <label>
-        <span>{{ t('provider.customEndpointUrl') }}</span>
-        <FormTextInput
-          v-model="newEndpointUrl"
-          compact
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="https://example.com/v1"
-        />
-      </label>
+      <ProviderEndpointAddress
+        v-model="newEndpointUrl" :directory="directory" :disabled="disabled || busy"
+        placeholder="https://example.com/v1"
+      />
       <label>
         <span>{{ t('provider.customEndpointLabel') }}</span>
         <FormTextInput
@@ -263,7 +260,7 @@ async function removeKey(accountId: string) {
         <header class="custom-endpoint-card__head">
           <div class="custom-endpoint-card__identity">
             <span v-if="endpoint.label" class="custom-endpoint-card__label">{{ endpoint.label }}</span>
-            <span class="custom-endpoint-card__url">{{ endpoint.baseUrl }}</span>
+            <span class="custom-endpoint-card__url">{{ directory?.describe(endpoint.baseUrl) ?? endpoint.baseUrl }}</span>
           </div>
           <div class="custom-endpoint-card__actions">
             <ActionButton
@@ -301,10 +298,7 @@ async function removeKey(accountId: string) {
           data-form="edit-custom-endpoint"
           @submit.prevent="submitEditEndpoint(endpoint.id)"
         >
-          <label>
-            <span>{{ t('provider.customEndpointUrl') }}</span>
-            <FormTextInput v-model="editEndpointUrl" compact autocomplete="off" spellcheck="false" />
-          </label>
+          <ProviderEndpointAddress v-model="editEndpointUrl" :directory="directory" :disabled="disabled || busy" />
           <label>
             <span>{{ t('provider.customEndpointLabel') }}</span>
             <FormTextInput v-model="editEndpointLabel" compact autocomplete="off" />

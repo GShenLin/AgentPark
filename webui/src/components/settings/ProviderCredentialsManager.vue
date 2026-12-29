@@ -16,6 +16,7 @@ import DangerButton from '../DangerButton.vue'
 import FormTextInput from '../FormTextInput.vue'
 import CodexAccountQuota from './CodexAccountQuota.vue'
 import ProviderCustomEndpointsSection from './ProviderCustomEndpointsSection.vue'
+import { peerModelId, usePeerModelDevices } from './peerModelDevices'
 import ProviderOAuthLoginCard from './ProviderOAuthLoginCard.vue'
 import {
   officialApiBaseUrl,
@@ -76,6 +77,12 @@ const officialEntries = computed(() => [
 ])
 const officialApiUrl = computed(() => officialApiBaseUrl(props.providerType || props.providerAuthId))
 const isCodexProvider = computed(() => props.providerAuthId === 'openai')
+const directory = usePeerModelDevices()
+const showDevices = computed(() => (props.providerType || props.providerAuthId) === 'openai')
+watch(() => showDevices.value && (peerModelId(props.baseUrl || '')
+  || customEndpoints.value.some(item => peerModelId(item.baseUrl))), active => {
+  if (active) void directory.refresh()
+}, { immediate: true })
 const managedNativeAccount = computed(() => (
   props.poolOnly ? null : (findNativeAccountForOAuthProvider(props.providerAuthId) ?? null)
 ))
@@ -337,7 +344,7 @@ function handleCustomEndpointRemoved(removedAccountIds: string[]) {
 
       <small v-if="hintText" class="credential-empty">{{ hintText }}</small>
       <div v-if="hasLegacyAliasActive" class="credential-notice credential-notice--legacy">
-        {{ t('provider.legacyAliasNotice', { alias: legacyApiKey || '', baseUrl: baseUrl || officialApiUrl || '-' }) }}
+        {{ t('provider.legacyAliasNotice', { alias: legacyApiKey || '', baseUrl: directory.describe(baseUrl || officialApiUrl || '-') }) }}
       </div>
       <div v-if="syncMessage" class="credential-notice" role="status">{{ syncMessage }}</div>
       <div v-if="displayError" class="credential-notice credential-notice--error" role="alert">{{ displayError }}</div>
@@ -406,6 +413,8 @@ function handleCustomEndpointRemoved(removedAccountIds: string[]) {
     </section>
 
     <ProviderCustomEndpointsSection
+      :key="providerAuthId"
+      :directory="showDevices ? directory : undefined"
       :provider-auth-id="providerAuthId"
       :endpoints="customEndpoints"
       :accounts="allAccounts"
