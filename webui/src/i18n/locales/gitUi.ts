@@ -130,6 +130,9 @@ export const gitUiEn: Record<string, string> = {
   'git.submitWithCount': 'Submit ({count})',
   'git.submitting': 'Submitting…',
   'git.submitPlaceholder': 'Changelist description (Ctrl+Enter to submit)',
+  'git.resizeSidebar': 'Drag to resize sidebar width (double-click to reset)',
+  'git.resizeCommitFiles': 'Drag to resize commit file list height (double-click to reset)',
+  'git.resizeChangesHistory': 'Drag to resize changes and history split (double-click to reset)',
 }
 
 export const gitUiZh: Record<string, string> = {
@@ -264,4 +267,7 @@ export const gitUiZh: Record<string, string> = {
   'git.submitWithCount': '提交 Submit ({count})',
   'git.submitting': '提交中…',
   'git.submitPlaceholder': '输入变更列表说明（Ctrl+Enter 提交）',
+  'git.resizeSidebar': '拖动调整左侧栏宽度（双击重置）',
+  'git.resizeCommitFiles': '拖动调整提交文件列表高度（双击重置）',
+  'git.resizeChangesHistory': '拖动调整更改与历史记录高度比例（双击重置）',
 }

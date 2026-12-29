@@ -4,6 +4,7 @@ import { setLocale } from '../src/i18n'
 import type { GitHistoryCommit } from '../src/api/git'
 import NodeGitDialog from '../src/components/git/NodeGitDialog.vue'
 import { buildGitHistoryGraph } from '../src/components/git/gitHistoryGraph'
+import { parseFilePatches } from '../src/utils/responseMetadataDiff'
 
 const getNodeGitStatusMock = vi.fn()
 const getNodeGitDiffMock = vi.fn()
@@ -401,5 +402,79 @@ describe('NodeGitDialog left History Tree & Commit Inspector', () => {
     p4Btn!.click()
     await nextTick()
     expect(document.body.querySelector<HTMLInputElement>('#git-p4-port-input')?.value).toBe('ssl:p4:1666')
+  })
+
+  it('resizes sidebar width and commit files height by dragging resizer handles and resets on double-click', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp({
+      setup() {
+        return () => h(NodeGitDialog, {
+          nodeId: 'agent-a',
+          graphId: 'g1',
+          nodeName: '主智能体',
+        })
+      },
+    })
+    app.mount(host)
+    disposers.push(() => app.unmount())
+    await flushPromises()
+
+    // Drag vertical sidebar resizer right by +120px
+    const body = document.body.querySelector<HTMLElement>('.git-workspace-body')!
+    const colResizer = document.body.querySelector<HTMLElement>('.git-pane-resizer-col')!
+    expect(colResizer).not.toBeNull()
+    expect(body.style.getPropertyValue('--git-sidebar-width')).toBe('310px')
+
+    colResizer.dispatchEvent(new PointerEvent('pointerdown', { clientX: 310, bubbles: true, cancelable: true }))
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 430 }))
+    window.dispatchEvent(new PointerEvent('pointerup'))
+    await nextTick()
+    expect(body.style.getPropertyValue('--git-sidebar-width')).toBe('430px')
+    expect(window.localStorage.getItem('agentpark:git-sidebar-width')).toBe('430')
+
+    colResizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await nextTick()
+    expect(body.style.getPropertyValue('--git-sidebar-width')).toBe('310px')
+
+    // Click a commit and drag the horizontal commit-files resizer down by +90px
+    document.body.querySelectorAll<HTMLElement>('.git-history-row')[1]!.click()
+    await flushPromises()
+    const filesList = document.body.querySelector<HTMLElement>('.git-commit-files')!
+    const rowResizer = document.body.querySelector<HTMLElement>('.git-commit-pane .git-pane-resizer-row')!
+    expect(rowResizer).not.toBeNull()
+    expect(filesList.style.maxHeight).toBe('104px')
+
+    rowResizer.dispatchEvent(new PointerEvent('pointerdown', { clientY: 200, bubbles: true, cancelable: true }))
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 290 }))
+    window.dispatchEvent(new PointerEvent('pointerup'))
+    await nextTick()
+    expect(filesList.style.maxHeight).toBe('194px')
+    expect(window.localStorage.getItem('agentpark:git-commit-files-height')).toBe('194')
+
+    rowResizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await nextTick()
+    expect(filesList.style.maxHeight).toBe('104px')
+  })
+})
+
+describe('SVN unified diff parsing', () => {
+  it('skips SVN Index and === preamble lines instead of emitting a duplicate patch block', () => {
+    const svnPatch = [
+      'Index: Source/MF/Private/Gameplay/Actor/HeroPlayerController.cpp',
+      '===================================================================',
+      '--- Source/MF/Private/Gameplay/Actor/HeroPlayerController.cpp\t(revision 16529)',
+      '+++ Source/MF/Private/Gameplay/Actor/HeroPlayerController.cpp\t(revision 16530)',
+      '@@ -4,3 +4,4 @@',
+      ' #include "A.h"',
+      '+#include "B.h"',
+      ' #include "C.h"',
+    ].join('\n')
+
+    const parsed = parseFilePatches(svnPatch, 'Source/MF/Private/Gameplay/Actor/HeroPlayerController.cpp')
+    expect(parsed.length).toBe(1)
+    expect(parsed[0]!.path).toBe('Source/MF/Private/Gameplay/Actor/HeroPlayerController.cpp')
+    expect(parsed[0]!.hunks.length).toBe(1)
+    expect(parsed[0]!.hunks[0]!.hasLineNumbers).toBe(true)
   })
 })

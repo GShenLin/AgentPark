@@ -23,6 +23,15 @@ import GitFileListPane from './GitFileListPane.vue'
 import GitHistoryPane from './GitHistoryPane.vue'
 import GitP4ConfigOverlay from './GitP4ConfigOverlay.vue'
 import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
+import {
+  clampNumber,
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  readGitSidebarWidth,
+  saveGitSidebarWidth,
+  startPointerResize,
+} from './gitLayoutResize'
 import type { GitFileSelection } from './types'
 import { useGitHistory } from './useGitHistory'
 
@@ -54,6 +63,41 @@ const diffError = ref('')
 const mobilePane = ref<'files' | 'diff'>('files')
 const fileListRef = ref<InstanceType<typeof GitFileListPane> | null>(null)
 const diffEditorRef = ref<InstanceType<typeof GitDiffEditorPane> | null>(null)
+const workspaceBodyRef = ref<HTMLElement | null>(null)
+const sidebarWidth = ref(readGitSidebarWidth())
+const resizingSidebar = ref(false)
+let stopSidebarResize: (() => void) | null = null
+
+const sidebarStyle = computed(() => ({
+  '--git-sidebar-width': `${sidebarWidth.value}px`,
+}))
+
+function startSidebarResize(event: PointerEvent) {
+  stopSidebarResize?.()
+  const startWidth = sidebarWidth.value
+  const containerWidth = workspaceBodyRef.value?.clientWidth || 0
+  const dynamicMax = containerWidth > 0
+    ? Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(containerWidth - 320)))
+    : MAX_SIDEBAR_WIDTH
+  resizingSidebar.value = true
+  stopSidebarResize = startPointerResize({
+    event,
+    axis: 'x',
+    onMove(delta) {
+      sidebarWidth.value = Math.round(clampNumber(startWidth + delta, MIN_SIDEBAR_WIDTH, dynamicMax))
+    },
+    onEnd() {
+      resizingSidebar.value = false
+      stopSidebarResize = null
+      saveGitSidebarWidth(sidebarWidth.value)
+    },
+  })
+}
+
+function resetSidebarWidth() {
+  sidebarWidth.value = DEFAULT_SIDEBAR_WIDTH
+  saveGitSidebarWidth(sidebarWidth.value)
+}
 const pendingConfirm = ref<GitPendingConfirm | null>(null)
 const remoteUrlDialogOpen = ref(false)
 const remoteUrlError = ref('')
@@ -572,6 +616,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSidebarResize?.()
+  stopSidebarResize = null
   window.removeEventListener('keydown', onKeydown)
 })
 </script>
@@ -702,7 +748,12 @@ onBeforeUnmount(() => {
           </ActionButton>
         </div>
 
-        <div v-else-if="status?.is_repo" :class="['git-workspace-body', `mobile-pane-${mobilePane}`]">
+        <div
+          v-else-if="status?.is_repo"
+          ref="workspaceBodyRef"
+          :class="['git-workspace-body', `mobile-pane-${mobilePane}`]"
+          :style="sidebarStyle"
+        >
           <GitFileListPane
             ref="fileListRef"
             :vcs="activeVcs"
@@ -711,6 +762,7 @@ onBeforeUnmount(() => {
             :busy="actionBusy"
             :commit-message="commitMessage"
             :committing="activeAction === 'commit'"
+            :history-expanded="historyExpanded"
             @update:commit-message="commitMessage = $event"
             @select="handleSelectFile"
             @stage="applyAction('stage', { paths: $event })"
@@ -736,6 +788,15 @@ onBeforeUnmount(() => {
               />
             </template>
           </GitFileListPane>
+          <div
+            :class="['git-pane-resizer', 'git-pane-resizer-col', resizingSidebar && 'is-active']"
+            role="separator"
+            aria-orientation="vertical"
+            :aria-label="t('git.resizeSidebar')"
+            :title="t('git.resizeSidebar')"
+            @pointerdown="startSidebarResize"
+            @dblclick="resetSidebarWidth"
+          />
           <GitCommitDetailPane
             v-if="inspectingCommit"
             :node-id="nodeId"

@@ -81,6 +81,14 @@ function parseUnifiedDiff(
     let path = fallbackPath
     let operation = fallbackOperation
     const start = index
+    if ((lines[index] ?? '').startsWith('Index: ')) {
+      const idxPath = (lines[index] ?? '').slice('Index: '.length).trim()
+      if (idxPath) path = idxPath
+      index += 1
+      if (/^={3,}$/.test((lines[index] ?? '').trim())) {
+        index += 1
+      }
+    }
     if ((lines[index] ?? '').startsWith('diff --git ')) {
       index += 1
       while (index < lines.length && isGitExtendedHeader(lines[index] ?? '')) {
@@ -101,7 +109,12 @@ function parseUnifiedDiff(
       index += newPath ? 2 : 1
     }
     const body: string[] = []
-    while (index < lines.length && !(lines[index] ?? '').startsWith('diff --git ') && !(body.length && (lines[index] ?? '').startsWith('--- '))) {
+    while (
+      index < lines.length
+      && !(lines[index] ?? '').startsWith('diff --git ')
+      && !(lines[index] ?? '').startsWith('Index: ')
+      && !(body.length && (lines[index] ?? '').startsWith('--- '))
+    ) {
       body.push(lines[index] ?? '')
       index += 1
     }

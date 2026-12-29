@@ -203,7 +203,8 @@
 }
 
 .git-sidebar {
-  flex: 0 0 clamp(240px, 24vw, 320px);
+  flex: 0 0 var(--git-sidebar-width, 310px);
+  width: var(--git-sidebar-width, 310px);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -632,6 +633,10 @@
     flex: 1 1 auto;
     width: 100%;
     border-inline-end: 0;
+  }
+
+  .git-pane-resizer-col {
+    display: none;
   }
 
   .git-workspace-body.mobile-pane-files .git-main-pane {

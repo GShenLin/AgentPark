@@ -6,6 +6,15 @@ import { useTouchLongPress } from '../../composables/useTouchLongPress'
 import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
 import DangerButton from '../DangerButton.vue'
+import {
+  clampNumber,
+  DEFAULT_CHANGES_RATIO,
+  MAX_CHANGES_RATIO,
+  MIN_CHANGES_RATIO,
+  readGitChangesRatio,
+  saveGitChangesRatio,
+  startPointerResize,
+} from './gitLayoutResize'
 import { stepFileListIndex } from './inlineDiffEdits'
 import type { GitFileSelection } from './types'
 
@@ -16,6 +25,7 @@ const props = defineProps<{
   busy: boolean
   commitMessage: string
   committing: boolean
+  historyExpanded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -79,7 +89,45 @@ const orderedRows = computed<FileRowItem[]>(() => [
   ...untrackedRows.value,
 ])
 const fileGroupsRef = ref<HTMLElement | null>(null)
+const sectionsRef = ref<HTMLElement | null>(null)
 const changesExpanded = ref(true)
+const changesRatio = ref(readGitChangesRatio())
+const resizingSplit = ref(false)
+let stopSplitResize: (() => void) | null = null
+
+const showChangesHistoryResizer = computed(
+  () => changesExpanded.value && totalChanges.value > 0 && props.historyExpanded !== false,
+)
+const changesSectionStyle = computed(() => {
+  if (!showChangesHistoryResizer.value) return undefined
+  const pct = (changesRatio.value * 100).toFixed(2)
+  return { flex: `0 0 ${pct}%` }
+})
+
+function startChangesHistoryResize(event: PointerEvent) {
+  stopSplitResize?.()
+  const totalHeight = sectionsRef.value?.clientHeight || 0
+  if (totalHeight <= 0) return
+  const startRatio = changesRatio.value
+  resizingSplit.value = true
+  stopSplitResize = startPointerResize({
+    event,
+    axis: 'y',
+    onMove(delta) {
+      changesRatio.value = clampNumber(startRatio + delta / totalHeight, MIN_CHANGES_RATIO, MAX_CHANGES_RATIO)
+    },
+    onEnd() {
+      resizingSplit.value = false
+      stopSplitResize = null
+      saveGitChangesRatio(changesRatio.value)
+    },
+  })
+}
+
+function resetChangesHistoryRatio() {
+  changesRatio.value = DEFAULT_CHANGES_RATIO
+  saveGitChangesRatio(changesRatio.value)
+}
 const isGit = computed(() => (props.vcs ?? 'git') === 'git')
 const isPerforce = computed(() => props.vcs === 'perforce')
 const hasUnstagedOrUntracked = computed(() => unstagedRows.value.length + untrackedRows.value.length > 0)
@@ -257,6 +305,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSplitResize?.()
+  stopSplitResize = null
   window.removeEventListener('pointerdown', closeContextMenu)
   window.removeEventListener('keydown', onWindowKeydown, true)
 })
@@ -305,25 +355,27 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <section
-      :class="[
-        'git-changes-section',
-        !changesExpanded && 'is-collapsed',
-        totalChanges === 0 && 'is-empty',
-      ]"
-    >
-      <button
-        type="button"
-        class="git-section-toggle"
-        :aria-expanded="changesExpanded"
-        @click="changesExpanded = !changesExpanded"
+    <div ref="sectionsRef" class="git-sidebar-sections">
+      <section
+        :class="[
+          'git-changes-section',
+          !changesExpanded && 'is-collapsed',
+          totalChanges === 0 && 'is-empty',
+        ]"
+        :style="changesSectionStyle"
       >
-        <span class="git-section-chevron">{{ changesExpanded ? '▾' : '▸' }}</span>
-        <span class="git-section-title">{{ t('git.changesSectionTitle') }}</span>
-        <span class="git-group-count">{{ totalChanges }}</span>
-      </button>
+        <button
+          type="button"
+          class="git-section-toggle"
+          :aria-expanded="changesExpanded"
+          @click="changesExpanded = !changesExpanded"
+        >
+          <span class="git-section-chevron">{{ changesExpanded ? '▾' : '▸' }}</span>
+          <span class="git-section-title">{{ t('git.changesSectionTitle') }}</span>
+          <span class="git-group-count">{{ totalChanges }}</span>
+        </button>
 
-      <div v-if="changesExpanded" ref="fileGroupsRef" class="git-file-groups" @keydown="onFileListKeydown">
+        <div v-if="changesExpanded" ref="fileGroupsRef" class="git-file-groups" @keydown="onFileListKeydown">
       <div v-if="totalChanges === 0" class="git-empty-list">
         {{ t('git.cleanWorkingTree') }}
       </div>
@@ -471,9 +523,21 @@ onBeforeUnmount(() => {
         </div>
       </section>
       </div>
-    </section>
+      </section>
 
-    <slot name="history" />
+      <div
+        v-if="showChangesHistoryResizer"
+        :class="['git-pane-resizer', 'git-pane-resizer-row', resizingSplit && 'is-active']"
+        role="separator"
+        aria-orientation="horizontal"
+        :aria-label="t('git.resizeChangesHistory')"
+        :title="t('git.resizeChangesHistory')"
+        @pointerdown="startChangesHistoryResize"
+        @dblclick="resetChangesHistoryRatio"
+      />
+
+      <slot name="history" />
+    </div>
 
     <Teleport to="body">
       <div

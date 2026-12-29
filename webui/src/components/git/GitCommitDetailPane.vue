@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   getNodeGitCommitDiff,
   type GitCommitDetailResponse,
@@ -16,6 +16,15 @@ import MessageSelectionSendHost from '../MessageSelectionSendHost.vue'
 import ResponseFileDiff from '../ResponseFileDiff.vue'
 import { resolveGitDiffContextTarget } from './gitDiffSelection'
 import { formatCommitTimestamp } from './gitHistoryGraph'
+import {
+  clampNumber,
+  DEFAULT_COMMIT_FILES_HEIGHT,
+  MAX_COMMIT_FILES_HEIGHT,
+  MIN_COMMIT_FILES_HEIGHT,
+  readGitCommitFilesHeight,
+  saveGitCommitFilesHeight,
+  startPointerResize,
+} from './gitLayoutResize'
 
 const props = defineProps<{
   nodeId: string
@@ -34,6 +43,11 @@ const emit = defineEmits<{
 }>()
 
 const paneRef = ref<HTMLElement | null>(null)
+const filesListRef = ref<HTMLElement | null>(null)
+const commitFilesHeight = ref(readGitCommitFilesHeight())
+const resizingFiles = ref(false)
+let stopFilesResize: (() => void) | null = null
+
 const selectedFile = ref<GitCommitFileEntry | null>(null)
 const diffData = ref<GitDiffResponse | null>(null)
 const loadingDiff = ref(false)
@@ -115,6 +129,39 @@ async function copyCommitHash() {
   }
 }
 
+function startFilesResize(event: PointerEvent) {
+  stopFilesResize?.()
+  const renderedHeight = filesListRef.value?.offsetHeight || commitFilesHeight.value
+  const startHeight = Math.max(MIN_COMMIT_FILES_HEIGHT, Math.min(renderedHeight, commitFilesHeight.value))
+  const paneHeight = paneRef.value?.clientHeight || 0
+  const dynamicMax = paneHeight > 0
+    ? Math.max(MIN_COMMIT_FILES_HEIGHT, Math.min(MAX_COMMIT_FILES_HEIGHT, Math.round(paneHeight * 0.6)))
+    : MAX_COMMIT_FILES_HEIGHT
+  resizingFiles.value = true
+  stopFilesResize = startPointerResize({
+    event,
+    axis: 'y',
+    onMove(delta) {
+      commitFilesHeight.value = Math.round(clampNumber(startHeight + delta, MIN_COMMIT_FILES_HEIGHT, dynamicMax))
+    },
+    onEnd() {
+      resizingFiles.value = false
+      stopFilesResize = null
+      saveGitCommitFilesHeight(commitFilesHeight.value)
+    },
+  })
+}
+
+function resetFilesHeight() {
+  commitFilesHeight.value = DEFAULT_COMMIT_FILES_HEIGHT
+  saveGitCommitFilesHeight(commitFilesHeight.value)
+}
+
+onBeforeUnmount(() => {
+  stopFilesResize?.()
+  stopFilesResize = null
+})
+
 function resolveContextMenuTarget(event: MouseEvent, container: HTMLElement) {
   if (!selectedFile.value) return null
   return resolveGitDiffContextTarget({
@@ -176,7 +223,14 @@ function resolveContextMenuTarget(event: MouseEvent, container: HTMLElement) {
           <span>{{ t('git.commitFilesCount', { count: detail.files.length }) }}</span>
         </div>
 
-        <div v-if="detail.files.length" class="git-commit-files" role="listbox" :aria-label="t('git.filesTab')">
+        <div
+          v-if="detail.files.length"
+          ref="filesListRef"
+          class="git-commit-files"
+          :style="{ maxHeight: `${commitFilesHeight}px` }"
+          role="listbox"
+          :aria-label="t('git.filesTab')"
+        >
           <button
             v-for="file in detail.files"
             :key="`${file.status}:${file.original_path || ''}:${file.path}`"
@@ -192,6 +246,16 @@ function resolveContextMenuTarget(event: MouseEvent, container: HTMLElement) {
           </button>
         </div>
       </header>
+      <div
+        v-if="detail.files.length"
+        :class="['git-pane-resizer', 'git-pane-resizer-row', resizingFiles && 'is-active']"
+        role="separator"
+        aria-orientation="horizontal"
+        :aria-label="t('git.resizeCommitFiles')"
+        :title="t('git.resizeCommitFiles')"
+        @pointerdown="startFilesResize"
+        @dblclick="resetFilesHeight"
+      />
 
       <div class="git-diff-body">
         <div v-if="!detail.files.length" class="git-status-note">{{ t('git.commitNoFiles') }}</div>
