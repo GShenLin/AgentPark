@@ -9,6 +9,18 @@ export type ImportPreview = { preview_id: string; conversations: ImportItem[]; e
 export type ImportResult = { saved: string[]; skipped: string[]; forgotten: string[]; saved_messages: number; copied_attachments: number; attachment_bytes: number }
 export type ImportSelection = { source: string; ids?: string[]; source_graph?: string; conversations?: Record<string, unknown>[] }
 export type ExportConversation = SourceConversation & { raw: Record<string, unknown> }
+export type ResumedImportSession = {
+  session_id: string
+  session_dir: string
+  title: string
+  import_id: string
+  provider: string
+  conversation_id: string
+  imported_message_count: number
+  compacted_until_id: string
+  summary: string
+  summary_source: string
+}
 
 const path = (graph: string, node: string) => `/api/graphs/${encodeURIComponent(graph)}/nodes/${encodeURIComponent(node)}/conversation-imports`
 export const listConversationSources = (base: string): Promise<{ sources: ConversationSource[] }> =>
@@ -24,6 +36,17 @@ export const listImportedConversations = (base: string, graph: string, node: str
 export const readImportedConversation = (base: string, graph: string, node: string, id: string, offset: number):
   Promise<{ content: string; next_offset: number | null; total_characters: number }> =>
   requestApiJson(base, `${path(graph, node)}/${encodeURIComponent(id)}?offset=${offset}`)
+export const resumeImportedConversation = (
+  base: string,
+  graph: string,
+  node: string,
+  sourceId: string,
+  options?: { title?: string; session_id?: string },
+): Promise<ResumedImportSession> =>
+  requestApiJson(base, `${path(graph, node)}/${encodeURIComponent(sourceId)}/resume`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? {}),
+  })
 export const discardImportPreview = (base: string, graph: string, node: string, id: string) =>
   requestApiJson(base, `${path(graph, node)}/preview/${id}`, { method: 'DELETE' })
 

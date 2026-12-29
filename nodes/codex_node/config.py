@@ -34,6 +34,8 @@ class CodexNodeRunRequest:
     approvals_reviewer: str = ""
     service_tier: str = ""
     reasoning_summary: str = ""
+    base_instructions: str = ""
+    isolated_dynamic_tools: bool = False
 
 
 def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: str) -> CodexNodeRunRequest:
@@ -88,6 +90,15 @@ def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: 
             f"Unsupported Codex reasoning_summary: {reasoning_summary!r} "
             f"(supported: auto, concise, detailed, none)"
         )
+    instruction = str(setting("instruction") or "").strip()
+    base_instructions = str(setting("base_instructions", "") or "").strip()
+    raw_isolated = setting("isolated_dynamic_tools", False)
+    if not isinstance(raw_isolated, bool):
+        raise ValueError("Codex isolated_dynamic_tools must be a boolean.")
+    if raw_isolated and (not base_instructions or not instruction):
+        raise ValueError(
+            "Codex isolated_dynamic_tools requires explicit base_instructions and instruction."
+        )
 
     workspace_root = os.path.abspath(get_workspace_root())
     raw_cwd = str(setting("working_path") or "").strip()
@@ -100,7 +111,7 @@ def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: 
         node_id=str(ctx.get("node_instance_id") or ctx.get("node_id") or "codex").strip() or "codex",
         provider_id=provider_id,
         model_id=str(setting("model", "") or "").strip(),
-        instruction=str(setting("instruction") or "").strip(),
+        instruction=instruction,
         command=command,
         cwd=cwd,
         sandbox=sandbox,
@@ -110,6 +121,8 @@ def load_codex_node_run_request(context: dict[str, Any] | None, *, config_path: 
         approvals_reviewer=approvals_reviewer,
         service_tier=service_tier,
         reasoning_summary=reasoning_summary,
+        base_instructions=base_instructions,
+        isolated_dynamic_tools=raw_isolated,
     )
 
 

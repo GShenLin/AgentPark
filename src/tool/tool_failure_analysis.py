@@ -84,7 +84,7 @@ def _failure_category(record: dict[str, Any]) -> str:
     policy = str(payload.get("policy") or "").strip() if payload else ""
     if policy:
         return f"policy:{policy}"
-    if status in {"timeout", "blocked", "stopped", "permission_denied", "locked", "locked_or_readonly"}:
+    if status in {"timeout", "blocked", "stopped", "permission_denied", "declined", "policy_denied", "locked", "locked_or_readonly"}:
         return status
     if status == "exception":
         return "exception"

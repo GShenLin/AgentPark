@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -9,6 +10,8 @@ from contextlib import contextmanager
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, TypeVar
+
+from src.node_storage.secure_fs import ensure_private_dir, open_private_file
 
 
 T = TypeVar("T")
@@ -110,10 +113,18 @@ def atomic_write_text(path: str, text: str, *, encoding: str = "utf-8", durable:
         raise ValueError("path is empty")
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
-        os.makedirs(parent, exist_ok=True)
+        ensure_private_dir(parent)
+    existing_mode: int | None = None
+    if os.name != "nt":
+        try:
+            existing_mode = stat.S_IMODE(os.lstat(path).st_mode)
+        except OSError:
+            existing_mode = None
 
     fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=parent or os.curdir)
     try:
+        if existing_mode is not None and os.name != "nt":
+            os.fchmod(fd, existing_mode)
         with os.fdopen(fd, "w", encoding=encoding) as handle:
             handle.write(text)
             if durable:
@@ -134,8 +145,8 @@ def append_text(path: str, text: str, *, encoding: str = "utf-8") -> None:
         raise ValueError("path is empty")
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
-        os.makedirs(parent, exist_ok=True)
-    with open(path, "a", encoding=encoding) as handle:
+        ensure_private_dir(parent)
+    with open_private_file(path, "a", encoding=encoding) as handle:
         handle.write(text)
 
 
@@ -161,7 +172,7 @@ def run_with_interprocess_lock(lock_path: str, func: Callable[[], T]) -> T:
 def replace_path(source: str, target: str) -> None:
     parent = os.path.dirname(target)
     if parent:
-        os.makedirs(parent, exist_ok=True)
+        ensure_private_dir(parent)
     _replace_with_retry(source, target)
 
 
@@ -181,8 +192,8 @@ class LockBusyError(BlockingIOError):
 def interprocess_file_lock(lock_path: str, *, blocking: bool = True):
     parent = os.path.dirname(lock_path)
     if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(lock_path, "a+b") as handle:
+        ensure_private_dir(parent)
+    with open_private_file(lock_path, "a+b") as handle:
         try:
             _lock_file_region(handle, blocking=blocking)
         except OSError as exc:

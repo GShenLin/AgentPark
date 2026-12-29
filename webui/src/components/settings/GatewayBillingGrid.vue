@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { GatewayBillingRecord, GatewayUsageTotals } from '../../gatewayApi'
 import { t } from '../../i18n'
-import { billingMetrics, compareBillingValues, partitionBillingRecords, sumBillingUsage,
+import { billingMetrics, compareBillingValues, formatEstimatedCost, partitionBillingRecords, sumBillingUsage,
   type BillingColumn, type BillingDimension, type BillingSort } from './billingAnalysis'
 
 const props = defineProps<{
@@ -15,6 +15,7 @@ const props = defineProps<{
   taskLabel: (id: string, compact?: boolean) => string
   initialSort: BillingSort
   totalLabel: string
+  showCost?: boolean
   inspectDates?: boolean
 }>()
 const emit = defineEmits<{ inspect: [date: string] }>()
@@ -81,6 +82,12 @@ function rowsFor(records: GatewayBillingRecord[], path: string[] = []): Row[] {
   })
 }
 
+function formatRowCost(entry: GatewayUsageTotals) {
+  const amount = entry.estimated_cost ?? entry.estimatedCost
+  const formatted = formatEstimatedCost(amount, entry.currency || 'USD')
+  return entry.coverage === 'partial' && amount != null ? `${formatted}*` : formatted
+}
+
 const rows = computed(() => {
   const { field, direction } = sort.value
   const value = (record: GatewayBillingRecord) => {
@@ -106,16 +113,18 @@ const rows = computed(() => {
             {{ t(message) }} <span v-if="sort.field === metric" aria-hidden="true">{{ sort.direction === 'asc' ? '↑' : '↓' }}</span>
           </button>
         </th>
+        <th v-if="showCost" scope="col">{{ t('gateway.billingEstimatedCost') }}</th>
       </tr></thead>
       <tbody>
         <tr v-if="!rows.length">
-          <td :colspan="columns.length + Object.keys(billingMetrics).length" class="empty-grid">{{ t('gateway.billingNoRecords') }}</td>
+          <td :colspan="columns.length + Object.keys(billingMetrics).length + (showCost ? 1 : 0)" class="empty-grid">{{ t('gateway.billingNoRecords') }}</td>
         </tr>
         <tr v-for="row in rows" :key="row.key" :class="{ 'group-row': !('record' in row), 'date-row': 'dimension' in row && row.dimension === 'date' }">
           <template v-if="'record' in row">
             <td v-for="column in columns" :key="column.field" class="billing-dimension" :class="{ 'task-cell': column.field === 'taskId' }"
               :title="column.field === 'taskId' ? recordLabel(row.record, column.field) : undefined">{{ recordLabel(row.record, column.field, true) }}</td>
             <td v-for="(_, metric) in billingMetrics" :key="metric">{{ number.format(row.record[metric]) }}</td>
+            <td v-if="showCost">{{ formatRowCost(row.record) }}</td>
           </template>
           <template v-else>
             <th :colspan="columns.length" scope="row">
@@ -133,12 +142,14 @@ const rows = computed(() => {
               </div>
             </th>
             <td v-for="(_, metric) in billingMetrics" :key="metric">{{ number.format(row.totals[metric]) }}</td>
+            <td v-if="showCost">{{ formatRowCost(row.totals) }}</td>
           </template>
         </tr>
       </tbody>
       <tfoot v-if="rows.length"><tr>
         <th :colspan="columns.length" scope="row">{{ totalLabel }}</th>
         <td v-for="(_, metric) in billingMetrics" :key="metric">{{ number.format(totals[metric]) }}</td>
+        <td v-if="showCost">{{ formatRowCost(totals) }}</td>
       </tr></tfoot>
     </table>
   </div>

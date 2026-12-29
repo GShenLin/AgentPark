@@ -5,7 +5,18 @@ import DeviceChatInbox from './device-chat/DeviceChatInbox.vue'
 import { reconnectAppEventStream } from '../composables/useAppEventStream'
 import { t } from '../i18n'
 
-defineProps<{ canUseDeviceChat: boolean; remoteDevice?: string }>()
+defineProps<{
+  canUseDeviceChat: boolean
+  remoteDevice?: string
+  showNavigation?: boolean
+  canGoBack?: boolean
+  canGoForward?: boolean
+}>()
+
+defineEmits<{
+  navigateBack: []
+  navigateForward: []
+}>()
 
 const overlay = (typeof navigator === 'undefined' ? undefined
   : (navigator as Navigator & { windowControlsOverlay?: { visible: boolean } }).windowControlsOverlay)
@@ -45,6 +56,28 @@ onUnmounted(() => {
     <div class="brand">
       <img class="brand-symbol" :src="brandIcon" width="28" height="28" alt="" />
       <span>{{ t('topbar.title') }}</span>
+      <div v-if="showNavigation" class="topbar-nav-history" role="group" :aria-label="t('navigation.historyControls')">
+        <button
+          type="button"
+          class="topbar-nav-btn"
+          :disabled="!canGoBack"
+          :aria-label="t('navigation.back')"
+          :title="t('navigation.backShortcut')"
+          @click="$emit('navigateBack')"
+        >
+          ←
+        </button>
+        <button
+          type="button"
+          class="topbar-nav-btn"
+          :disabled="!canGoForward"
+          :aria-label="t('navigation.forward')"
+          :title="t('navigation.forwardShortcut')"
+          @click="$emit('navigateForward')"
+        >
+          →
+        </button>
+      </div>
       <Transition name="restart">
         <span v-if="restartStatus !== 'idle'" role="status" class="restart-status">
           {{ t(restartStatus === 'restarting' ? 'topbar.restarting' : restartStatus === 'succeeded' ? 'topbar.restartSuccess' : 'topbar.restartFailed') }}
@@ -101,6 +134,16 @@ onUnmounted(() => {
 }
 
 .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; font-size: 18px; font-weight: var(--desktop-title-weight); letter-spacing: -.02em; }
+.topbar-nav-history { display: inline-flex; align-items: center; gap: 3px; margin-inline-start: 6px; -webkit-app-region: no-drag; }
+.topbar-nav-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--ui-button-border); border-radius: 7px;
+  background: var(--ui-button-background); color: var(--ui-button-text);
+  font-size: 13px; line-height: 1; cursor: pointer;
+}
+.topbar-nav-btn:hover:not(:disabled) { background: var(--ui-button-hover-background); border-color: var(--ui-button-hover-border); }
+.topbar-nav-btn:disabled { opacity: 0.38; cursor: default; }
 .restart-status { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
 @media (prefers-reduced-motion: no-preference) {
   .restart-enter-active, .restart-leave-active { transition: opacity 160ms ease; }

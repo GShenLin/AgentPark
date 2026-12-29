@@ -7,6 +7,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from src.node_storage.secure_fs import ensure_private_dir, harden_new_file, precreate_private_file
+
 _WAL_LOCK = threading.Lock()
 _WAL_CONFIGURED: dict[str, tuple[int, int, int]] = {}
 
@@ -52,6 +54,12 @@ def connect_sqlite(
 ) -> sqlite3.Connection:
     """Open a SQLite connection with consistent WAL, busy_timeout, and pragma defaults."""
     target: str | Path = path
+    is_memory = isinstance(path, str) and (path == ":memory:" or path.startswith("file::memory:"))
+    if not read_only and not uri and not is_memory:
+        target_path = Path(path)
+        if target_path.parent:
+            ensure_private_dir(target_path.parent)
+        precreate_private_file(target_path)
     effective_timeout = max(float(timeout), max(0, int(busy_timeout_ms)) / 1000.0) if busy_timeout_ms > 0 else float(timeout)
     conn = sqlite3.connect(
         target,
@@ -65,7 +73,6 @@ def connect_sqlite(
             conn.row_factory = row_factory
         if foreign_keys:
             conn.execute("PRAGMA foreign_keys=ON")
-        is_memory = isinstance(path, str) and (path == ":memory:" or path.startswith("file::memory:"))
         if wal and not read_only and not uri and not is_memory:
             resolved = os.path.normcase(os.path.abspath(os.fspath(path)))
             if _needs_wal_setup(resolved):
@@ -74,6 +81,10 @@ def connect_sqlite(
                     _mark_wal_configured(resolved)
                 if synchronous:
                     conn.execute(f"PRAGMA synchronous={synchronous}")
+            for suffix in ("-wal", "-shm", "-journal"):
+                sibling = Path(f"{os.fspath(path)}{suffix}")
+                if sibling.exists():
+                    harden_new_file(sibling)
         return conn
     except BaseException:
         conn.close()

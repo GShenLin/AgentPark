@@ -1,0 +1,71 @@
+.desktop-workspace {
+  --desktop-workspace-gutter: clamp(10px, 1.2vw, 18px);
+  --desktop-workspace-top-inset: clamp(10px, 2vh, 20px);
+  --desktop-workspace-panel-shadow: 0 2px 5px rgb(0 0 0 / 8%), 0 12px 28px -8px rgb(0 0 0 / 20%);
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.content {
+  position: relative;
+  gap: var(--desktop-workspace-gutter);
+  padding: var(--desktop-workspace-top-inset) var(--desktop-workspace-gutter) var(--desktop-workspace-gutter);
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--text-primary) 5%, transparent), transparent 112px),
+    radial-gradient(ellipse at 17% 0%, var(--bg-secondary), transparent 64%),
+    var(--theme-panel-app-background-image, none) center / cover no-repeat,
+    var(--theme-panel-app-background-color, var(--desktop-workspace-background, var(--bg-tertiary)));
+}
+
+.center {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius);
+  background: var(--bg-primary);
+  box-shadow: var(--desktop-workspace-panel-shadow);
+}
+
+.desktop-side-chat {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius);
+  box-shadow: var(--desktop-workspace-panel-shadow);
+}
+
+.project-workspace-head {
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 48px; padding: 6px clamp(14px, 2vw, 24px); border-bottom: 1px solid var(--border-subtle);
+  background: linear-gradient(to bottom, var(--bg-primary), color-mix(in srgb, var(--bg-secondary) 70%, var(--bg-primary)));
+}
+.project-workspace-head h1 {
+  margin: 0; min-width: 0; font-size: 17px; line-height: 1.3; font-weight: var(--desktop-title-weight);
+  letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.project-workspace-actions { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 10px; margin-inline-start: auto; }
+.project-session-actions { display: flex; align-items: center; min-width: 0; }
+.project-session-actions:empty { display: none; }
+.project-workspace-views {
+  display: flex; gap: 2px; padding: 3px; border-radius: var(--desktop-control-radius);
+  background: var(--bg-tertiary);
+  --ui-selection-radius: 7px;
+  --ui-selection-height: 28px;
+  --ui-selection-hover-background: var(--bg-hover);
+  --ui-selection-hover-border: transparent;
+  --ui-selection-active-background: var(--bg-primary);
+  --ui-selection-active-border: transparent;
+  --ui-selection-active-text: var(--text-primary);
+}
+.project-workspace-views button { width: auto; white-space: nowrap; }
+.project-workspace-views button:focus:not(:focus-visible) { outline: none; }
+.project-workspace-views .active { box-shadow: var(--shadow-sm); }
+.project-settings-button {
+  --ui-control-radius: var(--desktop-control-radius);
+  --ui-control-height-compact: 34px;
+  color: var(--text-primary); font-weight: 700; white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .project-workspace-head { flex-wrap: wrap; gap: 8px; }
+  .project-workspace-actions { max-width: 100%; flex-wrap: wrap; gap: 6px; }
+}

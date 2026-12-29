@@ -5,9 +5,11 @@ from collections.abc import Callable, Sequence
 import copy
 from dataclasses import dataclass
 import json
+import logging
 import threading
 from typing import Any
 
+logger = logging.getLogger(__name__)
 MAX_JSON_NESTING_DEPTH = 127
 GENERIC_TOOL_FAILURE_TEXT = "Tool failed"
 
@@ -64,7 +66,7 @@ def _validate_wire_value(value: Any, depth: int) -> None:
 def serialize_app_server_message(payload: dict[str, Any]) -> bytes:
     """Validate nesting depth and Unicode scalar values before encoding a JSON-RPC line."""
     _validate_wire_value(payload, 0)
-    line = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     return line.encode("utf-8")
 
 
@@ -161,8 +163,9 @@ class DynamicToolRegistry:
         )
         try:
             output = handler(params.get("arguments"), ctx)
-        except Exception:
-            # Never expose a host exception or stack trace to the model.
+        except Exception as exc:
+            # Never expose a host exception or stack trace to the model; record locally only.
+            logger.warning("Codex dynamic tool %r failed (%s)", tool_name, type(exc).__name__)
             return generic_tool_failure_response()
         if cancel_event.is_set() or not isinstance(output, str):
             return generic_tool_failure_response()

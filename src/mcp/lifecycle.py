@@ -74,6 +74,16 @@ def get_mcp_lifecycle_snapshot(name: str | None = None) -> dict[str, Any] | None
         return {key: value.to_payload() for key, value in sorted(_STATUSES.items())}
 
 
+def get_all_mcp_lifecycle_snapshots() -> dict[str, dict[str, Any]]:
+    with _LOCK:
+        return {key: value.to_payload() for key, value in sorted(_STATUSES.items())}
+
+
+def list_mcp_lifecycle_snapshots() -> list[dict[str, Any]]:
+    with _LOCK:
+        return [value.to_payload() for _, value in sorted(_STATUSES.items())]
+
+
 def reset_mcp_lifecycle() -> None:
     with _LOCK:
         _STATUSES.clear()

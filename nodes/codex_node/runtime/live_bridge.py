@@ -2,16 +2,14 @@ from __future__ import annotations
 
 # Maps Codex app-server events into AgentPark live events.
 import json
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
 from src.assistant_message_stream import AssistantMessageStream
 
-from src.node_stream_protocol import build_node_message_delta
-from src.node_stream_protocol import build_node_message_done
-from src.node_stream_protocol import build_node_thinking_delta
-from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
-from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
+from src.node_stream_protocol import build_node_message_delta, build_node_message_done, build_node_thinking_delta
+from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE, PROVIDER_REQUEST_SUMMARY_STAGE
 from .live_bridge_tools import (
     TOOL_ITEM_TYPES, tool_arguments, tool_error, tool_name, tool_result_preview, tool_status,
 )
@@ -33,6 +31,7 @@ class CodexLiveBridge:
     ) -> None:
         self.stream_callback = stream_callback if callable(stream_callback) else None
         self.tool_event_callback = tool_event_callback if callable(tool_event_callback) else None
+        self._emit_lock = threading.Lock()
         self.provider_id = str(provider_id or "").strip() or "codex"
         self.text = ""
         self._message_text = ""
@@ -385,7 +384,8 @@ class CodexLiveBridge:
 
     def _emit(self, payload: dict[str, Any]) -> None:
         if callable(self.stream_callback):
-            self.stream_callback(dict(payload))
+            with self._emit_lock:
+                self.stream_callback(dict(payload))
 
     @staticmethod
     def _required_item_id(item: dict[str, Any]) -> str:

@@ -6,6 +6,7 @@ import DangerButton from '../DangerButton.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 import SelectionButton from '../SelectionButton.vue'
+import McpRuntimeStatusPanel from './McpRuntimeStatusPanel.vue'
 
 const props = defineProps<{ data: Record<string, unknown> }>()
 const emit = defineEmits<{ 'update:data': [value: Record<string, unknown>] }>()
@@ -144,6 +145,7 @@ function deleteMcpServer() {
       </div>
     </div>
     <p v-else class="mcp-empty">{{ t('mcpSettings.empty') }}</p>
+    <McpRuntimeStatusPanel />
   </section>
 </template>
 

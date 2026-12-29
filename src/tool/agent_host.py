@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from src.tool.tool_call_protocol import ToolCallEnvelope
 
 if TYPE_CHECKING:
+    from src.permissions.pre_tool_use import PreToolUsePipeline
     from src.tool.base_tool import BaseTool
 
 
@@ -16,3 +17,4 @@ class AgentHost:
     mcp_servers: dict[str, dict]
     register_tools: Callable[["BaseTool"], None]
     additional_directories: tuple[str, ...]
+    pre_tool_use: "PreToolUsePipeline | None" = None

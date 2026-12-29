@@ -9,7 +9,8 @@ import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
 import GatewayBillingComparison from './GatewayBillingComparison.vue'
 import GatewayBillingGrid from './GatewayBillingGrid.vue'
-import { billingDimensions, billingMetrics, filterBillingRecords, sumBillingUsage,
+import { billingDimensions, billingMetrics, filterBillingRecords,
+  formatBillingCostNotice, hasBillingCostMetadata, resolveBillingCostSummary, sumBillingUsage,
   type BillingColumn, type BillingDimension, type BillingMetric } from './billingAnalysis'
 import { billingViews, useBillingViews, type BillingView } from './billingViews'
 
@@ -76,6 +77,13 @@ const records = computed(() => taskView.value
   ? filterBillingRecords(taskReport.value?.records ?? [], { ...filters, from: '', to: '' })
   : filterBillingRecords(report.value?.records ?? [], { ...filters, to: filters.to || today.value }))
 const totals = computed(() => sumBillingUsage(records.value))
+const showCost = computed(() => hasBillingCostMetadata(records.value))
+const costSummary = computed(() => resolveBillingCostSummary(
+  records.value,
+  taskView.value ? undefined : report.value?.cost_summary,
+  filters,
+))
+const costNotice = computed(() => costSummary.value ? formatBillingCostNotice(costSummary.value, t) : '')
 const totalLabel = computed(() => t(taskView.value ? 'gateway.billingDayTotal'
   : filters.from || filters.to ? 'gateway.billingFilteredTotal' : 'gateway.billingMonthTotal'))
 const unavailableDevices = computed(() => taskView.value ? taskReport.value?.unavailableDevices : report.value?.unavailableDevices)
@@ -326,7 +334,7 @@ onBeforeUnmount(() => { reportRequest?.abort(); taskRequest?.abort() })
     <p v-else-if="error || taskError" class="billing-state billing-error" role="alert">{{ appErrorMessage(error || taskError) }}</p>
     <p v-else-if="!taskView && invalidRange" class="billing-state billing-error" role="alert">{{ t('gateway.billingInvalidRange') }}</p>
     <template v-else-if="report">
-      <div v-if="unavailableDevices?.length || totals.missingUsageRequestCount" class="billing-notices">
+      <div v-if="unavailableDevices?.length || totals.missingUsageRequestCount || costNotice" class="billing-notices">
         <details v-if="unavailableDevices?.length">
           <summary>{{ t('gateway.billingDevicesUnavailable', { count: unavailableDevices.length }) }}</summary>
           <ul>
@@ -336,6 +344,7 @@ onBeforeUnmount(() => { reportRequest?.abort(); taskRequest?.abort() })
           </ul>
         </details>
         <p v-if="totals.missingUsageRequestCount">{{ t('gateway.usageMissing', { count: totals.missingUsageRequestCount }) }}</p>
+        <p v-if="costNotice" :data-cost-coverage="costSummary?.coverage">{{ costNotice }}</p>
       </div>
       <p v-if="view === 'accounts' && !comparisonAccounts.length" class="billing-state">{{ t('gateway.billingNoRecords') }}</p>
       <GatewayBillingComparison v-else-if="view === 'accounts'" :records="records" :dates="visibleDates"
@@ -343,7 +352,7 @@ onBeforeUnmount(() => { reportRequest?.abort(); taskRequest?.abort() })
       <GatewayBillingGrid v-else :key="view" :records="records" :totals="totals" :dimensions="groupDimensions"
         :account-label="accountLabel" :provider-account-label="providerAccountLabel" :task-label="taskLabel"
         :columns="billingColumns" :initial-sort="billingViews[view].sort" :total-label="totalLabel"
-        :inspect-dates="view === 'daily'" @inspect="inspectDay" />
+        :show-cost="showCost" :inspect-dates="view === 'daily'" @inspect="inspectDay" />
     </template>
   </section>
 </template>

@@ -13,10 +13,12 @@ PATH_ACTIONS = frozenset({"read", "edit", "write", "external_directory"})
 _UNIVERSAL_RE = re.compile(r"^\*+(?: \*)?$")
 _OPAQUE_SHELL_PATTERNS = (
     ("command-substitution", re.compile(r"\$\(|`")),
-    ("dynamic-execution", re.compile(r"(?:^|[;&|]\s*)(?:eval|exec|source|\.)\s")),
+    ("dynamic-execution", re.compile(r"(?i)(?:^|[;&|\r\n]\s*)(?:eval|exec|source|\.|iex|invoke-expression)\s")),
+    ("subshell-exec", re.compile(r"(?i)(?:^|[;&|\r\n]\s*)(?:(?:ba|z|da|a)?sh\s+-[a-z]*c\b|cmd(?:\.exe)?\s+/c\b|(?:pwsh|powershell)(?:\.exe)?\s+.*(?:-enc(?:odedcommand)?\b|-c(?:ommand)?\b))")),
     ("heredoc", re.compile(r"<<-?\s*\S")),
     ("process-substitution", re.compile(r"[<>]\(")),
 )
+_SHELL_CHAIN_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\r\n]+)")
 
 
 class UnverifiableShellCommandError(PermissionError):
@@ -231,6 +233,59 @@ def detect_opaque_shell_reason(command: str) -> str | None:
     return None
 
 
+def _split_shell_segments(command: str) -> list[str]:
+    """Split a shell command on unquoted chain operators (&&, ||, ;, |, newline)."""
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if command[i : i + 2] in ("&&", "||"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+            i += 2
+            continue
+        if ch in (";", "|", "\n", "\r"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf.clear()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
 def evaluate_shell_command(
     policy: PermissionPolicy,
     command: str,
@@ -247,7 +302,8 @@ def evaluate_shell_command(
             )
         effect: Effect = "deny" if unattended else "ask"
         return PolicyDecision(action="shell", resource=command, effect=effect, matched_rule=None)
-    decision = policy.evaluate("shell", command.strip(), ignore_case=ignore_case)
+    segments = _split_shell_segments(command.strip()) or [command.strip()]
+    decision = policy.evaluate_all("shell", segments, ignore_case=ignore_case)
     if unattended and decision.effect == "ask":
         return PolicyDecision(action="shell", resource=decision.resource, effect="deny", matched_rule=decision.matched_rule)
     return decision

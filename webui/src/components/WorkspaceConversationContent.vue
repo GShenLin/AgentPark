@@ -6,9 +6,11 @@ import { useWorkAlertPresence } from '../workAlertNodeWindow'
 import { useDesktopConversationLocation } from '../composables/useDesktopConversationLocation'
 import { supportsNodeSessions } from '../nodeSessionSupport'
 import { AgentBoardKey } from './agent-board/context'
+import { useNodeGoal } from './agent-board/useNodeGoal'
 import MemoryPanel from './MemoryPanel.vue'
 import NodeInputDock from './agent-board/NodeInputDock.vue'
 import NodeSessionsPanel from './NodeSessionsPanel.vue'
+import PersistentGoalBanner from './PersistentGoalBanner.vue'
 import ActionButton from './ActionButton.vue'
 
 const props = defineProps<{ floating: boolean; closable?: boolean; graphs: GraphInfo[]; graphProfiles: GraphProfile[]; sessionsEnabled?: boolean; skillSelectionEnabled?: boolean }>()
@@ -21,6 +23,7 @@ const visibleNode = computed(() => props.floating && memoryMode.value === 'agent
   ? board?.nodes.value.find(item => item.id === selectedNodeId.value)
   : undefined)
 const visibleNodeId = computed(() => visibleNode.value?.id)
+const goal = board ? useNodeGoal(board, () => visibleNodeId.value ?? null) : null
 const sessionTarget = computed(() => {
   if (!currentGraphId.value) return null
   const node = visibleNode.value
@@ -57,6 +60,16 @@ useDesktopConversationLocation(() => !!props.skillSelectionEnabled && (!sessionT
       </NodeSessionsPanel>
       <p v-else-if="sessionRequest" role="alert">当前访问身份无权查看此落盘会话。</p>
       <template v-else>
+        <PersistentGoalBanner
+          v-if="floating && goal && goal.goalActive.value"
+          :active="goal.goalActive.value"
+          :goal-text="goal.goalText.value"
+          :status="goal.goalStatus.value"
+          :turn-count="goal.goalTurnCount.value"
+          :reason="goal.goalReason.value"
+          :has-persisted-goal="goal.hasPersistedGoal.value"
+          @stop="goal.stopGoal()"
+        />
         <div class="memory-panel-content">
           <MemoryPanel :initial-graphs="graphs" :initial-graph-profiles="graphProfiles" :closable="closable || floating"
             create-project-in-workspace

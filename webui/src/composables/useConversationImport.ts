@@ -3,8 +3,8 @@ import { getActiveApiBase, requestApiJson, type GraphInfo, type NodeInstanceConf
 import { t } from '../i18n'
 import { commitConversationImport, discardImportPreview, listConversationSources, listImportedConversations,
   listLocalConversations, parseConversationExport, previewConversationImport, readImportedConversation,
-  type ConversationSource, type ExportConversation, type ImportItem, type ImportPreview, type ImportResult,
-  type SourceConversation } from '../conversationImportApi'
+  resumeImportedConversation, type ConversationSource, type ExportConversation, type ImportItem, type ImportPreview,
+  type ImportResult, type ResumedImportSession, type SourceConversation } from '../conversationImportApi'
 
 export function useConversationImport(target: { graphId: string; nodeId: string }) {
   const base = getActiveApiBase()
@@ -13,6 +13,7 @@ export function useConversationImport(target: { graphId: string; nodeId: string 
   const conversations = shallowRef<SourceConversation[]>([]), exports = shallowRef<ExportConversation[]>([])
   const selected = ref<string[]>([]), preview = ref<ImportPreview | null>(null), result = ref<ImportResult | null>(null)
   const imported = ref<ImportItem[]>([]), busy = ref(false), loading = ref(false), error = ref('')
+  const resumedSession = ref<ResumedImportSession | null>(null)
   const original = ref(''), originalNext = ref<number | null>(null), originalId = ref('')
   let generation = 0, alive = true
   const selectedSource = computed(() => sources.value.find(item => item.id === source.value))
@@ -136,10 +137,20 @@ export function useConversationImport(target: { graphId: string; nodeId: string 
     finally { if (alive) busy.value = false }
   }
 
+  async function resumeImported(id: string) {
+    if (busy.value) return
+    busy.value = true; error.value = ''; resumedSession.value = null
+    try {
+      const value = await resumeImportedConversation(base, target.graphId, target.nodeId, id)
+      if (alive) resumedSession.value = value
+    } catch (cause) { fail(cause) }
+    finally { if (alive) busy.value = false }
+  }
+
   async function revise() { try { await forgetPreview() } catch (cause) { fail(cause) } }
   watch([source, sourceGraph], () => { void load() })
   onBeforeUnmount(() => { alive = false; generation++ })
   return { source, sourceGraph, query, sources, graphs, selectedSource, isFile, filtered, selected,
-    preview, result, imported, busy, loading, error, messageCount, original, originalNext,
-    originalId, initialize, load, fileChanged, toggle, prepare, save, readOriginal, revise, refreshSources }
+    preview, result, imported, resumedSession, busy, loading, error, messageCount, original, originalNext,
+    originalId, initialize, load, fileChanged, toggle, prepare, save, readOriginal, resumeImported, revise, refreshSources }
 }

@@ -22,6 +22,7 @@ from src.node_storage.state_store import (
 from src.peer_network.egress_origin import egress_origin_scope
 from src.runtime_cancellation import CancellationRequested
 from src.runtime_events.workspace_changes import capture_workspace_snapshot, resolve_local_working_path
+from src.workspace_git.turn_checkpoint import capture_turn_checkpoint_before
 
 from ..group_delivery import GroupNotificationRun
 from ..group_task_runtime import extract_group_task_meta
@@ -317,8 +318,9 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
             st.context["runtime_event_context_fragments"] = runner.core.runtime_events.consume_context_fragments(
                 graph_id=st.safe_graph_id, node_id=st.entry
             )
-        except Exception:
+        except Exception as exc:
             st.context["runtime_event_context_fragments"] = []
+            runner._log_graph_event(st.safe_graph_id, "runtime_event_context_error", node_instance_id=st.entry, error=f"{type(exc).__name__}: {exc}")
         if st.stop_requested():
             raise NodeStopRequested()
         non_codex_recovery_started = has_restart_recovery and st.type_id != "codex_node"
@@ -327,6 +329,7 @@ def execute_node_turn(runner: Any, st: IterationState, nodes_dir: str) -> TurnOu
             local_working_path = resolve_local_working_path(st.context, st.cfg)
             if local_working_path:
                 st.workspace_change_snapshot = capture_workspace_snapshot(local_working_path)
+        capture_turn_checkpoint_before(st)
         peer_service = getattr(getattr(runner.core, "peer_api", None), "started_service", None)
         with egress_origin_scope(peer_service, f"{st.safe_graph_id}/{st.entry}"):
             routed = runner._run_node_logic_with_routes(

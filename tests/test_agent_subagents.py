@@ -119,8 +119,13 @@ def test_run_subagent_research_mode_is_read_only_and_isolated(tmp_path, monkeypa
     funcs = set(sub.tools.function_map.keys())
     assert {"read_file", "rg_search_text", "rg_list_files", "view_image"}.issubset(funcs)
     assert not (funcs & {"apply_patch", "execute_console_command", "workspace_exec", "ask_user", "run_subagent", "run_subagents"})
-    stages = [n.get("stage") for n in notices]
+    stages = [n.get("stage") for n in notices if n.get("type") == "runtime_notice"]
     assert stages == ["subagent_started", "subagent_completed"]
+    activity_events = [n for n in notices if n.get("type") == "subagent_activity"]
+    assert activity_events
+    assert activity_events[-1]["tool_status"] == "completed"
+    assert activity_events[-1]["agent_status"] == "completed"
+    assert activity_events[-1]["tool_calls_count"] == 1
 
 
 def test_run_subagent_worker_mode_permissions_and_depth_guard(tmp_path, monkeypatch):

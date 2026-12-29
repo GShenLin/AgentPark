@@ -187,6 +187,7 @@ class WebBackendFacade:
                 print(f"[ProcessBroker] workspace exit shutdown failed: {exc}")
         self.core.node_windows.interactions.close()
         self.core.node_windows.alerts.close()
+        self.core.close_catalog_subscriptions()
         self.core.cron_service.close()
         self.node_sync_jobs.cloud.close()
         self.core.group_delivery.close()

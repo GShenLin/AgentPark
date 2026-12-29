@@ -6,6 +6,7 @@ from src.providers.agent_context_history import load_agent_context_history
 from src.providers.agent_context_history import save_agent_context_history
 from src.providers.agent_turn_context import load_agent_turn_context_reference
 from src.providers.agent_turn_context import save_agent_turn_context_reference
+from src.providers.mid_turn_model_switch import apply_pending_responses_round_switch
 from src.providers.mid_turn_user_inputs import consume_mid_turn_user_messages
 from src.providers.provider_message_policy import MESSAGE_KIND_FIELD, MID_TURN_USER_INPUT_KIND
 from src.providers.responses_runtime_context import build_responses_agent_environment_context
@@ -86,6 +87,12 @@ def send_via_responses(
 
     tool_recovery, pending_batch_transient = ResponsesToolRecovery(), None
     while True:
+        switched, web_search_mode = apply_pending_responses_round_switch(
+            self, provider_options, web_search_mode=web_search_mode,
+        )
+        if switched:
+            url, headers = self._responses_request_target()
+            tools_payload = self._build_responses_tools(active_tools, web_search_mode)
         refreshed_tools, registry_changed = consume_registered_tool_change(self, regular_active_tools)
         if registry_changed:
             regular_active_tools = active_tools = refreshed_tools

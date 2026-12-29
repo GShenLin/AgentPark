@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -185,8 +186,13 @@ class ResidentCliAdapter:
             set_detach = getattr(self.client, "set_detach_source", None)
             if callable(set_detach):
                 set_detach(context.values.get("detach_event"))
+            if self.harness_id == "acp_agent":
+                self._flush_pending_acp_controls(context.node_directory, phase="before_turn")
             try:
-                return self.turn(text, request, events)
+                result = self.turn(text, request, events)
+                if self.harness_id == "acp_agent" and self.is_alive():
+                    self._flush_pending_acp_controls(context.node_directory, phase="after_turn")
+                return result
             except BrokerStaleWriterError:
                 if self.client is not None:
                     self.superseded_process_id = str(
@@ -253,6 +259,17 @@ class ResidentCliAdapter:
             self.owned_broker_process_id = ""
             self.owned_broker_generation = None
             self.pending_claim = None
+
+    def _flush_pending_acp_controls(self, session_dir: str, *, phase: str) -> None:
+        if not session_dir or not callable(getattr(self, "set_control", None)):
+            return
+        from src.web_backend.acp_session_api import apply_pending_acp_controls_to_adapter
+        try:
+            apply_pending_acp_controls_to_adapter(session_dir, self)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Deferred ACP control flush (%s) failed for %s: %s", phase, session_dir, exc,
+            )
 
     def open(self, request, argv, env, options, events):
         raise NotImplementedError

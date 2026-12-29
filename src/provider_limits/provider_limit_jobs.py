@@ -9,6 +9,7 @@ from typing import Any
 from src.provider_limits.provider_limit_probe import run_provider_limit_tests
 from src.provider_model_discovery import run_provider_model_discovery
 from src.provider_limits.provider_limit_view import read_current_provider_limits
+from src.web_backend.catalog_events import get_catalog_revisions, publish_model_list_changed
 
 
 class ProviderLimitJobStore:
@@ -28,6 +29,7 @@ class ProviderLimitJobStore:
         self, *, kind: str, timeout_seconds: float, provider_ids: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex
+        start_revision = get_catalog_revisions()["model_list"] if kind == "model_refresh" else None
         job = {
             "job_id": job_id,
             "kind": kind,
@@ -49,7 +51,7 @@ class ProviderLimitJobStore:
 
         thread = threading.Thread(
             target=self._run_job,
-            args=(job_id, kind, float(timeout_seconds), provider_ids),
+            args=(job_id, kind, float(timeout_seconds), provider_ids, start_revision),
             daemon=True,
             name=f"provider-{kind}-{job_id[:8]}",
         )
@@ -71,7 +73,14 @@ class ProviderLimitJobStore:
         jobs.sort(key=lambda item: str(item.get("started_at") or ""), reverse=True)
         return jobs[0]
 
-    def _run_job(self, job_id: str, kind: str, timeout_seconds: float, provider_ids: tuple[str, ...] | None) -> None:
+    def _run_job(
+        self,
+        job_id: str,
+        kind: str,
+        timeout_seconds: float,
+        provider_ids: tuple[str, ...] | None,
+        start_revision: int | None = None,
+    ) -> None:
         started = time.monotonic()
 
         def on_progress(payload: dict[str, Any]) -> None:
@@ -102,12 +111,29 @@ class ProviderLimitJobStore:
                     job["error"] = f"{type(exc).__name__}: {exc}"
             return
 
+        catalog_event = None
+        if kind == "model_refresh":
+            single_provider = provider_ids[0] if provider_ids and len(provider_ids) == 1 else None
+            scope_key = ",".join(sorted(provider_ids)) if provider_ids else "*"
+            catalog_event = publish_model_list_changed(
+                provider_id=single_provider,
+                reason="model_refresh_completed",
+                payload={
+                    "job_id": job_id,
+                    "provider_ids": list(provider_ids) if provider_ids is not None else None,
+                },
+                expected_min_revision=start_revision,
+                dedupe_key=f"model_refresh:{scope_key}",
+            )
+
         with self._lock:
             job = self._jobs.get(job_id)
             if isinstance(job, dict):
                 job["status"] = "finished"
                 job["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 job["duration_ms"] = int((time.monotonic() - started) * 1000)
+                if catalog_event is not None:
+                    job["catalog_revision"] = catalog_event.revision
                 if kind != "model_refresh":
                     job["result"] = result
 

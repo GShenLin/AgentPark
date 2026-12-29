@@ -208,6 +208,11 @@ class GraphApiDomain(DomainBase):
                     if event_name == "stream_gap":
                         frames.append(encode_event(item))
                         continue
+                    if event_name == "catalog_changed":
+                        payload = dict(item)
+                        payload["global_version"] = last_version
+                        frames.append(encode_event(payload))
+                        continue
                     graph_id = self.graph_runtime._sanitize_graph_id(item.get("graph_id") or self.default_graph_id)
                     try:
                         self.require_graph_visible(graph_id, request)

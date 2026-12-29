@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, provide, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { t } from '../i18n'
 import type { GraphInfo, GraphProfile } from '../api'
+import { useGlobalState } from '../composables/useGlobalState'
 import { useWorkAlertPresence } from '../workAlertNodeWindow'
 import { useDesktopConversationLocation } from '../composables/useDesktopConversationLocation'
 import MemoryPanel from './MemoryPanel.vue'
@@ -9,6 +10,9 @@ import NodeInputDock from './agent-board/NodeInputDock.vue'
 import NodeConfigDock from './agent-board/NodeConfigDock.vue'
 import ActionButton from './ActionButton.vue'
 import NodeSessionsPanel from './NodeSessionsPanel.vue'
+import PersistentGoalBanner from './PersistentGoalBanner.vue'
+import { AgentBoardKey } from './agent-board/context'
+import { useNodeGoal } from './agent-board/useNodeGoal'
 import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from './selectionSend'
 
 const SelectionSideChatPanel = defineAsyncComponent(() => import('./SelectionSideChatPanel.vue'))
@@ -29,10 +33,26 @@ const props = defineProps<{
 defineEmits<{ closeSettings: [] }>()
 const sessions = ref<InstanceType<typeof NodeSessionsPanel> | null>(null)
 const selectedSessionId = computed(() => sessions.value?.selectedSessionId)
+const { currentSessionId } = useGlobalState()
+watch(
+  [() => props.sessionSupported, selectedSessionId, () => props.settingsOpen],
+  ([supported, sessionId, settingsOpen]) => {
+    if (settingsOpen) return
+    currentSessionId.value = supported ? (sessionId ?? null) : null
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (currentSessionId.value === (selectedSessionId.value ?? null)) {
+    currentSessionId.value = null
+  }
+})
 useDesktopConversationLocation(() => !!props.shareDesktopLocation && !props.settingsOpen,
   () => props.graphId, () => props.nodeId, () => props.sessionSupported ? selectedSessionId.value : null)
 defineExpose({ selectedSessionId })
 const inputDock = ref<InstanceType<typeof NodeInputDock> | null>(null)
+const board = inject(AgentBoardKey, null)
+const goal = board ? useNodeGoal(board, () => props.nodeId) : null
 const parentSideChat = inject(SelectionSideChatOpenKey, null)
 const localSideChat = ref<SelectionSideChatRequest | null>(null)
 let localSideChatNonce = 0
@@ -56,6 +76,16 @@ useWorkAlertPresence(() => props.settingsOpen ? null : {
         :session-actions-target="sessionActionsTarget"
         :active="!settingsOpen" :voice-enabled="voiceEnabled" window-paste />
       <template v-else>
+        <PersistentGoalBanner
+          v-if="goal && goal.goalActive.value"
+          :active="goal.goalActive.value"
+          :goal-text="goal.goalText.value"
+          :status="goal.goalStatus.value"
+          :turn-count="goal.goalTurnCount.value"
+          :reason="goal.goalReason.value"
+          :has-persisted-goal="goal.hasPersistedGoal.value"
+          @stop="goal.stopGoal()"
+        />
         <div class="node-window-memory" aria-label="智能体回复">
           <MemoryPanel :initial-graphs="graphs" :initial-graph-profiles="graphProfiles" hide-header :active="!settingsOpen"
             @new-cli-session="inputDock?.focusInput()" />

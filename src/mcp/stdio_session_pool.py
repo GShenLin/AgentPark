@@ -9,6 +9,8 @@ from typing import Any, Callable
 
 import anyio
 
+from src.mcp.lifecycle import mark_mcp_stopped
+from src.mcp.oversized_reply import OversizedReplyUnrecoverableError
 from src.mcp.stdio_session_worker import (
     PersistentStdioSession,
     StdioSessionKey,
@@ -58,10 +60,17 @@ class StdioMcpSessionPool:
         self._session_mtimes: dict[StdioSessionKey, float] = {}
 
     def _on_session_closed(self, key: StdioSessionKey, session: PersistentStdioSession) -> None:
+        mark_stopped = False
         with self._lock:
             if self._sessions.get(key) is session:
                 del self._sessions[key]
                 self._session_mtimes.pop(key, None)
+            mark_stopped = not any(
+                k.server_name == key.server_name and s.is_alive
+                for k, s in self._sessions.items()
+            )
+        if mark_stopped and key.server_name:
+            mark_mcp_stopped(key.server_name, transport="stdio")
 
     def _acquire(
         self,
@@ -138,6 +147,10 @@ class StdioMcpSessionPool:
                 cancel_source=cancel_source,
             )
         except BaseException as exc:
+            poisoned = isinstance(exc, OversizedReplyUnrecoverableError) or bool(getattr(session, "oversized_reply_poisoned", False))
+            if poisoned:
+                self._discard(session.key, session)
+                raise
             if reused and is_transport_failure(exc) and not is_cancel_requested(cancel_source):
                 self._discard(session.key, session)
                 fresh, _ = self._acquire(
@@ -167,14 +180,19 @@ class StdioMcpSessionPool:
                 self._sessions.pop(key, None)
         for _, sess in targets:
             sess.close()
+        if targets and server_name:
+            mark_mcp_stopped(server_name, transport="stdio")
         return len(targets)
 
     def close_all(self) -> int:
         with self._lock:
+            server_names = {key.server_name for key in self._sessions if key.server_name}
             targets = list(self._sessions.values())
             self._sessions.clear()
         for sess in targets:
             sess.close()
+        for name in server_names:
+            mark_mcp_stopped(name, transport="stdio")
         return len(targets)
 
     def active_count(self) -> int:

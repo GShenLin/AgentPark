@@ -14,6 +14,7 @@ from .artifacts import prune_generations
 from .sources import history_stat_signature, load_sources
 from src.conversation_import.store import SCHEMA as IMPORTED_CONVERSATIONS_SCHEMA
 from src.memory_contracts import register_memory_store_factory
+from src.node_storage.secure_fs import ensure_private_dir, harden_new_file
 from src.sqlite_runtime import connect_sqlite
 
 
@@ -27,8 +28,9 @@ class MemoryStore:
         self.root = self.node_dir / "long_term_memory"
         if self.root.is_symlink():
             raise ValueError("memory root cannot be a symlink")
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.root)
         self.path = self.root / "state.sqlite3"
+        db_existed = self.path.exists()
         self.graph_id, self.node_id = graph_id, node_id
         self._last_synced_sig: str | None = None
         with self.connect() as db:
@@ -39,6 +41,12 @@ class MemoryStore:
             owner = db.execute("SELECT graph_id,node_id,schema_version FROM owner").fetchone()
             if tuple(owner) != (graph_id, node_id, 1):
                 raise ValueError("memory database owner or schema mismatch")
+        if not db_existed:
+            harden_new_file(self.path)
+            for suffix in ("-wal", "-shm", "-journal"):
+                sibling = Path(f"{self.path}{suffix}")
+                if sibling.exists():
+                    harden_new_file(sibling)
 
     @contextmanager
     def connect(self):

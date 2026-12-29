@@ -46,12 +46,15 @@ set "START_TICKS=!NOW_TICKS!"
 if not defined AGENTPARK_STARTUP_LOG set "AGENTPARK_STARTUP_LOG=%AGENTPARK_WORKSPACE_ROOT%\.runtime\startup-%RANDOM%-%RANDOM%.log"
 set "AGENTPARK_STARTING=1"
 set "AGENTPARK_REPAIR_COUNT=0"
+set "ORIGINAL_PS_MODULE_PATH=!PSModulePath!"
 set "WORKSPACE_STOPPED=!AGENTPARK_RESTART_PREPARED!"
 set "AGENTPARK_RESTART_PREPARED="
 > "%AGENTPARK_STARTUP_LOG%" echo ===== AgentPark startup %date% %time% =====
 echo [INFO] Startup transcript: %AGENTPARK_STARTUP_LOG%
 
 :startup_attempt
+rem Windows PowerShell builds must load their own modules even when launched from PowerShell 7.
+set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules;!ORIGINAL_PS_MODULE_PATH!"
 cd /d "%AGENTPARK_WORKSPACE_ROOT%"
 set "AGENTPARK_SERVER_LAUNCHED="
 set "AGENTPARK_RUST_SETUP_FAILED="
@@ -219,6 +222,7 @@ if not "!WORKSPACE_STOPPED!"=="1" (
 )
 rem A repair retry must never stop a server that appeared after the initial stop.
 set "WORKSPACE_STOPPED=1"
+set "PSModulePath=!ORIGINAL_PS_MODULE_PATH!"
 call :progress "Starting AgentPark and waiting for health check..."
 call :start_background_server
 if errorlevel 1 (

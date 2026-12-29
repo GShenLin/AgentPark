@@ -1,11 +1,21 @@
 import { readonly, ref } from 'vue'
 import enUS from './locales/en-US'
 import zhCN from './locales/zh-CN'
+import { workspaceEnhancementsEn, workspaceEnhancementsZh } from './locales/workspaceEnhancements'
 import type { LocaleDefinition, MessageParameters, SupportedLocale } from './types'
 
 const STORAGE_KEY = 'agentpark.locale'
 
-export const localeDefinitions = [enUS, zhCN] as const satisfies readonly LocaleDefinition[]
+const enLocale: LocaleDefinition = {
+  ...enUS,
+  messages: { ...enUS.messages, ...workspaceEnhancementsEn },
+}
+const zhLocale: LocaleDefinition = {
+  ...zhCN,
+  messages: { ...zhCN.messages, ...workspaceEnhancementsZh },
+}
+
+export const localeDefinitions = [enLocale, zhLocale] as const satisfies readonly LocaleDefinition[]
 const definitionByCode = new Map(localeDefinitions.map((definition) => [definition.code, definition]))
 
 function isSupportedLocale(value: unknown): value is SupportedLocale {
@@ -37,8 +47,8 @@ function interpolate(message: string, parameters: MessageParameters = {}) {
 }
 
 export function t(key: string, parameters?: MessageParameters) {
-  const definition = definitionByCode.get(activeLocale.value) || enUS
-  const fallback = enUS.messages[key]
+  const definition = definitionByCode.get(activeLocale.value) || enLocale
+  const fallback = enLocale.messages[key]
   return interpolate(definition.messages[key] ?? fallback ?? key, parameters)
 }
 

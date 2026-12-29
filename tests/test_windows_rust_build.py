@@ -39,7 +39,10 @@ def test_rust_consent(tmp_path, scenario, answer, expected):
         f'@set "PYTHON_EXE={sys.executable}"\n@exit /b 0\n', encoding="utf-8")
     (scripts / "repair_startup.bat").write_text("@echo repair>repair.txt\n@exit /b 9\n")
     for name in ("build_native_rust", "ensure_node_window_runtime"):
-        (scripts / f"{name}.ps1").write_text(f"Add-Content builds.txt '{name}'\n")
+        (scripts / f"{name}.ps1").write_text(
+            "$ErrorActionPreference = 'Stop'\n"
+            "Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 | Out-Null\n"
+            f"Add-Content builds.txt '{name}'\n", encoding="utf-8")
 
     # Exclude the user's Rust installation and WinGet completely.
     binaries = root / "bin"
@@ -63,7 +66,13 @@ def test_rust_consent(tmp_path, scenario, answer, expected):
     (binaries / "winget.cmd").write_text(
         "@echo %*>>winget.txt\n@copy /y installer.cmd bin\\rustup.cmd >nul\n")
     system = Path(os.environ["SystemRoot"]) / "System32"
+    # Simulate a parent shell whose Utility module lacks Windows PowerShell's Get-FileHash.
+    utility = root / "modules/Microsoft.PowerShell.Utility"
+    utility.mkdir(parents=True)
+    (utility / "Microsoft.PowerShell.Utility.psm1").write_text(
+        "function Get-FileHash { throw 'Incompatible parent module' }\n", encoding="utf-8")
     env = {**os.environ, "CARGO_HOME": str(root), "AGENTPARK_NO_PAUSE": "1",
+           "PSMODULEPATH": os.pathsep.join(map(str, [utility.parent, system / "WindowsPowerShell/v1.0/Modules"])),
            "AGENTPARK_HIDDEN_LAUNCH": "1" if scenario == "hidden" else "0",
            "AGENTPARK_STARTUP_LOG": str(root / "startup.log"),
            "PATH": os.pathsep.join(map(str, [system, system / "WindowsPowerShell/v1.0"]))}

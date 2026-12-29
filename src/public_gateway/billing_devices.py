@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from .billing import daily_billing_records, monthly_billing
+from .billing import daily_billing_records, monthly_billing, summarize_billing_costs
 from .usage_stats import BillingDevice, PublicGatewayUsageStore
 
 
@@ -116,11 +116,13 @@ def load_device_billing(store: PublicGatewayUsageStore, period: str, *, detailed
     else:
         report = monthly_billing(store, period, "account_device")
     group_fields = AccountDeviceGroup.model_fields
+    record_fields = DeviceBillingRecord.model_fields
     return DeviceBillingSnapshot(
         month=report["month"], today=report["today"],
         groups=[AccountDeviceGroup.model_validate({key: value for key, value in group.items() if key in group_fields})
                 for group in report["accounts"]],
-        records=[DeviceBillingRecord.model_validate(row) for row in report["records"]],
+        records=[DeviceBillingRecord.model_validate({key: value for key, value in row.items() if key in record_fields})
+                 for row in report["records"]],
         **({"detailDate": period} if detailed else {}),
     )
 
@@ -167,9 +169,11 @@ def combine_device_billing(
             if row.taskId is not None:
                 record["taskId"] = scoped_billing_task(workspace.id, row.taskId)
             records.append(record)
+    cost_summary = summarize_billing_costs(records)
     return {
         "month": month, "today": max(snapshot.today for _, snapshot in snapshots), "days": days,
         "accounts": list(devices.values()), "providerAccounts": list(provider_accounts.values()),
         "records": records,
+        "cost_summary": cost_summary,
         "unavailableDevices": [{"id": item.id, "name": item.name, "reason": item.reason} for item in unavailable],
     }

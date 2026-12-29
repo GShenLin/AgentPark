@@ -12,6 +12,7 @@ from src.provider_feature_matrix import build_provider_feature_matrix
 from src.tool_contracts import register_agent_sender
 
 from .agent_config import AgentConfig, AgentSendContext
+from .mid_turn_model_switch import apply_pending_agent_model_switch
 from .parameter_mapping import ProviderParameterMapping, PROVIDER_PARAMETER_MAPPINGS
 
 
@@ -87,6 +88,12 @@ def send_agent(agent, context: AgentSendContext | None = None):
     invocation = getattr(agent, "_agent_invocation", None)
     if not isinstance(invocation, AgentInvocation):
         raise TypeError("Agent must be created through create_agent before configured sends")
+    invocation, notices = apply_pending_agent_model_switch(agent, invocation)
+    if notices:
+        callback = getattr(agent, "tool_event_callback", None)
+        if callable(callback):
+            for notice in notices:
+                callback({"type": "runtime_notice", "source": "model_switch", **notice})
     return invocation.send(agent, context)
 
 

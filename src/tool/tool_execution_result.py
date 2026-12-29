@@ -18,6 +18,8 @@ TERMINAL_ERROR_STATUSES = {
     "locked",
     "locked_or_readonly",
     "permission_denied",
+    "declined",
+    "policy_denied",
 }
 
 
@@ -45,7 +47,7 @@ class ToolExecutionResult:
         payload["status"] = self.status or payload.get("status") or "error"
         if self.tool_name:
             payload["tool"] = self.tool_name
-        if self.error:
+        if self.error and not (payload.get("error") and payload.get("reason") == self.error):
             payload["error"] = self.error
         return json.dumps(payload, ensure_ascii=False)
 

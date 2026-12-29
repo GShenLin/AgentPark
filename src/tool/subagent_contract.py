@@ -33,56 +33,108 @@ class SubagentSpec:
     context: str = ""
     model: str = ""
     timeout_sec: int = DEFAULT_TIMEOUT_SEC
+    role_name: str = ""
+    instructions: str = ""
+    provider_id: str = ""
+    reasoning_effort: str = ""
+    allowed_tool_modules: tuple[str, ...] | None = None
+    allowed_skills: tuple[str, ...] = ()
 
 
 def parse_subagent_spec(
     *,
-    role: object,
+    role: object = "",
     task: object,
-    mode: object = "research",
+    mode: object = None,
     context: object = "",
     model: object = "",
-    timeout_sec: object = DEFAULT_TIMEOUT_SEC,
+    timeout_sec: object = None,
+    role_name: object = "",
+    role_registry: Any = None,
 ) -> SubagentSpec:
-    if not isinstance(role, str) or not role.strip():
+    if role_name is None:
+        cleaned_role_name = ""
+    elif isinstance(role_name, str):
+        cleaned_role_name = role_name.strip()
+    else:
+        raise ValueError("role_name must be a string.")
+
+    role_def = None
+    if cleaned_role_name:
+        if role_registry is None:
+            from src.tool.subagent_roles import SubagentRoleRegistry
+            role_registry = SubagentRoleRegistry()
+        role_def = role_registry.require(cleaned_role_name)
+
+    if role is None or (isinstance(role, str) and not role.strip()):
+        if role_def is not None:
+            cleaned_role = role_def.name
+        else:
+            raise ValueError("role must be a non-empty string.")
+    elif isinstance(role, str):
+        cleaned_role = role.strip()
+    else:
         raise ValueError("role must be a non-empty string.")
-    if len(role.strip()) > 120:
+
+    if len(cleaned_role) > 120:
         raise ValueError("role must be at most 120 characters.")
     if not isinstance(task, str) or not task.strip():
         raise ValueError("task must be a non-empty string.")
-    if not isinstance(mode, str) or mode.strip().lower() not in SUBAGENT_MODES:
+
+    if mode is None or (isinstance(mode, str) and not mode.strip()):
+        resolved_mode = role_def.mode if role_def is not None else "research"
+    elif isinstance(mode, str) and mode.strip().lower() in SUBAGENT_MODES:
+        resolved_mode = mode.strip().lower()
+        if role_def is not None and resolved_mode != role_def.mode:
+            raise ValueError(
+                f"mode {resolved_mode!r} conflicts with named role {role_def.name!r} (mode={role_def.mode!r})."
+            )
+    else:
         raise ValueError(f"mode must be one of {sorted(SUBAGENT_MODES)}.")
+
     if context is None:
         cleaned_context = ""
     elif isinstance(context, str):
         cleaned_context = context.strip()
     else:
         raise ValueError("context must be a string.")
+
     if model is None:
         cleaned_model = ""
     elif isinstance(model, str):
         cleaned_model = model.strip()
     else:
         raise ValueError("model must be a string.")
-    if isinstance(timeout_sec, bool) or not isinstance(timeout_sec, (int, float)):
+    if not cleaned_model and role_def is not None and role_def.model_id:
+        cleaned_model = role_def.model_id
+
+    raw_timeout = (role_def.timeout_sec if role_def is not None else DEFAULT_TIMEOUT_SEC) if timeout_sec is None else timeout_sec
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
         raise ValueError(f"timeout_sec must be a number between 5 and {MAX_TIMEOUT_SEC}.")
-    resolved_timeout = int(timeout_sec)
+    resolved_timeout = int(raw_timeout)
     if not 5 <= resolved_timeout <= MAX_TIMEOUT_SEC:
         raise ValueError(f"timeout_sec must be between 5 and {MAX_TIMEOUT_SEC}.")
 
     return SubagentSpec(
-        role=role.strip(),
+        role=cleaned_role,
         task=task.strip(),
-        mode=mode.strip().lower(),
+        mode=resolved_mode,
         context=cleaned_context,
         model=cleaned_model,
         timeout_sec=resolved_timeout,
+        role_name=role_def.name if role_def is not None else "",
+        instructions=role_def.instructions if role_def is not None else "",
+        provider_id=role_def.provider_id if role_def is not None else "",
+        reasoning_effort=role_def.reasoning_effort if role_def is not None else "",
+        allowed_tool_modules=role_def.allowed_tool_modules if role_def is not None else None,
+        allowed_skills=role_def.allowed_skills if role_def is not None else (),
     )
 
 
 def build_subagent_system_prompt(spec: SubagentSpec, parent_ctx: AgentRuntimeContext) -> str:
+    role_label = f"{spec.role} (role: {spec.role_name})" if spec.role_name and spec.role_name != spec.role else spec.role
     lines = [
-        f"You are an ephemeral in-node subagent acting as: {spec.role}.",
+        f"You are an ephemeral in-node subagent acting as: {role_label}.",
         "You work in an isolated context on behalf of a parent agent and return a single concise, high-signal final report.",
     ]
     if spec.mode == "research":
@@ -95,6 +147,10 @@ def build_subagent_system_prompt(spec: SubagentSpec, parent_ctx: AgentRuntimeCon
             "Mode: ISOLATED WORKER. Execute the assigned task directly within the workspace, verify your changes, "
             "and report exact modified files, commands run, and verification results."
         )
+    if spec.instructions:
+        lines.append(f"Role instructions:\n{spec.instructions}")
+    if spec.allowed_skills:
+        lines.append(f"Allowed skills: {', '.join(spec.allowed_skills)}")
     if parent_ctx.working_path:
         lines.append(f"Working directory: {parent_ctx.working_path}")
     lines.append("Return only the actionable findings/result needed by the parent agent; avoid filler.")
@@ -109,8 +165,9 @@ def build_subagent_error_result(
     model: str = "",
     duration_ms: int = 0,
     tool_calls: int = 0,
+    subagent_id: str = "",
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "status": status,
         "role": spec.role,
         "mode": spec.mode,
@@ -122,3 +179,8 @@ def build_subagent_error_result(
         "tool_calls": tool_calls,
         "error": error,
     }
+    if subagent_id:
+        payload["subagent_id"] = subagent_id
+    if spec.role_name:
+        payload["role_name"] = spec.role_name
+    return payload

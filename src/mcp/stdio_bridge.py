@@ -8,10 +8,30 @@ from typing import Any, TextIO
 
 from src.mcp.bridge_endpoint import resolve_local_mcp_endpoint
 from src.mcp.caller_context_headers import encode_caller_header_value
+from src.mcp.oversized_reply import format_oversized_reply_message, resolve_positive_int_env
 from src.mcp.stdio_bridge_recovery import default_reconnect_timeout_sec, post_with_recovery
 from src.providers.curl_transport import CurlHttpError, CurlHttpTransport, CurlTransportError
 
 DEFAULT_BRIDGE_TIMEOUT_SEC = 180.0
+DEFAULT_BRIDGE_MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB
+
+
+class BridgeResponseTooLargeError(RuntimeError):
+    """Raised when the remote MCP HTTP response exceeds the bridge size cap (non-retryable)."""
+
+
+def default_bridge_max_response_bytes() -> int:
+    return resolve_positive_int_env(
+        "AGENTPARK_MCP_BRIDGE_MAX_RESPONSE_BYTES",
+        DEFAULT_BRIDGE_MAX_RESPONSE_BYTES,
+    )
+
+
+def _is_response_size_limit_error(exc: CurlTransportError) -> bool:
+    if getattr(exc, "curl_exit_code", None) == 63:
+        return True
+    text = str(exc or "").lower()
+    return "exceeds size limit" in text or "maximum file size exceeded" in text
 
 
 def build_bridge_headers(
@@ -93,6 +113,7 @@ class StdioMcpBridge:
         allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | list[str] | None = None,
         timeout_sec: float = DEFAULT_BRIDGE_TIMEOUT_SEC,
         reconnect_timeout_sec: float | None = None,
+        max_response_bytes: int | None = None,
         transport: CurlHttpTransport | None = None,
     ) -> None:
         raw_endpoint = str(endpoint or resolve_local_mcp_endpoint()).strip()
@@ -120,6 +141,12 @@ class StdioMcpBridge:
             if reconnect_timeout_sec is not None
             else default_reconnect_timeout_sec()
         )
+        if max_response_bytes is not None:
+            if int(max_response_bytes) <= 0:
+                raise ValueError("max_response_bytes must be a positive integer.")
+            self.max_response_bytes = int(max_response_bytes)
+        else:
+            self.max_response_bytes = default_bridge_max_response_bytes()
         self.transport = transport or CurlHttpTransport()
         self.session_id = ""
         self._init_line = ""
@@ -202,6 +229,19 @@ class StdioMcpBridge:
                 extract_sse=extract_sse_json_messages,
                 response_header=_response_header,
             )
+        except BridgeResponseTooLargeError as exc:
+            if not has_id:
+                return []
+            return [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32603, "message": str(exc)},
+                    },
+                    ensure_ascii=False,
+                )
+            ]
         except (CurlHttpError, CurlTransportError, Exception) as exc:
             if not has_id:
                 return []
@@ -223,14 +263,28 @@ class StdioMcpBridge:
             return []
         text = response.content.decode("utf-8", errors="replace").strip()
         content_type = _response_header(response.headers, "content-type").lower()
-        if "text/event-stream" in content_type or text.startswith("data:") or "\ndata:" in text:
-            frames = extract_sse_json_messages(text)
+        try:
+            if "text/event-stream" in content_type or text.startswith("data:") or "\ndata:" in text:
+                frames = extract_sse_json_messages(text)
+                return [
+                    json.dumps(self._filter_reply_payload(method, json.loads(frame)), ensure_ascii=False)
+                    for frame in frames
+                ]
+            parsed: Any = json.loads(text)
+            return [json.dumps(self._filter_reply_payload(method, parsed), ensure_ascii=False)]
+        except json.JSONDecodeError as exc:
+            if not has_id:
+                return []
             return [
-                json.dumps(self._filter_reply_payload(method, json.loads(frame)), ensure_ascii=False)
-                for frame in frames
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32603, "message": f"AgentPark MCP bridge received invalid JSON: {exc}"},
+                    },
+                    ensure_ascii=False,
+                )
             ]
-        parsed: Any = json.loads(text)
-        return [json.dumps(self._filter_reply_payload(method, parsed), ensure_ascii=False)]
 
     def _refresh_local_endpoint(self) -> None:
         if self._explicit_endpoint:
@@ -250,13 +304,25 @@ class StdioMcpBridge:
             session_id=self.session_id if session_id is None else session_id,
             extra_headers=self.extra_headers,
         )
-        response = self.transport.request(
-            url=self.endpoint,
-            method="POST",
-            headers=headers,
-            body=line.encode("utf-8"),
-            timeout_sec=self.timeout_sec if timeout_sec is None else timeout_sec,
-        )
+        try:
+            response = self.transport.request(
+                url=self.endpoint,
+                method="POST",
+                headers=headers,
+                body=line.encode("utf-8"),
+                timeout_sec=self.timeout_sec if timeout_sec is None else timeout_sec,
+                max_response_bytes=self.max_response_bytes,
+            )
+        except CurlTransportError as exc:
+            if _is_response_size_limit_error(exc):
+                raise BridgeResponseTooLargeError(
+                    format_oversized_reply_message(self.max_response_bytes)
+                ) from exc
+            raise
+        if len(response.content) > self.max_response_bytes:
+            raise BridgeResponseTooLargeError(
+                format_oversized_reply_message(self.max_response_bytes)
+            )
         response.raise_for_status()
         return response
 

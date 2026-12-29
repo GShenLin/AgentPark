@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { t } from '../i18n'
-import { memoryStatusLabel } from './memoryDetailLabels'
+import { classifyCommandOutcome, memoryStatusLabel, type CommandOutcome } from './memoryDetailLabels'
 
 type DataRecord = Record<string, any>
 
@@ -41,10 +42,45 @@ function parsedOutput(item: DataRecord): DataRecord {
   }
   return item
 }
+
+const renderedOutputs = computed(() =>
+  outputRecords().map((item) => {
+    const parsed = parsedOutput(item)
+    const outcome = classifyCommandOutcome(parsed, props.command)
+    return { item, parsed, outcome, badge: outcomeBadgeText(outcome) }
+  }),
+)
+
+const commandLevelOutcome = computed<CommandOutcome>(() => {
+  const direct = classifyCommandOutcome(props.command)
+  if (direct.kind === 'declined') return direct
+  const rows = renderedOutputs.value
+  const declinedRow = rows.find((row) => row.outcome.kind === 'declined')
+  if (declinedRow) return declinedRow.outcome
+  const failedRow = rows.find((row) => row.outcome.kind === 'failed')
+  if (failedRow) return failedRow.outcome
+  return rows[rows.length - 1]?.outcome ?? direct
+})
+
+function outcomeBadgeText(outcome: CommandOutcome): string {
+  if (outcome.kind === 'declined') {
+    return t(outcome.declinedByPolicy ? 'memory.detail.commandPolicyDeclined' : 'memory.detail.commandDeclined')
+  }
+  if (outcome.kind === 'failed') {
+    if (outcome.exitCode !== null) {
+      return t('memory.detail.commandFailedExit', { code: outcome.exitCode })
+    }
+    return memoryStatusLabel(outcome.status || 'failed')
+  }
+  if (outcome.kind === 'succeeded') {
+    return t('memory.detail.commandSucceeded')
+  }
+  return outcome.status ? memoryStatusLabel(outcome.status) : ''
+}
 </script>
 
 <template>
-  <div class="command-execution">
+  <div class="command-execution" :data-command-outcome="commandLevelOutcome.kind">
     <div class="command-label">{{ t('memory.detail.command') }}</div>
     <pre class="command-code">{{ commandText() }}</pre>
     <div class="command-meta">
@@ -52,23 +88,47 @@ function parsedOutput(item: DataRecord): DataRecord {
       <span v-if="command.timeout_seconds">{{ t('memory.detail.timeout', { duration: t('memory.detail.seconds', { count: command.timeout_seconds }) }) }}</span>
       <span v-else-if="command.timeout_ms">{{ t('memory.detail.timeout', { duration: t('memory.detail.milliseconds', { count: command.timeout_ms }) }) }}</span>
     </div>
-    <div v-for="(item, index) in outputRecords()" :key="index" class="execution-result">
+    <div
+      v-for="(row, index) in renderedOutputs"
+      :key="index"
+      class="execution-result"
+      :data-command-outcome="row.outcome.kind"
+    >
       <div class="result-meta">
-        <span v-if="parsedOutput(item).returncode !== undefined">{{ t('memory.detail.exitCode', { code: parsedOutput(item).returncode }) }}</span>
-        <span v-if="parsedOutput(item).status">{{ memoryStatusLabel(parsedOutput(item).status) }}</span>
-        <span v-if="parsedOutput(item).duration_ms !== undefined">{{ t('memory.detail.milliseconds', { count: parsedOutput(item).duration_ms }) }}</span>
+        <span
+          v-if="row.badge"
+          class="outcome-badge"
+          :class="`outcome-${row.outcome.kind}`"
+        >
+          {{ row.badge }}
+        </span>
+        <span v-if="row.outcome.kind !== 'declined' && row.outcome.exitCode !== null && row.outcome.kind !== 'failed'">
+          {{ t('memory.detail.exitCode', { code: row.outcome.exitCode }) }}
+        </span>
+        <span v-if="row.parsed.duration_ms !== undefined">{{ t('memory.detail.milliseconds', { count: row.parsed.duration_ms }) }}</span>
       </div>
-      <template v-if="parsedOutput(item).stdout !== undefined">
+      <div v-if="row.outcome.kind === 'declined' && row.outcome.reason" class="decline-reason">
+        {{ t('memory.detail.declineReason', { reason: row.outcome.reason }) }}
+      </div>
+      <template v-if="row.parsed.stdout !== undefined">
         <div class="stream-label">{{ t('memory.detail.stdout') }}</div>
-        <pre class="stream stdout">{{ text(parsedOutput(item).stdout) || t('memory.empty') }}</pre>
+        <pre class="stream stdout">{{ text(row.parsed.stdout) || t('memory.empty') }}</pre>
       </template>
-      <template v-if="parsedOutput(item).stderr !== undefined">
+      <template v-if="row.parsed.stderr !== undefined">
         <div class="stream-label stderr-label">{{ t('memory.detail.stderr') }}</div>
-        <pre class="stream stderr">{{ text(parsedOutput(item).stderr) || t('memory.empty') }}</pre>
+        <pre class="stream stderr">{{ text(row.parsed.stderr) || t('memory.empty') }}</pre>
       </template>
-      <pre v-if="parsedOutput(item).stdout === undefined && parsedOutput(item).stderr === undefined" class="stream">{{ JSON.stringify(parsedOutput(item), null, 2) }}</pre>
+      <pre v-if="row.outcome.kind !== 'declined' && row.parsed.stdout === undefined && row.parsed.stderr === undefined" class="stream">{{ JSON.stringify(row.parsed, null, 2) }}</pre>
     </div>
-    <div v-if="!outputRecords().length" class="no-output">{{ t('memory.detail.noCommandOutput') }}</div>
+    <div v-if="!renderedOutputs.length && commandLevelOutcome.kind === 'declined'" class="execution-result declined-summary" data-command-outcome="declined">
+      <div class="result-meta">
+        <span class="outcome-badge outcome-declined">{{ outcomeBadgeText(commandLevelOutcome) }}</span>
+      </div>
+      <div v-if="commandLevelOutcome.reason" class="decline-reason">
+        {{ t('memory.detail.declineReason', { reason: commandLevelOutcome.reason }) }}
+      </div>
+    </div>
+    <div v-else-if="!renderedOutputs.length" class="no-output">{{ t('memory.detail.noCommandOutput') }}</div>
   </div>
 </template>
 
@@ -103,6 +163,7 @@ function parsedOutput(item: DataRecord): DataRecord {
 .result-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 4px;
   color: var(--text-secondary);
@@ -111,8 +172,52 @@ function parsedOutput(item: DataRecord): DataRecord {
 
 .execution-result {
   margin-top: 7px;
-  padding-top: 1px;
+  padding-top: 4px;
   border-top: 1px solid var(--border-light);
+}
+
+.outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.outcome-declined {
+  background: color-mix(in srgb, var(--accent-amber, #f59e0b) 18%, var(--bg-primary));
+  color: var(--accent-amber, #d97706);
+  border: 1px solid color-mix(in srgb, var(--accent-amber, #f59e0b) 42%, transparent);
+}
+
+.outcome-failed {
+  background: var(--ui-danger-background, rgba(239, 68, 68, 0.14));
+  color: var(--ui-danger-text, #ef4444);
+  border: 1px solid color-mix(in srgb, var(--ui-danger-text, #ef4444) 35%, transparent);
+}
+
+.outcome-succeeded {
+  background: color-mix(in srgb, var(--accent-green, #22c55e) 14%, var(--bg-primary));
+  color: var(--accent-green, #16a34a);
+}
+
+.outcome-neutral {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.decline-reason {
+  margin-top: 4px;
+  padding: 5px 7px;
+  border-left: 2px solid var(--accent-amber, #f59e0b);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent-amber, #f59e0b) 8%, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .stderr-label {

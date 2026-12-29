@@ -237,8 +237,10 @@ def _exposed_toolset_mcp_servers() -> dict[str, dict]:
 
 
 def _computer_use_mcp_servers() -> dict[str, dict]:
-    from src.computer_use.complex_mcp.server import build_computer_use_complex_stdio_mcp_config
-    from src.computer_use.mcp.server import build_computer_use_stdio_mcp_config
+    from src.computer_use.mcp_config import (
+        build_computer_use_complex_stdio_mcp_config,
+        build_computer_use_stdio_mcp_config,
+    )
 
     servers: dict[str, dict] = {}
     for builder in (build_computer_use_stdio_mcp_config, build_computer_use_complex_stdio_mcp_config):

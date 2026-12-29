@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from src.web_backend.catalog_events import publish_plugins_changed
 from ..antigravity_environment import configure_native_environment
 from ..install_manager import command_argv, runtime_lease
 from ..node_runtime import configure_node_environment
@@ -61,6 +62,31 @@ def _plugin_env(harness_id: str) -> dict[str, str]:
     return env
 
 
+def _preserve_installed_path(catalog: dict[str, Any]) -> dict[str, Any]:
+    plugins = catalog.get("plugins")
+    if not isinstance(plugins, list):
+        return catalog
+    normalized_plugins: list[Any] = []
+    for entry in plugins:
+        if not isinstance(entry, dict):
+            normalized_plugins.append(entry)
+            continue
+        item = dict(entry)
+        installed_path = (
+            item.get("installed_path")
+            or item.get("installPath")
+            or item.get("path")
+            or ""
+        )
+        if isinstance(installed_path, str) and installed_path.strip():
+            cleaned = installed_path.strip()
+            item["installed_path"] = cleaned
+            if not item.get("path"):
+                item["path"] = cleaned
+        normalized_plugins.append(item)
+    return {**catalog, "plugins": normalized_plugins}
+
+
 def list_harness_plugins(
     harness_id: str,
     *,
@@ -78,7 +104,7 @@ def list_harness_plugins(
     with runtime_lease(harness_id):
         argv = command_argv(harness_id)
         env = _plugin_env(harness_id)
-        return manager.list_plugins(argv, env, profile=profile, locale=locale).to_dict()
+        return _preserve_installed_path(manager.list_plugins(argv, env, profile=profile, locale=locale).to_dict())
 
 
 def operate_harness_plugin(
@@ -97,4 +123,18 @@ def operate_harness_plugin(
     with runtime_lease(harness_id):
         argv = command_argv(harness_id)
         env = _plugin_env(harness_id)
-        return manager.operate(argv, env, action, target, profile=profile, locale=locale).to_dict()
+        result = manager.operate(argv, env, action, target, profile=profile, locale=locale).to_dict()
+    if isinstance(result.get("catalog"), dict):
+        result["catalog"] = _preserve_installed_path(result["catalog"])
+    publish_plugins_changed(
+        provider_id=harness_id,
+        reason=f"plugin_{action}",
+        payload={
+            "harness_id": harness_id,
+            "action": action,
+            "target": target,
+            "profile": profile,
+            "restart_required": bool(result.get("restart_required")),
+        },
+    )
+    return result

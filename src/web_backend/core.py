@@ -4,6 +4,13 @@ import uuid
 
 from .agent_domain import AgentDomain
 from .access_api import AccessApiDomain
+from .catalog_events import (
+    get_catalog_event_bus,
+    get_catalog_revisions,
+    publish_model_list_changed,
+    publish_plugins_changed,
+    publish_skills_changed,
+)
 from .core_graph_api import GraphApiDomain
 from .core_graph_runtime import GraphRuntimeDomain
 from .core_node_ops import NodeOpsDomain
@@ -34,10 +41,14 @@ from .acp_session_api import AcpSessionApiDomain
 from .doubao_speech_management import DoubaoSpeechManagementDomain
 from .user_interaction_api import UserInteractionApiDomain
 from .undo_api import UndoApiDomain
+from .turn_checkpoint_api import TurnCheckpointApi
 from .workspace_bootstrap import WorkspaceBootstrapDomain
 from src.channels.service import ChannelService
+from src.conversation_import.resume import ImportedSessionResumeApi
+from src.mcp.status_snapshot import McpStatusApi
 from src.provider_limits.provider_limit_jobs import ProviderLimitJobStore
 from src.runtime_events import RuntimeEventDomain
+from nodes.codex_node.runtime.session_manager import CodexSessionManager
 from pathlib import Path
 from src.knowledge.service import KnowledgeService
 from src.workspace_settings import get_workspace_root
@@ -105,8 +116,50 @@ class BackendCore:
         self.doubao_speech_management = DoubaoSpeechManagementDomain(self)
         self.user_interaction_api = UserInteractionApiDomain(self)
         self.undo_api = UndoApiDomain(self, self.graph_runtime)
+        self.turn_checkpoint_api = TurnCheckpointApi(self)
+        self.mcp_status_api = McpStatusApi(self)
+        self.imported_session_resume_api = ImportedSessionResumeApi(self)
         self.workspace_bootstrap = WorkspaceBootstrapDomain(self)
         self.runtime_events = RuntimeEventDomain(self)
         self.system_api = SystemApiDomain(self, self.agent_domain)
+        self._catalog_stream_unsub = get_catalog_event_bus().attach_graph_event_stream(
+            self.graph_events, graph_id=self.default_graph_id,
+        )
+        codex_manager = CodexSessionManager.instance()
+        subscribe_catalog = getattr(codex_manager, "subscribe_catalog_updates", None)
+        self._codex_catalog_unsub = (
+            subscribe_catalog(self._on_codex_catalog_update)
+            if callable(subscribe_catalog)
+            else None
+        )
+
+    @staticmethod
+    def _on_codex_catalog_update(method: str, payload: dict) -> None:
+        normalized = str(method or "").strip().lower()
+        inner = payload.get("params") if isinstance(payload.get("params"), dict) else payload
+        provider_id = str(
+            payload.get("modelProvider")
+            or payload.get("model_provider")
+            or inner.get("modelProvider")
+            or inner.get("model_provider")
+            or ""
+        ).strip() or None
+        if normalized == "model/list/changed":
+            publish_model_list_changed(provider_id=provider_id, reason="codex_app_server", payload=payload)
+        elif normalized == "skills/changed":
+            publish_skills_changed(provider_id=provider_id, reason="codex_app_server", payload=payload)
+        elif normalized.startswith("plugin/"):
+            plugin_payload = {**payload, "harness_id": payload.get("harness_id") or "codex"}
+            publish_plugins_changed(provider_id=provider_id, reason=normalized, payload=plugin_payload)
+
+    def get_catalog_revisions(self) -> dict:
+        return {"revisions": get_catalog_revisions()}
+
+    def close_catalog_subscriptions(self) -> None:
+        for attr in ("_codex_catalog_unsub", "_catalog_stream_unsub"):
+            unsub = getattr(self, attr, None)
+            if callable(unsub):
+                setattr(self, attr, None)
+                unsub()
 
 __all__ = ["BackendCore"]

@@ -18,6 +18,7 @@ from src.native import jsonl as _native_jsonl
 from .node_memory_paths import active_paths, iter_archive_date_dirs, node_memory_dir
 from .node_memory_records import parse_record_line
 from .node_conversation_usage import with_conversation_token_usage
+from .secure_fs import open_private_file
 from .session_tree import filter_locations_for_active_branch
 
 
@@ -139,7 +140,7 @@ class _IncrementalFileIndex:
     def _scan_python(self, path: str, size: int, mtime_ns: int, ctime_ns: int) -> _CachedFileIndex:
         records = []
         line_number = 0
-        with open(path, "rb") as handle:
+        with open_private_file(path, "rb") as handle:
             while handle.tell() < size:
                 offset = handle.tell()
                 raw = handle.readline(size - offset)
@@ -205,7 +206,7 @@ def _read_records(locations: list[RecordLocation]) -> list[dict]:
                 result.append(location.body)
                 continue
             if location.path not in handles:
-                handles[location.path] = open(location.path, "rb")
+                handles[location.path] = open_private_file(location.path, "rb")
             handle = handles[location.path]
             handle.seek(location.offset)
             record = parse_record_line(handle.read(location.length).decode("utf-8"), line_number=0)

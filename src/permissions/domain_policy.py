@@ -143,22 +143,39 @@ def _pattern_matches(pattern: str, url: CanonicalURL) -> bool:
     pat = str(pattern or "").strip().lower()
     if not pat:
         return False
+    pat_scheme = ""
+    pat_port: int | None = None
     path_prefix = ""
     if "://" in pat:
         p_parts = urlsplit(pat)
-        pat_host, _ = canonical_host(p_parts.hostname or "")
+        pat_scheme = p_parts.scheme.lower()
+        pat_host = p_parts.hostname or ""
+        try:
+            pat_port = p_parts.port
+        except ValueError:
+            return False
         path_prefix = _normalize_dot_segments(p_parts.path) if p_parts.path else ""
-    elif "/" in pat:
-        host_part, path_part = pat.split("/", 1)
-        pat_host = host_part
-        path_prefix = _normalize_dot_segments("/" + path_part)
     else:
-        pat_host = pat
+        host_part = pat
+        if "/" in pat:
+            host_part, path_part = pat.split("/", 1)
+            path_prefix = _normalize_dot_segments("/" + path_part)
+        if not host_part.startswith("[") and host_part.count(":") == 1:
+            h_only, p_str = host_part.rsplit(":", 1)
+            if p_str.isdigit():
+                host_part = h_only
+                pat_port = int(p_str)
+        pat_host = host_part
+
+    if pat_scheme and url.scheme != pat_scheme:
+        return False
+    if pat_port is not None and url.port != pat_port:
+        return False
 
     host_ok = False
     if pat_host.startswith("*."):
-        suffix = pat_host[2:]
-        host_ok = url.host == suffix or url.host.endswith("." + suffix)
+        suffix, _ = canonical_host(pat_host[2:])
+        host_ok = bool(suffix) and (url.host == suffix or url.host.endswith("." + suffix))
     else:
         pat_canon, _ = canonical_host(pat_host)
         host_ok = bool(pat_canon) and url.host == pat_canon
@@ -198,10 +215,10 @@ class DomainPolicy:
         if canon.ip is not None:
             if self.block_ip_addresses:
                 return DomainDecision(False, f"Direct IP access ({canon.host}) is prohibited.", canon)
-            if self.block_private_ips and (
-                canon.ip.is_private or canon.ip.is_loopback or canon.ip.is_link_local or canon.ip.is_reserved
-            ):
+            if self.block_private_ips and (not canon.ip.is_global or canon.ip.is_multicast):
                 return DomainDecision(False, f"Private/loopback IP ({canon.host}) is prohibited.", canon)
+        elif self.block_private_ips and (canon.host == "localhost" or canon.host.endswith(".localhost")):
+            return DomainDecision(False, f"Private/loopback host ({canon.host}) is prohibited.", canon)
         if any(_pattern_matches(p, canon) for p in self.prohibited_domains):
             return DomainDecision(False, f"Target {canon.url} matches prohibited domain policy.", canon)
         if self.allowed_domains and not any(_pattern_matches(p, canon) for p in self.allowed_domains):

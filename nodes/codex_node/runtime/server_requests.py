@@ -4,11 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import logging
 import threading
 import time
 from typing import Any
 
-from src.runtime_cancellation import raise_if_cancel_requested
+from src.runtime_cancellation import CancellationRequested, is_cancel_requested, raise_if_cancel_requested
 from src.user_interaction_notice import interaction_notice
 from src.user_interaction_store import (
     close_pending_interaction,
@@ -16,6 +17,8 @@ from src.user_interaction_store import (
     read_interaction_request,
 )
 from .dynamic_tools import DynamicToolRegistry
+
+logger = logging.getLogger(__name__)
 
 _DECISION_LABELS = {
     "accept": "允许本次",
@@ -30,6 +33,7 @@ class CodexServerRequestHandlers:
     on_approval: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
     on_permissions: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     on_elicitation: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    on_user_input: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     on_dynamic_tool_call: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     dynamic_tools: DynamicToolRegistry | None = None
 
@@ -111,6 +115,8 @@ class ServerRequestRouter:
             return active.on_permissions is not None
         if method == "mcpServer/elicitation/request":
             return active.on_elicitation is not None
+        if method in {"item/tool/requestUserInput", "requestUserInput"}:
+            return active.on_user_input is not None
         if method in {"item/tool/call", "dynamicTool/call"}:
             return active.dynamic_tools is not None or active.on_dynamic_tool_call is not None
         return False
@@ -121,6 +127,8 @@ class ServerRequestRouter:
         with self._lock:
             if key in self._claimed_request_keys:
                 return False
+            if len(self._claimed_request_keys) >= 2048:
+                self._claimed_request_keys.clear()
             self._claimed_request_keys.add(key)
             return True
 
@@ -140,6 +148,8 @@ class ServerRequestRouter:
                 with self._lock:
                     if approval_id in self._claimed_approval_ids:
                         return {"decision": "decline"}, None, True
+                    if len(self._claimed_approval_ids) >= 2048:
+                        self._claimed_approval_ids.clear()
                     self._claimed_approval_ids.add(approval_id)
             if active.on_approval is None:
                 return {"decision": "decline"}, None, True
@@ -154,7 +164,11 @@ class ServerRequestRouter:
             if active.on_permissions is None:
                 return {"permissions": {}, "scope": "turn"}, None, True
             result = active.on_permissions(dict(params))
-            if not isinstance(result, dict):
+            if (
+                not isinstance(result, dict)
+                or not isinstance(result.get("permissions"), dict)
+                or result.get("scope") not in {"turn", "session"}
+            ):
                 return {"permissions": {}, "scope": "turn"}, None, True
             return result, None, False
 
@@ -162,8 +176,16 @@ class ServerRequestRouter:
             if active.on_elicitation is None:
                 return {"action": "decline", "content": None, "_meta": None}, None, True
             result = active.on_elicitation(dict(params))
-            if not isinstance(result, dict):
+            if not isinstance(result, dict) or result.get("action") not in {"accept", "decline", "cancel"}:
                 return {"action": "decline", "content": None, "_meta": None}, None, True
+            return result, None, False
+
+        if method in {"item/tool/requestUserInput", "requestUserInput"}:
+            if active.on_user_input is None:
+                return {"answers": {}}, None, True
+            result = active.on_user_input(dict(params))
+            if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
+                return {"answers": {}}, None, True
             return result, None, False
 
         if method in {"item/tool/call", "dynamicTool/call"}:
@@ -250,10 +272,11 @@ class ServerRequestRouter:
         def run() -> None:
             try:
                 result, rpc_error, declined = self.route(method, params, handlers=bound_handlers)
-            except Exception as exc:
+            except Exception:
+                logger.exception("Codex server request handler failed for %r", method)
                 result, rpc_error, declined = None, {
                     "code": -32603,
-                    "message": f"Codex server request handler failed for {method!r}: {exc}",
+                    "message": f"Codex server request handler failed for {method!r}.",
                 }, False
             if declined:
                 on_declined(method, params)
@@ -283,6 +306,8 @@ def build_interactive_approval_handler(
     """Fail-closed WebUI approval bridge honoring server `availableDecisions`."""
 
     def handle(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if is_cancel_requested(cancel_source) or (callable(is_alive) and not is_alive()):
+            return {"decision": "decline"}
         is_command = method == "item/commandExecution/requestApproval"
         title = "Codex 命令执行审批" if is_command else "Codex 文件修改审批"
         approval_id = str(params.get("approvalId") or "").strip()
@@ -328,7 +353,10 @@ def build_interactive_approval_handler(
             if callable(emit_notice):
                 emit_notice(interaction_notice(item, "user_interaction_created"))
             while True:
-                raise_if_cancel_requested(cancel_source)
+                try:
+                    raise_if_cancel_requested(cancel_source)
+                except CancellationRequested:
+                    return {"decision": "decline"}
                 if callable(is_alive) and not is_alive():
                     return {"decision": "decline"}
                 item = read_interaction_request(item["id"])

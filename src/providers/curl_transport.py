@@ -208,6 +208,8 @@ class CurlHttpTransport(CurlStreamMixin, CurlTunnelMixin, CurlProxyPolicy):
                         raise CurlTransportError("HTTP response exceeds size limit")
                     shutil.copyfile(output, output_file)
                     return CurlResponse("", status, self._read_response_headers(str(response_headers)))
+                if max_response_bytes is not None and output.stat().st_size > max_response_bytes:
+                    raise CurlTransportError("HTTP response exceeds size limit")
                 data = output.read_bytes()
                 if max_response_bytes is not None and len(data) > max_response_bytes:
                     raise CurlTransportError("HTTP response exceeds size limit")

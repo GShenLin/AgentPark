@@ -22,6 +22,7 @@ export type NodeGraphMoveRequest = {
 }
 
 const selectedNodeId = ref<string | null>(null)
+const currentSessionId = ref<string | null>(null)
 const providers = ref<ProviderInfo[]>([])
 const availableTools = ref<string[]>([])
 const lastError = ref<string | null>(null)
@@ -65,6 +66,7 @@ const nodeGraphMoveInProgress = ref(false)
 export function useGlobalState() {
   return {
     selectedNodeId,
+    currentSessionId,
     providers,
     availableTools,
     lastError,

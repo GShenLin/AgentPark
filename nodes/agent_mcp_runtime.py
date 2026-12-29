@@ -295,9 +295,10 @@ class McpServerClient:
                     cancel_source=cancel_source,
                     prefer_any_existing_base=not tool_execution,
                 )
-            from mcp.client.stdio import StdioServerParameters, stdio_client
+            from mcp.client.stdio import StdioServerParameters
+            from src.mcp.bounded_stdio_transport import bounded_stdio_client
             params = StdioServerParameters(command=command, args=args, env=env, cwd=cwd)
-            async with stdio_client(params) as (read_stream, write_stream):
+            async with bounded_stdio_client(params) as (read_stream, write_stream):
                 return await run_session(read_stream, write_stream)
         if transport == "sse":
             from mcp.client.sse import sse_client
@@ -338,8 +339,10 @@ def _build_tool_callable(
         except CancellationRequested:
             raise
         except Exception as exc:
+            summary = exception_summary(exc)
+            mark_mcp_failed(server.name, f"{type(exc).__name__}: {summary}", transport=_transport_name(server.config))
             return build_error_result(
-                "exception", tool_name=function_name, error=exception_summary(exc),
+                "exception", tool_name=function_name, error=summary,
                 result={"source": "mcp", "phase": "call_tool", "server": server.name, "remote_tool": remote_tool_name},
             )
         return compact_mcp_tool_result(

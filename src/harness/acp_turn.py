@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import inspect
+import itertools
 import logging
 from pathlib import Path
+import threading
 import time
 
 from src.harness.contracts import HarnessDetachRequested, HarnessTurnError
@@ -23,6 +25,25 @@ ANTIGRAVITY_NOT_FOUND_WARNING = "⚠ NOT_FOUND (code 404): Requested entity was 
 ANTIGRAVITY_CONTINUE_PROMPT = "Continue from where the previous response stopped. Use the existing results of completed tool calls and do not repeat those operations."
 BROKER_CHECKPOINT_EVENT_INTERVAL = 256
 BROKER_CHECKPOINT_TIME_INTERVAL = 2.0
+
+
+class _AcpTurnSteerHandle:
+    """Single-turn steering handle preventing late or cross-continuation steer leakage."""
+
+    def __init__(self, session_id: str, turn_epoch: int) -> None:
+        self.session_id = session_id
+        self.turn_epoch = turn_epoch
+        self._lock = threading.Lock()
+        self._expired = False
+
+    @property
+    def expired(self) -> bool:
+        with self._lock:
+            return self._expired
+
+    def expire(self) -> None:
+        with self._lock:
+            self._expired = True
 
 
 def _take_pending_inputs(request) -> list[tuple[str, dict | None]]:
@@ -54,33 +75,16 @@ def _combine_pending(pending: list[tuple[str, dict | None]]) -> tuple[str, dict 
 
 
 def run_acp_turn(
-    client,
-    session_id,
-    text,
-    request,
-    events,
-    *,
-    on_permission=None,
-    on_question=None,
-    pending_tools: dict[str, dict] | None = None,
-    on_pending_tools_update: Callable[[dict[str, dict]], None] | None = None,
-    prompt_capabilities: dict | None = None,
-    artifacts_dir: Path | None = None,
-    on_state_update: Callable[[str, dict], None] | None = None,
-    host=None,
-    steering_supported: bool = False,
-    target_id: str | None = None,
-    tool_calls: dict[str, dict] | None = None,
-    resumed_tools: dict[str, dict] | None = None,
-    on_commit_broker_state: Callable[[], None] | None = None,
-    on_checkpoint_broker_state: Callable[[], None] | None = None,
-    protocol_version: int | None = None,
-    config_path: str | None = None,
+    client, session_id, text, request, events, *, on_permission=None, on_question=None,
+    pending_tools: dict[str, dict] | None = None, on_pending_tools_update: Callable[[dict[str, dict]], None] | None = None,
+    prompt_capabilities: dict | None = None, artifacts_dir: Path | None = None,
+    on_state_update: Callable[[str, dict], None] | None = None, host=None, steering_supported: bool = False,
+    target_id: str | None = None, tool_calls: dict[str, dict] | None = None, resumed_tools: dict[str, dict] | None = None,
+    on_commit_broker_state: Callable[[], None] | None = None, on_checkpoint_broker_state: Callable[[], None] | None = None,
+    protocol_version: int | None = None, config_path: str | None = None,
 ):
     resolved_protocol_version = int(
-        protocol_version
-        if protocol_version is not None
-        else getattr(client, "protocol_version", ACP_PROTOCOL_V1)
+        protocol_version if protocol_version is not None else getattr(client, "protocol_version", ACP_PROTOCOL_V1)
     )
     resolved_config_path = str(config_path or getattr(request, "config_path", "") or "").strip()
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
@@ -89,10 +93,8 @@ def run_acp_turn(
     shared_tool_calls: dict[str, dict] = tool_calls if tool_calls is not None else {}
     shared_resumed_tools: dict[str, dict] = resumed_tools if resumed_tools is not None else {}
     continued_after_not_found = False
-    has_live_inputs = (
-        callable(getattr(request, "consume_user_envelopes", None))
-        or getattr(request, "consume_user_inputs", None) is not None
-    )
+    turn_epochs = itertools.count(1)
+    has_live_inputs = callable(getattr(request, "consume_user_envelopes", None)) or getattr(request, "consume_user_inputs", None) is not None
 
     def _publish_pending(tools: dict[str, dict]) -> None:
         nonlocal active_pending_tools
@@ -118,6 +120,7 @@ def run_acp_turn(
         v2_prompt_accepted = False
         v2_seen_activity = False
         v2_idle_update: dict | None = None
+        steer_handle = _AcpTurnSteerHandle(session_id, next(turn_epochs))
 
         def _on_turn_state_update(update: dict) -> None:
             nonlocal v2_seen_activity, v2_idle_update
@@ -128,6 +131,7 @@ def run_acp_turn(
             elif state == "idle":
                 if v2_seen_activity or v2_prompt_accepted or update.get("stopReason") is not None:
                     v2_idle_update = dict(update)
+                    steer_handle.expire()
 
         parser = AcpEvents(
             events,
@@ -145,7 +149,6 @@ def run_acp_turn(
         cancelling = False
         steer_queue: list[tuple[str, dict | None]] = []
         inflight_steer: list[tuple[str, dict | None]] | None = None
-        steering_closed = False
         cancel_handle = AcpToolCancelHandle.create(
             protocol_version=resolved_protocol_version,
             session_id=session_id,
@@ -179,30 +182,30 @@ def run_acp_turn(
 
         def _dispatch_steering() -> None:
             nonlocal inflight_steer
-            if steering_closed or inflight_steer is not None or not steer_queue:
+            if steer_handle.expired or cancelling or inflight_steer is not None or not steer_queue:
                 return
             if not getattr(client, "primary_request_active", True):
                 return
+            bound_handle = steer_handle
             batch = list(steer_queue)
             steer_queue.clear()
             steer_text, steer_envelope = _combine_pending(batch)
             steer_blocks = build_acp_prompt_blocks(
-                steer_text,
-                steer_envelope,
-                prompt_capabilities=prompt_capabilities,
+                steer_text, steer_envelope, prompt_capabilities=prompt_capabilities,
             )
             inflight_steer = batch
 
             def on_steer_response(steer_result: dict) -> None:
-                nonlocal inflight_steer, steering_closed
+                nonlocal inflight_steer
                 sent = inflight_steer or []
                 inflight_steer = None
                 outcome = steer_result.get("outcome")
                 if outcome == "injected":
-                    _dispatch_steering()
+                    if not bound_handle.expired:
+                        _dispatch_steering()
                     return
                 if outcome == "promptRequired":
-                    steering_closed = True
+                    bound_handle.expire()
                     pending.extend(sent)
                     if steer_queue:
                         pending.extend(steer_queue)
@@ -212,11 +215,7 @@ def run_acp_turn(
 
             client.start_side_request(
                 ACP_STEERING_METHOD,
-                {
-                    "sessionId": session_id,
-                    "prompt": steer_blocks,
-                    "_meta": {"steering": {"idleBehavior": "promptRequired"}},
-                },
+                {"sessionId": session_id, "prompt": steer_blocks, "_meta": {"steering": {"idleBehavior": "promptRequired"}}},
                 on_steer_response,
             )
 
@@ -231,14 +230,12 @@ def run_acp_turn(
             incoming = _take_pending_inputs(request)
             if steering_supported:
                 if incoming:
-                    if steering_closed:
-                        pending.extend(incoming)
-                    else:
-                        steer_queue.extend(incoming)
+                    (pending if steer_handle.expired else steer_queue).extend(incoming)
                 _dispatch_steering()
                 return False
             pending.extend(incoming)
             if pending and not cancelling:
+                steer_handle.expire()
                 client.notify("session/cancel", {"sessionId": session_id})
                 cancelling = True
             return cancelling
@@ -252,16 +249,9 @@ def run_acp_turn(
 
             def _maybe_checkpoint() -> None:
                 nonlocal last_checkpoint_at
-                applied_seq = int(getattr(client, "applied_seq", 0) or 0)
-                acked_seq = int(getattr(client, "broker_acked_seq", 0) or 0)
-                unacked = applied_seq - acked_seq
-                if unacked <= 0:
-                    return
+                unacked = int(getattr(client, "applied_seq", 0) or 0) - int(getattr(client, "broker_acked_seq", 0) or 0)
                 now = time.monotonic()
-                if (
-                    unacked < BROKER_CHECKPOINT_EVENT_INTERVAL
-                    and (now - last_checkpoint_at) < BROKER_CHECKPOINT_TIME_INTERVAL
-                ):
+                if unacked <= 0 or (unacked < BROKER_CHECKPOINT_EVENT_INTERVAL and (now - last_checkpoint_at) < BROKER_CHECKPOINT_TIME_INTERVAL):
                     return
                 _publish_pending(parser.all_active_tools())
                 _checkpoint_broker_progress()
@@ -270,20 +260,15 @@ def run_acp_turn(
             options["on_checkpoint"] = _maybe_checkpoint
         if on_permission is not None:
             try:
-                sig = inspect.signature(on_permission)
-                params_list = list(sig.parameters.values())
-                supports_options = len(params_list) >= 3 or any(
-                    p.kind == inspect.Parameter.VAR_POSITIONAL for p in params_list
-                )
+                params_list = list(inspect.signature(on_permission).parameters.values())
+                supports_options = len(params_list) >= 3 or any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params_list)
             except (TypeError, ValueError):
                 supports_options = False
 
             def _decide(call, offered=None):
                 if cancelling:
                     return None
-                if supports_options:
-                    return on_permission(call, poll, offered)
-                return on_permission(call, poll)
+                return on_permission(call, poll, offered) if supports_options else on_permission(call, poll)
 
             options['on_permission'] = _decide
         if host is not None and has_live_inputs:
@@ -306,6 +291,7 @@ def run_acp_turn(
             _commit_broker_progress()
             raise
         finally:
+            steer_handle.expire()
             if resolved_config_path:
                 AcpToolCancellationRegistry.instance().unregister(resolved_config_path, cancel_handle)
             if host is not None:

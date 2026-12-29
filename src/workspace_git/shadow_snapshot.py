@@ -13,7 +13,8 @@ import subprocess
 import threading
 import time
 
-from src.file_transaction import atomic_write_text
+from src.file_transaction import atomic_write_text, run_with_interprocess_lock
+from src.node_storage.secure_fs import ensure_private_dir
 
 DEFAULT_MAX_UNTRACKED_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_SNAPSHOTS = 64
@@ -41,7 +42,7 @@ class SnapshotRecord:
 
 def _is_too_broad(worktree: Path, storage_root: Path) -> bool:
     resolved = worktree.resolve()
-    if resolved == resolved.parent:  # filesystem root
+    if resolved == resolved.parent:
         return True
     try:
         if resolved == Path.home().resolve():
@@ -50,32 +51,26 @@ def _is_too_broad(worktree: Path, storage_root: Path) -> bool:
         pass
     try:
         storage_root.resolve().relative_to(resolved)
-        return True  # worktree contains shadow storage itself
+        return True
     except ValueError:
         return False
 
 
 def _run_git(
-    args: Sequence[str],
-    *,
-    env: dict[str, str] | None = None,
-    input_bytes: bytes | None = None,
-    timeout: float = _GIT_TIMEOUT_SECONDS,
+    args: Sequence[str], *, env: dict[str, str] | None = None,
+    input_bytes: bytes | None = None, timeout: float = _GIT_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[bytes]:
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     full_env = os.environ.copy()
     if env:
         full_env.update(env)
-    return subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
-        input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=full_env,
-        timeout=timeout,
-        creationflags=creationflags,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", *args], input=input_bytes,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full_env, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ShadowSnapshotError(f"git command failed: {exc}") from exc
 
 
 def _norm_rel(path: str, worktree: Path) -> str | None:
@@ -96,22 +91,12 @@ def _norm_rel(path: str, worktree: Path) -> str | None:
 
 
 class ShadowGitSnapshotStore:
-    """Zero-pollution shadow git snapshot store for uncommitted worktree capture & surgical undo.
-
-    Improvements over OpenCode v2:
-    - Mutation-gated fast path: clean/read-only turns spawn 0 git processes (~0.01ms vs ~103ms).
-    - Bounded disk via manifest + refs/agentpark/snap/* + TTL/count GC pruning.
-    - Targeted `changed_paths` staging avoids full-repo scan after patch/write tools.
-    """
+    """Zero-pollution shadow git snapshot store for uncommitted worktree capture & surgical undo."""
 
     def __init__(
-        self,
-        worktree: str | Path,
-        storage_root: str | Path,
-        *,
+        self, worktree: str | Path, storage_root: str | Path, *,
         max_untracked_bytes: int = DEFAULT_MAX_UNTRACKED_BYTES,
-        max_snapshots: int = DEFAULT_MAX_SNAPSHOTS,
-        ttl_seconds: float = DEFAULT_TTL_SECONDS,
+        max_snapshots: int = DEFAULT_MAX_SNAPSHOTS, ttl_seconds: float = DEFAULT_TTL_SECONDS,
     ) -> None:
         self.worktree = Path(worktree).resolve()
         self.storage_root = Path(storage_root).resolve()
@@ -132,6 +117,14 @@ class ShadowGitSnapshotStore:
     def _base_args(self) -> list[str]:
         return [f"--git-dir={self.git_dir}", f"--work-tree={self.worktree}"]
 
+    def run_git(self, args: Sequence[str], *, env: dict[str, str] | None = None, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        self.ensure_initialized()
+        return _run_git([*self._base_args(), *args], env=env, input_bytes=input_bytes)
+
+    def invalidate_cache(self) -> None:
+        with self._lock:
+            self._last_record = None
+
     def ensure_initialized(self) -> None:
         if self._initialized and (self.git_dir / "HEAD").is_file():
             return
@@ -144,7 +137,7 @@ class ShadowGitSnapshotStore:
     def _init_shadow_repo_unlocked(self) -> None:
         if (self.git_dir / "HEAD").is_file():
             return
-        self.git_dir.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.git_dir.parent)
         staging = self.git_dir.parent / f"{self.git_dir.name}.init-{os.getpid()}-{secrets.token_hex(4)}"
         try:
             init = _run_git(["init", "--bare", str(staging)])
@@ -153,6 +146,9 @@ class ShadowGitSnapshotStore:
             (staging / "agentpark.gitconfig").write_text(_SHADOW_GITCONFIG, encoding="utf-8")
             with open(staging / "config", "a", encoding="utf-8") as cfg:
                 cfg.write("\n[include]\n\tpath = agentpark.gitconfig\n")
+            info_dir = staging / "info"
+            info_dir.mkdir(parents=True, exist_ok=True)
+            (info_dir / "attributes").write_text("* -text -eol -filter\n", encoding="utf-8", newline="\n")
             self._link_source_git_objects_and_index(staging)
             try:
                 os.replace(staging, self.git_dir)
@@ -180,7 +176,12 @@ class ShadowGitSnapshotStore:
             alt = staging / "objects" / "info" / "alternates"
             alt.parent.mkdir(parents=True, exist_ok=True)
             alt.write_text(source_objects.as_posix() + "\n", encoding="utf-8", newline="\n")
-        source_index = common_dir / "index"
+        git_dir_proc = _run_git(["-C", str(self.worktree), "rev-parse", "--git-dir"])
+        raw_git_dir = git_dir_proc.stdout.decode("utf-8", errors="replace").strip() if git_dir_proc.returncode == 0 else ""
+        actual_git_dir = Path(raw_git_dir) if raw_git_dir else common_dir
+        if not actual_git_dir.is_absolute():
+            actual_git_dir = (self.worktree / actual_git_dir).resolve()
+        source_index = actual_git_dir / "index"
         if source_index.is_file():
             try:
                 shutil.copy2(source_index, staging / "index")
@@ -208,10 +209,7 @@ class ShadowGitSnapshotStore:
                 return
             except OSError:
                 if attempt == 2:
-                    try:
-                        tmp_index.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    tmp_index.unlink(missing_ok=True)
                     return
                 time.sleep(0.02)
 
@@ -248,111 +246,127 @@ class ShadowGitSnapshotStore:
                 paths.add(rel)
         return sorted(paths)
 
+    def _run_locked(self, fn):
+        ensure_private_dir(self.git_dir.parent)
+        with self._lock:
+            return run_with_interprocess_lock(f"{self.git_dir}.lock", fn)
+
     def capture(
         self, *, mutated: bool = True, changed_paths: Sequence[str] | None = None, label: str = "",
     ) -> SnapshotRecord:
         """Capture worktree tree OID. Clean/read-only calls with mutated=False spawn 0 git processes."""
-        with self._lock:
-            if not mutated and self._last_record is not None:
-                last = self._last_record
-                return SnapshotRecord(last.snapshot_id, last.tree_id, last.created_at, last.label, cached=True)
-            self._init_shadow_repo_unlocked()
-            self._initialized = True
-            tmp_index = self._make_temp_index()
-            env = {"GIT_INDEX_FILE": str(tmp_index)}
-            try:
-                paths = self._collect_paths_to_stage(env, changed_paths)
-                if paths:
-                    payload = b"\x00".join(p.encode("utf-8") for p in paths) + b"\x00"
-                    stage = _run_git(
-                        [*self._base_args(), "update-index", "--add", "--remove", "--replace", "-z", "--stdin"],
-                        env=env, input_bytes=payload,
-                    )
-                    if stage.returncode != 0:
-                        raise ShadowSnapshotError(f"git update-index failed: {stage.stderr.decode('utf-8', errors='replace')}")
-                tree_proc = _run_git([*self._base_args(), "write-tree"], env=env)
-                if tree_proc.returncode != 0:
-                    raise ShadowSnapshotError(f"git write-tree failed: {tree_proc.stderr.decode('utf-8', errors='replace')}")
-                tree_id = tree_proc.stdout.decode("ascii", errors="replace").strip()
-                self._commit_temp_index(tmp_index)
-            finally:
-                if tmp_index.is_file():
-                    tmp_index.unlink(missing_ok=True)
+        if not mutated and self._last_record is not None:
+            last = self._last_record
+            return SnapshotRecord(last.snapshot_id, last.tree_id, last.created_at, last.label, cached=True)
+        return self._run_locked(lambda: self._capture_unlocked(changed_paths=changed_paths, label=label))
 
-            snap_id = f"snap_{secrets.token_hex(6)}"
-            now = time.time()
-            # Anchor tree under a shadow ref so git gc protects live snapshots and prunes expired ones.
-            _run_git([*self._base_args(), "update-ref", f"refs/agentpark/snap/{snap_id}", tree_id])
-            record = SnapshotRecord(snap_id, tree_id, now, label, cached=False)
-            self._record_manifest_unlocked(record)
-            self._last_record = record
-            return record
+    def _capture_unlocked(self, *, changed_paths: Sequence[str] | None = None, label: str = "") -> SnapshotRecord:
+        self._init_shadow_repo_unlocked()
+        self._initialized = True
+        tmp_index = self._make_temp_index()
+        env = {"GIT_INDEX_FILE": str(tmp_index)}
+        try:
+            paths = self._collect_paths_to_stage(env, changed_paths)
+            if paths:
+                payload = b"\x00".join(p.encode("utf-8") for p in paths) + b"\x00"
+                stage = _run_git([*self._base_args(), "update-index", "--add", "--remove", "--replace", "-z", "--stdin"], env=env, input_bytes=payload)
+                if stage.returncode != 0:
+                    raise ShadowSnapshotError(f"git update-index failed: {stage.stderr.decode('utf-8', errors='replace')}")
+            tree_proc = _run_git([*self._base_args(), "write-tree"], env=env)
+            if tree_proc.returncode != 0:
+                raise ShadowSnapshotError(f"git write-tree failed: {tree_proc.stderr.decode('utf-8', errors='replace')}")
+            tree_id = tree_proc.stdout.decode("ascii", errors="replace").strip()
+            self._commit_temp_index(tmp_index)
+        finally:
+            if tmp_index.is_file():
+                tmp_index.unlink(missing_ok=True)
+        snap_id = f"snap_{secrets.token_hex(6)}"
+        now = time.time()
+        ref = _run_git([*self._base_args(), "update-ref", f"refs/agentpark/snap/{snap_id}", tree_id])
+        if ref.returncode != 0:
+            raise ShadowSnapshotError(f"git update-ref failed: {ref.stderr.decode('utf-8', errors='replace')}")
+        record = SnapshotRecord(snap_id, tree_id, now, label, cached=False)
+        self._record_manifest_unlocked(record)
+        self._last_record = record
+        return record
+
+    def delete_snapshots(self, snapshot_ids: Sequence[str]) -> None:
+        ids = {str(s).strip() for s in snapshot_ids if str(s or "").strip()}
+        if not ids or not (self.git_dir / "HEAD").is_file():
+            return
+        def _delete() -> None:
+            for sid in ids:
+                _run_git([*self._base_args(), "update-ref", "-d", f"refs/agentpark/snap/{sid}"])
+            items = self._load_manifest_unlocked()
+            kept = [item for item in items if item.get("snapshot_id") not in ids]
+            if len(kept) != len(items):
+                atomic_write_text(str(self.manifest_path), json.dumps(kept, ensure_ascii=False) + "\n")
+        self._run_locked(_delete)
 
     def restore(self, tree_id: str, *, paths: Sequence[str] | None = None) -> dict[str, list[str]]:
         """Surgically restore `paths` (or all differing files) to `tree_id`, deleting newer files."""
-        with self._lock:
-            self._init_shadow_repo_unlocked()
-            self._initialized = True
-            tmp_index = self._make_temp_index()
-            env = {"GIT_INDEX_FILE": str(tmp_index)}
-            try:
-                base = self._base_args()
-                if paths is None:
-                    # Capture current state into temp index to diff against target tree_id.
-                    dirty = self._collect_paths_to_stage(env, None)
-                    if dirty:
-                        payload = b"\x00".join(p.encode("utf-8") for p in dirty) + b"\x00"
-                        _run_git([*base, "update-index", "--add", "--remove", "--replace", "-z", "--stdin"], env=env, input_bytes=payload)
-                    cur_tree = _run_git([*base, "write-tree"], env=env).stdout.decode("ascii", errors="replace").strip()
-                    diff = _run_git([*base, "diff-tree", "-r", "--name-only", "-z", tree_id, cur_tree])
-                    target_paths = [
-                        item.decode("utf-8", errors="replace")
-                        for item in diff.stdout.split(b"\x00")
-                        if item
-                    ]
-                else:
-                    target_paths = sorted({r for p in paths if (r := _norm_rel(p, self.worktree))})
+        return self._run_locked(lambda: self._restore_unlocked(tree_id, paths=paths))
 
-                if not target_paths:
-                    return {"restored": [], "deleted": []}
-
-                ls = _run_git([*base, "ls-tree", "-r", "--name-only", "-z", tree_id, "--", *target_paths])
-                present_in_tree = {item.decode("utf-8", errors="replace") for item in ls.stdout.split(b"\x00") if item}
-                to_restore = [p for p in target_paths if p in present_in_tree]
-                to_delete = [p for p in target_paths if p not in present_in_tree]
-
-                if to_restore:
-                    spec = b"\x00".join(p.encode("utf-8") for p in to_restore) + b"\x00"
-                    chk = _run_git(
-                        [*base, "checkout", tree_id, "--pathspec-from-file=-", "--pathspec-file-nul"],
-                        env=env, input_bytes=spec,
-                    )
-                    if chk.returncode != 0:
-                        raise ShadowSnapshotError(f"git checkout restore failed: {chk.stderr.decode('utf-8', errors='replace')}")
-                for rel in to_delete:
-                    full = self.worktree / rel.replace("/", os.sep)
-                    if full.is_file() or full.is_symlink():
-                        full.unlink(missing_ok=True)
-                    elif full.is_dir():
-                        shutil.rmtree(full, ignore_errors=True)
-                self._commit_temp_index(tmp_index)
-                self._last_record = None
-                return {"restored": to_restore, "deleted": to_delete}
-            finally:
-                if tmp_index.is_file():
-                    tmp_index.unlink(missing_ok=True)
+    def _restore_unlocked(self, tree_id: str, *, paths: Sequence[str] | None = None) -> dict[str, list[str]]:
+        self._init_shadow_repo_unlocked()
+        self._initialized = True
+        tmp_index = self._make_temp_index()
+        env = {"GIT_INDEX_FILE": str(tmp_index)}
+        try:
+            base = self._base_args()
+            if paths is None:
+                dirty = self._collect_paths_to_stage(env, None)
+                if dirty:
+                    payload = b"\x00".join(p.encode("utf-8") for p in dirty) + b"\x00"
+                    upd = _run_git([*base, "update-index", "--add", "--remove", "--replace", "-z", "--stdin"], env=env, input_bytes=payload)
+                    if upd.returncode != 0:
+                        raise ShadowSnapshotError(f"git update-index failed: {upd.stderr.decode('utf-8', errors='replace')}")
+                cur_proc = _run_git([*base, "write-tree"], env=env)
+                if cur_proc.returncode != 0:
+                    raise ShadowSnapshotError(f"git write-tree failed: {cur_proc.stderr.decode('utf-8', errors='replace')}")
+                cur_tree = cur_proc.stdout.decode("ascii", errors="replace").strip()
+                diff = _run_git([*base, "diff-tree", "-r", "--name-only", "-z", tree_id, cur_tree])
+                if diff.returncode != 0:
+                    raise ShadowSnapshotError(f"git diff-tree failed: {diff.stderr.decode('utf-8', errors='replace')}")
+                target_paths = [item.decode("utf-8", errors="replace") for item in diff.stdout.split(b"\x00") if item]
+            else:
+                target_paths = sorted({r for p in paths if (r := _norm_rel(p, self.worktree))})
+            if not target_paths:
+                return {"restored": [], "deleted": []}
+            ls = _run_git([*base, "ls-tree", "-r", "--name-only", "-z", tree_id, "--", *target_paths])
+            if ls.returncode != 0:
+                raise ShadowSnapshotError(f"git ls-tree failed: {ls.stderr.decode('utf-8', errors='replace')}")
+            present_in_tree = {item.decode("utf-8", errors="replace") for item in ls.stdout.split(b"\x00") if item}
+            to_restore = [p for p in target_paths if p in present_in_tree]
+            to_delete = [p for p in target_paths if p not in present_in_tree]
+            if to_restore:
+                spec = b"\x00".join(p.encode("utf-8") for p in to_restore) + b"\x00"
+                chk = _run_git([*base, "checkout", tree_id, "--pathspec-from-file=-", "--pathspec-file-nul"], env=env, input_bytes=spec)
+                if chk.returncode != 0:
+                    raise ShadowSnapshotError(f"git checkout restore failed: {chk.stderr.decode('utf-8', errors='replace')}")
+            for rel in to_delete:
+                full = self.worktree / rel.replace("/", os.sep)
+                if full.is_file() or full.is_symlink():
+                    full.unlink(missing_ok=True)
+                elif full.is_dir():
+                    shutil.rmtree(full, ignore_errors=True)
+            self._commit_temp_index(tmp_index)
+            self._last_record = None
+            return {"restored": to_restore, "deleted": to_delete}
+        finally:
+            if tmp_index.is_file():
+                tmp_index.unlink(missing_ok=True)
 
     def prune_expired(self, *, now: float | None = None, run_gc: bool = True) -> dict[str, int]:
         """Fix OpenCode's unbounded snapshot disk leak: drop expired/excess refs and optionally gc."""
         ts = time.time() if now is None else now
-        with self._lock:
+        def _prune() -> dict[str, int]:
             if not (self.git_dir / "HEAD").is_file():
                 return {"kept": 0, "pruned": 0}
             items = self._load_manifest_unlocked()
             cutoff = ts - self.ttl_seconds
             kept = [item for item in items if float(item.get("created_at", 0.0)) >= cutoff]
             kept.sort(key=lambda x: float(x.get("created_at", 0.0)), reverse=True)
-            excess = kept[self.max_snapshots:]
             kept = kept[:self.max_snapshots]
             kept_ids = {item["snapshot_id"] for item in kept}
             pruned = [item for item in items if item["snapshot_id"] not in kept_ids]
@@ -363,6 +377,7 @@ class ShadowGitSnapshotStore:
                 if run_gc:
                     _run_git([*self._base_args(), "gc", "--prune=now", "--quiet"])
             return {"kept": len(kept), "pruned": len(pruned)}
+        return self._run_locked(_prune)
 
     def _load_manifest_unlocked(self) -> list[dict]:
         if not self.manifest_path.is_file():
@@ -375,20 +390,11 @@ class ShadowGitSnapshotStore:
 
     def _record_manifest_unlocked(self, record: SnapshotRecord) -> None:
         items = self._load_manifest_unlocked()
-        items.append({
-            "snapshot_id": record.snapshot_id,
-            "tree_id": record.tree_id,
-            "created_at": record.created_at,
-            "label": record.label,
-        })
+        items.append({"snapshot_id": record.snapshot_id, "tree_id": record.tree_id, "created_at": record.created_at, "label": record.label})
         atomic_write_text(str(self.manifest_path), json.dumps(items, ensure_ascii=False) + "\n")
 
 
 __all__ = [
-    "DEFAULT_MAX_SNAPSHOTS",
-    "DEFAULT_MAX_UNTRACKED_BYTES",
-    "DEFAULT_TTL_SECONDS",
-    "ShadowGitSnapshotStore",
-    "ShadowSnapshotError",
-    "SnapshotRecord",
+    "DEFAULT_MAX_SNAPSHOTS", "DEFAULT_MAX_UNTRACKED_BYTES", "DEFAULT_TTL_SECONDS",
+    "ShadowGitSnapshotStore", "ShadowSnapshotError", "SnapshotRecord",
 ]

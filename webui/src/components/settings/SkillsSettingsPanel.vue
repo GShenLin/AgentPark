@@ -9,6 +9,7 @@ import SkillDetailDialog from './SkillDetailDialog.vue'
 import SkillOrganizeDialog from './SkillOrganizeDialog.vue'
 import SkillSourcesSettings from './SkillSourcesSettings.vue'
 import { localizedSkill } from '../../i18n/skillCopy'
+import { useCatalogRefresh } from '../../composables/useCatalogChanges'
 import { listSkills, operateSkill, skillView, type SkillCatalog, type SkillEntry, type SkillSource } from '../../skillsApi'
 
 const catalog = ref<SkillCatalog | null>(null)
@@ -49,15 +50,20 @@ function organize(action: 'create_folder' | 'move' | 'delete', entry?: SkillEntr
   const rootId = entry?.root_id || source.value?.id || sources.value[0]?.id
   if (rootId) editing.value = { action, entry, rootId }
 }
+let refreshSeq = 0
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true; error.value = ''
   try {
-    catalog.value = await listSkills()
+    const next = await listSkills()
+    if (seq !== refreshSeq) return
+    catalog.value = next
     if (selectedRoot.value && !source.value) navigate('', '')
     if (current.value && !source.value?.entries.some(entry => entry.path === current.value)) current.value = ''
-  } catch (e) { error.value = e instanceof Error ? e.message : String(e) }
-  finally { loading.value = false }
+  } catch (e) { if (seq === refreshSeq) error.value = e instanceof Error ? e.message : String(e) }
+  finally { if (seq === refreshSeq) loading.value = false }
 }
+useCatalogRefresh('skills', () => refresh())
 async function saved() {
   const action = editing.value?.action
   editing.value = null

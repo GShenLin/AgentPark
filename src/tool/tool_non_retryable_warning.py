@@ -13,6 +13,8 @@ _NON_RETRYABLE_BLOCKED_STATUSES = frozenset({
     "locked",
     "locked_or_readonly",
     "permission_denied",
+    "declined",
+    "policy_denied",
 })
 _CONTROLLED_WARNING_STATUSES = frozenset(TERMINAL_ERROR_STATUSES)
 

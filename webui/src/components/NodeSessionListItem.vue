@@ -4,7 +4,7 @@ import type { NodeSession } from '../nodeSessionsApi'
 import ProcessingSpinner from './ProcessingSpinner.vue'
 
 const props = defineProps<{ session: NodeSession; selected: boolean; renamable?: boolean }>()
-const emit = defineEmits<{ select: []; rename: [] }>()
+const emit = defineEmits<{ select: []; rename: []; contextmenu: [event: MouseEvent] }>()
 const status = computed(() => props.session.processing ? '正在处理中'
   : props.session.unread_completion_id ? '已落盘未阅读' : '')
 const label = computed(() => status.value ? `${props.session.title} · ${status.value}` : props.session.title)
@@ -21,6 +21,7 @@ function requestRename(event: MouseEvent | KeyboardEvent) {
     <button type="button" class="session-row" :aria-current="selected ? 'true' : undefined"
       :title="`${label}（${renamable ? '双击或按 F2 重命名；' : ''}上下拖动或按 Alt + ↑ / ↓ 排序）`"
       :aria-keyshortcuts="renamable ? 'F2' : undefined" :aria-label="label" @click="emit('select')"
+      @contextmenu.prevent.stop="emit('contextmenu', $event)"
       @dblclick="requestRename" @keydown.f2="requestRename">
       <span class="session-label">{{ session.title }}</span>
       <span class="session-indicator" aria-hidden="true">

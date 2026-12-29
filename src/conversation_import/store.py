@@ -109,6 +109,33 @@ class ImportedConversations:
                 "assets_included": asset_set is not None and asset_set['expected_count'] == len(attachments),
                 "attachments": attachments}
 
+    def get_conversation_with_messages(self, source_id: str) -> dict | None:
+        """Load one imported conversation alongside all ordered decoded message records."""
+        with self.store.connect() as db:
+            row = db.execute("SELECT * FROM imported_conversations WHERE id=?", (source_id,)).fetchone()
+            if row is None:
+                return None
+            if row["forgotten"]:
+                raise ValueError("This imported conversation was explicitly forgotten")
+            message_rows = db.execute(
+                "SELECT record FROM imported_messages WHERE source_id=? ORDER BY ordinal",
+                (source_id,),
+            ).fetchall()
+        return {
+            "source_id": row["id"],
+            "provider": row["provider"],
+            "scope": row["scope"],
+            "conversation_id": row["conversation_id"],
+            "title": row["title"],
+            "fingerprint": row["fingerprint"],
+            "imported_at": row["imported_at"],
+            "message_count": row["message_count"],
+            "branch_count": row["branch_count"],
+            "non_text_messages": row["non_text_messages"],
+            "raw": json.loads(row["raw"]),
+            "messages": [json.loads(item["record"]) for item in message_rows],
+        }
+
     def forget(self, source_id: str) -> bool:
         with self.store.connect() as db:
             cursor = db.execute("UPDATE imported_conversations SET forgotten=1 WHERE id=?", (source_id,))

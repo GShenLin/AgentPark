@@ -55,7 +55,18 @@ export type GatewayTestResponse = {
   response: Record<string, unknown>
 }
 
-export type GatewayUsageTotals = {
+export type BillingCostCoverage = 'complete' | 'partial' | 'missing_rate' | 'missing_model'
+
+export type BillingCostMetadata = {
+  estimated_cost?: number | null
+  estimatedCost?: number | null
+  currency?: string | null
+  coverage?: BillingCostCoverage | null
+  missing_models?: string[] | null
+  missingModels?: string[] | null
+}
+
+export type GatewayUsageTotals = BillingCostMetadata & {
   requestCount: number
   usageRequestCount: number
   missingUsageRequestCount: number
@@ -98,12 +109,26 @@ export type GatewayTaskBillingDay = {
   unavailableDevices: GatewayBillingUnavailableDevice[]
 }
 
+export type GatewayBillingCostBucket = {
+  currency: string
+  coverage: BillingCostCoverage
+  estimated_cost: number | null
+  missing_models: string[]
+}
+
+export type GatewayBillingCostSummary = GatewayBillingCostBucket & {
+  by_model?: Record<string, GatewayBillingCostBucket>
+  by_account?: Record<string, GatewayBillingCostBucket>
+  by_date?: Record<string, GatewayBillingCostBucket>
+}
+
 type GatewayBillingMonthBase = {
   month: string
   today: string
   accounts: GatewayUsageIdentity[]
   days: { date: string }[]
   records: GatewayBillingRecord[]
+  cost_summary?: GatewayBillingCostSummary
 }
 
 export type GatewayBillingMonth = GatewayBillingMonthBase & ({

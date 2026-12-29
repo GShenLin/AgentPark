@@ -7,8 +7,8 @@ import { useConversationImport } from '../composables/useConversationImport'
 const props = defineProps<{ graphId: string; nodeId: string }>()
 const emit = defineEmits<{ close: [] }>()
 const { source, sourceGraph, query, sources, graphs, selectedSource, isFile, filtered, selected,
-  preview, result, imported, busy, loading, error, messageCount, original, originalNext,
-  originalId, initialize, load, fileChanged, toggle, prepare, save, readOriginal, revise, refreshSources } = useConversationImport(props)
+  preview, result, imported, resumedSession, busy, loading, error, messageCount, original, originalNext,
+  originalId, initialize, load, fileChanged, toggle, prepare, save, readOriginal, resumeImported, revise, refreshSources } = useConversationImport(props)
 onMounted(initialize)
 function upload(event: Event) { void fileChanged((event.target as HTMLInputElement).files?.[0]) }
 </script>
@@ -75,9 +75,15 @@ function upload(event: Event) { void fileChanged((event.target as HTMLInputEleme
         </section>
 
         <details class="existing"><summary>{{ t('import.existing', { count: imported.length }) }}</summary>
+          <p v-if="resumedSession" role="status">
+            {{ t('import.resumedSession', { title: resumedSession.title, messages: resumedSession.imported_message_count }) }}
+          </p>
           <div v-for="item in imported" :key="item.source_id" class="imported-row">
             <span>{{ item.title }} · {{ item.provider }} <small v-if="item.forgotten">{{ t('import.forgotten') }}</small></span>
-            <ActionButton compact :disabled="busy || !!item.forgotten" @click="readOriginal(item.source_id)">{{ t('import.original') }}</ActionButton>
+            <div class="imported-row-actions">
+              <ActionButton compact :disabled="busy || !!item.forgotten" @click="resumeImported(item.source_id)">{{ t('import.resumeSession') }}</ActionButton>
+              <ActionButton compact :disabled="busy || !!item.forgotten" @click="readOriginal(item.source_id)">{{ t('import.original') }}</ActionButton>
+            </div>
           </div>
           <pre v-if="original">{{ original }}</pre>
           <ActionButton v-if="originalNext !== null" :disabled="busy" @click="readOriginal(originalId, true)">{{ t('import.more') }}</ActionButton>
@@ -103,7 +109,7 @@ input[type=search] { flex: 1; min-width: 100px; }
 .conversation-row:last-child { border: 0; } small { display: block; color: var(--text-secondary); }
 .preview, .existing { border-top: 1px solid var(--border-light); margin-top: 18px; padding-top: 14px; }
 [role=alert] { color: var(--ui-danger-text); } .notice { padding: 12px; border: 1px solid var(--border-medium); border-radius: 8px; color: var(--accent-amber); }
-.imported-row { padding: 8px 0; } .imported-row span { overflow-wrap: anywhere; }
+.imported-row { padding: 8px 0; } .imported-row span { overflow-wrap: anywhere; } .imported-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; font-size: 12px; background: var(--bg-secondary); padding: 12px; }
 summary { cursor: pointer; }
 @media (max-width: 600px) { .conversation-import-overlay { padding: 8px; } .conversation-import-dialog { padding: 14px; } .toolbar { flex-wrap: wrap; } }

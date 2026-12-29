@@ -23,6 +23,7 @@ import NodeMessageComposer from './NodeMessageComposer.vue'
 import { useAcpSlashCommands } from '../composables/useAcpSlashCommands'
 import ActionButton from './ActionButton.vue'
 import DangerButton from './DangerButton.vue'
+import PersistentGoalBanner from './PersistentGoalBanner.vue'
 import { AgentBoardKey } from './agent-board/context'
 import { useNodeGoal } from './agent-board/useNodeGoal'
 import { useVoiceComposer } from '../voice/voiceComposer'
@@ -173,6 +174,16 @@ async function deleteMessage(target: ConversationDeletion) {
     :session-label="cliSessionLabel" :active-session-id="cliSessionState?.active_session_id ?? ''"
     :is-new-session="cliSessionState?.is_new_session ?? false" :loading="cliSessionLoading"
     @select="chooseCliSession" @refresh="refreshCliSessions" />
+  <PersistentGoalBanner
+    v-if="goal && goal.goalActive.value"
+    :active="goal.goalActive.value"
+    :goal-text="goal.goalText.value"
+    :status="goal.goalStatus.value"
+    :turn-count="goal.goalTurnCount.value"
+    :reason="goal.goalReason.value"
+    :has-persisted-goal="goal.hasPersistedGoal.value"
+    @stop="goal.stopGoal()"
+  />
   <ConversationHistoryFeed v-memo="[messages, activeLive, responseState, loading, problem, active, isBranchDisabled, branchTitle]" :history-ready="!loading && !problem && active" :scroll-position="scrollPosition"
     :content="{ messages, loadTurnDetails, markdownPreview: true, nodeId: target.nodeId, graphId: target.graphId,
       canBranch: true, branchDisabled: isBranchDisabled, branchTitle,

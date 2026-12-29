@@ -36,6 +36,8 @@ CODEX_CONFIG_DEFAULTS = {
     "reasoning_summary": "",
     "service_tier": "",
     "web_search": "disabled",
+    "base_instructions": "",
+    "isolated_dynamic_tools": False,
 }
 
 CODEX_CONFIG_SCHEMA = {
@@ -112,5 +114,15 @@ CODEX_CONFIG_SCHEMA = {
             for value in CODEX_WEB_SEARCH_MODES
         ],
         "description": "Hosted web search is available only through a Responses Provider.",
+    },
+    "base_instructions": {
+        "type": "text",
+        "label": "Base Instructions",
+        "description": "Explicit base system instructions (required when isolated_dynamic_tools is enabled).",
+    },
+    "isolated_dynamic_tools": {
+        "type": "boolean",
+        "label": "Isolated Dynamic Tools",
+        "description": "Run ephemeral isolated turns with built-in shell/file/MCP tools disabled and only declared dynamic tools allowed.",
     },
 }

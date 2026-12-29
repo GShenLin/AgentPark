@@ -12,6 +12,7 @@ from weakref import WeakValueDictionary
 
 from src.file_transaction import canonical_path_key, run_with_interprocess_lock
 from src.native import jsonl as _native_jsonl
+from src.node_storage.secure_fs import ensure_private_dir, harden_new_file, open_private_file, precreate_private_file
 
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_BACKUP_COUNT = 3
@@ -43,20 +44,26 @@ def _rotate_file_python(path: str, backup_count: int) -> None:
 def _write_batch_unlocked(path: str, data: bytes, *, max_bytes: int, backup_count: int) -> bool:
     if not data:
         return False
-    native_fn = _native_jsonl.append_jsonl_batch_rotating
-    if native_fn is not None:
-        return bool(native_fn(path, data, max_bytes, backup_count))
-
     parent = os.path.dirname(path)
     if parent:
-        os.makedirs(parent, exist_ok=True)
+        ensure_private_dir(parent)
+    native_fn = _native_jsonl.append_jsonl_batch_rotating
+    if native_fn is not None:
+        existed = os.path.exists(path)
+        if not existed:
+            precreate_private_file(path)
+        rotated = bool(native_fn(path, data, max_bytes, backup_count))
+        if not existed or rotated:
+            harden_new_file(path)
+        return rotated
+
     rotated = False
     if max_bytes > 0 and os.path.exists(path):
         current_len = os.path.getsize(path)
         if current_len > 0 and current_len + len(data) > max_bytes:
             _rotate_file_python(path, backup_count)
             rotated = True
-    with open(path, "ab") as handle:
+    with open_private_file(path, "ab") as handle:
         handle.write(data)
     return rotated
 

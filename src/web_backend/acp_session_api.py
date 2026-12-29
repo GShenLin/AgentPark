@@ -29,6 +29,84 @@ class AcpControlChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     config_id: str
     value: str | bool
+    apply_when_idle: bool = False
+
+
+_QUEUEABLE_MID_TURN_CONTROLS = frozenset(
+    {
+        "model",
+        "mode",
+        "fast",
+        "fast-mode",
+        "service_tier",
+        "reasoning_effort",
+        "reasoning-effort",
+        "thought_level",
+        "thinking_budget",
+    }
+)
+_PENDING_CONTROLS_LOCK = threading.Lock()
+_PENDING_CONTROLS: dict[str, dict[str, str | bool]] = {}
+
+
+def _pending_key(sess_dir: str) -> str:
+    return str(Path(sess_dir).resolve())
+
+
+def queue_pending_acp_control(sess_dir: str, config_id: str, value: str | bool) -> dict[str, str | bool]:
+    key = _pending_key(sess_dir)
+    with _PENDING_CONTROLS_LOCK:
+        bucket = _PENDING_CONTROLS.setdefault(key, {})
+        bucket[config_id] = value
+        return dict(bucket)
+
+
+def peek_pending_acp_controls(sess_dir: str) -> dict[str, str | bool]:
+    key = _pending_key(sess_dir)
+    with _PENDING_CONTROLS_LOCK:
+        return dict(_PENDING_CONTROLS.get(key) or {})
+
+
+def drain_pending_acp_controls(sess_dir: str) -> dict[str, str | bool]:
+    key = _pending_key(sess_dir)
+    with _PENDING_CONTROLS_LOCK:
+        return dict(_PENDING_CONTROLS.pop(key, None) or {})
+
+
+def clear_pending_acp_control(sess_dir: str, config_id: str) -> None:
+    key = _pending_key(sess_dir)
+    with _PENDING_CONTROLS_LOCK:
+        bucket = _PENDING_CONTROLS.get(key)
+        if bucket is not None:
+            bucket.pop(config_id, None)
+            if not bucket:
+                _PENDING_CONTROLS.pop(key, None)
+
+
+def apply_pending_acp_controls_to_adapter(sess_dir: str, adapter: object) -> dict[str, str | bool]:
+    """Drain and apply queued ACP controls directly on a live idle adapter, preserving unapplied entries on error."""
+    set_control = getattr(adapter, "set_control", None)
+    if not callable(set_control):
+        return {}
+    pending = drain_pending_acp_controls(sess_dir)
+    if not pending:
+        return {}
+    applied: dict[str, str | bool] = {}
+    remaining = dict(pending)
+    try:
+        for cid, val in list(remaining.items()):
+            set_control(cid, val)
+            applied[cid] = val
+            remaining.pop(cid, None)
+        return applied
+    except Exception:
+        if remaining:
+            key = _pending_key(sess_dir)
+            with _PENDING_CONTROLS_LOCK:
+                bucket = _PENDING_CONTROLS.setdefault(key, {})
+                for cid, val in remaining.items():
+                    bucket.setdefault(cid, val)
+        raise
 
 
 _DISCOVERY_LOCKS_GUARD = threading.Lock()
@@ -94,7 +172,7 @@ class AcpSessionApiDomain(DomainBase):
             state = adapter.session_state
             require_acp_catalog_access(state.target_id, request)
             if state.target_id == target_id and (state.node_selections is None or state.node_selections == selections):
-                return {**state.to_dict(), "live": True}
+                return {**state.to_dict(), "live": True, "pending_controls": peek_pending_acp_controls(sess_dir)}
 
         ctx = HarnessContext(
             config_path,
@@ -152,6 +230,7 @@ class AcpSessionApiDomain(DomainBase):
             "commands": commands_list,
             "session_info": dict(meta.get("session_info") or {}) if has_valid_meta else {},
             "selections": effective_selections,
+            "pending_controls": peek_pending_acp_controls(sess_dir),
             "live": False,
         }
 
@@ -168,6 +247,20 @@ class AcpSessionApiDomain(DomainBase):
         )
         runtime_state = runtime_state_memory_store.snapshot(config_path)
         if session_id in inflight_sessions(runtime_state):
+            if payload.apply_when_idle or payload.config_id in _QUEUEABLE_MID_TURN_CONTROLS:
+                pending = queue_pending_acp_control(sess_dir, payload.config_id, payload.value)
+                adapter = HarnessProcesses.instance().peek_adapter(sess_dir)
+                queue_hook = getattr(adapter, "queue_control", None) if adapter is not None else None
+                if callable(queue_hook):
+                    queue_hook(payload.config_id, payload.value)
+                return {
+                    "status": "queued_for_next_turn",
+                    "queued": True,
+                    "config_id": payload.config_id,
+                    "value": payload.value,
+                    "pending_controls": pending,
+                    "live": adapter is not None,
+                }
             raise HTTPException(409, "Wait for the current turn to finish before changing ACP controls.")
         ctx = HarnessContext(
             config_path,
@@ -175,17 +268,68 @@ class AcpSessionApiDomain(DomainBase):
             {"graph_id": graph, "node_instance_id": node, "access_role": "developer"},
         )
         try:
+            clear_pending_acp_control(sess_dir, payload.config_id)
             updated = HarnessProcesses.instance().run_live_control(
                 "acp_agent",
                 ctx,
                 lambda adapter: adapter.set_control(payload.config_id, payload.value),
             )
-            return {**updated, "live": True}
+            return {**updated, "live": True, "pending_controls": peek_pending_acp_controls(sess_dir)}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except RuntimeError as exc:
             message = str(exc)
+            if (payload.apply_when_idle or payload.config_id in _QUEUEABLE_MID_TURN_CONTROLS) and "busy" in message.lower():
+                pending = queue_pending_acp_control(sess_dir, payload.config_id, payload.value)
+                return {
+                    "status": "queued_for_next_turn",
+                    "queued": True,
+                    "config_id": payload.config_id,
+                    "value": payload.value,
+                    "pending_controls": pending,
+                    "live": HarnessProcesses.instance().peek_adapter(sess_dir) is not None,
+                }
             status = 409 if "busy" in message.lower() or "stopping" in message.lower() else 503
             raise HTTPException(status, message) from exc
         except OSError as exc:
             raise HTTPException(503, str(exc)) from exc
+
+    def flush_pending_acp_controls(
+        self,
+        node_id: str,
+        session_id: str,
+        graph_id: str = "",
+        request: Request = None,
+    ) -> dict | None:
+        graph, node, config_path, _config, sess_dir = self._resolve_acp_session(
+            node_id, session_id, graph_id, request, require_owner=True,
+        )
+        pending = drain_pending_acp_controls(sess_dir)
+        if not pending:
+            return None
+        ctx = HarnessContext(
+            config_path,
+            sess_dir,
+            {"graph_id": graph, "node_instance_id": node, "access_role": "developer"},
+        )
+        updated: dict = {}
+        remaining = dict(pending)
+
+        def _apply_all(adapter):
+            nonlocal updated
+            for cid, val in list(remaining.items()):
+                updated = adapter.set_control(cid, val)
+                remaining.pop(cid, None)
+            return updated
+
+        try:
+            result = HarnessProcesses.instance().run_live_control("acp_agent", ctx, _apply_all)
+            return {**result, "live": True, "applied_controls": pending, "pending_controls": peek_pending_acp_controls(sess_dir)}
+        except Exception:
+            if remaining:
+                key = _pending_key(sess_dir)
+                with _PENDING_CONTROLS_LOCK:
+                    bucket = _PENDING_CONTROLS.setdefault(key, {})
+                    for cid, val in remaining.items():
+                        bucket.setdefault(cid, val)
+            raise

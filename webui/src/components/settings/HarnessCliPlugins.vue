@@ -9,6 +9,7 @@ import {
   type CliPluginItem,
   type HarnessPluginAction,
 } from '../../harnessApi'
+import { useCatalogRefresh } from '../../composables/useCatalogChanges'
 import ActionButton from '../ActionButton.vue'
 import FormSelect from '../FormSelect.vue'
 import FormTextInput from '../FormTextInput.vue'
@@ -166,6 +167,12 @@ watch(() => props.harnessId, () => {
 
 watch([filterTab, searchQuery], () => {
   visibleLimit.value = PAGE_SIZE
+})
+
+useCatalogRefresh('plugins', () => {
+  if (expanded.value && !actingKey.value) return load()
+}, {
+  matches: (event) => !event.harnessId || event.harnessId === props.harnessId,
 })
 </script>
 

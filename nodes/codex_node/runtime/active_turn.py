@@ -8,6 +8,9 @@ from src.harness.user_inputs import take_user_inputs
 from src.runtime_cancellation import CancellationRequested, raise_if_cancel_requested
 from .dynamic_tools import cancel_completed_dynamic_tool, clear_active_turn_tools, sync_active_turn_scope
 from .turn_collector import CodexTurnCollector
+from .turn_controls import ActiveTurnHandle, TurnHandleExpiredError
+
+_ALLOWED_TURN_OVERRIDE_KEYS = ("model", "effort", "serviceTier", "summary")
 
 
 def find_in_progress_turn(thread: object) -> dict[str, Any] | None:
@@ -175,20 +178,25 @@ def reconcile_restart_recovery(
     return text
 
 
+def _build_turn_start_params(
+    thread_id: str, text: str, turn_overrides: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"threadId": thread_id, "input": [{"type": "text", "text": text}]}
+    if isinstance(turn_overrides, dict):
+        for key in _ALLOWED_TURN_OVERRIDE_KEYS:
+            val = turn_overrides.get(key)
+            if isinstance(val, str) and val.strip():
+                params[key] = val.strip()
+    return params
+
+
 def run_active_turn(
-    client,
-    thread_id,
-    text,
-    *,
-    error_type,
-    event_handler,
-    cancel_source,
-    consume_user_inputs,
-    on_turn_started=None,
+    client, thread_id, text, *, error_type, event_handler, cancel_source, consume_user_inputs,
+    on_turn_started=None, turn_overrides=None, on_handle_changed=None,
 ):
     sync_active_turn_scope(client, thread_id, None)
     try:
-        result = client.request("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout=30.0)
+        result = client.request("turn/start", _build_turn_start_params(thread_id, text, turn_overrides), timeout=30.0)
         turn = result.get("turn")
         turn_id = turn.get("id") if isinstance(turn, dict) else None
         if not isinstance(turn_id, str) or not turn_id:
@@ -199,7 +207,7 @@ def run_active_turn(
         return _drive_turn_loop(
             client, thread_id, collector, initial_pending=[], event_handler=event_handler,
             cancel_source=cancel_source, consume_user_inputs=consume_user_inputs,
-            error_type=error_type, on_turn_started=on_turn_started,
+            error_type=error_type, on_turn_started=on_turn_started, on_handle_changed=on_handle_changed,
         )
     except BaseException:
         clear_active_turn_tools(client)
@@ -207,30 +215,18 @@ def run_active_turn(
 
 
 def reattach_active_turn(
-    client,
-    thread_id,
-    thread_snapshot,
-    *,
-    text="",
-    error_type,
-    event_handler,
-    cancel_source,
-    consume_user_inputs,
-    on_turn_started=None,
+    client, thread_id, thread_snapshot, *, text="", error_type, event_handler, cancel_source,
+    consume_user_inputs, on_turn_started=None, turn_overrides=None, on_handle_changed=None,
 ):
     """Reattach to an already-running turn from a resume snapshot without issuing a duplicate turn/start."""
     in_progress = find_in_progress_turn(thread_snapshot)
     if in_progress is None:
         if str(text or "").strip():
             return run_active_turn(
-                client,
-                thread_id,
-                text,
-                error_type=error_type,
-                event_handler=event_handler,
-                cancel_source=cancel_source,
-                consume_user_inputs=consume_user_inputs,
-                on_turn_started=on_turn_started,
+                client, thread_id, text, error_type=error_type, event_handler=event_handler,
+                cancel_source=cancel_source, consume_user_inputs=consume_user_inputs,
+                on_turn_started=on_turn_started, turn_overrides=turn_overrides,
+                on_handle_changed=on_handle_changed,
             )
         return _last_completed_turn_text(thread_snapshot)
 
@@ -241,45 +237,43 @@ def reattach_active_turn(
     collector.active_turn = turn_id
 
     for item in in_progress.get("items") or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or _is_item_finished(item):
             continue
-        if _is_item_finished(item):
-            continue
-        item_type = str(item.get("type") or "").strip()
-        if item_type == "agentMessage" and isinstance(item.get("text"), str):
+        if str(item.get("type") or "").strip() == "agentMessage" and isinstance(item.get("text"), str):
             collector.text = item["text"]
         if callable(event_handler):
             event_handler({"method": "item/started", "params": {"threadId": thread_id, "turnId": turn_id, "item": item}})
 
     initial_pending = [str(text)] if str(text or "").strip() else []
     return _drive_turn_loop(
-        client,
-        thread_id,
-        collector,
-        initial_pending=initial_pending,
-        event_handler=event_handler,
-        cancel_source=cancel_source,
-        consume_user_inputs=consume_user_inputs,
-        error_type=error_type,
-        on_turn_started=on_turn_started,
+        client, thread_id, collector, initial_pending=initial_pending, event_handler=event_handler,
+        cancel_source=cancel_source, consume_user_inputs=consume_user_inputs, error_type=error_type,
+        on_turn_started=on_turn_started, on_handle_changed=on_handle_changed,
     )
 
 
 def _drive_turn_loop(
-    client,
-    thread_id,
-    collector: CodexTurnCollector,
-    *,
-    initial_pending: list[str],
-    event_handler,
-    cancel_source,
-    consume_user_inputs,
-    error_type,
-    on_turn_started=None,
+    client, thread_id, collector: CodexTurnCollector, *, initial_pending: list[str], event_handler,
+    cancel_source, consume_user_inputs, error_type, on_turn_started=None, on_handle_changed=None,
 ):
     interrupted = False
     pending = list(initial_pending)
     refused_turn = None
+    current_handle: ActiveTurnHandle | None = None
+
+    def _switch_handle(turn_id: str | None, reason: str) -> ActiveTurnHandle | None:
+        nonlocal current_handle
+        tid = str(turn_id or "").strip()
+        if current_handle is not None and (not tid or current_handle.turn_id != tid):
+            current_handle.expire(reason)
+            current_handle = None
+        if tid and (current_handle is None or current_handle.is_expired):
+            current_handle = ActiveTurnHandle(thread_id, tid)
+            if callable(on_handle_changed):
+                on_handle_changed(current_handle)
+        elif not tid and callable(on_handle_changed):
+            on_handle_changed(None)
+        return current_handle
 
     def _notify_turn_bound(turn_id: str | None) -> None:
         tid = str(turn_id or "").strip()
@@ -293,18 +287,20 @@ def _drive_turn_loop(
             return
         if collector.active_turn is None:
             collector.start_user_turn(client, "\n\n".join(pending))
+            _switch_handle(collector.active_turn, "new_user_turn")
             _notify_turn_bound(collector.active_turn)
             pending.clear()
             return
         expected = collector.active_turn
         if expected == refused_turn:
             return
+        handle = current_handle
+        if handle is None or handle.turn_id != expected or handle.is_expired:
+            return
         try:
-            response = client.request(
-                "turn/steer",
-                {"threadId": thread_id, "expectedTurnId": expected, "input": [{"type": "text", "text": "\n\n".join(pending)}]},
-                timeout=30.0,
-            )
+            handle.steer(client, "\n\n".join(pending), timeout=30.0, error_type=error_type)
+        except TurnHandleExpiredError:
+            refused_turn = expected
         except error_type as exc:
             # Only a typed invalid-request refusal can be a settlement race.
             # Verify the native thread before retaining input for its next turn.
@@ -316,13 +312,13 @@ def _drive_turn_loop(
                 item.get("id") == expected and item.get("status") == "completed" for item in turns
             ):
                 raise
+            handle.expire("completed_race")
             refused_turn = expected
         else:
-            if response.get("turnId") != expected:
-                raise error_type("Codex steer acknowledged a different turn.")
             _notify_turn_bound(expected)
             pending.clear()
 
+    _switch_handle(collector.active_turn, "initial_turn")
     sync_active_turn_scope(client, thread_id, collector.turns)
     try:
         while True:
@@ -330,6 +326,7 @@ def _drive_turn_loop(
                 raise_if_cancel_requested(cancel_source)
             except CancellationRequested:
                 if not interrupted:
+                    _switch_handle(None, "cancelled")
                     collector.interrupt(client)
                     interrupted = True
                     if collector.active_turn is None:
@@ -342,14 +339,19 @@ def _drive_turn_loop(
                 event = client._notifications.get(timeout=0.1)
             except queue.Empty:
                 continue
+            prev_active = collector.active_turn
             if not isinstance(event, dict) or not collector.accepts(event):
                 continue
+            if collector.active_turn != prev_active:
+                _switch_handle(collector.active_turn, "goal_continuation")
+                _notify_turn_bound(collector.active_turn)
             sync_active_turn_scope(client, thread_id, collector.turns)
             cancel_completed_dynamic_tool(client, event)
             if callable(event_handler):
                 event_handler(event)
             final_text = collector.handle(event, interrupted=interrupted)
             if event.get("method") == "turn/completed":
+                _switch_handle(None, "turn_completed")
                 cancel_all = getattr(client, "cancel_all_dynamic_tool_calls", None)
                 if callable(cancel_all):
                     cancel_all()
@@ -358,15 +360,18 @@ def _drive_turn_loop(
                 if not pending:
                     return final_text
                 collector.start_user_turn(client, "\n\n".join(pending))
+                _switch_handle(collector.active_turn, "follow_up_user_turn")
                 sync_active_turn_scope(client, thread_id, collector.turns)
                 _notify_turn_bound(collector.active_turn)
                 pending.clear()
             prev_active = collector.active_turn
             collector.resume_ready(client)
             if collector.active_turn and collector.active_turn != prev_active:
+                _switch_handle(collector.active_turn, "subagent_continuation")
                 sync_active_turn_scope(client, thread_id, collector.turns)
                 _notify_turn_bound(collector.active_turn)
     finally:
+        _switch_handle(None, "turn_loop_exit")
         clear_active_turn_tools(client)
 
 

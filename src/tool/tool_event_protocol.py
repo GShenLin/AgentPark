@@ -136,6 +136,35 @@ def build_tool_call_start(call: ToolCallEnvelope) -> dict[str, Any]:
     ).to_payload()
 
 
+def _extract_result_outcome_fields(result: Any) -> dict[str, Any]:
+    parsed = result
+    if isinstance(result, str) and result.strip().startswith("{"):
+        try:
+            parsed = json.loads(result.strip())
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(parsed, dict):
+        return {}
+    extra: dict[str, Any] = {}
+    for key in ("exit_code", "returncode", "exitCode"):
+        val = parsed.get(key)
+        if not isinstance(val, bool) and val is not None:
+            try:
+                extra["exit_code"] = int(val)
+                break
+            except (TypeError, ValueError):
+                pass
+    if parsed.get("declined") is True:
+        extra["declined"] = True
+    if parsed.get("declined_by"):
+        extra["declined_by"] = str(parsed["declined_by"])
+    for key in ("decline_reason", "reason"):
+        if parsed.get(key):
+            extra["decline_reason"] = str(parsed[key])
+            break
+    return extra
+
+
 def build_tool_call_end(
     call: ToolCallEnvelope,
     *,
@@ -148,7 +177,7 @@ def build_tool_call_end(
 ) -> dict[str, Any]:
     result_preview = build_tool_result_preview(result)
     result_tail_preview = build_tool_result_tail_preview(result)
-    return ToolLifecycleEvent(
+    payload = ToolLifecycleEvent(
         event_type="tool_call_end",
         name=call.name,
         call_id=call.call_id,
@@ -165,6 +194,8 @@ def build_tool_call_end(
         diagnostics=tuple(diagnostics or ()),
         tool_images=tuple(tool_images or ()),
     ).to_payload()
+    payload.update(_extract_result_outcome_fields(result))
+    return payload
 
 
 def build_tool_result_preview(result: Any, limit: int = 500) -> ToolResultPreview:

@@ -8,6 +8,7 @@ from typing import Any
 
 from src.analysis_verification_runner import load_analysis_verification
 from src.file_transaction import atomic_write_text
+from src.structured_output_repair import StructuredOutputParseError, parse_or_repair_once
 from src.task_direction.task_direction_completion import TaskDirectionCompletion
 from src.task_direction.task_direction_store import TaskDirectionStore
 
@@ -64,13 +65,18 @@ def finalize_analysis_report(
     priority_items = _parse_priorities(priorities)
     appendix = _parse_appendix(appendix_sections)
     run_id = _text(validation_run_id, "validation_run_id", 100)
+    resolved_completion = (
+        _decode_structured_json(direction_completion, "direction_completion", dict)
+        if isinstance(direction_completion, str)
+        else direction_completion
+    )
 
     direction_store = TaskDirectionStore.for_agent(agent)
     direction = direction_store.read()
     if direction is None:
         raise AnalysisReportContractError("final report requires an initialized task direction state")
     completion = TaskDirectionCompletion.from_payload(
-        direction_completion,
+        resolved_completion,
         current_state=direction.state,
     )
     if completion.expected_revision != direction.revision:
@@ -219,7 +225,77 @@ def _render_appendix(title: str, sections: tuple[AppendixSection, ...]) -> str:
     return "\n".join(lines)
 
 
+_ANALYSIS_REPORT_REQUIRED_KEYS = frozenset({
+    "title",
+    "conclusion",
+    "decisive_evidence",
+    "priorities",
+    "appendix_sections",
+    "validation_run_id",
+    "direction_completion",
+})
+
+
+def parse_analysis_report_json(raw_text: str) -> dict[str, Any]:
+    """Parse and strictly validate a raw JSON analysis report payload with single local repair."""
+    def _validate(text: str) -> dict[str, Any]:
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            raise AnalysisReportContractError("analysis report payload must be a JSON object")
+        unknown = sorted(set(payload) - _ANALYSIS_REPORT_REQUIRED_KEYS)
+        if unknown:
+            raise AnalysisReportContractError(f"analysis report has unknown fields: {', '.join(unknown)}")
+        missing = sorted(_ANALYSIS_REPORT_REQUIRED_KEYS - set(payload))
+        if missing:
+            raise AnalysisReportContractError(f"analysis report is missing required fields: {', '.join(missing)}")
+        _text(payload["title"], "title", 200)
+        _text(payload["conclusion"], "conclusion", MAX_CONCLUSION_CHARS)
+        for arr_key in ("decisive_evidence", "priorities", "appendix_sections"):
+            if not isinstance(payload[arr_key], list):
+                raise AnalysisReportContractError(f"{arr_key} must be an array")
+        _parse_evidence(payload["decisive_evidence"])
+        _parse_priorities(payload["priorities"])
+        _parse_appendix(payload["appendix_sections"])
+        _text(payload["validation_run_id"], "validation_run_id", 100)
+        if not isinstance(payload["direction_completion"], dict):
+            raise AnalysisReportContractError("direction_completion must be an object")
+        return payload
+
+    return parse_or_repair_once(raw_text, _validate).value
+
+
+def finalize_analysis_report_json(raw_text: str, *, agent: object) -> dict[str, Any]:
+    """Parse a JSON analysis report payload with single local repair and finalize it."""
+    payload = parse_analysis_report_json(raw_text)
+    return finalize_analysis_report(
+        title=payload["title"],
+        conclusion=payload["conclusion"],
+        decisive_evidence=payload["decisive_evidence"],
+        priorities=payload["priorities"],
+        appendix_sections=payload["appendix_sections"],
+        validation_run_id=payload["validation_run_id"],
+        direction_completion=payload["direction_completion"],
+        agent=agent,
+    )
+
+
+def _decode_structured_json(value: str, field: str, expected_type: type[list] | type[dict]) -> Any:
+    def _validate(text: str) -> Any:
+        parsed = json.loads(text)
+        if not isinstance(parsed, expected_type):
+            kind = "array" if expected_type is list else "object"
+            raise AnalysisReportContractError(f"{field} must be a JSON {kind}")
+        return parsed
+
+    try:
+        return parse_or_repair_once(value, _validate).value
+    except StructuredOutputParseError as exc:
+        raise AnalysisReportContractError(f"{field} could not be parsed as valid JSON: {exc}") from exc
+
+
 def _bounded_items(value: object, field: str, limit: int, *, require_non_empty: bool) -> list[Any]:
+    if isinstance(value, str):
+        value = _decode_structured_json(value, field, list)
     if not isinstance(value, list):
         raise AnalysisReportContractError(f"{field} must be an array")
     if require_non_empty and not value:

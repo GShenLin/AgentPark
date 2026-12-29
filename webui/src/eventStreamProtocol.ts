@@ -66,3 +66,82 @@ export function resolveStreamSnapshotTransition(
   }
   return { nextGlobalVersion: lastGlobalVersion, gap: null, forceGap: false }
 }
+
+export type CatalogDomain = 'model_list' | 'skills' | 'plugins'
+
+export type CatalogChangedEvent = {
+  domain: CatalogDomain
+  revision: number
+  providerId?: string
+  harnessId?: string
+  reason?: string
+}
+
+const DIRECT_CATALOG_EVENT_DOMAINS: Record<string, CatalogDomain> = {
+  model_list_changed: 'model_list',
+  'model/list/changed': 'model_list',
+  skills_changed: 'skills',
+  'skills/changed': 'skills',
+  plugins_changed: 'plugins',
+  'plugins/changed': 'plugins',
+}
+
+function normalizeCatalogDomain(value: unknown): CatalogDomain | null {
+  const text = String(value ?? '').trim().toLowerCase()
+  if (text === 'model_list' || text === 'models' || text === 'model') return 'model_list'
+  if (text === 'skills' || text === 'skill') return 'skills'
+  if (text === 'plugins' || text === 'plugin') return 'plugins'
+  return null
+}
+
+export function parseCatalogChangedEvent(payload: Record<string, unknown>): CatalogChangedEvent | null {
+  const eventName = String(payload.event || '').trim().toLowerCase()
+  let domain: CatalogDomain | null = null
+  if (eventName === 'catalog_changed') {
+    domain = normalizeCatalogDomain(payload.topic ?? payload.domain ?? payload.catalog ?? payload.kind)
+  } else if (eventName in DIRECT_CATALOG_EVENT_DOMAINS) {
+    domain = DIRECT_CATALOG_EVENT_DOMAINS[eventName] ?? null
+  }
+  if (!domain) return null
+
+  const nested = payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload)
+    ? payload.payload as Record<string, unknown>
+    : null
+  const revisionRaw = payload.revision ?? payload.catalog_revision ?? payload.version ?? payload.global_version ?? 0
+  const revision = Number(revisionRaw)
+  const providerId = String(payload.provider_id ?? payload.providerId ?? nested?.provider_id ?? '').trim() || undefined
+  const harnessId = String(payload.harness_id ?? payload.harnessId ?? nested?.harness_id ?? '').trim() || undefined
+  const reason = String(payload.reason ?? '').trim() || undefined
+
+  return {
+    domain,
+    revision: Number.isFinite(revision) && revision > 0 ? Math.floor(revision) : 0,
+    ...(providerId ? { providerId } : {}),
+    ...(harnessId ? { harnessId } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+export function createCatalogRevisionGuard() {
+  const latestByScope = new Map<string, number>()
+
+  function keyFor(domain: CatalogDomain, scope = ''): string {
+    return scope ? `${domain}:${scope}` : domain
+  }
+
+  return {
+    accept(event: CatalogChangedEvent): boolean {
+      const domainKey = keyFor(event.domain)
+      const previous = latestByScope.get(domainKey) ?? 0
+      if (event.revision > 0 && event.revision <= previous) return false
+      if (event.revision > previous) latestByScope.set(domainKey, event.revision)
+      return true
+    },
+    currentRevision(domain: CatalogDomain, scope = ''): number {
+      return latestByScope.get(keyFor(domain, scope)) ?? 0
+    },
+    reset() {
+      latestByScope.clear()
+    },
+  }
+}

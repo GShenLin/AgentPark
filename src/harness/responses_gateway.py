@@ -87,18 +87,24 @@ class HarnessResponsesGateway:
             base_url=f"http://{host}:{port}/v1/{urllib.parse.quote(token, safe='')}",
         )
 
+    def update_model(self, token: str, model: str, *, reasoning_effort: str | None = None) -> None:
+        normalized_token = str(token or "")
+        with self._lock:
+            provider_id = self._leases.get(normalized_token)
+            if not provider_id:
+                raise KeyError("Unknown or expired Harness Provider gateway token.")
+            config = ConfigLoader().get_provider_config(provider_id)
+            self._models[normalized_token] = resolve_provider_model(config, model)
+            if reasoning_effort is not None:
+                self._reasoning_efforts[normalized_token] = str(reasoning_effort)
+
     def release(self, token: str) -> None:
         with self._lock:
-            normalized_token = str(token or "")
-            cancellation = self._cancellations.pop(normalized_token, None)
-            if cancellation is not None:
+            t = str(token or "")
+            if (cancellation := self._cancellations.pop(t, None)) is not None:
                 cancellation.set()
-            self._leases.pop(normalized_token, None)
-            self._egress_origins.pop(normalized_token, None)
-            self._models.pop(normalized_token, None)
-            self._reasoning_efforts.pop(normalized_token, None)
-            self._request_indices.pop(normalized_token, None)
-            self._request_observers.pop(normalized_token, None)
+            for bucket in (self._leases, self._egress_origins, self._models, self._reasoning_efforts, self._request_indices, self._request_observers):
+                bucket.pop(t, None)
 
     @contextmanager
     def observe_requests(

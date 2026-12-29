@@ -1,11 +1,31 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it } from 'vitest'
 import type { GatewayBillingRecord } from '../src/gatewayApi'
-import { billingAccountComparison, filterBillingRecords, sumBillingUsage } from '../src/components/settings/billingAnalysis'
+import {
+  aggregateBillingCost,
+  billingAccountComparison,
+  filterBillingRecords,
+  formatBillingCostNotice,
+  formatEstimatedCost,
+  sumBillingUsage,
+} from '../src/components/settings/billingAnalysis'
+import { setLocale, t } from '../src/i18n'
 
-function usage(date: string, accountId: string, modelId: string, totalTokens: number, missing = 0): GatewayBillingRecord {
-  return { date, accountId, modelId, totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0,
+afterEach(() => setLocale('en-US'))
+
+function usage(
+  date: string,
+  accountId: string,
+  modelId: string,
+  totalTokens: number,
+  missing = 0,
+  extra: Partial<GatewayBillingRecord> = {},
+): GatewayBillingRecord {
+  return {
+    date, accountId, modelId, totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0,
     cacheWriteInputTokens: 0, reasoningOutputTokens: 0, requestCount: 1, usageRequestCount: 1 - missing,
-    missingUsageRequestCount: missing }
+    missingUsageRequestCount: missing,
+    ...extra,
+  }
 }
 
 const first = '2026-11-01'
@@ -46,4 +66,68 @@ it('sums each model into the correct daily account cell and keeps empty dates', 
   expect(comparison.totalsByAccount.get('a')?.totalTokens).toBe(298)
   expect(comparison.totalsByAccount.get('b')?.totalTokens).toBe(90)
   expect(billingAccountComparison(source, [first]).totalsByAccount.get('a')?.totalTokens).toBe(180)
+})
+
+it('aggregates complete and partial estimated costs without masking missing rates as zero', () => {
+  const completeRows = [
+    usage(first, 'a', 'gpt-5', 1000, 0, { estimated_cost: 0.125, currency: 'USD', coverage: 'complete' }),
+    usage(second, 'a', 'gpt-5-mini', 2000, 0, { estimated_cost: 0.025, currency: 'USD', coverage: 'complete' }),
+  ]
+  const complete = aggregateBillingCost(completeRows)
+  expect(complete).toMatchObject({
+    estimatedCost: 0.15,
+    currency: 'USD',
+    coverage: 'complete',
+    missingModels: [],
+    coveredRecordCount: 2,
+    totalRecordCount: 2,
+  })
+  expect(sumBillingUsage(completeRows)).toMatchObject({
+    totalTokens: 3000,
+    estimated_cost: 0.15,
+    currency: 'USD',
+    coverage: 'complete',
+    missing_models: [],
+  })
+
+  const partialRows = [
+    usage(first, 'a', 'gpt-5', 1000, 0, { estimated_cost: 0.5, currency: 'USD', coverage: 'complete' }),
+    usage(second, 'a', 'custom-unpriced', 500, 0, { estimated_cost: null, currency: 'USD', coverage: 'missing_rate', missing_models: ['custom-unpriced'] }),
+  ]
+  const partial = aggregateBillingCost(partialRows)
+  expect(partial).toMatchObject({
+    estimatedCost: 0.5,
+    currency: 'USD',
+    coverage: 'partial',
+    missingModels: ['custom-unpriced'],
+    coveredRecordCount: 1,
+    totalRecordCount: 2,
+  })
+
+  setLocale('en-US')
+  expect(formatBillingCostNotice(partial, t)).toContain('partial coverage')
+  expect(formatBillingCostNotice(partial, t)).toContain('custom-unpriced')
+  setLocale('zh-CN')
+  expect(formatBillingCostNotice(partial, t)).toContain('部分覆盖')
+  expect(formatBillingCostNotice(partial, t)).toContain('custom-unpriced')
+})
+
+it('reports missing_rate and missing_model explicitly and formats USD/CNY amounts', () => {
+  const missingRate = aggregateBillingCost([
+    usage(first, 'a', 'unknown-model', 100, 0, { estimated_cost: null, coverage: 'missing_rate' }),
+  ])
+  expect(missingRate.estimatedCost).toBeNull()
+  expect(missingRate.coverage).toBe('missing_rate')
+  expect(missingRate.missingModels).toEqual(['unknown-model'])
+
+  const missingModel = aggregateBillingCost([
+    usage(first, 'a', '', 100, 0, { estimated_cost: null, coverage: 'missing_model' }),
+  ])
+  expect(missingModel.estimatedCost).toBeNull()
+  expect(missingModel.coverage).toBe('missing_model')
+
+  expect(formatEstimatedCost(1.5, 'USD', 'en-US')).toBe('$1.50')
+  expect(formatEstimatedCost(0.0042, 'USD', 'en-US')).toBe('$0.0042')
+  expect(formatEstimatedCost(12.34, 'CNY', 'zh-CN')).toContain('12.34')
+  expect(formatEstimatedCost(null, 'USD')).toBe('—')
 })

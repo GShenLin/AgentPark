@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 import anyio
 
+from src.mcp.bounded_stdio_transport import bounded_stdio_client
 from src.runtime_cancellation import CancellationRequested, is_cancel_requested
 
 _STOP_SENTINEL = object()
@@ -124,16 +125,21 @@ class PersistentStdioSession:
         idle_timeout_seconds: float,
         on_closed: Callable[[StdioSessionKey, "PersistentStdioSession"], None],
         startup_cancel: Any = None,
+        max_line_bytes: int | None = None,
+        max_recoverable_bytes: int | None = None,
     ) -> None:
         self.key = key
         self._idle_timeout = max(0.05, float(idle_timeout_seconds))
         self._on_closed = on_closed
         self._startup_cancel = startup_cancel
+        self._max_line_bytes = max_line_bytes
+        self._max_recoverable_bytes = max_recoverable_bytes
         self._queue: queue.Queue[Any] = queue.Queue()
         self._state_lock = threading.Lock()
         self._closed = False
         self._ready = threading.Event()
         self._startup_error: BaseException | None = None
+        self._oversized_reply_poisoned = False
         self._active_elicitation_callback: Any = None
         self._thread = threading.Thread(
             target=self._run_worker,
@@ -146,6 +152,15 @@ class PersistentStdioSession:
     def is_alive(self) -> bool:
         with self._state_lock:
             return not self._closed and self._thread.is_alive()
+
+    @property
+    def oversized_reply_poisoned(self) -> bool:
+        with self._state_lock:
+            return self._oversized_reply_poisoned
+
+    def _mark_oversized_poisoned(self, _exc: BaseException) -> None:
+        with self._state_lock:
+            self._oversized_reply_poisoned = True
 
     def wait_ready(self) -> None:
         self._ready.wait()
@@ -233,7 +248,7 @@ class PersistentStdioSession:
 
     async def _serve(self) -> None:
         from mcp import ClientSession
-        from mcp.client.stdio import StdioServerParameters, stdio_client
+        from mcp.client.stdio import StdioServerParameters
 
         env_dict = dict(self.key.env) if self.key.env else None
         params = StdioServerParameters(
@@ -246,7 +261,12 @@ class PersistentStdioSession:
         if self.key.elicitation_enabled:
             session_kwargs["elicitation_callback"] = self._dispatch_elicitation
 
-        async with stdio_client(params) as (read_stream, write_stream):
+        async with bounded_stdio_client(
+            params,
+            max_line_bytes=self._max_line_bytes,
+            max_recoverable_bytes=self._max_recoverable_bytes,
+            on_unrecoverable=self._mark_oversized_poisoned,
+        ) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream, **session_kwargs) as session:
                 init_result = await _run_op_with_cancel(session.initialize, self._startup_cancel)
                 self._ready.set()
@@ -271,10 +291,13 @@ class PersistentStdioSession:
         loop = asyncio.get_running_loop()
 
         async def _run() -> Any:
+            async def _call() -> Any:
+                return await _invoke_op(req.op, session, init_result)
+
             if req.read_timeout is not None:
                 with anyio.fail_after(req.read_timeout.total_seconds()):
-                    return await _invoke_op(req.op, session, init_result)
-            return await _invoke_op(req.op, session, init_result)
+                    return await _run_op_with_cancel(_call, req.cancel_source)
+            return await _run_op_with_cancel(_call, req.cancel_source)
 
         try:
             task = loop.create_task(_run(), context=req.caller_context)

@@ -1,20 +1,21 @@
 <script setup lang="ts">
-import type { MessageSendTiming } from '../messageSendTiming'
 import type { MessageEnvelope } from '../api'
-import { computed, nextTick, ref, watch } from 'vue'
-import { clearArchivedSessions, copyNodeSession, createNodeSession, listNodeSessions, markGroupTasksRead, moveNodeSession,
-  sendSessionDraft, updateNodeSession, type NodeSession, type SessionTarget } from '../nodeSessionsApi'
+import { computed, ref, watch } from 'vue'
+import { t } from '../i18n'
+import { listNodeSessions, type NodeSession, type SessionTarget } from '../nodeSessionsApi'
 import { useNodeSessionUpdates } from '../composables/useNodeSessionUpdates'
-import { acknowledgeSessionWorkAlerts } from '../composables/useWorkAlerts'
+import { useNodeSessionsActions } from '../composables/useNodeSessionsActions'
 import { useSessionSidebarWidth } from '../composables/useSessionSidebarWidth'
-import { getNodeSessionScrollPosition, forgetNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
-import { isGroupSession, partitionNodeSessions, pickFallbackSession, pickInitialSession, pickNextSessionAfterArchive } from '../composables/nodeSessionPartitions'
+import { getNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
+import { isGroupSession, partitionNodeSessions, pickFallbackSession, pickInitialSession } from '../composables/nodeSessionPartitions'
 import ActionButton from './ActionButton.vue'
 import NodeSessionChat from './NodeSessionChat.vue'
+import NodeSessionContextMenu from './NodeSessionContextMenu.vue'
 import NodeSessionDepositDialog from './NodeSessionDepositDialog.vue'
 import NodeSessionList from './NodeSessionList.vue'
 import NodeSessionListActions from './NodeSessionListActions.vue'
 import ProcessingSpinner from './ProcessingSpinner.vue'
+import TurnCheckpointsModal from './TurnCheckpointsModal.vue'
 
 const props = withDefaults(defineProps<{
   graphId: string; nodeId: string; active?: boolean; voiceEnabled?: boolean; windowPaste?: boolean
@@ -42,20 +43,14 @@ const error = ref('')
 const notice = ref('')
 const loading = ref(true)
 const busy = ref(false)
-const title = ref('')
-const renaming = ref(false)
-const inlineEditor = computed(() => !props.mobile && renaming.value ? { id: selectedId.value, title: title.value } : null)
 const sessionActionsOpen = ref(false)
-watch(selectedId, () => {
-  sessionActionsOpen.value = false
-  renaming.value = false
-  requestedReadCompletionId.value = null
-}, { flush: 'sync' })
 const depositOpen = ref(false)
+const checkpointsOpen = ref(false)
 const retry = ref(0)
 const scrollPosition = computed(() => selectedId.value
   ? getNodeSessionScrollPosition(target.value, selectedId.value, props.scrollScope) : undefined)
 const chat = ref<InstanceType<typeof NodeSessionChat> | null>(null)
+const sessionMenu = ref<InstanceType<typeof NodeSessionContextMenu> | null>(null)
 const containerRef = ref<HTMLElement | null>(null)
 const sidebarRef = ref<HTMLElement | null>(null)
 const {
@@ -68,6 +63,47 @@ const {
 const { refresh, problem: statusProblem } = useNodeSessionUpdates(
   target, () => !loading.value && !busy.value, applySessions,
 )
+const {
+  title,
+  renaming,
+  add,
+  readGroupTasks,
+  openSentSession,
+  copySelectedSession,
+  move,
+  clearArchived,
+  beginRename,
+  cancelRename,
+  saveTitle,
+  update,
+  sendMessage,
+} = useNodeSessionsActions({
+  target,
+  storageKey,
+  sessions,
+  selectedId,
+  session,
+  loading,
+  busy,
+  error,
+  notice,
+  isActive: () => props.active,
+  isReadOnly: () => Boolean(props.readOnly),
+  isMobile: () => props.mobile,
+  getScrollScope: () => props.scrollScope,
+  getGraphId: () => props.graphId,
+  getNodeId: () => props.nodeId,
+  select,
+  applySessions,
+  refresh,
+  focusChatInput: () => chat.value?.focusInput(),
+})
+const inlineEditor = computed(() => !props.mobile && renaming.value ? { id: selectedId.value, title: title.value } : null)
+watch(selectedId, () => {
+  sessionActionsOpen.value = false
+  renaming.value = false
+  requestedReadCompletionId.value = null
+}, { flush: 'sync' })
 
 function applySessions(rows: NodeSession[]) {
   sessions.value = rows
@@ -145,96 +181,11 @@ watch([target, retry, () => props.sessionRequest], async ([nodeTarget, , request
   } finally { if (!controller.signal.aborted) loading.value = false }
 }, { immediate: true })
 
-watch([target, selectedId], () => { depositOpen.value = false })
+watch(target, () => { sessionMenu.value?.close() })
+watch([target, selectedId], () => { depositOpen.value = false; checkpointsOpen.value = false })
 
-async function mutate(action: () => Promise<void>) {
-  if (!props.active || props.readOnly || busy.value) return
-  busy.value = true
-  error.value = ''
-  notice.value = ''
-  try { await action() }
-  catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause); refresh() }
-  finally { busy.value = false }
-}
-
-async function openNewSession(nodeTarget: SessionTarget, focusInput = false) {
-  const selection = selectedId.value
-  const result = await createNodeSession(nodeTarget)
-  if (target.value !== nodeTarget) return
-  sessions.value.unshift(result)
-  const opened = selectedId.value === selection && select(result.id)
-  refresh()
-  if (opened && focusInput) {
-    await nextTick()
-    if (selectedId.value === result.id) chat.value?.focusInput()
-  }
-}
-
-function add() {
-  void mutate(() => openNewSession(target.value, true))
-}
-
-function readGroupTasks(completions: Record<string, string>) {
-  const nodeTarget = target.value
-  void mutate(async () => {
-    const { read_completion_cursors } = await markGroupTasksRead(nodeTarget, completions)
-    for (const [id, cursor] of Object.entries(read_completion_cursors)) {
-      if (cursor) acknowledgeSessionWorkAlerts(nodeTarget, id, cursor)
-    }
-    if (nodeTarget === target.value) refresh()
-  })
-}
-
-async function openSentSession(id: string) {
-  const nodeTarget = target.value
-  const selection = selectedId.value
-  try {
-    const result = await listNodeSessions(nodeTarget)
-    if (target.value !== nodeTarget) return
-    sessions.value = result.sessions
-    if (selectedId.value !== selection) return
-    if (select(id)) {
-      await nextTick()
-      chat.value?.focusInput()
-    }
-  } catch (cause) {
-    if (target.value === nodeTarget) error.value = cause instanceof Error ? cause.message : String(cause)
-  }
-}
-
-function copySelectedSession(upToMessageId?: string) {
-  const source = session.value
-  if (!source || source.processing || loading.value) return
-  const nodeTarget = target.value
-  void mutate(async () => {
-    const result = upToMessageId
-      ? await copyNodeSession(nodeTarget, source.id, upToMessageId)
-      : await copyNodeSession(nodeTarget, source.id)
-    if (target.value !== nodeTarget) return
-    sessions.value = [result, ...sessions.value.filter(row => row.id !== result.id)]
-    if (selectedId.value === source.id && select(result.id) && upToMessageId && !props.mobile) {
-      await nextTick()
-      if (selectedId.value === result.id) chat.value?.focusInput()
-    }
-    refresh()
-  })
-}
-
-function move(id: string, anchor: string, position: 'before' | 'after') {
-  void mutate(async () => {
-    await moveNodeSession(target.value, id, anchor, position)
-    applySessions((await listNodeSessions(target.value)).sessions)
-  })
-}
-
-function clearArchived(rows: NodeSession[]) {
-  if (!rows.length || !window.confirm(`永久清除这 ${rows.length} 个已归档会话及其聊天记录？已沉淀的知识库原文会保留。`)) return
-  const ids = rows.map(row => row.id)
-  void mutate(async () => {
-    await clearArchivedSessions(target.value, ids)
-    for (const id of ids) forgetNodeSessionScrollPosition(target.value, id, props.scrollScope)
-    applySessions((await listNodeSessions(target.value)).sessions)
-  })
+function openSessionMenu(event: MouseEvent, item: NodeSession) {
+  sessionMenu.value?.openAt(event, item)
 }
 
 function openDeposit() {
@@ -242,64 +193,9 @@ function openDeposit() {
   depositOpen.value = true
 }
 
-function beginRename(id: string) {
-  if (busy.value || loading.value) return
-  const row = sessions.value.find(item => item.id === id)
-  if (!row) return
-  if (selectedId.value !== id) select(id)
-  title.value = row.title
-  renaming.value = true
-}
-
-function cancelRename() {
-  if (!busy.value) renaming.value = false
-}
-
-function saveTitle() {
-  if (!renaming.value || busy.value) return
-  const name = title.value.trim()
-  if (!name || name === session.value?.title) cancelRename()
-  else update({ title: name })
-}
-
-function update(changes: Partial<Pick<NodeSession, 'title' | 'archived'>>) {
-  const id = selectedId.value
-  const nodeTarget = target.value
-  void mutate(async () => {
-    const result = await updateNodeSession(nodeTarget, id, changes)
-    if (target.value !== nodeTarget) return
-    const index = sessions.value.findIndex(row => row.id === id)
-    sessions.value = sessions.value.map(row => row.id === result.id ? result : row)
-    if (selectedId.value !== id) return
-    renaming.value = false
-    if (changes.archived !== true || !result.archived) return
-
-    const next = pickNextSessionAfterArchive(sessions.value, index, result)
-    if (next) {
-      select(next.id)
-      return
-    }
-    selectedId.value = ''
-    try {
-      if (localStorage.getItem(storageKey.value) === id) localStorage.removeItem(storageKey.value)
-    } catch { /* Storage is optional. */ }
-    await openNewSession(nodeTarget)
-  })
-}
-
-async function sendMessage(id: string, revision: string, timing: MessageSendTiming) {
-  const { graphId, nodeId } = target.value
-  timing.mark('request')
-  const result = await sendSessionDraft({ graphId, nodeId }, id, revision, timing.traceId)
-  timing.mark('acknowledged')
-  if (result.session_title && graphId === props.graphId && nodeId === props.nodeId) {
-    const row = sessions.value.find(item => item.id === id)
-    if (row && (row.title_source === 'pending' || row.title_source === null)) {
-      row.title = result.session_title
-      row.title_source = 'automatic'
-    }
-  }
-  return result.draft_revision
+function openCheckpoints() {
+  notice.value = ''
+  checkpointsOpen.value = true
 }
 </script>
 
@@ -326,7 +222,7 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
         </template>
         <NodeSessionList :rows="partitions.regular" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
           :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
-          @save-title="saveTitle" @cancel-rename="cancelRename" />
+          @save-title="saveTitle" @cancel-rename="cancelRename" @contextmenu="openSessionMenu" />
         <details v-if="partitions.group.length" class="session-group-section" :open="selectedIsGroup || undefined">
           <summary :title="groupSummaryTitle">
             组消息
@@ -338,13 +234,13 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
           </summary>
           <NodeSessionList :rows="partitions.group" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
             :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
-            @save-title="saveTitle" @cancel-rename="cancelRename" />
+            @save-title="saveTitle" @cancel-rename="cancelRename" @contextmenu="openSessionMenu" />
         </details>
         <details v-if="partitions.archived.length" :open="session?.archived || undefined">
           <summary>已归档 <span class="session-section-meta"><span>{{ partitions.archived.length }}</span></span></summary>
           <NodeSessionList :rows="partitions.archived" :selected-id="selectedId" :disabled="loading || busy" :read-only="readOnly" :can-rename="!mobile && !readOnly"
             :editor="inlineEditor" @select="selectFromList" @move="move" @rename="beginRename" @edit-title="title = $event"
-            @save-title="saveTitle" @cancel-rename="cancelRename" />
+            @save-title="saveTitle" @cancel-rename="cancelRename" @contextmenu="openSessionMenu" />
           <ActionButton v-if="!readOnly" compact :disabled="!active || busy || loading" @click="clearArchived(partitions.archived)">清除全部归档</ActionButton>
         </details>
         <p v-if="statusProblem" class="session-error" role="alert">会话状态更新失败：{{ statusProblem }} <button type="button" @click="refresh()">重试</button></p>
@@ -377,6 +273,7 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
           <ActionButton v-if="!mobile && session && canCopySession" compact :disabled="loading || busy || session.processing"
             :title="session.processing ? '请等当前会话处理结束后再复制' : '复制对话历史并打开新会话'"
             @click="copySelectedSession()">复制会话</ActionButton>
+          <ActionButton v-if="session && !mobile" compact :disabled="loading || busy" @click="openCheckpoints">{{ t('checkpoints.button') }}</ActionButton>
           <ActionButton v-if="session && !mobile" compact :disabled="loading || busy" @click="openDeposit">沉淀到知识库</ActionButton>
           <ActionButton v-if="!mobile && session?.archived" compact :disabled="busy" @click="clearArchived([session])">清除此会话</ActionButton>
           <slot v-if="!mobile" name="actions" />
@@ -397,7 +294,10 @@ async function sendMessage(id: string, revision: string, timing: MessageSendTimi
         @completion-read="refresh()" @open-session="openSentSession" @branch-message="copySelectedSession($event)" />
       <NodeSessionDepositDialog v-if="active && depositOpen && session" :target="target" :session="session"
         @saved="notice = $event" @close="depositOpen = false" />
+      <TurnCheckpointsModal v-if="active && checkpointsOpen && session" :graph-id="target.graphId" :node-id="target.nodeId"
+        :session-id="session.id" :node-busy="session.processing" @restored="notice = $event" @close="checkpointsOpen = false" />
     </div>
+    <NodeSessionContextMenu ref="sessionMenu" />
   </section>
 </template>
 

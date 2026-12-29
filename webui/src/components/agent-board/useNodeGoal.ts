@@ -3,10 +3,13 @@ import type { MessageEnvelope } from '../../api'
 import { useGlobalState } from '../../composables/useGlobalState'
 import type { AgentBoardContext } from './context'
 
-export function useNodeGoal(ctx: AgentBoardContext, nodeId: () => string) {
+export function useNodeGoal(ctx: AgentBoardContext, nodeId: () => string | null) {
   const { lastError } = useGlobalState()
   const goalArmedByNode = ref<Record<string, boolean>>({})
-  const selectedConfig = computed(() => ctx.nodeConfigs.value[nodeId()])
+  const selectedConfig = computed(() => {
+    const id = nodeId()
+    return id ? ctx.nodeConfigs.value[id] : undefined
+  })
   const isAgentNode = computed(() => ctx.nodes.value.some(node => node.id === nodeId() && node.typeId === 'agent_node'))
   const selectedGoalState = computed(() => {
     const state = selectedConfig.value?.goal_state
@@ -19,9 +22,26 @@ export function useNodeGoal(ctx: AgentBoardContext, nodeId: () => string) {
     const id = nodeId()
     return goalEnabled.value && (!!(id && goalArmedByNode.value[id]) || hasPersistedGoal.value)
   })
+  const goalStatus = computed(() => {
+    const explicit = String(selectedGoalState.value?.status || '').trim().toLowerCase()
+    if (explicit) return explicit
+    if (selectedGoalText.value) return 'active'
+    if (goalActive.value) return 'armed'
+    return ''
+  })
+  const goalTurnCount = computed<number | null>(() => {
+    const raw = selectedGoalState.value?.turn_count
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      const parsed = Number(raw.trim())
+      if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed)
+    }
+    return null
+  })
+  const goalReason = computed(() => String(selectedGoalState.value?.reason || '').trim())
   const goalTitle = computed(() => {
     const status = String(selectedGoalState.value?.status || '').trim()
-    const reason = String(selectedGoalState.value?.reason || '').trim()
+    const reason = goalReason.value
     if (selectedGoalText.value) {
       return reason ? `Goal ${status || 'set'}: ${reason}` : `Goal ${status || 'set'}`
     }
@@ -48,13 +68,13 @@ export function useNodeGoal(ctx: AgentBoardContext, nodeId: () => string) {
     return texts.join('\n').trim()
   }
 
-  async function persistGoalForSend(nodeId: string, payload: string | MessageEnvelope) {
+  async function persistGoalForSend(targetNodeId: string, payload: string | MessageEnvelope) {
     if (!goalActive.value || !isAgentNode.value) return
     const objective = payloadGoalText(payload)
     if (!objective) {
       throw new Error('Goal mode requires non-empty input.')
     }
-    await ctx.setNodeFields(nodeId, {
+    await ctx.setNodeFields(targetNodeId, {
       goal: objective,
       goal_state: {
         status: 'active',
@@ -65,22 +85,42 @@ export function useNodeGoal(ctx: AgentBoardContext, nodeId: () => string) {
     })
   }
 
-  async function toggleGoal() {
+  async function stopGoal() {
     const id = nodeId()
-    if (!id) return
-    if (!goalEnabled.value) return
+    if (!id || !goalActive.value) return
     lastError.value = null
     try {
-      if (goalActive.value) {
-        goalArmedByNode.value = { ...goalArmedByNode.value, [id]: false }
+      goalArmedByNode.value = { ...goalArmedByNode.value, [id]: false }
+      if (hasPersistedGoal.value) {
         await ctx.clearNodeFields(id, ['goal', 'goal_state'])
-      } else {
-        goalArmedByNode.value = { ...goalArmedByNode.value, [id]: true }
       }
     } catch (error) {
       lastError.value = error instanceof Error ? error.message : String(error)
     }
   }
 
-  return { goalActive, goalEnabled, goalTitle, toggleGoal, persistGoalForSend }
+  async function toggleGoal() {
+    const id = nodeId()
+    if (!id || !goalEnabled.value) return
+    if (goalActive.value) {
+      await stopGoal()
+      return
+    }
+    lastError.value = null
+    goalArmedByNode.value = { ...goalArmedByNode.value, [id]: true }
+  }
+
+  return {
+    goalActive,
+    goalEnabled,
+    goalTitle,
+    goalText: selectedGoalText,
+    goalStatus,
+    goalTurnCount,
+    goalReason,
+    hasPersistedGoal,
+    toggleGoal,
+    stopGoal,
+    persistGoalForSend,
+  }
 }

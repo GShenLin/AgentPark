@@ -19,6 +19,7 @@ from src.node_storage.state_store import (
 from src.runtime_cancellation import CancellationRequested
 from src.runtime_events.workspace_changes import diff_workspace_snapshot
 from src.work_alert_settings import read_work_alert_settings, resolve_completion_popup_enabled
+from src.workspace_git.turn_checkpoint import finalize_turn_checkpoint_after
 
 from ..node_request_tracking import record_node_request_completion_or_log
 from ..node_runtime_event_sink import NODE_RUNTIME_EVENTS_FILENAME
@@ -198,6 +199,7 @@ def finalize_node_turn(
         return
 
     output_message = outcome.output_message
+    turn_checkpoint = finalize_turn_checkpoint_after(st, output_message)
     output_full = envelope_text(output_message).strip()
     final_message = output_full or st.pending_full or envelope_preview(output_message) or envelope_preview(st.pending_message)
     codex_recovery_finalized = False
@@ -285,6 +287,8 @@ def finalize_node_turn(
         }
         if st.workspace_change_snapshot is not None:
             work_payload.update(diff_workspace_snapshot(st.workspace_change_snapshot).to_payload_fields())
+        if turn_checkpoint is not None:
+            work_payload["checkpoint_id"] = turn_checkpoint.checkpoint_id
         runner._emit_runtime_event(
             event="WorkPersisted",
             graph_id=st.safe_graph_id,

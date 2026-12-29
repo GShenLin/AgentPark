@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 
 from src.file_transaction import atomic_write_text
+from src.structured_output_repair import parse_or_repair_once
 from .contracts import Consolidation, Extraction, MemoryModel, encode
 from .jobs import LeaseLost, PipelineLease
 from .privacy import redact
@@ -57,7 +58,8 @@ class MemoryPipeline:
                 payload = {"source_id": row["id"], "trace_id": row["trace_id"], "records": json.loads(row["payload"])}
                 if len(encode(payload).encode("utf-8")) > cfg.input_bytes:
                     raise ValueError("source exceeds memory extraction input budget; increase input_bytes explicitly")
-                output = Extraction.parse(self.model.complete("extract", instructions("extract"), payload))
+                raw_output = self.model.complete("extract", instructions("extract"), payload)
+                output = parse_or_repair_once(raw_output, Extraction.parse).value
                 with self.store.connect() as db:
                     lease.check(db)
                     db.execute("""UPDATE sources SET status=?,summary=?,slug=?,error='',attempts=attempts+1
@@ -94,7 +96,11 @@ class MemoryPipeline:
         if not selected and not notes:
             output = Consolidation("v1\n\n## User Profile\n\n## User preferences\n\n## General Tips\n\n## What's in Memory", ())
         else:
-            output = Consolidation.parse(self.model.complete("consolidate", instructions("consolidate"), payload), set(current))
+            raw_output = self.model.complete("consolidate", instructions("consolidate"), payload)
+            output = parse_or_repair_once(
+                raw_output,
+                lambda text: Consolidation.parse(text, set(current)),
+            ).value
         # Recheck the source files after slow inference, not just the old DB snapshot.
         self.store.sync_if_changed(force=True)
         # The manifest already carries content identity. A short generation ID keeps session paths usable on Windows.

@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import json
 import os
@@ -9,20 +8,17 @@ from src.providers.agent_invocation import send_agent
 from src.config_loader import ConfigLoader
 from src.provider_models import resolve_provider_model
 from src.base_memory import BaseMemory
-from src.providers.provider_request_summary import build_provider_request_summary
-from src.providers.provider_request_summary import next_provider_request_index
-from src.providers.provider_request_usage import extract_provider_usage
-from src.providers.provider_request_usage import ProviderRequestTracker
-from src.providers.provider_request_usage import provider_usage_tpm_tokens
+from src.providers.provider_request_summary import build_provider_request_summary, next_provider_request_index
+from src.providers.provider_request_usage import ProviderRequestTracker, extract_provider_usage, provider_usage_tpm_tokens
 from src.runtime_context.agent_runtime_context import get_agent_runtime_context
 from src.providers.provider_pressure import record_provider_token_usage
-from src.providers.provider_runtime_events import PROVIDER_REQUEST_COMPLETED_STAGE
-from src.providers.provider_runtime_events import PROVIDER_REQUEST_SUMMARY_STAGE
-from src.providers.provider_runtime_events import emit_provider_runtime_notice
-from src.providers.provider_message_policy import ProviderMessagePolicy
-from src.providers.provider_message_policy import ProviderMessagePolicyMixin
+from src.providers.provider_runtime_events import (
+    PROVIDER_REQUEST_COMPLETED_STAGE, PROVIDER_REQUEST_SUMMARY_STAGE, emit_provider_runtime_notice,
+)
+from src.providers.provider_message_policy import ProviderMessagePolicy, ProviderMessagePolicyMixin
 from src.tool.base_tool import BaseTool
 from src.tool.tool_non_retryable_warning import build_non_retryable_tool_warning
+from src.tool.tool_rw_lock import execute_tasks_parallel_ordered as _execute_tasks_parallel_ordered_rw
 from src.tool_failure_memory_notice import ToolFailureMemoryNoticeMixin
 from src.tool_context_compaction.tool_context_compaction_gate import ToolContextCompactionGateMixin
 from src.tool_context_compaction.tool_context_compaction_trigger import ToolContextCompactionWindow
@@ -332,69 +328,10 @@ class BaseAgent(
             configured = task_count
         return max(1, min(task_count, configured))
 
-    def _execute_tasks_parallel_ordered(
-        self,
-        tasks,
-        run_task,
-        build_error_result=None,
-        task_to_meta=None,
-    ):
-        if not isinstance(tasks, list) or not tasks:
-            return []
-
-        def _get_task_meta(task):
-            if callable(task_to_meta):
-                try:
-                    name, call_id = task_to_meta(task)
-                    return name, call_id
-                except Exception:
-                    return None, None
-            return None, None
-
-        def _default_error_result(task, error, _index):
-            tool_name, call_id = _get_task_meta(task)
-            return self._build_tool_execution_result(
-                status="error",
-                tool_name=tool_name,
-                call_id=call_id,
-                error=str(error),
-            )
-
-        error_builder = build_error_result if callable(build_error_result) else _default_error_result
-
-        max_workers = self._resolve_parallel_workers(len(tasks))
-        if max_workers <= 1 or len(tasks) == 1:
-            ordered = []
-            for index, task in enumerate(tasks):
-                try:
-                    ordered.append(run_task(task))
-                except Exception as e:
-                    ordered.append(error_builder(task, e, index))
-            return ordered
-
-        ordered_results = [None] * len(tasks)
-        # Each tool owns a resumable ToolTask and its reporting interval. A
-        # second batch deadline would discard task IDs and misreport running work.
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_index = {
-                executor.submit(run_task, task): index
-                for index, task in enumerate(tasks)
-            }
-            for future in as_completed(future_to_index):
-                index = future_to_index[future]
-                try:
-                    ordered_results[index] = future.result()
-                except Exception as e:
-                    ordered_results[index] = error_builder(tasks[index], e, index)
-
-        for index, result in enumerate(ordered_results):
-            if result is None:
-                ordered_results[index] = error_builder(
-                    tasks[index],
-                    RuntimeError("Tool worker returned no result."),
-                    index,
-                )
-        return ordered_results
+    def _execute_tasks_parallel_ordered(self, tasks, run_task, build_error_result=None, task_to_meta=None):
+        return _execute_tasks_parallel_ordered_rw(
+            self, tasks, run_task, build_error_result=build_error_result, task_to_meta=task_to_meta,
+        )
 
     def _build_tool_execution_result(self, status, tool_name=None, call_id=None, error=None):
         payload = {"status": status}

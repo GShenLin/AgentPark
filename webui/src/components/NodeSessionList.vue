@@ -12,6 +12,7 @@ const emit = defineEmits<{
   select: [id: string]
   move: [id: string, anchor: string, position: 'before' | 'after']
   rename: [id: string]; editTitle: [title: string]; saveTitle: []; cancelRename: []
+  contextmenu: [event: MouseEvent, session: NodeSession]
 }>()
 const renameInputs = ref<InstanceType<typeof FormTextInput>[]>([])
 watch(() => props.editor?.id, async (id) => {
@@ -64,6 +65,7 @@ function step(index: number, direction: -1 | 1) {
       <NodeSessionListItem v-else :session="row" :selected="row.id === selectedId" :renamable="canRename && !disabled"
         :draggable="!readOnly && !disabled && rows.length > 1" :class="marker?.id === row.id ? marker.position : undefined"
         @select="emit('select', row.id)" @rename="emit('rename', row.id)"
+        @contextmenu="emit('contextmenu', $event, row)"
         @dragstart="start($event, row.id)" @dragover="over($event, row.id)" @drop.stop="drop($event, row.id)" @dragend="reset"
         @keydown.alt.up.prevent="step(index, -1)" @keydown.alt.down.prevent="step(index, 1)" />
     </template>

@@ -16,31 +16,26 @@ from .tool_execution_result import attach_memory_persistence_warning as _attach_
 from .tool_result_processing import process_tool_result, process_tool_result_outcome
 from .tool_image_artifacts import materialize_tool_images
 from .tool_timeout_config import resolve_tool_timeout_seconds, ToolTimeoutConfigError
+from .tool_rw_lock import ConcurrencyMode, acquire_reserved_rw_ticket, resolve_tool_concurrency_mode
+from .subagent_tracker import tool_call_id_scope
+from src.permissions.pre_tool_use import run_pre_tool_use_for_call
 from src.runtime_cancellation import (
-    CancellationRequested,
-    cancel_source_from_agent,
-    combine_cancel_sources,
-    is_cancel_requested,
-    raise_if_cancel_requested,
-    tool_call_cancellation_scope,
+    CancellationRequested, cancel_source_from_agent, combine_cancel_sources,
+    is_cancel_requested, raise_if_cancel_requested, tool_call_cancellation_scope,
 )
 from src.remote_workspace import dispatch_remote_workspace_tool
 
 
 class BaseTool:
     _TOOL_FUNCTION_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
-    _PREFLIGHT_TOOL_NAMES = {
-        "read_file",
-        "rg_search_text",
-        "rg_list_files",
-        "execute_console_command",
-    }
+    _PREFLIGHT_TOOL_NAMES = {"read_file", "rg_search_text", "rg_list_files", "execute_console_command"}
 
     def __init__(self, agent, *, prompt_overrides=None):
         self.agent = agent
         self.prompt_overrides = dict(load_toolset_config()["tool_prompts"] if prompt_overrides is None else prompt_overrides)
         self.tool_declarations = []
         self.function_map = {}
+        self.tool_concurrency_modes: dict[str, ConcurrencyMode] = {}
         self.deferred_declarations = {}
         self._prepare_hooks = []
         from .tool_arg_validation import ToolRetryTracker
@@ -67,6 +62,10 @@ class BaseTool:
                 if self._extract_tool_function_name(declaration) == "switch_execution_device":
                     from src.remote_workspace.device_state import device_state
                     device_state(self.agent)
+            if tool_name == "subagent_tools":
+                from .subagent_tools import inject_subagent_roles_into_declarations
+                self.add_prepare_hook(inject_subagent_roles_into_declarations)
+                self.tool_declarations = inject_subagent_roles_into_declarations(self.agent, self.tool_declarations)
 
         except ImportError as e:
             raise ToolLoadError(f"Error loading tool module {tool_name}: {e}") from e
@@ -91,6 +90,7 @@ class BaseTool:
         if existing_func is None:
             self.tool_declarations.append(apply_tool_prompt(declaration, self.prompt_overrides))
         self.function_map[func_name] = func
+        self.tool_concurrency_modes[func_name] = resolve_tool_concurrency_mode(func, func_name, declaration=declaration)
 
     def register_deferred_tool(self, declaration, func):
         if not isinstance(declaration, dict) or not callable(func):
@@ -103,7 +103,13 @@ class BaseTool:
         applied = apply_tool_prompt(declaration, self.prompt_overrides)
         self.deferred_declarations[func_name] = applied
         self.function_map[func_name] = func
+        self.tool_concurrency_modes[func_name] = resolve_tool_concurrency_mode(func, func_name, declaration=declaration)
         return applied
+
+    def get_tool_concurrency_mode(self, tool_name: str) -> ConcurrencyMode:
+        if tool_name in self.tool_concurrency_modes:
+            return self.tool_concurrency_modes[tool_name]
+        return resolve_tool_concurrency_mode(self.function_map.get(tool_name), tool_name)
 
     def promote_deferred_tools(self, names) -> list[str]:
         existing = {self._extract_tool_function_name(d) for d in self.tool_declarations}
@@ -227,43 +233,41 @@ class BaseTool:
             if callable(checkpoint):
                 checkpoint(call)
             emit_tool_event(event_callback, build_tool_call_start(call))
-            with tool_call_cancellation_scope(combined_cancel_source):
+            with tool_call_cancellation_scope(combined_cancel_source), tool_call_id_scope(call.call_id):
                 host = getattr(self.agent, "_agentpark_host", None)
-                if host is not None and host.authorize_tool_call(call, self.function_map.get(call.name)) is not True:
+                effective_call, pre_result = run_pre_tool_use_for_call(
+                    self.agent, host, call,
+                    tool_declarations=self.tool_declarations, deferred_declarations=self.deferred_declarations,
+                )
+                if pre_result is not None:
+                    tool_result = pre_result
+                elif host is not None and host.authorize_tool_call(effective_call, self.function_map.get(effective_call.name)) is not True:
                     tool_result = build_error_result(
-                        "permission_denied", tool_name=call.name, error="Tool call denied by the client.",
+                        "permission_denied", tool_name=effective_call.name, error="Tool call denied by the client.",
+                        result={"status": "permission_denied", "declined": True, "declined_by": "user", "reason": "Tool call denied by the client."},
                     )
+                elif effective_call.name in TASK_CONTROL_TOOLS:
+                    tool_result = self.execute_tool_result(effective_call.name, effective_call.arguments)
                 else:
-                    tool_result = self.execute_tool_result(call.name, call.arguments)
-            if (
-                tool_result.status == "stopped"
-                and is_cancel_requested(call_cancel_event)
-                and not is_cancel_requested(node_cancel_source)
-            ):
+                    try:
+                        with acquire_reserved_rw_ticket(combined_cancel_source):
+                            tool_result = self.execute_tool_result(effective_call.name, effective_call.arguments)
+                    except CancellationRequested as exc:
+                        tool_result = build_error_result("stopped", tool_name=effective_call.name, error=str(exc))
+            if tool_result.status == "stopped" and is_cancel_requested(call_cancel_event) and not is_cancel_requested(node_cancel_source):
                 tool_result = build_user_stopped_result(tool_name=call.name)
             processed = process_tool_result_outcome(tool_result.model_output())
-            materialized = materialize_tool_images(
-                self.agent,
-                tool_name=call.name,
-                call_id=call.call_id,
-                outcome=processed,
-            )
+            materialized = materialize_tool_images(self.agent, tool_name=call.name, call_id=call.call_id, outcome=processed)
             cleaned_result = materialized.cleaned_result
-            status = tool_result.status
-            error = tool_result.error
+            status, error = tool_result.status, tool_result.error
             finish_checkpoint = getattr(self.agent, "_record_tool_call_finished", None)
             if callable(finish_checkpoint) and status != "running":
                 finish_checkpoint(call, status=status, error=error)
             event_feedback = emit_tool_event(
                 event_callback,
                 build_tool_call_end(
-                    call,
-                    status=status,
-                    duration_ms=elapsed_ms(started_at),
-                    error=error,
-                    result=cleaned_result,
-                    diagnostics=materialized.diagnostics,
-                    tool_images=materialized.tool_images,
+                    call, status=status, duration_ms=elapsed_ms(started_at), error=error,
+                    result=cleaned_result, diagnostics=materialized.diagnostics, tool_images=materialized.tool_images,
                 ),
             )
             cleaned_result = _attach_memory_persistence_warning(cleaned_result, event_feedback)
@@ -274,33 +278,24 @@ class BaseTool:
 
                 def completed(final_result):
                     final = process_tool_result_outcome(final_result.model_output())
-                    final_materialized = materialize_tool_images(
-                        self.agent,
-                        tool_name=call.name,
-                        call_id=call.call_id,
-                        outcome=final,
-                    )
+                    final_mat = materialize_tool_images(self.agent, tool_name=call.name, call_id=call.call_id, outcome=final)
                     if callable(finish_checkpoint):
                         finish_checkpoint(call, status=final_result.status, error=final_result.error)
                     emit_tool_event(event_callback, build_tool_call_end(
                         call, status=final_result.status, duration_ms=elapsed_ms(started_at),
-                        error=final_result.error, result=final_materialized.cleaned_result,
-                        diagnostics=final_materialized.diagnostics,
-                        tool_images=final_materialized.tool_images,
+                        error=final_result.error, result=final_mat.cleaned_result,
+                        diagnostics=final_mat.diagnostics, tool_images=final_mat.tool_images,
                     ))
 
                 task.on_completed(completed)
             return ToolCallExecution(
-                func_name=call.name,
-                call_id=call.call_id,
-                cleaned_result=model_output,
-                images=materialized.images,
-                status=status,
-                error=error,
-                diagnostics=materialized.diagnostics,
+                func_name=call.name, call_id=call.call_id, cleaned_result=model_output,
+                images=materialized.images, status=status, error=error, diagnostics=materialized.diagnostics,
             )
         finally:
             self._end_tool_call_cancellation(call.call_id, call_cancel_event)
+
+    execute_tool_call._acquires_reserved_rw_ticket = True
 
     def _begin_tool_call_cancellation(self, call_id):
         callback = getattr(self.agent, "_agentpark_begin_tool_call_cancellation", None)
@@ -374,12 +369,8 @@ class BaseTool:
             "4) Do not deliver the final result in this phase.\n\n"
             f"Task: {task}\n"
         )
-        if strict:
-            return (
-                "You did not call any tools as required. You must call at least one tool before outputting the JSON.\n\n"
-                + base
-            )
-        return base
+        prefix = "You did not call any tools as required. You must call at least one tool before outputting the JSON.\n\n" if strict else ""
+        return prefix + base
 
     def add_prepare_hook(self, hook) -> None:
         if callable(hook) and hook not in self._prepare_hooks:

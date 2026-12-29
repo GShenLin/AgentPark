@@ -13,16 +13,35 @@ from .contracts import PeerCall, WireRequest, WireResponse
 
 MAX_MESSAGE = 8 * 1024 * 1024
 CHUNK_SIZE = 16000
+DEFAULT_MAX_CONCURRENT_TASKS = 64
+DEFAULT_MAX_PENDING_REQUESTS = 64
+MAX_CONCURRENCY_LIMIT = 256
+BACKPRESSURE_HIGH_WATERMARK_BYTES = 256000
 LOGGER = logging.getLogger(__name__)
 _REQUEST_TASK: ContextVar[asyncio.Task | None] = ContextVar("peer_request_task", default=None)
+
+
+def _validate_concurrency_limit(value: int, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_CONCURRENCY_LIMIT:
+        raise ValueError(f"{field_name} must be an integer in [1, {MAX_CONCURRENCY_LIMIT}].")
+    return value
 
 
 class PeerChannel:
     """Bounded ordered RPC; disconnects fail pending calls instead of retrying mutations."""
 
-    def __init__(self, channel, dispatch: Callable[[PeerCall], Awaitable[dict]]):
+    def __init__(
+        self,
+        channel,
+        dispatch: Callable[[PeerCall], Awaitable[dict]],
+        *,
+        max_concurrent_tasks: int = DEFAULT_MAX_CONCURRENT_TASKS,
+        max_pending_requests: int = DEFAULT_MAX_PENDING_REQUESTS,
+    ):
         self.channel = channel
         self.dispatch = dispatch
+        self.max_concurrent_tasks = _validate_concurrency_limit(max_concurrent_tasks, "max_concurrent_tasks")
+        self.max_pending_requests = _validate_concurrency_limit(max_pending_requests, "max_pending_requests")
         self.pending: dict[str, asyncio.Future] = {}
         self.tasks: set[asyncio.Task] = set()
         self.ready = asyncio.Event()
@@ -42,15 +61,29 @@ class PeerChannel:
             raise ValueError("Peer response exceeds 8 MiB; request a smaller history window.")
         async with self.write_lock:
             payload = struct.pack("!I", len(body)) + body
-            for offset in range(0, len(payload), CHUNK_SIZE):
-                async with asyncio.timeout(10):
-                    while self.channel.bufferedAmount > 256000:
-                        if self.closed:
-                            raise ConnectionError("Peer disconnected; delivery may be unknown.")
-                        await asyncio.sleep(0.01)
-                if self.closed or self.channel.readyState != "open":
-                    raise ConnectionError("Peer data channel is not open.")
-                self.channel.send(payload[offset:offset + CHUNK_SIZE])
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 60.0
+            wrote_partial = False
+            try:
+                for offset in range(0, len(payload), CHUNK_SIZE):
+                    remaining = min(10.0, deadline - loop.time())
+                    if remaining <= 0:
+                        raise TimeoutError("Peer data channel write timed out under backpressure.")
+                    async with asyncio.timeout(remaining):
+                        while self.channel.bufferedAmount > BACKPRESSURE_HIGH_WATERMARK_BYTES:
+                            if self.closed:
+                                raise ConnectionError("Peer disconnected; delivery may be unknown.")
+                            await asyncio.sleep(0.01)
+                    if self.closed or self.channel.readyState != "open":
+                        raise ConnectionError("Peer data channel is not open.")
+                    self.channel.send(payload[offset:offset + CHUNK_SIZE])
+                    wrote_partial = True
+            except BaseException:
+                if wrote_partial:
+                    # Partial frame already hit the ordered stream; close to prevent framing corruption.
+                    self.channel.close()
+                    self.close()
+                raise
 
     def receive(self, data) -> None:
         try:
@@ -78,7 +111,7 @@ class PeerChannel:
                         future.set_result(response)
                 else:
                     request = WireRequest.model_validate(body)
-                    if len(self.tasks) >= 8:
+                    if len(self.tasks) >= self.max_concurrent_tasks:
                         raise ValueError("Too many concurrent peer requests.")
                     task = asyncio.create_task(self.handle(request))
                     self.tasks.add(task)
@@ -116,7 +149,7 @@ class PeerChannel:
         if self.closed:
             raise ConnectionError("Peer disconnected.")
         await asyncio.wait_for(self.ready.wait(), 30)
-        if len(self.pending) >= 8:
+        if len(self.pending) >= self.max_pending_requests:
             raise RuntimeError("Too many concurrent outgoing peer requests.")
         request_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()

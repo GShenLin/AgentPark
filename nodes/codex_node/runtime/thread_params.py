@@ -51,7 +51,7 @@ def build_thread_start_params(
     if isolated_dynamic_tools:
         if resume_thread_id:
             raise ValueError("isolated_dynamic_tools cannot be used with thread/resume.")
-        if not base_instructions or not developer_instructions:
+        if not str(base_instructions or "").strip() or not str(developer_instructions or "").strip():
             raise ValueError("isolated_dynamic_tools requires explicit base_instructions and developer_instructions.")
         if ephemeral is False:
             raise ValueError("isolated_dynamic_tools requires ephemeral=True.")
@@ -60,7 +60,7 @@ def build_thread_start_params(
         config_overrides["model_reasoning_effort"] = reasoning_effort
     if reasoning_summary:
         config_overrides["model_reasoning_summary"] = reasoning_summary
-    config_overrides["web_search"] = web_search
+    config_overrides["web_search"] = "disabled" if isolated_dynamic_tools else web_search
     if mcp_servers and not isolated_dynamic_tools:
         for server_name, server_cfg in mcp_servers.items():
             config_overrides[f"mcp_servers.{server_name}"] = server_cfg
@@ -81,6 +81,7 @@ def build_thread_start_params(
         if disable_implicit_project_trust:
             params["disableImplicitProjectTrust"] = True
         if isolated_dynamic_tools:
+            params["disableImplicitProjectTrust"] = True
             params["isolatedDynamicTools"] = True
             params["ephemeral"] = True
             params["environments"] = []

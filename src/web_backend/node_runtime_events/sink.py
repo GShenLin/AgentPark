@@ -133,6 +133,8 @@ class NodeRuntimeEventSink:
             return handle_tool_call_event(self, normalized, str(normalized.get("type") or event_type))
         if event_type == "server_tool_activity":
             return handle_server_tool_activity(self, normalize_runtime_event(event))
+        if event_type == "subagent_activity":
+            return self._handle_subagent_activity(event)
         if event_type == "plan_update":
             return self._handle_plan_update(event)
         if event_type == "response_refusal":
@@ -326,6 +328,25 @@ class NodeRuntimeEventSink:
             )
         if callable(self.publish_live_event):
             self.publish_live_event(self.graph_id, self.node_id, "response_refusal", event, trace_id=self.trace_id)
+
+    def _handle_subagent_activity(self, event: dict) -> None:
+        sid = str(event.get("subagent_id") or "").strip() or "subagent"
+        agent_status = str(event.get("agent_status") or "running").strip().lower() or "running"
+        label = str(event.get("role") or event.get("role_name") or sid).strip() or sid
+        block = {
+            "id": f"subagent:{sid}",
+            "type": "subagent_activity",
+            "label": label,
+            "status": "in_progress" if agent_status in {"queued", "running"} else agent_status,
+            "details": dict(event),
+        }
+        if self.response_id:
+            block["response_id"] = self.response_id
+        if callable(self.update_live_activity):
+            self.update_live_activity(self.graph_id, self.node_id, block, trace_id=self.trace_id, event=event)
+        append_node_runtime_event_record(self, "subagent_activity", dict(event))
+        if callable(self.publish_live_event):
+            self.publish_live_event(self.graph_id, self.node_id, "subagent_activity", dict(event), trace_id=self.trace_id)
 
     def _node_runtime_events_path(self) -> str:
         return node_runtime_events_path(self)
