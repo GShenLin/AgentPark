@@ -16,9 +16,46 @@ from src.public_gateway.peer import ModelRequest, PeerModelGateway
 from src.public_gateway.service import PublicGatewayService
 from src.web_backend.peer_api import PeerApiDomain
 from tests.test_peer_egress import _coordinator
+from tests.test_public_gateway_realtime import ANSWER, FRAME, ITEM_ID, OFFER, gateway as voice_gateway
 
 
-def test_model_protocol_only_has_two_operations():
+def test_peer_voice_call_screen_and_end(tmp_path, voice_gateway):
+    pytest.importorskip("aiortc")
+    g = voice_gateway
+
+    async def run():
+        a = PeerNetworkService(tmp_path / "caller", None)
+        b = PeerNetworkService(tmp_path / "host", None)
+        b.model_gateway = PeerModelGateway(b, g.service)
+        app = FastAPI()
+        register_installed_plugin_apis(app, plugin_root=str(Path(__file__).parents[1] / "plugins" / "peer-model"),
+                                      runtime_root=str(tmp_path), resource_root=str(tmp_path),
+                                      core=SimpleNamespace(peer_api=SimpleNamespace(service=a)))
+        url = "/api/peer-model/" + b.identity.peer_id + "/v1/realtime"
+        async with _coordinator(a, b), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8788",
+            headers={"Authorization": "Bearer " + g.key["key"]},
+        ) as client:
+            assert (await client.post(url + "/calls", json={})).status_code == 400
+            answer = await client.post(url + "/calls", json=OFFER)
+            assert answer.status_code == 201 and answer.json()["sdp"] == ANSWER
+            assert len(g.sent) == 1
+            session = {"session_id": answer.json()["session_id"]}
+            other = g.store.create_key({"name": "another caller"})
+            denied = await client.post(url + "/end", json=session,
+                                       headers={"Authorization": "Bearer " + other["key"]})
+            assert denied.status_code == 404 and not g.closed.is_set()
+            frame = {**session, "frame": FRAME}
+            assert (await client.post(url + "/screen", json=frame)).json() == {"item_id": ITEM_ID}
+            assert (await client.post(url + "/end", json=session)).json() == {"closed": True}
+            assert g.closed.is_set()
+            assert (await client.post(url + "/screen", json=frame)).status_code == 404
+            assert (await client.post(url + "/unknown", json={})).status_code == 404
+
+    asyncio.run(run())
+
+
+def test_model_protocol_rejects_arbitrary_operations_and_invalid_frames():
     msg = dict(operation="models", size=0, authorization="Bearer local-key")
     for changes in (dict(operation="/api/system/restart"), dict(url="http://localhost"),
                     dict(size=2**31), dict(size=-1), dict(authorization="Bearer test\r\nX: b")):

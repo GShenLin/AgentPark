@@ -182,7 +182,9 @@ onBeforeUnmount(() => {
     <MobileUserInteractionDrawer v-if="isMobile" />
     <UserInteractionDialog v-else global />
     <WorkAlertToast :is-mobile="isMobile" />
-    <WorkspaceVoiceHost v-if="voice.sessions.length" />
+    <Teleport v-if="voice.sessions.length" :to="voice.panelTarget.value ?? 'body'" :disabled="!voice.panelTarget.value">
+      <WorkspaceVoiceHost />
+    </Teleport>
     <MemoryFilePreview v-if="filePreview.path.value" :preview="filePreview" />
   </div>
 </template>

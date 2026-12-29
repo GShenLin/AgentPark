@@ -929,7 +929,7 @@ const enUS: LocaleDefinition = {
     'provider.peerWaiting': 'Syncing paired devices…',
     'provider.peerEmpty': 'No devices yet. Pair one in Device Connections.',
     'provider.refreshDevices': 'Refresh devices',
-    'provider.peerKeyHint': 'Use the other device’s gateway key. Chat Completions only.',
+    'provider.peerKeyHint': 'Use the other device’s gateway key for Chat Completions and published realtime voice models.',
     'provider.customEndpointLabel': 'Name (optional)',
     'provider.customEndpointLabelPlaceholder': 'e.g. OpenRouter / Relay',
     'provider.customEndpointUrlRequired': 'Endpoint URL is required.',

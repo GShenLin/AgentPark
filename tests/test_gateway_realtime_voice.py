@@ -46,6 +46,8 @@ def test_chat_catalog_is_local_and_only_identifies_candidates(monkeypatch):
         "official": {"type": "openai", "authMode": "codex", "supportmode": ["chat"], "model": "text"},
     }
     monkeypatch.setattr(ConfigLoader, "_load_provider_document", lambda _: (None, None, providers))
+    # Keep the fixture independent of official accounts signed in on this workstation.
+    monkeypatch.setattr("src.config_loader.build_official_providers", lambda **kw: {})
     monkeypatch.setattr("src.config_loader.get_account", lambda *a, **kw: None)
     monkeypatch.setattr("src.config_loader.get_active_account_id", lambda *a, **kw: None)
     for source in (providers, ConfigLoader().get_provider_catalog()):

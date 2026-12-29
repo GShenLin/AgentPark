@@ -9,6 +9,7 @@ import { t } from '../i18n'
 import { createNodeSession } from '../nodeSessionsApi'
 import { supportsNodeSessions } from '../nodeSessionSupport'
 import { AgentBoardKey } from './agent-board/context'
+import WorkspaceSidePane from './WorkspaceSidePane.vue'
 import ActionButton from './ActionButton.vue'
 import ConversationHistoryFeed from './ConversationHistoryFeed.vue'
 import DangerButton from './DangerButton.vue'
@@ -19,13 +20,9 @@ import SelectionPromptEditor from './SelectionPromptEditor.vue'
 import {
   composeSelectionMessage,
   formatCodeQuoteLabel,
-  MAX_SIDE_CHAT_WIDTH,
-  MIN_SIDE_CHAT_WIDTH,
   NEW_SIDE_CHAT_SESSION,
   normalizeCodeExcerpt,
-  readSideChatWidth,
   saveSelectionSendPreference,
-  saveSideChatWidth,
   type SelectionCodeQuote,
   type SelectionQuoteKind,
   type SelectionSideChatRequest,
@@ -49,8 +46,6 @@ const { lastError } = useGlobalState()
 const report = (message: string) => { lastError.value = message }
 
 const openFlag = ref(true)
-const panelWidth = ref(readSideChatWidth())
-const resizing = ref(false)
 const pendingSelection = ref('')
 const pendingKind = ref<SelectionQuoteKind>('text')
 const pendingCode = ref<SelectionCodeQuote | undefined>(undefined)
@@ -226,57 +221,20 @@ function onFollowUpKeydown(event: KeyboardEvent) {
   void submitSend()
 }
 
-let dragStartX = 0
-let dragStartWidth = 0
-
-function onResizeMove(event: PointerEvent) {
-  const delta = dragStartX - event.clientX
-  panelWidth.value = Math.max(MIN_SIDE_CHAT_WIDTH, Math.min(MAX_SIDE_CHAT_WIDTH, dragStartWidth + delta))
-}
-
-function stopResize() {
-  if (!resizing.value) return
-  resizing.value = false
-  window.removeEventListener('pointermove', onResizeMove)
-  window.removeEventListener('pointerup', stopResize)
-  window.removeEventListener('pointercancel', stopResize)
-  saveSideChatWidth(panelWidth.value)
-}
-
-function startResize(event: PointerEvent) {
-  event.preventDefault()
-  resizing.value = true
-  dragStartX = event.clientX
-  dragStartWidth = panelWidth.value
-  window.addEventListener('pointermove', onResizeMove)
-  window.addEventListener('pointerup', stopResize)
-  window.addEventListener('pointercancel', stopResize)
-}
-
 onBeforeUnmount(() => {
   openFlag.value = false
   targets.cancelPending()
-  stopResize()
 })
 </script>
 
 <template>
-  <aside
+  <WorkspaceSidePane
     class="selection-side-chat chat-appearance"
-    :class="{ 'is-docked': docked, 'is-resizing': resizing }"
-    :style="{ width: `${panelWidth}px` }"
+    :class="{ 'is-docked': docked }"
+    storage-key="agentpark:selection-side-chat-width"
+    :resize-label="t('memory.selectionSend.resizePanel')"
     :aria-label="t('memory.selectionSend.panelTitle')"
-    @pointerdown.stop
-    @click.stop
   >
-    <div
-      class="side-chat-resize-handle"
-      role="separator"
-      aria-orientation="vertical"
-      :aria-label="t('memory.selectionSend.resizePanel')"
-      @pointerdown="startResize"
-    />
-
     <header class="side-chat-head">
       <div class="side-chat-title-group">
         <strong class="side-chat-title">{{ selectedAgent?.name || t('memory.selectionSend.panelTitle') }}</strong>
@@ -422,7 +380,7 @@ onBeforeUnmount(() => {
       @confirm="confirmSaveMessageDialog"
       @cancel="cancelSaveMessageDialog"
     />
-  </aside>
+  </WorkspaceSidePane>
 </template>
 
 <style scoped src="./selectionSideChat.css"></style>

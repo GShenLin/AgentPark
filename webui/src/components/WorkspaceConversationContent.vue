@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref } from 'vue'
+import VoicePanelOutlet from '../voice/VoicePanelOutlet.vue'
 import type { GraphInfo, GraphProfile } from '../api'
 import { useGlobalState } from '../composables/useGlobalState'
 import { useWorkAlertPresence } from '../workAlertNodeWindow'
@@ -79,6 +80,7 @@ useDesktopConversationLocation(() => !!props.skillSelectionEnabled && (!sessionT
         <NodeInputDock v-show="floating" ref="inputDock" :window-paste="floating" :skill-selection-enabled="skillSelectionEnabled" />
       </template>
     </div>
+    <VoicePanelOutlet v-if="floating" conversation />
   </div>
 </template>
 

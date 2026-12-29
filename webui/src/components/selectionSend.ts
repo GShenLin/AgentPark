@@ -66,10 +66,6 @@ export function isTouchInitiatedContextMenu(
 }
 
 const PREFERENCE_STORAGE_KEY = 'agentpark:selection-send-preference'
-const PANEL_WIDTH_STORAGE_KEY = 'agentpark:selection-side-chat-width'
-export const DEFAULT_SIDE_CHAT_WIDTH = 420
-export const MIN_SIDE_CHAT_WIDTH = 320
-export const MAX_SIDE_CHAT_WIDTH = 760
 
 function isInsideContainer(container: HTMLElement, node: Node | null): boolean {
   if (!node) return false
@@ -171,29 +167,6 @@ export function saveSelectionSendPreference(preference: SelectionSendPreference)
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(PREFERENCE_STORAGE_KEY, JSON.stringify(preference))
-  } catch {
-    // Storage is optional.
-  }
-}
-
-export function readSideChatWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_SIDE_CHAT_WIDTH
-  try {
-    const raw = Number(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY))
-    if (Number.isFinite(raw) && raw >= MIN_SIDE_CHAT_WIDTH && raw <= MAX_SIDE_CHAT_WIDTH) {
-      return Math.round(raw)
-    }
-  } catch {
-    // Storage is optional.
-  }
-  return DEFAULT_SIDE_CHAT_WIDTH
-}
-
-export function saveSideChatWidth(width: number) {
-  if (typeof window === 'undefined') return
-  try {
-    const clamped = Math.max(MIN_SIDE_CHAT_WIDTH, Math.min(MAX_SIDE_CHAT_WIDTH, Math.round(width)))
-    window.localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(clamped))
   } catch {
     // Storage is optional.
   }

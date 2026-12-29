@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import asdict
 from pathlib import Path
 
@@ -36,6 +37,7 @@ class PeerApiDomain:
     def __init__(self, core):
         self.core = core
         self._service: PeerNetworkService | None = None
+        self._gateway_lifetime = AsyncExitStack()
         self.board_dispatch = None
 
     @property
@@ -55,6 +57,9 @@ class PeerApiDomain:
 
     async def start(self) -> None:
         await asyncio.to_thread(workspace_accounts.ensure_device_account, self.device_name)
+        # The isolated peer ASGI application owns its own realtime call leases.
+        app = self.service.model_gateway.app
+        await self._gateway_lifetime.enter_async_context(app.router.lifespan_context(app))
         await self.service.start()
 
     @property
@@ -66,8 +71,11 @@ class PeerApiDomain:
         return self.service.store.settings.display_name
 
     async def close(self) -> None:
-        if self._service is not None:
-            await self._service.stop()
+        try:
+            if self._service is not None:
+                await self._service.stop()
+        finally:
+            await self._gateway_lifetime.aclose()
 
     @staticmethod
     def require_local(request: Request) -> None:

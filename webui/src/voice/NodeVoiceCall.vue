@@ -46,7 +46,7 @@ watch(room.active, value => { if (!value) { requestVersion++; picking.value = fa
     <div v-if="room.active.value" class="voice-toolbar">
       <strong>{{ room.opened.value ? `通话中 · ${room.connected.value} 个智能体已接通` : '正在打开麦克风…' }}</strong>
       <button type="button" :aria-pressed="room.muted.value" @click="room.toggleMute">{{ room.muted.value ? '打开麦克风' : '静音麦克风' }}</button>
-      <button type="button" @click="room.stop">全部挂断</button>
+      <button type="button" @click="room.stop">挂断本组</button>
     </div>
     <div v-else class="voice-toolbar"><strong>通话已结束</strong><button type="button" :disabled="pendingRecords.size > 0" @click="emit('dismiss')">关闭</button></div>
     <p v-if="room.error.value" role="alert">{{ room.error.value }}</p>
@@ -81,10 +81,10 @@ watch(room.active, value => { if (!value) { requestVersion++; picking.value = fa
   --voice-border: var(--theme-panel-node-side-editor-input-border, var(--border-medium));
   --voice-error: var(--ui-danger-text, var(--accent-red));
   color: var(--voice-foreground);
-  flex: 0 0 auto; min-width: 0; width: 100%; box-sizing: border-box; font-size: 13px; padding: 10px; margin-bottom: 8px; border: 1px solid var(--voice-border); border-radius: 12px; background: var(--voice-background); max-height: 38vh; overflow: auto; }
+  min-width: 0; width: 100%; box-sizing: border-box; font-size: 13px; padding: 10px; border-bottom: 1px solid var(--voice-border); background: var(--voice-background); }
 .voice-toolbar, .voice-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .voice-toolbar { margin-bottom: 8px; }
-.voice-participants { display: grid; gap: 8px; max-height: 25vh; overflow: auto; }
+.voice-participants { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .voice-add { margin-top: 8px; min-width: 40px; font-size: 20px; }
 .voice-picker { margin-top: 8px; padding: 10px; border: 1px solid var(--voice-border); border-radius: 8px; }
 .voice-choices { margin: 8px 0; max-height: 20vh; overflow: auto; }

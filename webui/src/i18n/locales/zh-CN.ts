@@ -929,7 +929,7 @@ const zhCN: LocaleDefinition = {
     'provider.peerWaiting': '正在同步互联设备…',
     'provider.peerEmpty': '暂无互联设备，请先在「设备互联」中配对',
     'provider.refreshDevices': '刷新设备列表',
-    'provider.peerKeyHint': '请使用对方的网关密钥，仅支持 Chat Completions。',
+    'provider.peerKeyHint': '请使用对方的网关密钥。支持 Chat Completions 和已开放的实时语音。',
     'provider.customEndpointLabel': '名称备注（选填）',
     'provider.customEndpointLabelPlaceholder': '例如 OpenRouter / 中转站',
     'provider.customEndpointUrlRequired': '接口网址不能为空。',

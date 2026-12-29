@@ -1,16 +1,4 @@
-.selection-side-chat {
-  position: relative;
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 320px;
-  max-width: min(760px, 60vw);
-  border-left: 1px solid var(--border-light);
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  overflow: hidden;
-}
+.selection-side-chat { min-width: 320px; }
 
 .selection-side-chat.is-docked {
   position: fixed;
@@ -19,25 +7,6 @@
   bottom: 0;
   z-index: 520;
   box-shadow: var(--ui-dialog-shadow);
-}
-
-.selection-side-chat.is-resizing {
-  user-select: none;
-}
-
-.side-chat-resize-handle {
-  position: absolute;
-  top: 0;
-  left: -3px;
-  bottom: 0;
-  width: 7px;
-  cursor: col-resize;
-  z-index: 4;
-}
-
-.side-chat-resize-handle:hover,
-.selection-side-chat.is-resizing .side-chat-resize-handle {
-  background: rgba(59, 130, 246, 0.25);
 }
 
 .side-chat-head {

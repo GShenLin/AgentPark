@@ -161,6 +161,18 @@ def get_api_routes(context):
     async def chat(peer_id: str, request: Request):
         return await relay(context.core.peer_api.service, peer_id, request, "chat")
 
+    async def realtime_calls(peer_id: str, request: Request):
+        return await relay(context.core.peer_api.service, peer_id, request, "realtime_calls")
+
+    async def realtime_screen(peer_id: str, request: Request):
+        return await relay(context.core.peer_api.service, peer_id, request, "realtime_screen")
+
+    async def realtime_end(peer_id: str, request: Request):
+        return await relay(context.core.peer_api.service, peer_id, request, "realtime_end")
+
     return [{"method": "get", "path": "/api/peer-model/devices", "handler": devices},
             {"method": "get", "path": PREFIX + "/models", "handler": models},
-            {"method": "post", "path": PREFIX + "/chat/completions", "handler": chat}]
+            {"method": "post", "path": PREFIX + "/chat/completions", "handler": chat},
+            {"method": "post", "path": PREFIX + "/realtime/calls", "handler": realtime_calls},
+            {"method": "post", "path": PREFIX + "/realtime/screen", "handler": realtime_screen},
+            {"method": "post", "path": PREFIX + "/realtime/end", "handler": realtime_end}]

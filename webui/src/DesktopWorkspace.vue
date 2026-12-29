@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import VoicePanelOutlet from './voice/VoicePanelOutlet.vue'
 import { getActiveApiBase, listProviders, type GraphInfo, type WorkspaceBootstrap } from './api'
 import { useGlobalState } from './composables/useGlobalState'
 import { useCatalogRefresh } from './composables/useCatalogChanges'
@@ -309,6 +310,7 @@ onBeforeUnmount(() => {
         </ConversationWindow>
       </div>
       <SelectionSideChatPanel v-if="selectionSideChat" class="desktop-side-chat" :request="selectionSideChat" @close="selectionSideChat = null" />
+      <VoicePanelOutlet />
     </div>
     <ProjectCreateDialog v-if="projectFormOpen" :key="projectFormExistingId || 'new'" :busy="creatingProject" :error="projectCreateStatus"
       :project-name="projectFormExistingId ? currentGraphName || projectFormExistingId : undefined" :initial-folder="currentGraphWorkingPath"

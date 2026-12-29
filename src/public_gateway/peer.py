@@ -14,13 +14,19 @@ from src.peer_network.egress_contract import OPEN_SECONDS, TUNNEL_CAPACITY, TUNN
 from .routes import register_public_gateway_routes
 
 LOG = logging.getLogger(__name__)
-OPERATIONS = {"models": ("GET", "/v1/models"), "chat": ("POST", "/v1/chat/completions")}
+OPERATIONS = {
+    "models": ("GET", "/v1/models"),
+    "chat": ("POST", "/v1/chat/completions"),
+    "realtime_calls": ("POST", "/v1/realtime/calls"),
+    "realtime_screen": ("POST", "/v1/realtime/screen"),
+    "realtime_end": ("POST", "/v1/realtime/end"),
+}
 HEARTBEAT_SECONDS = 12
 
 
 class ModelRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
-    operation: Literal["models", "chat"]
+    operation: Literal["models", "chat", "realtime_calls", "realtime_screen", "realtime_end"]
     authorization: str = Field(pattern=r"^Bearer [!-~]+$", max_length=1024, repr=False)
     size: int = Field(ge=0, le=32 * 1024 * 1024)
 

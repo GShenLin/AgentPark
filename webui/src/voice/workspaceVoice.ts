@@ -1,4 +1,4 @@
-import { inject, ref, shallowReactive, type InjectionKey } from 'vue'
+import { computed, inject, ref, shallowReactive, type InjectionKey } from 'vue'
 import { createVoiceRoom } from './useVoiceRoom'
 import { createVoiceComposers } from './voiceComposer'
 
@@ -14,6 +14,8 @@ export type WorkspaceVoiceSession = {
 export function createWorkspaceVoice() {
   const sessions = shallowReactive<WorkspaceVoiceSession[]>([])
   const expanded = ref(false)
+  const outlets = shallowReactive<HTMLElement[]>([])
+  const panelTarget = computed(() => outlets[outlets.length - 1])
   const composers = createVoiceComposers()
   let sequence = 0
 
@@ -45,7 +47,7 @@ export function createWorkspaceVoice() {
     sessions.splice(index, 1)
   }
   function stopAll() { for (const session of sessions) session.room.stop() }
-  return { sessions, expanded, composers, status, start, hangup, dismiss, stopAll }
+  return { sessions, expanded, outlets, panelTarget, composers, status, start, hangup, dismiss, stopAll }
 }
 
 export type WorkspaceVoice = ReturnType<typeof createWorkspaceVoice>

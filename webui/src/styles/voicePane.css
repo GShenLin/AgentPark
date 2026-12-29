@@ -1,0 +1,34 @@
+/* The main desktop outlet lives next to Ask AI. A standalone window owns its own row. */
+.desktop-workspace > .content > .voice-panel-outlet > .workspace-voice {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius);
+  box-shadow: var(--desktop-workspace-panel-shadow);
+}
+
+.app-shell:has(> .node-window-workspace):has(> .workspace-voice) {
+  flex-direction: row;
+}
+.app-shell:has(> .workspace-voice) > .node-window-workspace {
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 760px) {
+  .app-shell:has(> .workspace-voice) > .workspace-voice.workspace-side-pane {
+    order: -1;
+    width: 100% !important;
+    max-width: none;
+    border-left: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+  .app-shell:has(> .workspace-voice) > .workspace-voice:not(.is-collapsed) {
+    flex: 1;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .app-shell:has(> .node-window-workspace):has(> .workspace-voice) { flex-direction: column; }
+  .app-shell:has(> .workspace-voice:not(.is-collapsed)) > :is(.node-window-workspace, .mobile-shell) {
+    display: none;
+  }
+  .app-shell:has(> .workspace-voice.is-collapsed) > .node-window-workspace { min-height: 0; height: auto; }
+  .workspace-voice .pane-resize-handle { display: none; }
+}
