@@ -5,10 +5,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-GitDiffScope = Literal["unstaged", "staged", "untracked"]
+GitDiffScope = Literal["unstaged", "staged", "untracked", "commit"]
 GitActionName = Literal[
     "status",
     "diff",
+    "history",
+    "commit_detail",
+    "commit_diff",
     "stage",
     "unstage",
     "discard",
@@ -113,11 +116,64 @@ class GitCommandResponse(BaseModel):
     status: GitStatusResponse | None = None
 
 
+class GitCommitRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    kind: Literal["head", "branch", "remote", "tag"]
+
+
+class GitHistoryCommit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hash: str
+    short_hash: str
+    parents: list[str] = Field(default_factory=list)
+    subject: str
+    author_name: str = ""
+    author_email: str = ""
+    authored_at: str = ""
+    refs: list[GitCommitRef] = Field(default_factory=list)
+    is_head: bool = False
+
+
+class GitHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    commits: list[GitHistoryCommit] = Field(default_factory=list)
+    has_more: bool = False
+
+
+class GitCommitFileEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    original_path: str | None = None
+    status: str
+
+
+class GitCommitDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hash: str
+    short_hash: str
+    parents: list[str] = Field(default_factory=list)
+    subject: str
+    body: str = ""
+    author_name: str = ""
+    author_email: str = ""
+    authored_at: str = ""
+    refs: list[GitCommitRef] = Field(default_factory=list)
+    is_head: bool = False
+    files: list[GitCommitFileEntry] = Field(default_factory=list)
+
+
 class GitOperationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: GitActionName
     path: str = ""
+    original_path: str = ""
     paths: list[str] = Field(default_factory=list)
     scope: GitDiffScope = "unstaged"
     all: bool = False
@@ -126,6 +182,9 @@ class GitOperationRequest(BaseModel):
     remote_url: str = ""
     content: str = ""
     expected_sha256: str = ""
+    commit: str = ""
+    limit: int = 80
+    skip: int = 0
 
 
 class GitRemoteEnvelope(BaseModel):

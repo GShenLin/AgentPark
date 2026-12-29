@@ -157,6 +157,54 @@ class NodeGitApi(HostBoundService):
         )
         return data
 
+    def get_node_git_history(
+        self,
+        node_id: str,
+        limit: int = Query(default=80, ge=1, le=200),
+        skip: int = Query(default=0, ge=0),
+        graph_id: str = "",
+        request: Request = None,
+    ):
+        data, _, _ = self._dispatch(
+            node_id,
+            graph_id,
+            request,
+            GitOperationRequest(action="history", limit=limit, skip=skip),
+        )
+        return data
+
+    def get_node_git_commit_detail(
+        self,
+        node_id: str,
+        commit: str = Query(...),
+        graph_id: str = "",
+        request: Request = None,
+    ):
+        data, _, _ = self._dispatch(
+            node_id,
+            graph_id,
+            request,
+            GitOperationRequest(action="commit_detail", commit=commit),
+        )
+        return data
+
+    def get_node_git_commit_diff(
+        self,
+        node_id: str,
+        commit: str = Query(...),
+        path: str = Query(...),
+        original_path: str = Query(default=""),
+        graph_id: str = "",
+        request: Request = None,
+    ):
+        data, _, _ = self._dispatch(
+            node_id,
+            graph_id,
+            request,
+            GitOperationRequest(action="commit_diff", commit=commit, path=path, original_path=original_path),
+        )
+        return data
+
     def read_node_git_file(
         self,
         node_id: str,

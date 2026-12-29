@@ -1,0 +1,315 @@
+.git-section-toggle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-top: 1px solid var(--border-light);
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-tertiary, rgba(148, 163, 184, 0.14)) 55%, var(--bg-secondary));
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-align: left;
+}
+
+.git-section-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover, rgba(148, 163, 184, 0.14));
+}
+
+.git-section-chevron {
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+}
+
+.git-section-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-changes-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 48%;
+}
+
+.git-changes-section.is-empty {
+  flex: 0 0 auto;
+}
+
+.git-changes-section.is-collapsed {
+  flex: 0 0 auto;
+}
+
+.git-changes-section > .git-section-toggle {
+  border-top: 0;
+}
+
+.git-history-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 52%;
+}
+
+.git-history-section.is-collapsed {
+  flex: 0 0 auto;
+}
+
+.git-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.git-history-error {
+  padding: 10px 12px;
+  color: var(--ui-danger-text, #fca5a5);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.git-history-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 42px;
+  padding-inline-end: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.git-history-row:hover {
+  background: var(--bg-hover, rgba(148, 163, 184, 0.1));
+}
+
+.git-history-row.is-selected {
+  background: color-mix(in srgb, var(--accent-blue, #3b82f6) 18%, transparent);
+}
+
+.git-history-svg {
+  flex: none;
+  display: block;
+}
+
+.git-history-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.git-history-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.git-history-subject {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.git-history-row.is-head .git-history-subject {
+  font-weight: 600;
+}
+
+.git-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.git-history-hash {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+.git-history-author {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-history-time {
+  flex: none;
+  opacity: 0.8;
+}
+
+.git-ref-pill {
+  flex: none;
+  max-width: 116px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 17px;
+  font-weight: 600;
+}
+
+.git-ref-pill.ref-head {
+  background: color-mix(in srgb, var(--accent-blue, #3b82f6) 24%, transparent);
+  color: var(--text-accent, #60a5fa);
+  border: 1px solid color-mix(in srgb, var(--accent-blue, #3b82f6) 45%, transparent);
+}
+
+.git-ref-pill.ref-branch {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.git-ref-pill.ref-remote {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c084fc;
+}
+
+.git-ref-pill.ref-tag {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.git-history-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 10px 12px;
+}
+
+.git-commit-header {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+}
+
+.git-commit-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.git-commit-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.git-commit-hash-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.git-commit-hash-btn:hover {
+  border-color: var(--accent-blue, #3b82f6);
+}
+
+.git-commit-subject {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.git-commit-body {
+  margin: 0;
+  max-height: 96px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.git-commit-submeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.git-commit-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 92px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.git-commit-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 8px 3px 5px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.git-commit-file-chip:hover {
+  background: var(--bg-hover, rgba(148, 163, 184, 0.12));
+}
+
+.git-commit-file-chip.is-selected {
+  border-color: var(--accent-blue, #3b82f6);
+  background: color-mix(in srgb, var(--accent-blue, #3b82f6) 18%, var(--bg-primary));
+}
+
+.git-commit-file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

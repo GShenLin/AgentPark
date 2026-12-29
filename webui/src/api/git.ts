@@ -1,6 +1,6 @@
 import { readActiveApiBase, requestApiJson } from './http'
 
-export type GitDiffScope = 'unstaged' | 'staged' | 'untracked'
+export type GitDiffScope = 'unstaged' | 'staged' | 'untracked' | 'commit'
 
 export type GitStatusEntry = {
   path: string
@@ -66,6 +66,48 @@ export type GitCommandResponse = {
   status?: GitStatusResponse | null
 }
 
+export type GitCommitRef = {
+  name: string
+  kind: 'head' | 'branch' | 'remote' | 'tag'
+}
+
+export type GitHistoryCommit = {
+  hash: string
+  short_hash: string
+  parents: string[]
+  subject: string
+  author_name: string
+  author_email: string
+  authored_at: string
+  refs: GitCommitRef[]
+  is_head: boolean
+}
+
+export type GitHistoryResponse = {
+  commits: GitHistoryCommit[]
+  has_more: boolean
+}
+
+export type GitCommitFileEntry = {
+  path: string
+  original_path?: string | null
+  status: string
+}
+
+export type GitCommitDetailResponse = {
+  hash: string
+  short_hash: string
+  parents: string[]
+  subject: string
+  body: string
+  author_name: string
+  author_email: string
+  authored_at: string
+  refs: GitCommitRef[]
+  is_head: boolean
+  files: GitCommitFileEntry[]
+}
+
 export type GitActionPayload = {
   action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url'
   path?: string
@@ -98,6 +140,50 @@ export async function getNodeGitDiff(
   scope: GitDiffScope,
 ): Promise<GitDiffResponse> {
   return requestApiJson(readActiveApiBase(), gitEndpoint(nodeId, 'diff', { graph_id: graphId, path, scope }))
+}
+
+export async function getNodeGitHistory(
+  nodeId: string,
+  graphId: string,
+  options?: { limit?: number; skip?: number },
+): Promise<GitHistoryResponse> {
+  return requestApiJson(
+    readActiveApiBase(),
+    gitEndpoint(nodeId, 'history', {
+      graph_id: graphId,
+      limit: String(options?.limit ?? 80),
+      skip: String(options?.skip ?? 0),
+    }),
+  )
+}
+
+export async function getNodeGitCommitDetail(
+  nodeId: string,
+  graphId: string,
+  commit: string,
+): Promise<GitCommitDetailResponse> {
+  return requestApiJson(
+    readActiveApiBase(),
+    gitEndpoint(nodeId, 'commit', { graph_id: graphId, commit }),
+  )
+}
+
+export async function getNodeGitCommitDiff(
+  nodeId: string,
+  graphId: string,
+  commit: string,
+  path: string,
+  originalPath = '',
+): Promise<GitDiffResponse> {
+  return requestApiJson(
+    readActiveApiBase(),
+    gitEndpoint(nodeId, 'commit-diff', {
+      graph_id: graphId,
+      commit,
+      path,
+      original_path: originalPath,
+    }),
+  )
 }
 
 export async function readNodeGitFile(

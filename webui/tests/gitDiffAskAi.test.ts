@@ -11,6 +11,7 @@ import { parseFilePatches } from '../src/utils/responseMetadataDiff'
 
 const getNodeGitStatusMock = vi.fn()
 const getNodeGitDiffMock = vi.fn()
+const getNodeGitHistoryMock = vi.fn()
 const readNodeGitFileMock = vi.fn()
 const emitGraphMock = vi.fn()
 const listGraphsMock = vi.fn()
@@ -25,6 +26,7 @@ vi.mock('../src/api/git', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api/git')>(),
   getNodeGitStatus: (...args: unknown[]) => getNodeGitStatusMock(...args),
   getNodeGitDiff: (...args: unknown[]) => getNodeGitDiffMock(...args),
+  getNodeGitHistory: (...args: unknown[]) => getNodeGitHistoryMock(...args),
   readNodeGitFile: (...args: unknown[]) => readNodeGitFileMock(...args),
 }))
 
@@ -99,6 +101,10 @@ beforeEach(() => {
     is_binary: false,
     truncated: false,
     editable: true,
+  })
+  getNodeGitHistoryMock.mockReset().mockResolvedValue({
+    commits: [],
+    has_more: false,
   })
   readNodeGitFileMock.mockReset().mockResolvedValue({
     path: 'Source/MyWidget.h',

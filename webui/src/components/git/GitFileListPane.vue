@@ -78,6 +78,7 @@ const orderedRows = computed<FileRowItem[]>(() => [
   ...untrackedRows.value,
 ])
 const fileGroupsRef = ref<HTMLElement | null>(null)
+const changesExpanded = ref(true)
 const hasUnstagedOrUntracked = computed(() => unstagedRows.value.length + untrackedRows.value.length > 0)
 const canCommit = computed(
   () => !props.busy && !props.committing && stagedRows.value.length > 0 && props.commitMessage.trim().length > 0,
@@ -287,7 +288,25 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <div ref="fileGroupsRef" class="git-file-groups" @keydown="onFileListKeydown">
+    <section
+      :class="[
+        'git-changes-section',
+        !changesExpanded && 'is-collapsed',
+        totalChanges === 0 && 'is-empty',
+      ]"
+    >
+      <button
+        type="button"
+        class="git-section-toggle"
+        :aria-expanded="changesExpanded"
+        @click="changesExpanded = !changesExpanded"
+      >
+        <span class="git-section-chevron">{{ changesExpanded ? '▾' : '▸' }}</span>
+        <span class="git-section-title">{{ t('git.changesSectionTitle') }}</span>
+        <span class="git-group-count">{{ totalChanges }}</span>
+      </button>
+
+      <div v-if="changesExpanded" ref="fileGroupsRef" class="git-file-groups" @keydown="onFileListKeydown">
       <div v-if="totalChanges === 0" class="git-empty-list">
         {{ t('git.cleanWorkingTree') }}
       </div>
@@ -419,7 +438,10 @@ onBeforeUnmount(() => {
           </span>
         </div>
       </section>
-    </div>
+      </div>
+    </section>
+
+    <slot name="history" />
 
     <Teleport to="body">
       <div

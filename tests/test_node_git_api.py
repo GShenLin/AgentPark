@@ -366,3 +366,89 @@ def test_set_remote_url_local_multi_remote_and_initial_remote(queue_app, tmp_pat
     assert added["remote_name"] == "origin"
     assert added["remote_url"] == str(bare)
     assert _git(fresh, "remote", "get-url", "origin").strip() == str(bare)
+
+
+def test_git_history_tree_commit_detail_and_diff(queue_app, tmp_path):
+    client, _, path = queue_app
+    repo, _ = _init_repo_with_remote(tmp_path)
+    default_branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+
+    # Create a feature branch, commit on both branches, tag, and merge to form a real graph
+    _git(repo, "checkout", "-b", "feat/history")
+    (repo / "feature.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-m", "add feature\n\nDetailed feature body.")
+    feat_sha = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "tag", "v1.0.0")
+
+    _git(repo, "checkout", default_branch)
+    (repo / "hello.txt").write_text("line1\nmain-change\n", encoding="utf-8")
+    _git(repo, "add", "hello.txt")
+    _git(repo, "commit", "-m", "main update")
+
+    _git(repo, "merge", "--no-ff", "feat/history", "-m", "merge feat/history")
+    merge_sha = _git(repo, "rev-parse", "HEAD").strip()
+
+    _configure(path, working_path=str(repo))
+
+    # Paginated history returns topological commit graph with refs & parents
+    page1 = client.get(f"{BASE_URL}/history", params={"graph_id": "work", "limit": 2, "skip": 0})
+    assert page1.status_code == 200, page1.text
+    data1 = page1.json()
+    assert data1["has_more"] is True
+    assert len(data1["commits"]) == 2
+    head_commit = data1["commits"][0]
+    assert head_commit["hash"] == merge_sha
+    assert head_commit["is_head"] is True
+    assert len(head_commit["parents"]) == 2
+    assert any(ref["kind"] == "head" and ref["name"] == default_branch for ref in head_commit["refs"])
+
+    page2 = client.get(f"{BASE_URL}/history", params={"graph_id": "work", "limit": 10, "skip": 2})
+    assert page2.status_code == 200, page2.text
+    data2 = page2.json()
+    assert data2["has_more"] is False
+    all_commits = data1["commits"] + data2["commits"]
+    by_hash = {item["hash"]: item for item in all_commits}
+    assert feat_sha in by_hash
+    feat_refs = {(ref["kind"], ref["name"]) for ref in by_hash[feat_sha]["refs"]}
+    assert ("branch", "feat/history") in feat_refs
+    assert ("tag", "v1.0.0") in feat_refs
+
+    # Commit detail includes body and changed files
+    detail_res = client.get(f"{BASE_URL}/commit", params={"graph_id": "work", "commit": feat_sha})
+    assert detail_res.status_code == 200, detail_res.text
+    detail = detail_res.json()
+    assert detail["subject"] == "add feature"
+    assert detail["body"] == "Detailed feature body."
+    assert detail["files"] == [{"path": "feature.py", "original_path": None, "status": "A"}]
+
+    # Commit file diff returns unified patch in read-only commit scope
+    diff_res = client.get(
+        f"{BASE_URL}/commit-diff",
+        params={"graph_id": "work", "commit": feat_sha, "path": "feature.py"},
+    )
+    assert diff_res.status_code == 200, diff_res.text
+    diff_data = diff_res.json()
+    assert diff_data["scope"] == "commit"
+    assert diff_data["editable"] is False
+    assert "+def greet():" in diff_data["patch"]
+
+    # Invalid commit hash and path traversal are rejected cleanly
+    assert client.get(f"{BASE_URL}/commit", params={"graph_id": "work", "commit": "--bad"}).status_code == 422
+    assert (
+        client.get(
+            f"{BASE_URL}/commit-diff",
+            params={"graph_id": "work", "commit": feat_sha, "path": "../escape.txt"},
+        ).status_code
+        == 422
+    )
+
+    # Fresh empty repo with no commits returns empty history instead of crashing
+    empty_repo = tmp_path / "empty-history"
+    empty_repo.mkdir()
+    _git(empty_repo, "init")
+    _configure(path, working_path=str(empty_repo))
+    empty_res = client.get(f"{BASE_URL}/history", params={"graph_id": "work"})
+    assert empty_res.status_code == 200, empty_res.text
+    assert empty_res.json() == {"commits": [], "has_more": False}
+

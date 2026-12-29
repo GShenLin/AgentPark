@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { GitHistoryCommit } from '../../api/git'
 import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
 import DangerButton from '../DangerButton.vue'
@@ -9,6 +10,7 @@ export type GitPendingConfirm =
   | { kind: 'pull' }
   | { kind: 'close-unsaved' }
   | { kind: 'switch-unsaved'; file: GitFileSelection }
+  | { kind: 'switch-commit-unsaved'; commit: GitHistoryCommit }
 
 defineProps<{
   pending: GitPendingConfirm
@@ -49,7 +51,7 @@ const emit = defineEmits<{
           <ActionButton variant="primary" compact @click="emit('confirm')">{{ t('git.pull') }}</ActionButton>
         </div>
       </template>
-      <template v-else-if="pending.kind === 'switch-unsaved'">
+      <template v-else-if="pending.kind === 'switch-unsaved' || pending.kind === 'switch-commit-unsaved'">
         <h3>{{ t('git.confirmSwitchUnsavedTitle') }}</h3>
         <p>{{ t('git.confirmSwitchUnsavedBody') }}</p>
         <div class="git-confirm-actions">

@@ -5,6 +5,7 @@ import {
   getNodeGitStatus,
   runNodeGitAction,
   type GitDiffResponse,
+  type GitHistoryCommit,
   type GitStatusResponse,
 } from '../../api/git'
 import { appErrorMessage } from '../../appErrorMessage'
@@ -12,11 +13,14 @@ import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
 import DialogCloseButton from '../DialogCloseButton.vue'
 import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from '../selectionSend'
+import GitCommitDetailPane from './GitCommitDetailPane.vue'
 import GitConfirmOverlay, { type GitPendingConfirm } from './GitConfirmOverlay.vue'
 import GitDiffEditorPane from './GitDiffEditorPane.vue'
 import GitFileListPane from './GitFileListPane.vue'
+import GitHistoryPane from './GitHistoryPane.vue'
 import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
 import type { GitFileSelection } from './types'
+import { useGitHistory } from './useGitHistory'
 
 const SelectionSideChatPanel = defineAsyncComponent(() => import('../SelectionSideChatPanel.vue'))
 
@@ -49,12 +53,19 @@ const diffEditorRef = ref<InstanceType<typeof GitDiffEditorPane> | null>(null)
 const pendingConfirm = ref<GitPendingConfirm | null>(null)
 const remoteUrlDialogOpen = ref(false)
 const remoteUrlError = ref('')
+const historyExpanded = ref(true)
 const sideChatRequest = ref<SelectionSideChatRequest | null>(null)
 let sideChatNonce = 0
 
 provide(SelectionSideChatOpenKey, request => {
   sideChatRequest.value = { ...request, nonce: ++sideChatNonce }
 })
+
+const history = useGitHistory({
+  nodeId: () => props.nodeId,
+  graphId: () => props.graphId,
+})
+const inspectingCommit = computed(() => Boolean(history.selectedCommitHash.value))
 
 let diffRequestVersion = 0
 
@@ -116,9 +127,11 @@ async function loadStatus(options?: { keepFeedback?: boolean }) {
         diffData.value = null
         diffError.value = ''
       }
+      void history.loadHistory()
     } else {
       selectedFile.value = null
       diffData.value = null
+      history.resetHistory()
     }
   } catch (error) {
     errorMessage.value = appErrorMessage(error, t('git.loadStatusFailed'))
@@ -145,21 +158,48 @@ async function loadDiff(file: GitFileSelection) {
 }
 
 function selectFileImmediate(file: GitFileSelection) {
+  history.clearSelectedCommit()
   selectedFile.value = file
   mobilePane.value = 'diff'
   void loadDiff(file)
 }
 
 function handleSelectFile(file: GitFileSelection) {
-  if (selectedFile.value?.path === file.path && selectedFile.value?.scope === file.scope) {
+  if (!inspectingCommit.value && selectedFile.value?.path === file.path && selectedFile.value?.scope === file.scope) {
     mobilePane.value = 'diff'
     return
   }
-  if (diffEditorRef.value?.hasUnsavedChanges()) {
+  if (!inspectingCommit.value && diffEditorRef.value?.hasUnsavedChanges()) {
     pendingConfirm.value = { kind: 'switch-unsaved', file }
     return
   }
   selectFileImmediate(file)
+}
+
+function selectCommitImmediate(commit: GitHistoryCommit) {
+  mobilePane.value = 'diff'
+  void history.selectCommit(commit)
+}
+
+function handleSelectCommit(commit: GitHistoryCommit) {
+  if (history.selectedCommitHash.value === commit.hash) {
+    mobilePane.value = 'diff'
+    return
+  }
+  if (!inspectingCommit.value && diffEditorRef.value?.hasUnsavedChanges()) {
+    pendingConfirm.value = { kind: 'switch-commit-unsaved', commit }
+    return
+  }
+  selectCommitImmediate(commit)
+}
+
+function returnToWorkingTree() {
+  history.clearSelectedCommit()
+  if (!selectedFile.value && status.value?.is_repo) {
+    const fallback = pickFallbackSelection(status.value)
+    selectedFile.value = fallback
+    if (fallback) void loadDiff(fallback)
+  }
 }
 
 async function applyAction(
@@ -185,6 +225,9 @@ async function applyAction(
       else {
         diffData.value = null
         diffError.value = ''
+      }
+      if (action === 'commit' || action === 'fetch' || action === 'pull' || action === 'push') {
+        void history.loadHistory()
       }
     } else {
       await loadStatus({ keepFeedback: true })
@@ -263,6 +306,8 @@ async function confirmPendingAction() {
     emit('close')
   } else if (pending.kind === 'switch-unsaved') {
     selectFileImmediate(pending.file)
+  } else if (pending.kind === 'switch-commit-unsaved') {
+    selectCommitImmediate(pending.commit)
   }
 }
 
@@ -274,6 +319,11 @@ function onFileSaved() {
 
 function onPathCopied() {
   feedbackMessage.value = t('git.pathCopied')
+  feedbackOutput.value = ''
+}
+
+function onCommitHashCopied() {
+  feedbackMessage.value = t('git.commitHashCopied')
   feedbackOutput.value = ''
 }
 
@@ -325,6 +375,7 @@ function onKeydown(event: KeyboardEvent) {
     if (
       remoteUrlDialogOpen.value
       || pendingConfirm.value
+      || inspectingCommit.value
       || fileListRef.value?.hasContextMenu()
       || diffEditorRef.value?.isEditingInline()
       || isEditableElement(event.target)
@@ -343,6 +394,7 @@ watch(() => [props.nodeId, props.graphId], () => {
   remoteUrlDialogOpen.value = false
   remoteUrlError.value = ''
   sideChatRequest.value = null
+  history.resetHistory()
   void loadStatus()
 })
 
@@ -454,7 +506,7 @@ onBeforeUnmount(() => {
           <GitFileListPane
             ref="fileListRef"
             :entries="status.entries"
-            :selected="selectedFile"
+            :selected="inspectingCommit ? null : selectedFile"
             :busy="actionBusy"
             :commit-message="commitMessage"
             :committing="activeAction === 'commit'"
@@ -467,8 +519,36 @@ onBeforeUnmount(() => {
             @discard="requestDiscard"
             @commit="applyAction('commit', { message: commitMessage })"
             @copied="onPathCopied"
+          >
+            <template #history>
+              <GitHistoryPane
+                :commits="history.commits.value"
+                :selected-hash="history.selectedCommitHash.value"
+                :loading="history.loadingHistory.value"
+                :loading-more="history.loadingMoreHistory.value"
+                :has-more="history.hasMore.value"
+                :error="history.historyError.value"
+                :expanded="historyExpanded"
+                @toggle="historyExpanded = !historyExpanded"
+                @select="handleSelectCommit"
+                @load-more="history.loadMoreHistory()"
+              />
+            </template>
+          </GitFileListPane>
+          <GitCommitDetailPane
+            v-if="inspectingCommit"
+            :node-id="nodeId"
+            :graph-id="graphId"
+            :detail="history.commitDetail.value"
+            :loading="history.loadingCommitDetail.value"
+            :error="history.commitDetailError.value"
+            :can-return-to-working-tree="totalChangedCount > 0"
+            @back-to-files="mobilePane = 'files'"
+            @return-working-tree="returnToWorkingTree"
+            @hash-copied="onCommitHashCopied"
           />
           <GitDiffEditorPane
+            v-else
             ref="diffEditorRef"
             :node-id="nodeId"
             :graph-id="graphId"
@@ -512,3 +592,4 @@ onBeforeUnmount(() => {
 </template>
 
 <style src="./nodeGitDialog.css"></style>
+<style src="./gitHistory.css"></style>

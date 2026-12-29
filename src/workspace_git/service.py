@@ -16,6 +16,7 @@ from .contracts import (
     GitWorkspaceError,
 )
 from .files import get_diff, read_repo_file, write_repo_file
+from .history import get_commit_detail, get_commit_file_diff, get_history
 from .paths import require_repo_root, resolve_git_dir, resolve_repo_root, validate_repo_relative_path
 from .runner import repo_operation_lock, run_git, run_git_network, run_git_raw
 from .status_parser import parse_porcelain_v2_z
@@ -34,6 +35,12 @@ def execute_git_operation(workspace_path: str | Path, request: GitOperationReque
         return get_status(root).model_dump()
     if action == "diff":
         return get_diff(root, request.path, request.scope).model_dump()
+    if action == "history":
+        return get_history(root, limit=request.limit, skip=request.skip).model_dump()
+    if action == "commit_detail":
+        return get_commit_detail(root, request.commit).model_dump()
+    if action == "commit_diff":
+        return get_commit_file_diff(root, request.commit, request.path, request.original_path).model_dump()
     if action == "stage":
         return stage_files(root, request.paths, all_files=request.all).model_dump()
     if action == "unstage":
