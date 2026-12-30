@@ -156,6 +156,23 @@ def extract_mcp_capabilities(protocol_version: int, capabilities: dict[str, Any]
     return {"stdio": True, "http": False, "sse": False}
 
 
+def supports_session_list(protocol_version: int, capabilities: dict[str, Any] | None) -> bool:
+    if protocol_version >= ACP_PROTOCOL_V2:
+        return True
+    caps = capabilities if isinstance(capabilities, dict) else {}
+    sessions = caps.get("sessionCapabilities")
+    return isinstance(sessions, dict) and "list" in sessions
+
+
+def supports_session_fork(protocol_version: int, capabilities: dict[str, Any] | None) -> bool:
+    caps = capabilities if isinstance(capabilities, dict) else {}
+    if protocol_version >= ACP_PROTOCOL_V2:
+        session = caps.get("session")
+        return isinstance(session, dict) and session.get("fork") is not None and session.get("fork") is not False
+    sessions = caps.get("sessionCapabilities")
+    return isinstance(sessions, dict) and "fork" in sessions
+
+
 def supports_session_resume(protocol_version: int, capabilities: dict[str, Any] | None) -> bool:
     if protocol_version >= ACP_PROTOCOL_V2:
         return True
@@ -187,6 +204,16 @@ def supports_steering_meta(initialize_response: dict[str, Any]) -> bool:
         return False
     steering = meta.get("steering")
     return isinstance(steering, dict) and steering.get("supported") is True
+
+
+def supports_session_read_meta(initialize_response: dict[str, Any]) -> bool:
+    if not isinstance(initialize_response, dict):
+        return False
+    meta = initialize_response.get("_meta")
+    if not isinstance(meta, dict):
+        return False
+    session_read = meta.get("sessionRead")
+    return isinstance(session_read, dict) and session_read.get("supported") is True
 
 
 def normalize_initialize_response(response: dict[str, Any]) -> AcpNegotiatedProtocol:

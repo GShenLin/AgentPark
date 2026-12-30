@@ -91,8 +91,7 @@ const { text, attachments: files, skills, sending, submit, ready: draftReady,
 const attachments = useMessageAttachments({ text, attachments: files,
   context: () => props.session.id, onError: report })
 const isAcpNode = computed(() => nodeType.value === 'acp_agent_node')
-const showCliSessionPicker = computed(() => props.active
-  && (!!cliSessionState.value?.supported || (cliSessionsEnabled.value && cliSessionLoading.value)))
+const showCliSessionPicker = computed(() => props.active && !!cliSessionState.value?.supported)
 const cliSessionLabel = computed(() => cliSessionState.value?.session_label
   || (nodeType.value === 'codex_node' ? 'Codex' : 'CLI'))
 const showComposer = computed(() => props.active && !props.session.archived)

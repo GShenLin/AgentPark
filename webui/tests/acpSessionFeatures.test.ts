@@ -86,6 +86,11 @@ describe('ACP session features', () => {
     expect(chatSource).not.toContain('AcpSessionControlsBar')
   })
 
+  it('only renders CliSessionPicker after supported session state is confirmed', () => {
+    const chatSource = readFileSync(new URL('../src/components/NodeSessionChat.vue', import.meta.url), 'utf8')
+    expect(chatSource).toContain('const showCliSessionPicker = computed(() => props.active && !!cliSessionState.value?.supported)')
+  })
+
   it('renders ACP plan entries cleanly in LiveActivityBlocks', () => {
     const { mk, renderer, walk, textContent } = makeTestRenderer()
     const root = mk('root')
