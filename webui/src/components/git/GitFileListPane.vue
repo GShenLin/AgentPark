@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { GitDiffScope, GitStatusEntry, ResolvedVcsProvider } from '../../api/git'
-import { copyText } from '../../clipboard'
 import { useTouchLongPress } from '../../composables/useTouchLongPress'
 import { t } from '../../i18n'
 import ActionButton from '../ActionButton.vue'
-import DangerButton from '../DangerButton.vue'
+import GitFileContextMenu, { type GitContextMenuFileItem } from './GitFileContextMenu.vue'
+import type { GitCopyKind, GitIgnoreRequest } from './gitFileActions'
 import {
   clampNumber,
   DEFAULT_CHANGES_RATIO,
@@ -20,6 +20,7 @@ import type { GitFileSelection } from './types'
 
 const props = defineProps<{
   vcs?: ResolvedVcsProvider
+  repoRoot?: string
   entries: GitStatusEntry[]
   selected: GitFileSelection | null
   busy: boolean
@@ -31,20 +32,19 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'update:commitMessage', value: string): void
   (event: 'select', file: GitFileSelection): void
+  (event: 'edit', file: GitFileSelection): void
   (event: 'stage', paths: string[]): void
   (event: 'stage-all'): void
   (event: 'unstage', paths: string[]): void
   (event: 'unstage-all'): void
+  (event: 'ignore', request: GitIgnoreRequest): void
+  (event: 'untrack', file: GitFileSelection): void
   (event: 'discard', file: GitFileSelection): void
   (event: 'commit'): void
-  (event: 'copied'): void
+  (event: 'copied', kind: GitCopyKind): void
 }>()
 
-type FileRowItem = GitFileSelection & {
-  key: string
-  fileName: string
-  dirPath: string
-}
+type FileRowItem = GitContextMenuFileItem
 
 function splitPath(relPath: string) {
   const idx = relPath.lastIndexOf('/')
@@ -152,13 +152,7 @@ const canCommit = computed(
 const contextMenu = ref<{ x: number; y: number; item: FileRowItem } | null>(null)
 
 function openContextMenuAt(x: number, y: number, item: FileRowItem) {
-  const maxX = Math.max(12, window.innerWidth - 210)
-  const maxY = Math.max(12, window.innerHeight - 190)
-  contextMenu.value = {
-    x: Math.min(Math.max(12, x), maxX),
-    y: Math.min(Math.max(12, y), maxY),
-    item,
-  }
+  contextMenu.value = { x, y, item }
 }
 
 function onRowContextMenu(event: MouseEvent, item: FileRowItem) {
@@ -170,7 +164,7 @@ function onRowMoreClick(event: MouseEvent, item: FileRowItem) {
   event.stopPropagation()
   const target = event.currentTarget as HTMLElement | null
   const rect = target?.getBoundingClientRect()
-  if (rect) openContextMenuAt(rect.left - 140, rect.bottom + 4, item)
+  if (rect) openContextMenuAt(rect.left - 180, rect.bottom + 4, item)
   else openContextMenuAt(event.clientX, event.clientY, item)
 }
 
@@ -252,37 +246,6 @@ function statusClass(code: string) {
   if (code === 'U') return 'status-conflict'
   if (code === 'R' || code === 'C') return 'status-renamed'
   return 'status-modified'
-}
-
-async function copyRelPath(item: FileRowItem) {
-  closeContextMenu()
-  try {
-    await copyText(item.path)
-    emit('copied')
-  } catch {
-    // Clipboard errors are non-fatal.
-  }
-}
-
-function triggerMenuStage(item: FileRowItem) {
-  closeContextMenu()
-  emit('stage', [item.path])
-}
-
-function triggerMenuUnstage(item: FileRowItem) {
-  closeContextMenu()
-  emit('unstage', [item.path])
-}
-
-function triggerMenuDiscard(item: FileRowItem) {
-  closeContextMenu()
-  emit('discard', {
-    path: item.path,
-    scope: item.scope,
-    statusCode: item.statusCode,
-    originalPath: item.originalPath,
-    conflicted: item.conflicted,
-  })
 }
 
 function onCommitKeydown(event: KeyboardEvent) {
@@ -539,41 +502,23 @@ onBeforeUnmount(() => {
       <slot name="history" />
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="contextMenu"
-        class="git-file-context-menu"
-        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-        @pointerdown.stop
-        @contextmenu.prevent
-      >
-        <ActionButton
-          v-if="contextMenu.item.scope !== 'staged'"
-          variant="menu"
-          :disabled="busy"
-          @click="triggerMenuStage(contextMenu.item)"
-        >
-          {{ isGit ? t('git.stage') : t('git.addToVcs') }}
-        </ActionButton>
-        <ActionButton
-          v-else-if="isGit"
-          variant="menu"
-          :disabled="busy"
-          @click="triggerMenuUnstage(contextMenu.item)"
-        >
-          {{ t('git.unstage') }}
-        </ActionButton>
-        <ActionButton variant="menu" @click="copyRelPath(contextMenu.item)">
-          {{ t('git.copyPath') }}
-        </ActionButton>
-        <DangerButton
-          variant="menu"
-          :disabled="busy"
-          @click="triggerMenuDiscard(contextMenu.item)"
-        >
-          {{ contextMenu.item.scope === 'untracked' ? t('git.deleteUntracked') : t('git.discardChanges') }}
-        </DangerButton>
-      </div>
-    </Teleport>
+    <GitFileContextMenu
+      v-if="contextMenu"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :item="contextMenu.item"
+      :vcs="vcs ?? 'git'"
+      :busy="busy"
+      :repo-root="repoRoot ?? ''"
+      :entries="entries"
+      @close="closeContextMenu"
+      @stage="emit('stage', $event)"
+      @unstage="emit('unstage', $event)"
+      @edit="emit('edit', $event)"
+      @ignore="emit('ignore', $event)"
+      @untrack="emit('untrack', $event)"
+      @discard="emit('discard', $event)"
+      @copied="emit('copied', $event)"
+    />
   </aside>
 </template>

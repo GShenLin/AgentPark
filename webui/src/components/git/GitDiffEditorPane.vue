@@ -271,6 +271,7 @@ function resolveContextMenuTarget(event: MouseEvent, container: HTMLElement) {
 defineExpose({
   hasUnsavedChanges: () => isDirty.value,
   isEditingInline: () => activeEditLine.value !== null,
+  openFullEditMode,
 })
 </script>
 

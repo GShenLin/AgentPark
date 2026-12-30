@@ -22,7 +22,7 @@ from src.workspace_git import (
     execute_git_operation,
     unwrap_git_envelope,
 )
-from src.workspace_git.contracts import GitDiffScope, PerforceConnectionConfig, VcsProvider
+from src.workspace_git.contracts import GitDiffScope, GitIgnoreTarget, PerforceConnectionConfig, VcsProvider
 
 from .service_host import HostBoundService
 from .shared import _read_json_dict, _write_json_dict
@@ -49,6 +49,7 @@ class GitActionBody(BaseModel):
     path: str = ""
     paths: list[str] = Field(default_factory=list)
     scope: GitDiffScope = "unstaged"
+    ignore_target: GitIgnoreTarget = "file"
     all: bool = False
     message: str = ""
     remote_name: str = ""
@@ -323,7 +324,18 @@ class NodeGitApi(HostBoundService):
                 "status": status,
             }
 
-        allowed = {"stage", "unstage", "discard", "commit", "fetch", "pull", "push", "set_remote_url"}
+        allowed = {
+            "stage",
+            "unstage",
+            "discard",
+            "ignore",
+            "untrack",
+            "commit",
+            "fetch",
+            "pull",
+            "push",
+            "set_remote_url",
+        }
         if body.action not in allowed:
             raise HTTPException(422, f"Unsupported VCS action: {body.action}")
         git_request = GitOperationRequest(
@@ -332,6 +344,7 @@ class NodeGitApi(HostBoundService):
             path=body.path,
             paths=body.paths,
             scope=body.scope,
+            ignore_target=body.ignore_target,
             all=body.all,
             message=body.message,
             remote_name=body.remote_name,

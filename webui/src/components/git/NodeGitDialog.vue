@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
   getNodeGitDiff,
   getNodeGitStatus,
@@ -23,6 +23,7 @@ import GitFileListPane from './GitFileListPane.vue'
 import GitHistoryPane from './GitHistoryPane.vue'
 import GitP4ConfigOverlay from './GitP4ConfigOverlay.vue'
 import GitRemoteUrlOverlay from './GitRemoteUrlOverlay.vue'
+import type { GitCopyKind, GitIgnoreRequest } from './gitFileActions'
 import {
   clampNumber,
   DEFAULT_SIDEBAR_WIDTH,
@@ -275,11 +276,20 @@ async function loadDiff(file: GitFileSelection, vcsOverride?: ResolvedVcsProvide
   }
 }
 
-function selectFileImmediate(file: GitFileSelection) {
+async function selectFileImmediate(file: GitFileSelection, options?: { openEdit?: boolean }) {
   history.clearSelectedCommit()
   selectedFile.value = file
   mobilePane.value = 'diff'
-  void loadDiff(file)
+  await loadDiff(file)
+  if (
+    options?.openEdit
+    && selectedFile.value?.path === file.path
+    && selectedFile.value?.scope === file.scope
+    && diffData.value?.editable
+  ) {
+    await nextTick()
+    void diffEditorRef.value?.openFullEditMode()
+  }
 }
 
 function handleSelectFile(file: GitFileSelection) {
@@ -291,7 +301,20 @@ function handleSelectFile(file: GitFileSelection) {
     pendingConfirm.value = { kind: 'switch-unsaved', file }
     return
   }
-  selectFileImmediate(file)
+  void selectFileImmediate(file)
+}
+
+function handleEditFile(file: GitFileSelection) {
+  if (!inspectingCommit.value && selectedFile.value?.path === file.path && selectedFile.value?.scope === file.scope) {
+    mobilePane.value = 'diff'
+    if (diffData.value?.editable) void diffEditorRef.value?.openFullEditMode()
+    return
+  }
+  if (!inspectingCommit.value && diffEditorRef.value?.hasUnsavedChanges()) {
+    pendingConfirm.value = { kind: 'switch-unsaved', file, openEdit: true }
+    return
+  }
+  void selectFileImmediate(file, { openEdit: true })
 }
 
 function selectCommitImmediate(commit: GitHistoryCommit) {
@@ -347,7 +370,7 @@ function vcsOptionLabel(vcs: ResolvedVcsProvider): string {
 }
 
 async function applyAction(
-  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push',
+  action: 'stage' | 'unstage' | 'discard' | 'ignore' | 'untrack' | 'commit' | 'fetch' | 'pull' | 'push',
   payload: Record<string, unknown> = {},
 ) {
   if (actionBusy.value) return
@@ -390,6 +413,14 @@ async function applyAction(
 
 function requestDiscard(file: GitFileSelection) {
   pendingConfirm.value = { kind: 'discard', file }
+}
+
+function requestUntrack(file: GitFileSelection) {
+  pendingConfirm.value = { kind: 'untrack', file }
+}
+
+function handleIgnore(request: GitIgnoreRequest) {
+  void applyAction('ignore', { path: request.path, ignore_target: request.target })
 }
 
 function requestPull() {
@@ -501,12 +532,14 @@ async function confirmPendingAction() {
   pendingConfirm.value = null
   if (pending.kind === 'discard') {
     await applyAction('discard', { path: pending.file.path, scope: pending.file.scope })
+  } else if (pending.kind === 'untrack') {
+    await applyAction('untrack', { path: pending.file.path })
   } else if (pending.kind === 'pull') {
     await applyAction('pull')
   } else if (pending.kind === 'close-unsaved') {
     emit('close')
   } else if (pending.kind === 'switch-unsaved') {
-    selectFileImmediate(pending.file)
+    void selectFileImmediate(pending.file, { openEdit: pending.openEdit })
   } else if (pending.kind === 'switch-commit-unsaved') {
     selectCommitImmediate(pending.commit)
   } else if (pending.kind === 'switch-vcs-unsaved') {
@@ -520,8 +553,10 @@ function onFileSaved() {
   void loadStatus({ keepFeedback: true })
 }
 
-function onPathCopied() {
-  feedbackMessage.value = t('git.pathCopied')
+function onPathCopied(kind: GitCopyKind = 'relative') {
+  if (kind === 'full') feedbackMessage.value = t('git.fullPathCopied')
+  else if (kind === 'name') feedbackMessage.value = t('git.fileNameCopied')
+  else feedbackMessage.value = t('git.pathCopied')
   feedbackOutput.value = ''
 }
 
@@ -757,6 +792,7 @@ onBeforeUnmount(() => {
           <GitFileListPane
             ref="fileListRef"
             :vcs="activeVcs"
+            :repo-root="status.repo_root || status.workspace_path"
             :entries="status.entries"
             :selected="inspectingCommit ? null : selectedFile"
             :busy="actionBusy"
@@ -765,10 +801,13 @@ onBeforeUnmount(() => {
             :history-expanded="historyExpanded"
             @update:commit-message="commitMessage = $event"
             @select="handleSelectFile"
+            @edit="handleEditFile"
             @stage="applyAction('stage', { paths: $event })"
             @stage-all="applyAction('stage', { all: true })"
             @unstage="applyAction('unstage', { paths: $event })"
             @unstage-all="applyAction('unstage', { all: true })"
+            @ignore="handleIgnore"
+            @untrack="requestUntrack"
             @discard="requestDiscard"
             @commit="applyAction('commit', { message: commitMessage })"
             @copied="onPathCopied"

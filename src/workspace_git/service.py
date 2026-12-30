@@ -17,6 +17,14 @@ from .contracts import (
 )
 from .files import get_diff, read_repo_file, write_repo_file
 from .history import get_commit_detail, get_commit_file_diff, get_history
+from .ignore import (
+    ignore_git_path,
+    ignore_perforce_path,
+    ignore_svn_path,
+    untrack_git_file,
+    untrack_perforce_file,
+    untrack_svn_file,
+)
 from .paths import require_repo_root, resolve_git_dir, resolve_repo_root, validate_repo_relative_path
 from .perforce_service import (
     get_perforce_commit_detail,
@@ -76,6 +84,10 @@ def _execute_svn_operation(root: Path, request: GitOperationRequest) -> dict[str
         return svn_add_files(root, request.paths, all_files=request.all).model_dump()
     if action == "discard":
         return svn_revert_file(root, request.path, request.scope).model_dump()
+    if action == "ignore":
+        return ignore_svn_path(root, request.path, request.ignore_target).model_dump()
+    if action == "untrack":
+        return untrack_svn_file(root, request.path).model_dump()
     if action == "commit":
         return svn_commit_changes(root, request.message).model_dump()
     if action == "pull":
@@ -104,6 +116,10 @@ def _execute_perforce_operation(root: Path, request: GitOperationRequest) -> dic
         return perforce_stage_files(root, request.paths, all_files=request.all, p4_config=cfg).model_dump()
     if action == "discard":
         return perforce_revert_file(root, request.path, request.scope, cfg).model_dump()
+    if action == "ignore":
+        return ignore_perforce_path(root, request.path, request.ignore_target, cfg).model_dump()
+    if action == "untrack":
+        return untrack_perforce_file(root, request.path, cfg).model_dump()
     if action == "commit":
         return perforce_submit_changes(root, request.message, cfg).model_dump()
     if action == "pull":
@@ -143,6 +159,12 @@ def execute_git_operation(workspace_path: str | Path, request: GitOperationReque
         return _attach_vcs_meta(unstage_files(root, request.paths, all_files=request.all).model_dump(), vcs, available)
     if action == "discard":
         return _attach_vcs_meta(discard_file(root, request.path, request.scope).model_dump(), vcs, available)
+    if action == "ignore":
+        return _attach_vcs_meta(
+            ignore_git_path(root, request.path, request.ignore_target).model_dump(), vcs, available
+        )
+    if action == "untrack":
+        return _attach_vcs_meta(untrack_git_file(root, request.path).model_dump(), vcs, available)
     if action == "commit":
         return _attach_vcs_meta(commit_changes(root, request.message).model_dump(), vcs, available)
     if action == "fetch":

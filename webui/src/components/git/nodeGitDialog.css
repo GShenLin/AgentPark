@@ -363,7 +363,10 @@
 .git-file-context-menu {
   position: fixed;
   z-index: 1400;
-  min-width: 170px;
+  min-width: 215px;
+  max-width: min(310px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   display: grid;
   gap: 2px;
   padding: 6px;
@@ -371,6 +374,29 @@
   border-radius: 9px;
   background: var(--ui-dialog-background, var(--bg-secondary));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.git-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle, var(--border-light));
+}
+
+.git-menu-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.git-menu-hint {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .git-main-pane {

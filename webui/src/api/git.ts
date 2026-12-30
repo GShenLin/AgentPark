@@ -3,6 +3,7 @@ import { readActiveApiBase, requestApiJson } from './http'
 export type VcsProvider = 'auto' | 'git' | 'svn' | 'perforce'
 export type ResolvedVcsProvider = 'git' | 'svn' | 'perforce'
 export type GitDiffScope = 'unstaged' | 'staged' | 'untracked' | 'commit'
+export type GitIgnoreTarget = 'file' | 'folder' | 'extension'
 
 export type PerforceConnectionConfig = {
   p4port: string
@@ -122,11 +123,12 @@ export type GitCommitDetailResponse = {
 }
 
 export type GitActionPayload = {
-  action: 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url' | 'set_p4_config'
+  action: 'stage' | 'unstage' | 'discard' | 'ignore' | 'untrack' | 'commit' | 'fetch' | 'pull' | 'push' | 'set_remote_url' | 'set_p4_config'
   vcs?: VcsProvider
   path?: string
   paths?: string[]
   scope?: GitDiffScope
+  ignore_target?: GitIgnoreTarget
   all?: boolean
   message?: string
   remote_name?: string

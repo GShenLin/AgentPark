@@ -7,9 +7,10 @@ import type { GitFileSelection } from './types'
 
 export type GitPendingConfirm =
   | { kind: 'discard'; file: GitFileSelection }
+  | { kind: 'untrack'; file: GitFileSelection }
   | { kind: 'pull' }
   | { kind: 'close-unsaved' }
-  | { kind: 'switch-unsaved'; file: GitFileSelection }
+  | { kind: 'switch-unsaved'; file: GitFileSelection; openEdit?: boolean }
   | { kind: 'switch-commit-unsaved'; commit: GitHistoryCommit }
   | { kind: 'switch-vcs-unsaved'; vcs: ResolvedVcsProvider }
 
@@ -42,6 +43,15 @@ const emit = defineEmits<{
           <DangerButton compact @click="emit('confirm')">
             {{ pending.file.scope === 'untracked' ? t('git.deleteUntracked') : t('git.discardChanges') }}
           </DangerButton>
+        </div>
+      </template>
+      <template v-else-if="pending.kind === 'untrack'">
+        <h3>{{ t('git.confirmUntrackTitle') }}</h3>
+        <p>{{ t('git.confirmUntrackBody', { path: pending.file.path }) }}</p>
+        <p v-if="isWorking" class="git-confirm-warn">{{ t('git.confirmWorkingExtra') }}</p>
+        <div class="git-confirm-actions">
+          <ActionButton compact @click="emit('cancel')">{{ t('common.cancel') }}</ActionButton>
+          <DangerButton compact @click="emit('confirm')">{{ t('git.stopTrackingKeepLocal') }}</DangerButton>
         </div>
       </template>
       <template v-else-if="pending.kind === 'pull'">

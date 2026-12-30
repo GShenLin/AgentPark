@@ -306,3 +306,161 @@ def test_perforce_api_p4_config_persistence_and_operations(queue_app, tmp_path, 
         ).status_code
         == 200
     )
+
+
+def test_svn_ignore_and_untrack_actions(queue_app, tmp_path, monkeypatch):
+    import src.workspace_git.ignore as ignore_mod
+    import src.workspace_git.svn_service as svn_mod
+
+    client, _, path = queue_app
+    ws = tmp_path / "svn-ignore-wc"
+    ws.mkdir()
+    (ws / ".svn").mkdir()
+    (ws / "assets").mkdir()
+    (ws / "assets" / "preview.png").write_bytes(b"png")
+    (ws / "tracked.txt").write_text("hello\n", encoding="utf-8")
+    _configure(path, working_path=str(ws))
+
+    props: dict[tuple[str, str], str] = {}
+    recorded: list[list[str]] = []
+
+    def fake_run(exe, cwd, args, **kwargs):
+        assert exe == "svn"
+        recorded.append(args)
+        if args[:2] == ["info", "--xml"]:
+            xml = (
+                f'<?xml version="1.0"?><info><entry path="." revision="5">'
+                f"<url>https://svn.example.com/repo/trunk</url>"
+                f"<relative-url>^/trunk</relative-url>"
+                f"<repository><root>https://svn.example.com/repo</root></repository>"
+                f"<wc-info><wcroot-abspath>{ws}</wcroot-abspath></wc-info>"
+                f"</entry></info>"
+            )
+            return VcsCommandOutput(0, xml, "")
+        if args[0] == "info":
+            return VcsCommandOutput(0, "Path: assets\n", "")
+        if args[:2] == ["status", "--xml"]:
+            xml = (
+                '<?xml version="1.0"?><status><target path=".">'
+                '<entry path="tracked.txt"><wc-status item="modified" props="none"/></entry>'
+                '<entry path="assets/preview.png"><wc-status item="unversioned" props="none"/></entry>'
+                "</target></status>"
+            )
+            return VcsCommandOutput(0, xml, "")
+        if args[0] == "propget":
+            prop_name = args[1]
+            target_dir = args[-1]
+            return VcsCommandOutput(0, props.get((prop_name, target_dir), ""), "")
+        if args[0] == "propset":
+            prop_name = args[1]
+            file_idx = args.index("-F") + 1
+            target_dir = args[-1]
+            props[(prop_name, target_dir)] = Path(args[file_idx]).read_text(encoding="utf-8")
+            return VcsCommandOutput(0, f"property '{prop_name}' set on '{target_dir}'\n", "")
+        if args[0] in {"delete", "revert"}:
+            return VcsCommandOutput(0, "ok\n", "")
+        raise AssertionError(f"Unexpected svn args: {args}")
+
+    monkeypatch.setattr(svn_mod, "_svn_available", lambda: True)
+    monkeypatch.setattr(svn_mod, "run_vcs_command", fake_run)
+    monkeypatch.setattr(ignore_mod, "run_vcs_command", fake_run)
+
+    # Ignore file writes basename into parent dir's svn:ignore
+    r_file = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work", "vcs": "svn"},
+        json={"action": "ignore", "vcs": "svn", "path": "assets/preview.png", "ignore_target": "file"},
+    )
+    assert r_file.status_code == 200, r_file.text
+    assert "preview.png" in props[("svn:ignore", "assets")].splitlines()
+
+    # Ignore folder writes folder name into root svn:ignore
+    r_dir = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work", "vcs": "svn"},
+        json={"action": "ignore", "vcs": "svn", "path": "assets", "ignore_target": "folder"},
+    )
+    assert r_dir.status_code == 200, r_dir.text
+    assert "assets" in props[("svn:ignore", ".")].splitlines()
+
+    # Ignore extension writes *.png into svn:global-ignores on working copy root
+    r_ext = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work", "vcs": "svn"},
+        json={"action": "ignore", "vcs": "svn", "path": "assets/preview.png", "ignore_target": "extension"},
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    assert "*.png" in props[("svn:global-ignores", ".")].splitlines()
+
+    # Untrack calls svn delete --keep-local
+    r_untrack = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work", "vcs": "svn"},
+        json={"action": "untrack", "vcs": "svn", "path": "tracked.txt"},
+    )
+    assert r_untrack.status_code == 200, r_untrack.text
+    assert any(cmd[:3] == ["delete", "--keep-local", "--non-interactive"] for cmd in recorded)
+
+
+def test_perforce_ignore_and_untrack_actions(queue_app, tmp_path, monkeypatch):
+    import src.workspace_git.ignore as ignore_mod
+    import src.workspace_git.perforce_service as p4_mod
+
+    client, _, path = queue_app
+    ws = tmp_path / "p4-ignore-ws"
+    ws.mkdir()
+    (ws / "Saved" / "Logs").mkdir(parents=True)
+    (ws / "Saved" / "Logs" / "game.log").write_text("log\n", encoding="utf-8")
+    (ws / "Actor.cpp").write_text("int a = 1;\n", encoding="utf-8")
+    _configure(path, working_path=str(ws))
+
+    recorded: list[list[str]] = []
+
+    def fake_run(exe, cwd, args, **kwargs):
+        assert exe == "p4"
+        recorded.append(args)
+        if "info" in args:
+            return VcsCommandOutput(
+                0,
+                f"... clientName my_ue_ws\n... clientRoot {ws}\n... clientStream //depot/main\n... serverAddress ssl:p4.local:1666\n",
+                "",
+            )
+        if "opened" in args:
+            return VcsCommandOutput(
+                0,
+                "... depotFile //depot/main/Actor.cpp\n... clientFile //my_ue_ws/Actor.cpp\n... action edit\n",
+                "",
+            )
+        if any(cmd in args for cmd in ("revert", "delete")):
+            return VcsCommandOutput(0, "ok\n", "")
+        raise AssertionError(f"Unexpected p4 args: {args}")
+
+    monkeypatch.setattr(p4_mod, "_p4_available", lambda: True)
+    monkeypatch.setattr(p4_mod, "run_vcs_command", fake_run)
+    monkeypatch.setattr(ignore_mod, "run_vcs_command", fake_run)
+    monkeypatch.delenv("P4IGNORE", raising=False)
+
+    # Ignore file, folder, and extension append anchored patterns to .p4ignore
+    for payload in (
+        {"action": "ignore", "vcs": "perforce", "path": "Saved/Logs/game.log", "ignore_target": "file"},
+        {"action": "ignore", "vcs": "perforce", "path": "Saved", "ignore_target": "folder"},
+        {"action": "ignore", "vcs": "perforce", "path": "Saved/Logs/game.log", "ignore_target": "extension"},
+    ):
+        res = client.post(f"{BASE_URL}/action", params={"graph_id": "work", "vcs": "perforce"}, json=payload)
+        assert res.status_code == 200, res.text
+
+    p4ignore_lines = (ws / ".p4ignore").read_text(encoding="utf-8").splitlines()
+    assert "/Saved/Logs/game.log" in p4ignore_lines
+    assert "/Saved/" in p4ignore_lines
+    assert "*.log" in p4ignore_lines
+
+    # Untrack on opened-for-edit file reverts with -k then deletes with -k (keeps local file)
+    res_untrack = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work", "vcs": "perforce"},
+        json={"action": "untrack", "vcs": "perforce", "path": "Actor.cpp"},
+    )
+    assert res_untrack.status_code == 200, res_untrack.text
+    assert any("revert" in cmd and "-k" in cmd for cmd in recorded)
+    assert any("delete" in cmd and "-k" in cmd for cmd in recorded)
+

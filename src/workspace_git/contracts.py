@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 VcsProvider = Literal["auto", "git", "svn", "perforce"]
 ResolvedVcsProvider = Literal["git", "svn", "perforce"]
 GitDiffScope = Literal["unstaged", "staged", "untracked", "commit"]
+GitIgnoreTarget = Literal["file", "folder", "extension"]
 GitActionName = Literal[
     "status",
     "diff",
@@ -17,6 +18,8 @@ GitActionName = Literal[
     "stage",
     "unstage",
     "discard",
+    "ignore",
+    "untrack",
     "commit",
     "fetch",
     "pull",
@@ -193,6 +196,7 @@ class GitOperationRequest(BaseModel):
     original_path: str = ""
     paths: list[str] = Field(default_factory=list)
     scope: GitDiffScope = "unstaged"
+    ignore_target: GitIgnoreTarget = "file"
     all: bool = False
     message: str = ""
     remote_name: str = ""

@@ -452,3 +452,88 @@ def test_git_history_tree_commit_detail_and_diff(queue_app, tmp_path):
     assert empty_res.status_code == 200, empty_res.text
     assert empty_res.json() == {"commits": [], "has_more": False}
 
+
+def test_git_ignore_file_folder_extension_and_untrack_keep_local(queue_app, tmp_path):
+    client, _, path = queue_app
+    repo, _ = _init_repo_with_remote(tmp_path)
+    _configure(path, working_path=str(repo))
+
+    (repo / ".codex-attachments" / "uuid-1").mkdir(parents=True)
+    (repo / ".codex-attachments" / "uuid-1" / "1000104138.jpg").write_bytes(b"img")
+    (repo / "artifacts" / "intraday-zones").mkdir(parents=True)
+    (repo / "artifacts" / "intraday-zones" / "preview.png").write_bytes(b"png")
+    (repo / "temp.log").write_text("log\n", encoding="utf-8")
+    (repo / "Makefile").write_text("all:\n", encoding="utf-8")
+
+    # Ignore exact file
+    res_file = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": "artifacts/intraday-zones/preview.png", "ignore_target": "file"},
+    )
+    assert res_file.status_code == 200, res_file.text
+    entries_after_file = {item["path"] for item in res_file.json()["status"]["entries"]}
+    assert "artifacts/intraday-zones/preview.png" not in entries_after_file
+    assert ".gitignore" in entries_after_file
+
+    # Duplicate ignore does not duplicate line in .gitignore
+    res_dup = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": "artifacts/intraday-zones/preview.png", "ignore_target": "file"},
+    )
+    assert res_dup.status_code == 200, res_dup.text
+    gitignore_lines = (repo / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert gitignore_lines.count("/artifacts/intraday-zones/preview.png") == 1
+
+    # Ignore top-level folder removes nested untracked file from status
+    res_folder = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": ".codex-attachments", "ignore_target": "folder"},
+    )
+    assert res_folder.status_code == 200, res_folder.text
+    entries_after_folder = {item["path"] for item in res_folder.json()["status"]["entries"]}
+    assert ".codex-attachments/uuid-1/1000104138.jpg" not in entries_after_folder
+    assert "/.codex-attachments/" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    # Ignore extension hides matching untracked files
+    res_ext = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": "temp.log", "ignore_target": "extension"},
+    )
+    assert res_ext.status_code == 200, res_ext.text
+    entries_after_ext = {item["path"] for item in res_ext.json()["status"]["entries"]}
+    assert "temp.log" not in entries_after_ext
+    assert "*.log" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    # Extensionless file rejects extension ignore cleanly
+    bad_ext = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": "Makefile", "ignore_target": "extension"},
+    )
+    assert bad_ext.status_code == 422
+
+    # Ignoring a regular file with ignore_target="folder" is rejected
+    bad_folder = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "ignore", "path": "Makefile", "ignore_target": "folder"},
+    )
+    assert bad_folder.status_code == 422
+
+    # Untrack tracked file removes it from Git index while keeping the local file
+    untrack_res = client.post(
+        f"{BASE_URL}/action",
+        params={"graph_id": "work"},
+        json={"action": "untrack", "path": "hello.txt"},
+    )
+    assert untrack_res.status_code == 200, untrack_res.text
+    assert (repo / "hello.txt").exists()
+    hello_entries = [item for item in untrack_res.json()["status"]["entries"] if item["path"] == "hello.txt"]
+    assert any(item["staged"] is True and item["index_status"] == "D" for item in hello_entries)
+    assert any(item["untracked"] is True for item in hello_entries)
+
+
