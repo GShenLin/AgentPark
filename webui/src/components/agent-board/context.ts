@@ -132,6 +132,7 @@ export type AgentBoardContext = {
   focusNodeInViewport: (id: string) => Promise<boolean>
   cancelBoardViewportScroll: () => void
   openNodeSettings: (id: string) => void
+  startGroupChat?: (graphId: string, nodeId: string) => void
   canConfigure?: Readonly<Ref<boolean>>
   openWorkFolder: (id: string) => Promise<void>
   setNodePrivacy: (id: string, privateNode: boolean) => Promise<void>

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
 import type { GraphInfo, NodeInstanceState } from '../api'
-import type { AgentGroup } from '../groups/groupApi'
+import type { AgentGroup, AgentGroupChat } from '../groups/groupApi'
 import { t } from '../i18n'
 import { buildDirectoryNodeTree, indexDirectoryGroups } from '../composables/directoryNodeTree'
 import { orderDirectoryItems, useDirectoryArrangement, type DirectorySide } from '../composables/useDirectoryArrangement'
 import { useDirectoryReorder } from '../composables/useDirectoryReorder'
 import { workspaceDirectoryFeatures, type DesktopWorkspacePanelId, type WorkspaceDirectoryFeatureId } from '../workspaceDirectoryFeatures'
 import ActionButton from './ActionButton.vue'
+import DesktopDirectoryGroupChats from './DesktopDirectoryGroupChats.vue'
 import DesktopDirectoryNodeTree from './DesktopDirectoryNodeTree.vue'
 import FormTextInput from './FormTextInput.vue'
 import ProjectDirectoryMenu from './ProjectDirectoryMenu.vue'
@@ -29,6 +30,9 @@ const props = withDefaults(defineProps<{
   nodeStates: Record<string, NodeInstanceState>
   nodeUnread?: Record<string, boolean>
   groups?: AgentGroup[]
+  groupChats?: AgentGroupChat[]
+  activeGroupChatId?: string | null
+  activeGroupChatGraphId?: string | null
   arrangementScope: string
   activateNodeBoard: (graphId: string) => Promise<boolean>
   renameNode: (graphId: string, nodeId: string, name: string) => Promise<void>
@@ -41,7 +45,9 @@ const props = withDefaults(defineProps<{
   removeNodeFromGroup?: (nodeId: string, groupId?: string) => Promise<unknown>
   setGroupLeader?: (groupId: string, leaderId: string) => Promise<unknown>
   dissolveGroup?: (group: AgentGroup) => Promise<unknown>
-}>(), { groups: () => [], nodeUnread: () => ({}) })
+  renameGroupChat?: (graphId: string, chat: AgentGroupChat, name: string) => Promise<unknown>
+  dissolveGroupChat?: (graphId: string, chat: AgentGroupChat) => Promise<unknown>
+}>(), { groups: () => [], groupChats: () => [], activeGroupChatId: null, activeGroupChatGraphId: null, nodeUnread: () => ({}) })
 
 const nodeMenu = ref<InstanceType<typeof NodeContextMenu> | null>(null)
 const projectMenu = ref<InstanceType<typeof ProjectDirectoryMenu> | null>(null)
@@ -81,6 +87,7 @@ const nodeRows = computed(() => {
 
 const groupIndex = computed(() => indexDirectoryGroups(props.groups))
 const nodeTree = computed(() => buildDirectoryNodeTree(nodeRows.value, props.groups))
+const currentNodeNames = computed(() => Object.fromEntries(nodeRows.value.map(node => [node.id, node.name])))
 const draggingMemberRow = computed(() => {
   const dragged = draggingNode.value
   if (!dragged || dragged.graphId !== props.currentProjectId) return false
@@ -112,6 +119,7 @@ const emit = defineEmits<{
   openHome: []; openProject: [id: string]; openProjectKnowledge: [project: GraphInfo]
   openNode: [graphId: string, nodeId: string, settings: boolean]; newNode: []
   startGroupChat: [graphId: string, nodeId: string]
+  openGroupChat: [graphId: string, chat: AgentGroupChat]
   openFeature: [id: WorkspaceDirectoryFeatureId]; newProject: []
 }>()
 
@@ -299,6 +307,7 @@ function onRenameKeydown(event: KeyboardEvent) {
             :active-feature="activeFeature"
             :current-project-id="currentProjectId"
             :current-node-id="currentNodeId"
+            :group-chat-open="!!activeGroupChatId"
             :busy="busy"
             :can-manage="canManage"
             :editing-entry="editingEntry"
@@ -318,6 +327,20 @@ function onRenameKeydown(event: KeyboardEvent) {
             {{ t('workspace.groupDropOut') }}
           </div>
         </div>
+        <DesktopDirectoryGroupChats
+          :project-id="currentProjectId"
+          :chats="groupChats"
+          :active-chat-id="activeGroupChatId"
+          :active-chat-graph-id="activeGroupChatGraphId"
+          :node-names="currentNodeNames"
+          :can-manage="canManage"
+          :has-nodes="nodeRows.length > 0"
+          :busy="busy"
+          :rename-chat="renameGroupChat"
+          :dissolve-chat="dissolveGroupChat"
+          @open="(graphId, chat) => $emit('openGroupChat', graphId, chat)"
+          @start-group-chat="graphId => $emit('startGroupChat', graphId, '')"
+        />
       </section>
       <hr v-if="canManage" class="directory-divider" />
       <div v-if="canManage" class="directory-shortcuts">

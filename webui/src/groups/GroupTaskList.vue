@@ -2,11 +2,12 @@
 import { appErrorMessage } from '../appErrorMessage'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { groupApi, type AgentGroup, type GroupDelivery, type GroupEvent, type GroupTask } from './groupApi'
+import { memberDisplayName, type GroupNodeConfig } from './groupMentions'
 import { taskDelivery, taskFeedback } from './taskFeedback'
 import GroupTaskItem from './GroupTaskItem.vue'
 
 const props = defineProps<{ graphId: string; group: AgentGroup; events: GroupEvent[]; deliveries: GroupDelivery[];
-  nodeConfigs: Record<string, { state?: string }>; ready: boolean }>()
+  nodeConfigs: Record<string, GroupNodeConfig>; ready: boolean }>()
 const emit = defineEmits<{ updated: [] }>()
 const title = ref(''), error = ref(''), adding = ref(false)
 const savedTask = ref<GroupTask | null>(null)
@@ -22,7 +23,8 @@ let mounted = true
 onBeforeUnmount(() => { mounted = false })
 function readiness(task: GroupTask) {
   return taskFeedback(task, props.group.tasks, taskDelivery(task, props.events, props.deliveries),
-    task.owner_id ? props.nodeConfigs[task.owner_id]?.state : undefined)
+    task.owner_id ? props.nodeConfigs[task.owner_id]?.state : undefined,
+    task.owner_id ? memberDisplayName(task.owner_id, props.nodeConfigs) : undefined)
 }
 function saved(task: GroupTask) { savedTask.value = task; emit('updated') }
 async function add() {
@@ -44,13 +46,13 @@ async function add() {
     <p v-if="feedback" class="group-task-save-feedback" role="status">{{ feedback }}</p>
     <p v-if="!active.length" class="group-muted">暂无未完成任务。可以添加任务并指定负责人。</p>
     <div class="group-active-tasks">
-      <GroupTaskItem v-for="task in active" :key="task.id" :graph-id="graphId" :group="group" :task="task" :feedback="readiness(task)" :ready="ready" @saved="saved" />
+      <GroupTaskItem v-for="task in active" :key="task.id" :graph-id="graphId" :group="group" :task="task" :feedback="readiness(task)" :node-configs="nodeConfigs" :ready="ready" @saved="saved" />
     </div>
     <details class="group-task-archive">
       <summary>归档任务 <span>{{ archived.length }}</span></summary>
       <p class="group-muted">已完成任务自动收拢于此，保留说明、负责人和完成证据。重新打开的任务会回到上方。</p>
       <p v-if="!archived.length" class="group-muted">暂无已完成任务</p>
-      <GroupTaskItem v-for="task in archived" :key="task.id" :graph-id="graphId" :group="group" :task="task" :feedback="readiness(task)" :ready="ready" @saved="saved" />
+      <GroupTaskItem v-for="task in archived" :key="task.id" :graph-id="graphId" :group="group" :task="task" :feedback="readiness(task)" :node-configs="nodeConfigs" :ready="ready" @saved="saved" />
     </details>
   </section>
 </template>

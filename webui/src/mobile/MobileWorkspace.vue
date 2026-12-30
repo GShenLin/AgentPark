@@ -68,6 +68,9 @@ import { workspacePreferences } from '../workspacePreferences'
 import { useAndroidPageBack } from './androidBackNavigation'
 import { supportsNodeSessions } from '../nodeSessionSupport'
 import MobileSessionHistory from './MobileSessionHistory.vue'
+import GroupBoardPanel from '../groups/GroupBoardPanel.vue'
+import type { AgentGroupChat } from '../groups/groupApi'
+import { useGroupChats } from '../groups/useGroupChats'
 const NodeGitDialog = defineAsyncComponent(() => import('../components/git/NodeGitDialog.vue'))
 
 const props = defineProps<{ bootstrap: WorkspaceBootstrap }>()
@@ -195,6 +198,18 @@ function showProjectActions(graph: MobileGraph) {
 const isDeveloper = computed(() => props.bootstrap.access.is_developer)
 const canUseDeviceChat = computed(() => isDeveloper.value && workspace.selectedPc.value?.id === 'local')
 const projectActionsReady = computed(() => !boardSession || boardSession.phase.value === 'ready')
+const mobileGroupChats = useGroupChats({
+  graphId: computed(() => workspace.selectedGraph.value?.id ?? null),
+  ready: projectActionsReady,
+  onError: message => { workspace.error.value = message },
+})
+const activeGroupChat = ref<{ graphId: string; chat: AgentGroupChat } | null>(null)
+const activeGroupChatNodes = computed(() => Object.fromEntries(workspace.nodes.value.map(node => [node.id, node])))
+function openDirectoryGroupChat(chat: AgentGroupChat) {
+  const graphId = workspace.selectedGraph.value?.id
+  if (!graphId) return
+  activeGroupChat.value = { graphId, chat }
+}
 const deviceName = computed(() => workspace.pcs.value.find(pc => pc.id === 'local')?.name
   || workspace.selectedPc.value?.name || t('personal.thisDevice'))
 const graphStatus = ref('')
@@ -895,15 +910,20 @@ onMounted(async () => {
     <MobileWorkspaceTabs v-if="!settingsOpen" v-model="activeTab" />
     <MobileWorkspaceDirectory v-model:open="directoryOpen"
       :projects="workspace.graphInstances.value" :graph="workspace.selectedGraph.value"
-      :nodes="workspace.nodes.value" :node-types="bootstrap.nodes" :node-id="workspace.selectedNode.value?.id"
+      :nodes="workspace.nodes.value" :group-chats="mobileGroupChats.chats.value" :node-types="bootstrap.nodes" :node-id="workspace.selectedNode.value?.id"
       :can-create-node="canEditGraph(workspace.selectedGraph.value)" :can-create-project="isDeveloper && !!workspace.selectedPc.value"
       :can-configure-node="canConfigureNode" :can-manage-projects="isDeveloper"
-      @project="workspace.openProject" @node="workspace.selectNode" @create-node="openCreateNode"
+      @project="workspace.openProject" @node="workspace.selectNode" @open-group-chat="openDirectoryGroupChat" @create-node="openCreateNode"
       @node-actions="directoryNodeActions = $event" @create-project="openCreateProject" @project-actions="showProjectActions" />
     <MobileDirectoryNodeActions v-if="directoryNodeActions && canConfigureNode(directoryNodeActions)" :node="directoryNodeActions"
-      :projects="projectCatalog" :ready="!boardSession || boardSession.phase.value === 'ready'"
+      :projects="projectCatalog" :node-configs="activeGroupChatNodes" :ready="!boardSession || boardSession.phase.value === 'ready'"
       :rename="renameDirectoryNode" :duplicate="workspace.copyNode" :remove="workspace.deleteNode" :refresh="workspace.refreshNodes"
-      @configure="configureDirectoryNode" @close="directoryNodeActions = null" />
+      @configure="configureDirectoryNode" @group-chat-opened="mobileGroupChats.upsert" @close="directoryNodeActions = null" />
+    <GroupBoardPanel v-if="activeGroupChat" :group="activeGroupChat.chat" :graph-id="activeGroupChat.graphId"
+      :node-configs="activeGroupChat.graphId === workspace.selectedGraph.value?.id ? activeGroupChatNodes : undefined"
+      :ready="projectActionsReady" chat-only
+      :project-name="projectCatalog.find(project => project.id === activeGroupChat?.graphId)?.name"
+      @close="activeGroupChat = null" @updated="mobileGroupChats.refresh()" />
 
     <MobileActionSheet v-model:open="workspaceActionsOpen" :title="t('mobile.moreActions')">
       <template v-if="workspace.view.value === 'chat'">

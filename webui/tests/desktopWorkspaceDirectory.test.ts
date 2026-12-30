@@ -4,7 +4,7 @@ import { renderToString, type SSRContext } from 'vue/server-renderer'
 import DesktopWorkspaceDirectory from '../src/components/DesktopWorkspaceDirectory.vue'
 import WorkspacePersonalMenu from '../src/components/WorkspacePersonalMenu.vue'
 import { buildDirectoryNodeTree, indexDirectoryGroups } from '../src/composables/directoryNodeTree'
-import type { AgentGroup } from '../src/groups/groupApi'
+import type { AgentGroup, AgentGroupChat } from '../src/groups/groupApi'
 import { setLocale, useI18n } from '../src/i18n'
 
 vi.mock('../src/components/agent-board/NodeContextMenu.vue', () => ({ default: { render: () => null } }))
@@ -208,6 +208,60 @@ it.each([
     expect(html.includes('class="session-unread-dot"')).toBe(dot)
     expect(html.includes('class="session-spinner"')).toBe(spinner)
     expect(html).toContain(`aria-label="Alpha assistant${status ? ` · ${status}` : ''}"`)
+  } finally {
+    setLocale(previousLocale)
+  }
+})
+
+it('renders the group chats section inside agent management with empty and populated states', async () => {
+  const previousLocale = useI18n().locale.value
+  try {
+    setLocale('zh-CN')
+    const emptyHtml = await renderDirectory({
+      currentProjectId: 'alpha',
+      canManage: true,
+      groupChats: [],
+    })
+    const nodesSectionStart = emptyHtml.indexOf('class="directory-nodes"')
+    const groupChatsSectionStart = emptyHtml.indexOf('data-directory-section="group-chats"')
+    const dividerAfterNodes = emptyHtml.indexOf('class="directory-divider"')
+    expect(nodesSectionStart).toBeGreaterThan(-1)
+    expect(groupChatsSectionStart).toBeGreaterThan(nodesSectionStart)
+    expect(dividerAfterNodes).toBeGreaterThan(groupChatsSectionStart)
+    expect(emptyHtml).toContain('群聊')
+    expect(emptyHtml).toContain('暂无群聊')
+    expect(emptyHtml).toContain('aria-label="发起群聊"')
+
+    const chat: AgentGroupChat = {
+      id: 'chat-1',
+      name: '群聊 · Alpha、Beta',
+      kind: 'chat',
+      objective: '',
+      knowledge_ids: [],
+      bounds: null,
+      leader_id: null,
+      members: [{ node_id: 'shared', role: '' }, { node_id: 'helper', role: '' }],
+      tasks: [],
+      revision: 1,
+      private: false,
+      dissolved: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    const populatedHtml = await renderDirectory({
+      currentProjectId: 'alpha',
+      currentNodeId: 'shared',
+      groupChats: [chat],
+      activeGroupChatId: 'chat-1',
+      activeGroupChatGraphId: 'alpha',
+    })
+    expect(populatedHtml).toContain('data-directory-group-chat-id="chat-1"')
+    expect(populatedHtml).toContain('群聊 · Alpha、Beta')
+    expect(populatedHtml).not.toContain('暂无群聊')
+    expect(populatedHtml).toContain('aria-current="page"')
+    // Agent row must not stay active while a group chat is active.
+    const nodeRowMatch = populatedHtml.match(/<button\b[^>]*aria-label="Alpha assistant"[^>]*>/)?.[0] ?? ''
+    expect(nodeRowMatch).not.toContain(' active')
   } finally {
     setLocale(previousLocale)
   }

@@ -45,6 +45,8 @@ const SelectionSideChatPanel = defineAsyncComponent(() => import('./components/S
 const StartGroupChatDialog = defineAsyncComponent(() => import('./groups/StartGroupChatDialog.vue'))
 const GroupBoardPanel = defineAsyncComponent(() => import('./groups/GroupBoardPanel.vue'))
 import type { AgentGroupChat } from './groups/groupApi'
+import type { GroupNodeConfig } from './groups/groupMentions'
+import { useGroupChats } from './groups/useGroupChats'
 
 const props = defineProps<{ bootstrap: WorkspaceBootstrap }>()
 defineEmits<{ switchAccount: [] }>()
@@ -75,19 +77,61 @@ const featureSection = computed(() => {
 })
 const projectFormOpen = ref(false)
 const projectFormExistingId = ref<string>()
-const workspacePanelOpen = computed(() => !activeFeature.value && !homeOpen.value && (projectPanelOpen.value
-  || (projectView.value === 'board' && !projectFormOpen.value && memoryMode.value !== 'graph')))
 const projectCatalog = ref(props.bootstrap.graphs)
 const groupChatSource = ref<{ graphId: string; nodeId: string } | null>(null)
 const activeGroupChat = ref<{ graphId: string; chat: AgentGroupChat } | null>(null)
+const workspacePanelOpen = computed(() => !activeFeature.value && !homeOpen.value && !activeGroupChat.value && (projectPanelOpen.value
+  || (projectView.value === 'board' && !projectFormOpen.value && memoryMode.value !== 'graph')))
+const groupChats = useGroupChats({
+  graphId: currentGraphId,
+  ready: workspaceReady,
+  onError: message => { lastError.value = message },
+})
 watch([currentGraphId, selectedNodeId], ([graphId, nodeId]) => {
   if (!graphId || !nodeId) return
   try { saveProjectConversationNode(graphId, nodeId) }
   catch (error) { lastError.value = error instanceof Error ? error.message : String(error) }
 })
-function openGroupChat(graphId: string, chat: AgentGroupChat) {
+watch([homeOpen, activeFeature, currentGraphId], ([home, feature, graphId]) => {
+  if (home || feature || (activeGroupChat.value && graphId !== activeGroupChat.value.graphId)) {
+    activeGroupChat.value = null
+  }
+})
+watch([groupChats.chats, groupChats.loading], ([chats, loading]) => {
+  const active = activeGroupChat.value
+  if (!active || active.graphId !== currentGraphId.value) return
+  const latest = chats.find(item => item.id === active.chat.id)
+  if (latest) activeGroupChat.value = { graphId: active.graphId, chat: latest }
+  else if (!loading) activeGroupChat.value = null
+})
+async function openGroupChat(graphId: string, chat: AgentGroupChat) {
   groupChatSource.value = null
+  if (!nav.openDirectoryFeature()) return
+  homeOpen.value = false
+  projectPanelOpen.value = false
+  if (graphId !== currentGraphId.value) {
+    try {
+      await nav.openWorkspaceProject(graphId)
+    } catch (error) {
+      lastError.value = error instanceof Error ? error.message : String(error)
+      return
+    }
+    if (currentGraphId.value !== graphId) return
+  }
+  groupChats.upsert(graphId, chat)
   activeGroupChat.value = { graphId, chat }
+}
+async function renameGroupChat(graphId: string, chat: AgentGroupChat, name: string) {
+  const updated = await groupChats.rename(graphId, chat, name)
+  if (activeGroupChat.value?.graphId === graphId && activeGroupChat.value.chat.id === chat.id) {
+    activeGroupChat.value = { graphId, chat: updated }
+  }
+}
+async function dissolveGroupChat(graphId: string, chat: AgentGroupChat) {
+  await groupChats.dissolve(graphId, chat)
+  if (activeGroupChat.value?.graphId === graphId && activeGroupChat.value.chat.id === chat.id) {
+    activeGroupChat.value = null
+  }
 }
 
 const pairedBoard = isPeerBoard()
@@ -102,7 +146,7 @@ const agentBoard = useAgentBoard({
   initialNodes: props.bootstrap.nodes,
   boardLayoutDefaults: props.bootstrap.board_layout,
   onNodeConversationOpened: () => { projectPanelOpen.value = false; projectView.value = 'conversation' },
-  clipboardShortcuts: () => !homeOpen.value && projectView.value === 'board' && !projectFormOpen.value
+  clipboardShortcuts: () => !homeOpen.value && !activeGroupChat.value && projectView.value === 'board' && !projectFormOpen.value
     && !workspacePanelOpen.value && !activeFeature.value,
 })
 const selectedConversationNode = computed(() => agentBoard.nodes.value.find(node => node.id === selectedNodeId.value))
@@ -123,6 +167,20 @@ provide(presetProjectKey, {
 })
 
 const { directoryNodes, directoryError, renameOtherNode, refresh: refreshDirectoryNodes } = useDesktopNodeDirectory(projectCatalog, currentGraphId, agentBoard.nodes)
+const activeGroupChatNodeConfigs = computed<Record<string, GroupNodeConfig>>(() => {
+  const active = activeGroupChat.value
+  if (!active) return {}
+  const configs: Record<string, GroupNodeConfig> = {}
+  for (const node of directoryNodes.value[active.graphId] ?? []) {
+    configs[node.id] = { name: node.name }
+  }
+  if (active.graphId === currentGraphId.value) {
+    for (const [id, cfg] of Object.entries(agentBoard.nodeConfigs.value)) {
+      configs[id] = { ...configs[id], ...cfg }
+    }
+  }
+  return configs
+})
 const actions = useDesktopWorkspaceActions({
   agentBoard, isDeveloper, workspaceReady, homeOpen, activeFeature, projectView, projectFormOpen,
   projectCatalog, directoryNodes, currentGraphId, currentGraphName, currentGraphWorkingPath,
@@ -137,6 +195,9 @@ const actions = useDesktopWorkspaceActions({
 provide(AgentBoardKey, {
   ...agentBoard,
   canConfigure: isDeveloper,
+  startGroupChat(graphId, nodeId) {
+    groupChatSource.value = { graphId, nodeId }
+  },
   async deleteNodeCard(nodeId, graphId) {
     await agentBoard.deleteNodeCard(nodeId, graphId)
     if (graphId !== currentGraphId.value) await refreshDirectoryNodes()
@@ -250,14 +311,20 @@ onBeforeUnmount(() => {
         :nodes="directoryNodes" :current-node-id="selectedNodeId" :node-notes="agentBoard.nodeNotes.value"
         :node-states="agentBoard.graphSnapshot.value?.id === currentGraphId ? agentBoard.nodeStates.value : {}"
         :node-unread="agentBoard.graphSnapshot.value?.id === currentGraphId ? agentBoard.nodeUnread.value : {}"
-        :groups="agentBoard.groups.groups.value" :assign-node-to-group="agentBoard.groups.assignUnder"
+        :groups="agentBoard.groups.groups.value" :group-chats="groupChats.chats.value"
+        :active-group-chat-id="activeGroupChat?.chat.id ?? null" :active-group-chat-graph-id="activeGroupChat?.graphId ?? null"
+        :assign-node-to-group="agentBoard.groups.assignUnder"
         :remove-node-from-group="agentBoard.groups.removeMember" :set-group-leader="agentBoard.groups.setLeader"
-        :dissolve-group="agentBoard.groups.dissolve" :can-manage="isDeveloper"
+        :dissolve-group="agentBoard.groups.dissolve" :rename-group-chat="renameGroupChat" :dissolve-group-chat="dissolveGroupChat"
+        :can-manage="isDeveloper"
         :creating-project="projectFormOpen && !projectFormExistingId" :busy="creatingProject"
-        @open-home="nav.openHome" @new-node="nav.openNodePalette()" @open-node="nav.openDirectoryNode"
+        @open-home="activeGroupChat = null; nav.openHome()" @new-node="activeGroupChat = null; nav.openNodePalette()"
+        @open-node="(graphId, nodeId, settings) => { activeGroupChat = null; nav.openDirectoryNode(graphId, nodeId, settings) }"
         @start-group-chat="(graphId, nodeId) => groupChatSource = { graphId, nodeId }"
-        @open-project="nav.openProjectFromDirectory" @open-project-knowledge="knowledgeProject = $event"
-        @open-feature="nav.openDirectoryFeature" @new-project="nav.openProjectForm()">
+        @open-group-chat="openGroupChat"
+        @open-project="id => { activeGroupChat = null; nav.openProjectFromDirectory(id) }"
+        @open-project-knowledge="knowledgeProject = $event"
+        @open-feature="id => { if (nav.openDirectoryFeature(id)) activeGroupChat = null }" @new-project="nav.openProjectForm()">
         <template #footer>
           <WorkspacePersonalMenu :can-manage="isDeveloper && !pairedBoard" :device-name="deviceName"
             :can-switch-account="canSignInToWorkspace()" @switch-account="$emit('switchAccount')" @open-panel="nav.openDirectoryFeature" />
@@ -275,7 +342,14 @@ onBeforeUnmount(() => {
         <WorkspaceHome v-else-if="homeOpen" :can-manage="isDeveloper" :current-project-id="currentGraphId"
           :projects="projectCatalog" :nodes="directoryNodes" :node-directory-error="directoryError"
           @new-project="nav.openProjectForm()" @open-project="nav.openProjectFromDirectory" @open-node="(graphId, nodeId) => nav.openDirectoryNode(graphId, nodeId, false)" />
-        <header v-show="!activeFeature && !homeOpen" class="project-workspace-head">
+        <GroupBoardPanel v-else-if="activeGroupChat"
+          :key="JSON.stringify([activeGroupChat.graphId, activeGroupChat.chat.id])"
+          embedded
+          :graph-id="activeGroupChat.graphId" :group="activeGroupChat.chat"
+          :node-configs="activeGroupChatNodeConfigs"
+          :project-name="projectCatalog.find(project => project.id === activeGroupChat?.graphId)?.name"
+          @close="activeGroupChat = null" @updated="groupChats.refresh()" />
+        <header v-show="!activeFeature && !homeOpen && !activeGroupChat" class="project-workspace-head">
           <h1 :title="currentGraphName || ''">{{ currentGraphName }}</h1>
           <div class="project-workspace-actions">
             <div class="project-workspace-views" role="group" :aria-label="t('workspace.projectView')">
@@ -288,13 +362,13 @@ onBeforeUnmount(() => {
               @click="toggleConversationSettings">{{ t('nodeUi.nodeSettings') }}</ActionButton>
           </div>
         </header>
-        <main v-show="!activeFeature && !homeOpen && projectView === 'board'" class="agent-stage">
+        <main v-show="!activeFeature && !homeOpen && !activeGroupChat && projectView === 'board'" class="agent-stage">
           <NodeConfigDock v-if="isDeveloper && nodeSettingsRequest && nodeSettingsRequest.id === selectedNodeId"
             :key="JSON.stringify([currentGraphId, nodeSettingsRequest.id])" closable @close="nodeSettingsRequest = null" />
           <AgentBoard v-if="workspaceReady" />
         </main>
         <DesktopProjectConversation
-          v-if="!activeFeature && !homeOpen && projectView === 'conversation' && workspaceReady && currentGraphId"
+          v-if="!activeFeature && !homeOpen && !activeGroupChat && projectView === 'conversation' && workspaceReady && currentGraphId"
           :key="currentGraphId" :graph-id="currentGraphId" :graphs="projectCatalog" :graph-profiles="props.bootstrap.graph_profiles"
           :can-configure="isDeveloper" :sessions-enabled="sessionsEnabled" :working-path="currentGraphWorkingPath"
           :settings-open="conversationSettingsOpen" :session-actions-target="conversationActionsTarget"
@@ -319,8 +393,6 @@ onBeforeUnmount(() => {
     <StartGroupChatDialog v-if="groupChatSource" :projects="projectCatalog"
       :source-graph-id="groupChatSource.graphId" :source-node-id="groupChatSource.nodeId"
       @open="openGroupChat" @close="groupChatSource = null" />
-    <GroupBoardPanel v-if="activeGroupChat" :graph-id="activeGroupChat.graphId" :group="activeGroupChat.chat"
-      :project-name="projectCatalog.find(project => project.id === activeGroupChat?.graphId)?.name" @close="activeGroupChat = null" />
   </div>
 </template>
 

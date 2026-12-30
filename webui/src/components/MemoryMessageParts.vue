@@ -2,7 +2,7 @@
 import type { ClipboardMessage } from '../messageClipboard'
 import { skillSelectionPart } from '../skillMentions'
 import { computed } from 'vue'
-import { type MessageEnvelope } from '../api'
+import { type FileReadContext, type MessageEnvelope } from '../api'
 import { t } from '../i18n'
 import { useMarkdownInteractions } from '../composables/useMarkdownInteractions'
 import MarkdownInteractionDialogs from './MarkdownInteractionDialogs.vue'
@@ -25,6 +25,7 @@ import {
 const props = withDefaults(defineProps<{
   message: MessageEnvelope
   markdownPreview: boolean
+  fileContext?: FileReadContext | null
   showActions?: boolean
   showBranch?: boolean
   branchDisabled?: boolean
@@ -107,6 +108,7 @@ const displayParts = computed(() => memoryMessageDisplayParts(props.message, pro
 const markdownInteractions = useMarkdownInteractions({
   message: () => props.message,
   metadata: () => ({ deferred: props.metadataDeferred, load: props.ensureMetadata }),
+  context: props.fileContext !== undefined ? () => props.fileContext ?? null : undefined,
 })
 const renderedParts = computed(() => {
   const markdownEnabled = props.markdownPreview && shouldRenderMarkdown()

@@ -18,6 +18,7 @@ import RemoteWorkerPicker from '../components/agent-board/RemoteWorkerPicker.vue
 import StartGroupChatDialog from '../groups/StartGroupChatDialog.vue'
 import GroupBoardPanel from '../groups/GroupBoardPanel.vue'
 import type { AgentGroupChat } from '../groups/groupApi'
+import type { GroupNodeConfig } from '../groups/groupMentions'
 import type { RegisteredRemoteWorker } from '../remoteWorkerApi'
 const NodeGitDialog = defineAsyncComponent(() => import('../components/git/NodeGitDialog.vue'))
 const NodeFolderDialog = defineAsyncComponent(() => import('../components/NodeFolderDialog.vue'))
@@ -25,13 +26,14 @@ const NodeFolderDialog = defineAsyncComponent(() => import('../components/NodeFo
 const props = defineProps<{
   node: MobileNode
   projects: GraphInfo[]
+  nodeConfigs?: Record<string, GroupNodeConfig>
   ready: boolean
   rename: (node: MobileNode, name: string) => Promise<void>
   duplicate: (node: MobileNode) => Promise<unknown>
   remove: (node: MobileNode) => Promise<void>
   refresh: () => Promise<void>
 }>()
-const emit = defineEmits<{ close: []; configure: [MobileNode] }>()
+const emit = defineEmits<{ close: []; configure: [MobileNode]; groupChatOpened: [graphId: string, chat: AgentGroupChat] }>()
 const view = ref<'menu' | 'rename' | 'profile' | 'remote' | 'group-picker' | 'group-chat' | 'git' | 'folder'>('menu')
 const name = computed(() => props.node.name || props.node.id)
 const nameDraft = ref(name.value)
@@ -130,6 +132,7 @@ async function deleteNode() {
 }
 
 function openChat(graphId: string, chat: AgentGroupChat) {
+  emit('groupChatOpened', graphId, chat)
   groupChat.value = { graphId, chat }
   view.value = 'group-chat'
 }
@@ -183,7 +186,7 @@ function openChat(graphId: string, chat: AgentGroupChat) {
     @select="connectRemote" @disconnect="disconnectRemote" @close="close" />
   <StartGroupChatDialog v-else-if="view === 'group-picker'" :projects="projects" :source-graph-id="node.graph_id" :source-node-id="node.id"
     @open="openChat" @close="close" />
-  <GroupBoardPanel v-else-if="groupChat" :group="groupChat.chat" :graph-id="groupChat.graphId" :ready="ready" chat-only
+  <GroupBoardPanel v-else-if="groupChat" :group="groupChat.chat" :graph-id="groupChat.graphId" :node-configs="groupChat.graphId === node.graph_id ? nodeConfigs : undefined" :ready="ready" chat-only
     :project-name="projects.find(project => project.id === groupChat?.graphId)?.name" @close="close" />
   <NodeGitDialog v-else-if="view === 'git'" :graph-id="node.graph_id" :node-id="node.id" :node-name="name" @close="close" />
   <NodeFolderDialog v-else-if="view === 'folder'" :graph-id="node.graph_id" :node-id="node.id" :node-name="name" @close="close" />

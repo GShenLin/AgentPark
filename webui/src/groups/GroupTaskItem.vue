@@ -2,8 +2,14 @@
 import { appErrorMessage } from '../appErrorMessage'
 import { onBeforeUnmount, ref } from 'vue'
 import { groupApi, type AgentGroup, type GroupTask, type TaskStatus } from './groupApi'
+import { memberDisplayName, type GroupNodeConfig } from './groupMentions'
 
-const props = defineProps<{ graphId: string; group: AgentGroup; task: GroupTask; feedback: string; ready: boolean }>()
+const props = withDefaults(defineProps<{ graphId: string; group: AgentGroup; task: GroupTask; feedback: string; nodeConfigs?: Record<string, GroupNodeConfig>; ready: boolean }>(), {
+  nodeConfigs: () => ({}),
+})
+function memberLabel(nodeId: string) {
+  return memberDisplayName(nodeId, props.nodeConfigs)
+}
 const emit = defineEmits<{ saved: [task: GroupTask] }>()
 const draft = ref<GroupTask | null>(null)
 const saving = ref(false)
@@ -35,14 +41,14 @@ async function save() {
   <article class="group-task-item" :data-task-id="task.id">
     <button class="group-task" :aria-expanded="!!draft" :aria-controls="`task-editor-${task.id}`" @click="toggle">
       <span class="group-task-status" :data-status="task.status">{{ labels[task.status] }}</span>
-      <strong>{{ task.title }}</strong><span class="group-task-owner">{{ task.owner_id || '未认领' }}</span>
+      <strong>{{ task.title }}</strong><span class="group-task-owner">{{ task.owner_id ? memberLabel(task.owner_id) : '未认领' }}</span>
       <span class="group-task-feedback">{{ feedback }}</span>
     </button>
     <form v-if="draft" :id="`task-editor-${task.id}`" class="group-task-editor" @submit.prevent="save">
       <fieldset :disabled="saving || !ready">
         <label>标题<input v-model="draft.title" required maxlength="240" /></label>
         <label>说明<textarea v-model="draft.description" rows="3" /></label>
-        <label>负责人<select v-model="draft.owner_id"><option :value="null">未认领</option><option v-for="member in group.members" :key="member.node_id" :value="member.node_id">{{ member.node_id }}</option></select></label>
+        <label>负责人<select v-model="draft.owner_id"><option :value="null">未认领</option><option v-for="member in group.members" :key="member.node_id" :value="member.node_id">{{ memberLabel(member.node_id) }}</option></select></label>
         <label>状态<select v-model="draft.status"><option v-for="(label, status) in labels" :key="status" :value="status">{{ label }}</option></select></label>
         <label>前置任务（全部完成后就绪，可多选）<select v-model="draft.dependencies" multiple><option v-for="dependency in group.tasks.filter(item => item.id !== task.id)" :key="dependency.id" :value="dependency.id">{{ dependency.title }} · {{ labels[dependency.status] }}</option></select></label>
         <label>完成证据 / 验证记录<textarea v-model="draft.evidence" rows="4" /></label>
