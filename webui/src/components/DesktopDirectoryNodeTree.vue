@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   activeFeature?: DesktopWorkspacePanelId
   currentProjectId: string | null
   currentNodeId: string | null
+  groupChatOpen?: boolean
   busy: boolean
   canManage: boolean
   editingEntry: { kind: 'node' | 'project'; graphId: string; id: string; parentGroupId?: string | null } | null
@@ -34,7 +35,7 @@ const emit = defineEmits<{
 }>()
 
 function isActive(node: DirectoryNodeRowItem) {
-  return !props.home && !props.activeFeature && props.currentProjectId === node.graphId && props.currentNodeId === node.id
+  return !props.home && !props.activeFeature && !props.groupChatOpen && props.currentProjectId === node.graphId && props.currentNodeId === node.id
 }
 
 function isEditing(node: DirectoryNodeRowItem, parentGroupId: string | null) {
@@ -95,6 +96,7 @@ function entryKey(entry: DirectoryNodeTreeEntry<DirectoryNodeRowItem>) {
           :active-feature="activeFeature"
           :current-project-id="currentProjectId"
           :current-node-id="currentNodeId"
+          :group-chat-open="groupChatOpen"
           :busy="busy"
           :can-manage="canManage"
           :editing-entry="editingEntry"

@@ -125,7 +125,11 @@ function onBoardContextMenu(event: MouseEvent) {
         </div>
       </div>
       <CanvasContextMenu ref="contextMenuRef" />
-      <NodeContextMenu ref="nodeContextMenuRef" @open-settings="ctx.openNodeSettings" />
+      <NodeContextMenu
+        ref="nodeContextMenuRef"
+        @open-settings="ctx.openNodeSettings"
+        @start-group-chat="(graphId, nodeId) => ctx.startGroupChat?.(graphId, nodeId)"
+      />
     </div>
   </div>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { MobileGraph, MobileGraphInstance, MobileNode, NodeInfo } from '../api'
+import type { AgentGroupChat } from '../groups/groupApi'
 import { t } from '../i18n'
 import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 import { useTouchLongPress } from '../composables/useTouchLongPress'
@@ -9,20 +10,22 @@ import SelectionButton from '../components/SelectionButton.vue'
 import WorkspaceDirectoryIcon from '../components/WorkspaceDirectoryIcon.vue'
 
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   projects: MobileGraphInstance[]
   graph: MobileGraph | null
   nodes: MobileNode[]
+  groupChats?: readonly AgentGroupChat[]
   nodeTypes: NodeInfo[]
   nodeId?: string
   canCreateNode: boolean
   canCreateProject: boolean
   canConfigureNode: (node: MobileNode) => boolean
   canManageProjects: boolean
-}>()
+}>(), { groupChats: () => [] })
 const emit = defineEmits<{
   project: [MobileGraph]
   node: [MobileNode]
+  openGroupChat: [AgentGroupChat]
   createNode: []
   createProject: []
   nodeActions: [MobileNode]
@@ -104,6 +107,20 @@ function openProjectActions(event: Event, project: MobileGraph) {
               </ActionButton>
             </div>
           </div>
+          <div class="directory-group directory-group-chats" data-directory-section="group-chats">
+            <h4>{{ t('groupChat.section') }}</h4>
+            <div v-for="chat in groupChats" :key="chat.id" class="directory-row">
+              <SelectionButton class="directory-select" @click="emit('openGroupChat', chat); open = false">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 4.25A1.75 1.75 0 0 1 4.25 2.5h5.5A1.75 1.75 0 0 1 11.5 4.25v3.5A1.75 1.75 0 0 1 9.75 9.5H6.2l-2.3 1.75V9.5h-.15A1.25 1.25 0 0 1 2.5 8.25z" />
+                  <path d="M11.5 6h.75A1.25 1.25 0 0 1 13.5 7.25v3.25A1.25 1.25 0 0 1 12.25 11.75h-.45v1.5l-1.9-1.5H7.25A1.25 1.25 0 0 1 6 10.5v-1" />
+                </svg>
+                <span class="directory-node-name">{{ chat.name }}</span>
+                <small class="directory-chat-count">{{ chat.members.length }}</small>
+              </SelectionButton>
+            </div>
+            <p v-if="!groupChats.length" class="directory-empty">{{ t('groupChat.emptyList') }}</p>
+          </div>
         </section>
         <section>
           <h3>{{ t('workspace.projectManagement') }}</h3>
@@ -162,4 +179,7 @@ h4 { padding: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 5
 svg { flex: none; width: 17px; height: 17px; }
 .node-state { width: 8px; height: 8px; margin: 0 4px; flex: none; border-radius: 50%; background: var(--text-tertiary); }
 .node-state.working { background: var(--accent-green); }
+.directory-group-chats { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border-subtle); }
+.directory-chat-count { flex: none; color: var(--text-secondary); font-size: 11px; }
+.directory-empty { margin: 2px 6px 6px; font-size: 12px; color: var(--text-secondary); }
 </style>

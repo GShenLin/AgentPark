@@ -337,7 +337,7 @@ defineExpose({
         <ActionButton variant="menu" :disabled="actionBusy" @click="openGitView">
           {{ t('git.openGitView') }}
         </ActionButton>
-        <ActionButton v-if="activateBoard" variant="menu" :disabled="actionBusy" @click="startGroupChat">
+        <ActionButton v-if="!isNodeWindow && (activateBoard || !!ctx.startGroupChat)" variant="menu" :disabled="actionBusy" @click="startGroupChat">
           {{ t('groupChat.start') }}
         </ActionButton>
         <ActionButton v-if="!isNodeWindow && !activateBoard" variant="menu" :disabled="actionBusy" @click="popOutNode">

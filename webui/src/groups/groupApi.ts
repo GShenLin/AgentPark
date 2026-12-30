@@ -39,6 +39,8 @@ export const groupApi = {
   getChat: (graph: string, group: string) => request<AgentGroupChat>(groupPath(graph, group)),
   createChat: (graph: string, body: { name: string; members: GroupMember[] }) =>
     request<AgentGroupChat>(path(graph, '/group-chats'), 'POST', body),
+  renameChat: (graph: string, group: string, body: { expected_revision: number; name: string }) =>
+    request<AgentGroupChat>(groupPath(graph, group), 'PATCH', body),
   configure: (graph: string, group: string, body: { expected_revision: number; name?: string; objective?: string; bounds?: GroupBounds; knowledge_ids?: string[] }) =>
     request<AgentGroup>(groupPath(graph, group), 'PATCH', body),
   dissolve: (graph: string, group: string, revision: number) =>

@@ -8,7 +8,9 @@ import ConversationComposerDock from '../components/ConversationComposerDock.vue
 import GroupComposer from './GroupComposer.vue'
 import { useMemoryFilePreview } from '../composables/useMemoryFilePreview'
 import MemoryFilePreview from '../components/MemoryFilePreview.vue'
+import MemoryMessageParts from '../components/MemoryMessageParts.vue'
 import GroupEventAttachments from './GroupEventAttachments.vue'
+import type { MessageEnvelope } from '../api'
 import type { MessageResource } from '../composables/messageAttachments'
 import { groupApi, type AgentGroup, type AgentGroupChat, type GroupDelivery, type GroupEvent, type GroupTask, type TaskStatus } from './groupApi'
 import { memberDisplayName, type GroupNodeConfig } from './groupMentions'
@@ -21,13 +23,13 @@ import KnowledgeScopeEditor from '../components/KnowledgeScopeEditor.vue'
 import { t } from '../i18n'
 
 const props = withDefaults(defineProps<{ group: AgentGroup | AgentGroupChat | null; graphId: string; projectName?: string;
-  nodeConfigs?: Record<string, GroupNodeConfig>; chatOnly?: boolean; ready?: boolean }>(), { nodeConfigs: () => ({}), chatOnly: false, ready: true })
+  nodeConfigs?: Record<string, GroupNodeConfig>; chatOnly?: boolean; ready?: boolean; embedded?: boolean }>(), { nodeConfigs: () => ({}), chatOnly: false, ready: true, embedded: false })
 const emit = defineEmits<{ close: []; updated: [] }>()
 const filePreview = useMemoryFilePreview(() => null)
 const refreshedChat = ref<AgentGroupChat | null>(null)
 const group = computed(() => refreshedChat.value?.id === props.group?.id ? refreshedChat.value : props.group)
 const groupChat = computed(() => group.value?.kind === 'chat')
-const chatSubtitle = computed(() => [props.projectName || props.graphId, group.value?.members.map(member => member.node_id).join(' · ')]
+const chatSubtitle = computed(() => [props.projectName || props.graphId, group.value?.members.map(member => memberLabel(member.node_id)).join(' · ')]
   .filter(Boolean).join(' / '))
 const error = ref('')
 const dissolving = ref(false)
@@ -47,6 +49,25 @@ const completed = computed(() => group.value?.tasks.filter(task => task.status =
 const displayEvents = computed(() => groupChat.value
   ? events.value.filter(event => ['message', 'reply', 'update'].includes(event.kind))
   : [...events.value].reverse())
+const eventMessageCache = new Map<number, { text: string; actorId: string | null; envelope: MessageEnvelope }>()
+function isTextEvent(event: GroupEvent) {
+  return event.kind === 'message' || event.kind === 'reply' || event.kind === 'update'
+}
+function eventMessage(event: GroupEvent): MessageEnvelope {
+  const text = String(event.payload.text ?? '')
+  const cached = eventMessageCache.get(event.seq)
+  if (cached && cached.text === text && cached.actorId === event.actor_id) {
+    return cached.envelope
+  }
+  const envelope: MessageEnvelope = {
+    id: `group-event-${event.seq}`,
+    role: event.actor_id ? 'assistant' : 'user',
+    created_at: event.created_at,
+    parts: [{ type: 'text', text }],
+  }
+  eventMessageCache.set(event.seq, { text, actorId: event.actor_id, envelope })
+  return envelope
+}
 const failedDelivery = computed(() => deliveries.value.filter(item => item.last_error))
 const statusLabels: Record<TaskStatus, string> = { todo: '待处理', in_progress: '进行中', blocked: '受阻', done: '完成' }
 
@@ -129,6 +150,7 @@ watch([() => props.group?.id, () => props.graphId], () => {
   generation += 1
   pollTimer.stop()
   refreshedChat.value = null
+  eventMessageCache.clear()
   events.value = []; deliveries.value = []; cursor.value = 0; mobileTab.value = 'activity'; error.value = ''
   following.value = true; hasOlder.value = false; loadingOlder.value = false; dissolving.value = false; settingLeader.value = false
   if (group.value) { void refreshActivity(); pollTimer.start() }
@@ -156,10 +178,10 @@ function memberStateLabel(state?: string) {
 function eventText(event: GroupEvent) {
   if (event.kind === 'message' || event.kind === 'reply' || event.kind === 'update') return String(event.payload.text)
   if (event.kind === 'member_renamed') return `${event.payload.old_node_id} 更名为 ${event.payload.node_id}`
-  if (event.kind === 'group_leader_changed') return `${event.payload.leader_id} 已设为组长`
+  if (event.kind === 'group_leader_changed') return `${memberLabel(String(event.payload.leader_id || ''))} 已设为组长`
   if (event.kind === 'member_role_updated') {
     const member = event.payload.member as { node_id: string; role: string }
-    return `${member.node_id} 的角色更新为：${member.role || '未设角色'}`
+    return `${memberLabel(member.node_id)} 的角色更新为：${member.role || '未设角色'}`
   }
   const task = event.payload.task as GroupTask | undefined
   if (task) return `${task.title} · ${event.kind === 'task_ready' ? '前置任务已完成' : statusLabels[task.status]}`
@@ -169,7 +191,7 @@ function eventText(event: GroupEvent) {
 </script>
 
 <template>
-  <ConversationWindow v-if="group" class="group-board-panel" :label="group.name" @close="emit('close')">
+  <ConversationWindow v-if="group" class="group-board-panel" :floating="!embedded" :embedded="embedded" :label="group.name" @close="emit('close')">
     <ConversationHeader :title="group.name" :subtitle="groupChat ? chatSubtitle : `共享任务面板 · ${completed}/${group.tasks.length} 任务完成`" @close="emit('close')" />
     <nav v-if="!groupChat" class="group-mobile-tabs" aria-label="组面板栏目">
       <button :aria-pressed="mobileTab === 'tasks'" @click="mobileTab = 'tasks'">任务 {{ group.tasks.length - completed }}</button>
@@ -185,10 +207,10 @@ function eventText(event: GroupEvent) {
           <summary>成员与计划 · {{ group.members.length }} 位成员</summary>
           <GroupPlanEditor v-if="!chatOnly" :key="`${graphId}:${group.id}`" :graph-id="graphId" :group="group" @updated="emit('updated')" />
           <div class="group-members">
-            <article v-for="member in group.members" :key="member.node_id"><strong>{{ member.node_id }} <small v-if="group.leader_id === member.node_id" class="group-leader-badge">组长</small></strong><span>{{ memberStateLabel(nodeConfigs[member.node_id]?.state) }}</span>
+            <article v-for="member in group.members" :key="member.node_id"><strong>{{ memberLabel(member.node_id) }} <small v-if="group.leader_id === member.node_id" class="group-leader-badge">组长</small></strong><span>{{ memberStateLabel(nodeConfigs[member.node_id]?.state) }}</span>
               <GroupMemberRole v-if="!chatOnly" :key="`${graphId}:${group.id}:${member.node_id}`" :graph-id="graphId" :group-id="group.id" :member="member" @updated="emit('updated')">
                 <button v-if="group.leader_id !== member.node_id" type="button"
-                  :disabled="!ready || settingLeader || dissolving" :aria-label="`将 ${member.node_id} 设为组长`"
+                  :disabled="!ready || settingLeader || dissolving" :aria-label="`将 ${memberLabel(member.node_id)} 设为组长`"
                   title="组消息默认只发给组长，权限与其他成员相同" @click="setLeader(member.node_id)">设为组长</button>
               </GroupMemberRole>
               <p>{{ group.tasks.filter(task => task.owner_id === member.node_id && task.status === 'in_progress').map(task => task.title).join('；') || (nodeConfigs[member.node_id]?.state === 'working' ? '正在处理消息' : '暂无进行中的任务') }}</p>
@@ -210,12 +232,21 @@ function eventText(event: GroupEvent) {
           <button v-if="hasOlder && groupChat" :disabled="loadingOlder" @click="loadOlder">{{ loadingOlder ? '加载中…' : '加载更早记录' }}</button>
           <p v-if="!displayEvents.length" class="group-muted">{{ groupChat ? t('groupChat.empty') : '暂无动态' }}</p>
           <article v-for="event in displayEvents" :key="event.seq" :data-event-seq="event.seq" class="group-event">
-            <div>{{ event.actor_id ? memberLabel(event.actor_id) : '用户' }} <span>{{ event.created_at }}<template v-if="event.kind === 'reply' && (event.payload.task_ids as string[] | undefined)?.length"> · 任务答复</template><template v-if="event.kind === 'update'"> · 共享动态（不唤醒）</template><template v-if="eventRecipients(event).length"> → {{ eventRecipients(event).map(memberLabel).join('、') }}</template></span></div>
-            <p>{{ eventText(event) }}</p><GroupEventAttachments :resources="(event.payload.attachments || []) as MessageResource[]" :node-id="event.actor_id || undefined" :graph-id="graphId" />
-            <GroupMessageStatus v-if="!event.actor_id && ['message', 'task_created', 'task_updated', 'task_ready'].includes(event.kind)" :deliveries="deliveries.filter(item => item.event_seq === event.seq)" />
+            <div class="group-event-head">{{ event.actor_id ? memberLabel(event.actor_id) : '用户' }} <span>{{ event.created_at }}<template v-if="event.kind === 'reply' && (event.payload.task_ids as string[] | undefined)?.length"> · 任务答复</template><template v-if="event.kind === 'update'"> · 共享动态（不唤醒）</template><template v-if="eventRecipients(event).length"> → {{ eventRecipients(event).map(memberLabel).join('、') }}</template></span></div>
+            <MemoryMessageParts
+              v-if="isTextEvent(event)"
+              class="group-event-body"
+              :message="eventMessage(event)"
+              :markdown-preview="true"
+              :show-actions="false"
+              :file-context="event.actor_id ? { graphId, nodeId: event.actor_id } : null"
+            />
+            <p v-else class="group-event-system">{{ eventText(event) }}</p>
+            <GroupEventAttachments :resources="(event.payload.attachments || []) as MessageResource[]" :node-id="event.actor_id || undefined" :graph-id="graphId" />
+            <GroupMessageStatus v-if="!event.actor_id && ['message', 'task_created', 'task_updated', 'task_ready'].includes(event.kind)" :deliveries="deliveries.filter(item => item.event_seq === event.seq)" :node-configs="nodeConfigs" />
           </article>
           <button v-if="hasOlder && !groupChat" :disabled="loadingOlder" @click="loadOlder">{{ loadingOlder ? '加载中…' : '加载更早记录' }}</button>
-          <details v-if="failedDelivery.length" class="group-delivery-errors"><summary>{{ failedDelivery.length }} 条通知有错误记录</summary><p v-for="item in failedDelivery" :key="`${item.event_seq}:${item.node_id}`">{{ item.node_id }} · #{{ item.event_seq }} · {{ appErrorMessage(item.last_error) }}</p></details>
+          <details v-if="failedDelivery.length" class="group-delivery-errors"><summary>{{ failedDelivery.length }} 条通知有错误记录</summary><p v-for="item in failedDelivery" :key="`${item.event_seq}:${item.node_id}`">{{ memberLabel(item.node_id) }} · #{{ item.event_seq }} · {{ appErrorMessage(item.last_error) }}</p></details>
         </div></div>
         <button v-if="!following && groupChat" class="group-latest" @click="latest">{{ t('groupChat.latest') }}</button>
       </section>

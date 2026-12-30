@@ -202,6 +202,15 @@ test('starts a group chat from the sidebar without navigating to the canvas', as
   expect(labels()).toEqual([])
 })
 
+test('starts a group chat when right-clicking a node on the board canvas', async () => {
+  const board = await openMenu()
+  expect(labels()).toContain('Start group chat')
+  click('Start group chat')
+  await nextTick()
+  expect(board.startGroupChat).toHaveBeenCalledExactlyOnceWith('graph', 'agent')
+  expect(labels()).toEqual([])
+})
+
 test('confirms the clicked sidebar node in its project without switching the workspace', async () => {
   vi.mocked(getNodeInstanceConfig).mockResolvedValue({
     node: { node_id: 'agent', type_id: 'agent_node', graph_id: 'other' }, version: 1,

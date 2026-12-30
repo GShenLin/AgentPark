@@ -422,3 +422,134 @@ def test_acp_session_fork_and_list_load_integration(tmp_path, monkeypatch):
     assert history.status_code == 200
     texts = [m["parts"][0]["text"] for m in history.json()["messages"]]
     assert texts == ["Hi ACP", "Loaded reply"]
+
+
+def test_acp_v2_session_list_read_fork_and_unconfigured_target(tmp_path, monkeypatch):
+    from src.harness.acp_client import AcpRemoteError
+    from src.harness.config import load_cli_request
+    from src.harness.contracts import HarnessContext
+
+    client, config_path = _setup_test_app(tmp_path, monkeypatch)
+    sess_dir = session_directory(str(config_path), DEFAULT_SESSION_ID)
+    req = load_cli_request("acp_agent", HarnessContext(str(config_path), str(sess_dir), {"access_role": "developer"}))
+    req.state_dir.mkdir(parents=True, exist_ok=True)
+    (req.state_dir / "session.json").write_text(json.dumps({"session_id": "v2-a", "cwd": req.cwd}), encoding="utf-8")
+
+    # Enable companion MCP so we verify v2 stdio MCP shape (`type: "stdio"`) on fork/resume.
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    cfg["mcp_servers"] = ["agentpark"]
+    config_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    seen_calls: list[tuple[str, dict]] = []
+    mode = {"session_read": True, "list_missing": False}
+
+    class FakeV2SessionClient:
+        def __init__(self, *args, on_update=None, **kwargs):
+            self.on_update = on_update
+            self.protocol_version = 1
+
+        def request(self, method, params):
+            seen_calls.append((method, params))
+            if method == "initialize":
+                meta = {"steering": {"supported": True}}
+                if mode["session_read"]:
+                    meta["sessionRead"] = {"supported": True}
+                return {
+                    "protocolVersion": 2,
+                    "info": {"name": "@agentclientprotocol/codex-acp", "version": "2.18.0"},
+                    "capabilities": {
+                        "session": {
+                            "prompt": {"image": {}, "embeddedContext": {}},
+                            "mcp": {"stdio": {}, "http": {}},
+                            "fork": {},
+                        },
+                    },
+                    "_meta": meta,
+                }
+            if method == "session/list":
+                if mode["list_missing"]:
+                    raise AcpRemoteError("session/list", {"code": -32601, "message": "Method not found"})
+                return {
+                    "sessions": [
+                        {"sessionId": "v2-b", "title": "V2 Thread", "cwd": req.cwd, "updatedAt": "2026-12-30T08:00:00Z"},
+                    ],
+                }
+            if method == "_session/read":
+                sid = params["sessionId"]
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "user_message", "messageId": "u1", "content": []}})
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "Question"}}})
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "agent_message", "messageId": "a1", "content": []}})
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": "a1", "content": {"type": "text", "text": "Checking..."}}})
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "agent_message", "messageId": "a2", "content": []}})
+                self.on_update({"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": "a2", "content": {"type": "text", "text": "Final answer"}}})
+                return {}
+            if method == "session/resume":
+                assert params["mcpServers"] and params["mcpServers"][0]["type"] == "stdio"
+                return {}
+            if method == "session/fork":
+                assert params["sessionId"] == "v2-a"
+                assert params["mcpServers"] and params["mcpServers"][0]["type"] == "stdio"
+                return {"sessionId": "v2-forked"}
+            raise AssertionError(method)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("src.harness.acp_sessions.AcpClient", FakeV2SessionClient)
+    monkeypatch.setattr("src.harness.acp_sessions.runtime_lease", _noop_lease)
+    monkeypatch.setattr("src.harness.acp_sessions.command_argv", lambda _id: ["stub"])
+
+    # 1. ACP v2 session/list works without v1 sessionCapabilities.list
+    listed = client.get("/api/nodes/instances/acp-ext/cli-sessions", params={"graph_id": "default", "session_id": DEFAULT_SESSION_ID})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["supported"] is True
+    assert listed.json()["active_session_id"] == "v2-a"
+    assert [row["id"] for row in listed.json()["sessions"]] == ["v2-b"]
+
+    # 2. ACP v2 session/fork uses capabilities.session.fork and v2 MCP server schema
+    copy_res = client.post(f"/api/nodes/instances/acp-ext/sessions/{DEFAULT_SESSION_ID}/copy?graph_id=default")
+    assert copy_res.status_code == 200, copy_res.text
+    copied_req = load_cli_request(
+        "acp_agent",
+        HarnessContext(str(config_path), str(session_directory(str(config_path), copy_res.json()["id"])), {"access_role": "developer"}),
+    )
+    assert json.loads((copied_req.state_dir / "session.json").read_text(encoding="utf-8"))["session_id"] == "v2-forked"
+
+    # 3. ACP v2 _session/read replays separate user/assistant envelopes cleanly
+    selected = client.post(
+        "/api/nodes/instances/acp-ext/cli-sessions/select",
+        params={"graph_id": "default", "node_session_id": DEFAULT_SESSION_ID},
+        json={"session_id": "v2-b"},
+    )
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["active_session_id"] == "v2-b"
+    history = client.get(f"/api/nodes/instances/acp-ext/sessions/{DEFAULT_SESSION_ID}/history?graph_id=default")
+    assert history.status_code == 200
+    assert [(m["role"], m["parts"][0]["text"]) for m in history.json()["messages"]] == [
+        ("user", "Question"),
+        ("assistant", "Checking..."),
+        ("assistant", "Final answer"),
+    ]
+
+    # 4. ACP v2 without _meta.sessionRead falls back to session/resume with v2 MCP servers
+    mode["session_read"] = False
+    selected_resume = client.post(
+        "/api/nodes/instances/acp-ext/cli-sessions/select",
+        params={"graph_id": "default", "node_session_id": DEFAULT_SESSION_ID},
+        json={"session_id": "v2-b"},
+    )
+    assert selected_resume.status_code == 200, selected_resume.text
+    assert any(method == "session/resume" for method, _ in seen_calls)
+
+    # 5. ACP v2 returning -32601 on session/list degrades to supported=False cleanly
+    mode["list_missing"] = True
+    listed_missing = client.get("/api/nodes/instances/acp-ext/cli-sessions", params={"graph_id": "default", "session_id": DEFAULT_SESSION_ID})
+    assert listed_missing.status_code == 200, listed_missing.text
+    assert listed_missing.json()["supported"] is False
+
+    # 6. Unconfigured ACP node (empty target) returns supported=False instead of 500
+    cfg["acp_config"] = {"target": "", "selections": {}}
+    config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    listed_unconfigured = client.get("/api/nodes/instances/acp-ext/cli-sessions", params={"graph_id": "default", "session_id": DEFAULT_SESSION_ID})
+    assert listed_unconfigured.status_code == 200, listed_unconfigured.text
+    assert listed_unconfigured.json()["supported"] is False

@@ -258,12 +258,20 @@ class CliSessionRuntime(HostBoundService):
             from src.harness.acp_sessions import resolve_acp_working_directory
             from src.harness.acp_targets import DEFAULT_CONFIG, TARGETS, parse_config
             raw_acp_config = config.get("acp_config")
-            target_id, _ = parse_config(raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG)
-            session_label = TARGETS[target_id].label
-            cwd = resolve_acp_working_directory(config_path, config)
-            storage_paths = resolve_node_storage_paths(config_path, node_session_id)
-            memory_path = storage_paths["memory_path"]
-            messages_path = storage_paths["messages_path"]
+            acp_value = raw_acp_config if raw_acp_config is not None else DEFAULT_CONFIG
+            if not require_supported and isinstance(acp_value, dict) and acp_value.get("target") == "":
+                supported = False
+                cwd = os.path.abspath(get_workspace_root())
+                storage_paths = resolve_node_storage_paths(config_path, node_session_id)
+                memory_path = storage_paths["memory_path"]
+                messages_path = storage_paths["messages_path"]
+            else:
+                target_id, _ = parse_config(acp_value)
+                session_label = TARGETS[target_id].label
+                cwd = resolve_acp_working_directory(config_path, config)
+                storage_paths = resolve_node_storage_paths(config_path, node_session_id)
+                memory_path = storage_paths["memory_path"]
+                messages_path = storage_paths["messages_path"]
         else:
             cwd = (
                 _working_directory(config)
