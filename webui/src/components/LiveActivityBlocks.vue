@@ -14,6 +14,20 @@ const props = defineProps<{
 
 const stoppingCalls = ref<Record<string, boolean>>({})
 const stopErrors = ref<Record<string, string>>({})
+const stopReasons = ref<Record<string, string>>({})
+
+function setStopReason(callId: string, value: string) {
+  if (!callId) return
+  stopReasons.value = { ...stopReasons.value, [callId]: value }
+}
+
+function onStopReasonKeydown(event: KeyboardEvent, block: LiveActivityBlock) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    void stopCall(block)
+  }
+}
 
 function normalizedStatus(block: LiveActivityBlock) {
   return String(block.status || '').trim().toLowerCase()
@@ -78,8 +92,14 @@ async function stopCall(block: LiveActivityBlock) {
   const nextErrors = { ...stopErrors.value }
   delete nextErrors[callId]
   stopErrors.value = nextErrors
+  const reason = String(stopReasons.value[callId] || '').trim()
   try {
-    await stopNodeToolCall(nodeId, graphId, callId)
+    await stopNodeToolCall(nodeId, graphId, callId, reason || undefined)
+    if (callId in stopReasons.value) {
+      const nextReasons = { ...stopReasons.value }
+      delete nextReasons[callId]
+      stopReasons.value = nextReasons
+    }
   } catch (error) {
     const nextStopping = { ...stoppingCalls.value }
     delete nextStopping[callId]
@@ -106,6 +126,18 @@ async function stopCall(block: LiveActivityBlock) {
       <span class="live-activity-label">{{ activityLabel(block) }}</span>
       <span class="live-activity-actions">
         <span class="live-activity-status">{{ memoryStatusLabel(stoppingCalls[String(block.call_id || '')] ? 'stopping' : block.status) }}</span>
+        <input
+          v-if="canStop(block)"
+          type="text"
+          class="live-activity-stop-reason"
+          :value="stopReasons[String(block.call_id || '')] || ''"
+          :placeholder="t('memory.live.stopReasonPlaceholder')"
+          :aria-label="t('memory.live.stopReasonAria')"
+          :disabled="!!stoppingCalls[String(block.call_id || '')]"
+          @click.stop
+          @input="setStopReason(String(block.call_id || ''), ($event.target as HTMLInputElement).value)"
+          @keydown="onStopReasonKeydown($event, block)"
+        />
         <DangerButton
           v-if="canStop(block)"
           compact
@@ -222,6 +254,7 @@ async function stopCall(block: LiveActivityBlock) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 10px 0;
 }
@@ -240,8 +273,41 @@ async function stopCall(block: LiveActivityBlock) {
 .live-activity-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 7px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.live-activity-stop-reason {
+  min-height: var(--ui-control-height-compact, 32px);
+  width: clamp(140px, 24vw, 240px);
+  max-width: 100%;
+  padding: 0 9px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--ui-control-radius, 8px);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.live-activity-stop-reason::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.78;
+}
+
+.live-activity-stop-reason:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.72);
+}
+
+.live-activity-stop-reason:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .live-activity-status {

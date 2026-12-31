@@ -19,14 +19,22 @@ class CancellationSignal:
         self._lock = threading.Lock()
         self._callbacks: dict[int, Callable[[], None]] = {}
         self._next_callback_id = 0
+        self._reason: str = ""
 
     def is_set(self) -> bool:
         return self._event.is_set()
 
-    def set(self) -> None:
+    @property
+    def reason(self) -> str:
+        with self._lock:
+            return self._reason
+
+    def set(self, reason: str = "") -> None:
+        clean_reason = str(reason or "").strip()
         with self._lock:
             if self._event.is_set():
                 return
+            self._reason = clean_reason
             self._event.set()
             callbacks = list(self._callbacks.values())
             self._callbacks.clear()

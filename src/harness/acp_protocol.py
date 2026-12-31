@@ -26,6 +26,8 @@ class AcpNegotiatedProtocol:
     prompt_capabilities: dict[str, bool]
     mcp_capabilities: dict[str, bool]
     steering_supported: bool
+    tool_call_cancel_supported: bool = False
+    tool_call_cancel_reason_supported: bool = False
 
 
 def build_v2_client_capabilities(v1_client_capabilities: dict[str, Any] | None) -> dict[str, Any]:
@@ -216,6 +218,26 @@ def supports_session_read_meta(initialize_response: dict[str, Any]) -> bool:
     return isinstance(session_read, dict) and session_read.get("supported") is True
 
 
+def supports_tool_call_cancel_meta(initialize_response: dict[str, Any]) -> bool:
+    if not isinstance(initialize_response, dict):
+        return False
+    meta = initialize_response.get("_meta")
+    if not isinstance(meta, dict):
+        return False
+    cancel = meta.get("toolCallCancel")
+    return isinstance(cancel, dict) and cancel.get("supported") is True
+
+
+def supports_tool_call_cancel_reason_meta(initialize_response: dict[str, Any]) -> bool:
+    if not isinstance(initialize_response, dict):
+        return False
+    meta = initialize_response.get("_meta")
+    if not isinstance(meta, dict):
+        return False
+    cancel = meta.get("toolCallCancel")
+    return isinstance(cancel, dict) and cancel.get("supported") is True and cancel.get("reason") is True
+
+
 def normalize_initialize_response(response: dict[str, Any]) -> AcpNegotiatedProtocol:
     if not isinstance(response, dict):
         raise ValueError("ACP initialize result must be an object.")
@@ -240,6 +262,8 @@ def normalize_initialize_response(response: dict[str, Any]) -> AcpNegotiatedProt
         prompt_capabilities=extract_prompt_capabilities(version, capabilities),
         mcp_capabilities=extract_mcp_capabilities(version, capabilities),
         steering_supported=supports_steering_meta(response),
+        tool_call_cancel_supported=(version >= ACP_PROTOCOL_V2) or supports_tool_call_cancel_meta(response),
+        tool_call_cancel_reason_supported=supports_tool_call_cancel_reason_meta(response),
     )
 
 

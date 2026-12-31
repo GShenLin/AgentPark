@@ -160,6 +160,8 @@ const messages: Record<string, readonly [string, string]> = {
   'memory.live.imageGeneration': ['Image Generation', '图片生成'],
   'memory.live.refusal': ['Refusal', '拒绝响应'],
   'memory.live.stopping': ['Stopping…', '正在停止…'],
+  'memory.live.stopReasonPlaceholder': ['Reason for stopping (optional)', '告诉 AI 打断原因（可选）'],
+  'memory.live.stopReasonAria': ['Reason for stopping this tool call', '打断此工具调用的原因'],
   'memory.file.kind.file': ['File', '文件'],
   'memory.file.kind.image': ['Image', '图片'],
   'memory.file.kind.audio': ['Audio', '音频'],

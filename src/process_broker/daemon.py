@@ -168,6 +168,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
                     force_admin=True,
                     require_idle=True,
                     require_unattached=(live_subs == 0),
+                    close_reason="idle_reap",
                 ):
                     continue
                 self.children.pop(pid, None)
@@ -308,6 +309,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
                 force_admin=force_admin,
                 require_idle=require_idle,
                 require_unattached=require_unattached,
+                close_reason="closed",
             ):
                 return False
             child = self.children.pop(resolved_id, None)
@@ -349,7 +351,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
             for pid, child in list(self.children.items()):
                 installations = child.metadata.get("installations")
                 if isinstance(installations, list) and target in installations:
-                    if not child.try_begin_close(force_admin=True):
+                    if not child.try_begin_close(force_admin=True, close_reason="closed"):
                         continue
                     self.children.pop(pid, None)
                     reserved_key = ""
@@ -405,7 +407,7 @@ class ProcessBrokerServer(socketserver.ThreadingTCPServer):
             children = list(self.children.values())
         for child in children:
             try:
-                child.finish_close(graceful_timeout=2.0)
+                child.finish_close(graceful_timeout=2.0, close_reason="broker_shutdown")
             except Exception as exc:
                 err_text = f"{type(exc).__name__}: {exc}"
                 errors.append(f"{child.process_id}: {exc}")

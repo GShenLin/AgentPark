@@ -57,6 +57,23 @@ def test_user_stopped_tool_call_returns_exact_protocol_result():
     assert result.model_output() == "UserStoppedThisCall"
 
 
+def test_user_stopped_tool_call_with_reason_preserves_reason_in_model_output():
+    result = build_user_stopped_result(tool_name="run_command", reason="  不要关闭编辑器  ")
+
+    assert result.status == "stopped"
+    assert result.error == "User stopped this tool call: 不要关闭编辑器"
+    payload = json.loads(result.model_output())
+    assert payload["status"] == "stopped"
+    assert payload["result"] == "UserStoppedThisCall"
+    assert payload["user_reason"] == "不要关闭编辑器"
+    assert payload["tool"] == "run_command"
+    assert "不要关闭编辑器" in payload["error"]
+
+    blank = build_user_stopped_result(tool_name="run_command", reason="   ")
+    assert blank.error is None
+    assert blank.model_output() == "UserStoppedThisCall"
+
+
 def test_uncooperative_tool_cancellation_is_not_reported_as_user_stopped():
     result = build_cancellation_failed_result(tool_name="demo_tool")
 

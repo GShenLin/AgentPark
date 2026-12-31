@@ -230,8 +230,14 @@ export async function stopNodeToolCall(
   nodeId: string,
   graphId: string,
   callId: string,
+  reason?: string,
 ): Promise<{ ok: boolean; state: NodeInstanceState; call_id: string }> {
-  return controlNodeInstance(nodeId, 'stop_tool_call', graphId, { call_id: callId }) as Promise<{
+  const cleanReason = String(reason || '').trim()
+  const payload: Record<string, unknown> = { call_id: callId }
+  if (cleanReason) {
+    payload.reason = cleanReason
+  }
+  return controlNodeInstance(nodeId, 'stop_tool_call', graphId, payload) as Promise<{
     ok: boolean
     state: NodeInstanceState
     call_id: string

@@ -275,6 +275,8 @@ def try_attach_broker_acp_session(
         capabilities = dict(meta.get("acp_capabilities") or {})
         adapter.protocol_version = protocol_version
         adapter.steering_supported = bool(meta.get("acp_steering_supported", False))
+        adapter.tool_call_cancel_supported = bool(meta.get("acp_tool_call_cancel_supported", protocol_version >= 2))
+        adapter.tool_call_cancel_reason_supported = bool(meta.get("acp_tool_call_cancel_reason_supported", False))
         adapter.prompt_capabilities = dict(meta.get("acp_prompt_capabilities") or {})
         adapter.session_id = sid
         saved_selections = saved_meta.get("selections")
@@ -322,6 +324,8 @@ def try_attach_broker_acp_session(
             on_close=adapter.host.close,
         )
         client.protocol_version = protocol_version
+        client.tool_call_cancel_supported = adapter.tool_call_cancel_supported
+        client.tool_call_cancel_reason_supported = adapter.tool_call_cancel_reason_supported
     except BrokerStaleWriterError:
         adapter.superseded_process_id = proc_id
         raise
@@ -408,12 +412,20 @@ def record_broker_acp_ready(
     steering_supported: bool,
     prompt_capabilities: dict[str, Any],
     protocol_version: int = 1,
+    tool_call_cancel_supported: bool | None = None,
+    tool_call_cancel_reason_supported: bool = False,
     session_state: AcpSessionState | None = None,
     state_dir=None,
     on_after_commit=None,
 ) -> None:
     if not getattr(client, "is_broker_backed", False):
         return
+    resolved_version = int(protocol_version or 1)
+    resolved_cancel = (
+        bool(tool_call_cancel_supported)
+        if tool_call_cancel_supported is not None
+        else resolved_version >= 2
+    )
     # Stage initial immutable snapshot + session_meta.json FIRST, atomically publish acp_ready=True,
     # then promote session.json via on_after_commit (avoiding orphan session.json on pre-commit crash).
     commit_versioned_broker_state(
@@ -424,9 +436,11 @@ def record_broker_acp_ready(
             "acp_ready": True,
             "acp_session_id": session_id,
             "acp_target_id": target_id,
-            "acp_protocol_version": int(protocol_version or 1),
+            "acp_protocol_version": resolved_version,
             "acp_capabilities": dict(capabilities),
             "acp_steering_supported": bool(steering_supported),
+            "acp_tool_call_cancel_supported": resolved_cancel,
+            "acp_tool_call_cancel_reason_supported": bool(tool_call_cancel_reason_supported),
             "acp_prompt_capabilities": dict(prompt_capabilities),
         },
         on_after_commit=on_after_commit,

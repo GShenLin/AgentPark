@@ -520,7 +520,27 @@ def test_backend_stop_tool_call_explicit_errors_for_acp_v1_v2_and_other_nodes(mo
         resp = core.node_ops.control_node_instance("acp-v2", {"action": "stop_tool_call", "call_id": "c3"}, graph_id)
         assert resp["ok"] is True
         assert resp["call_id"] == "c3"
-        assert v2_cap.drain_pending() == ["c3"]
+        from src.harness.acp_tool_cancellation import AcpToolCancelRequest
+        assert v2_cap.drain_pending() == [AcpToolCancelRequest(call_id="c3", reason="")]
+
+        # 3b. With reason -> reason is preserved in queued request
+        v2_cap_reason = AcpToolCancelHandle.create(
+            protocol_version=2,
+            session_id="s-v2",
+            is_tool_active=lambda cid: cid == "c4",
+            is_tool_cancellable=lambda cid: cid == "c4",
+        )
+        reg.register(str(acp_v2_cfg), v2_cap_reason)
+        try:
+            resp2 = core.node_ops.control_node_instance(
+                "acp-v2",
+                {"action": "stop_tool_call", "call_id": "c4", "reason": "改用增量编译"},
+                graph_id,
+            )
+            assert resp2["ok"] is True
+            assert v2_cap_reason.drain_pending() == [AcpToolCancelRequest(call_id="c4", reason="改用增量编译")]
+        finally:
+            reg.unregister(str(acp_v2_cfg), v2_cap_reason)
     finally:
         reg.unregister(str(acp_v2_cfg), v2_cap)
 
@@ -536,3 +556,282 @@ def test_backend_stop_tool_call_explicit_errors_for_acp_v1_v2_and_other_nodes(mo
     assert exc_info.value.status_code == 400
     assert "codex_node" in exc_info.value.detail
     assert "tool_call/cancel" in exc_info.value.detail
+
+
+def test_v2_tool_call_cancel_with_reason_strategy_a_cancels_and_reprompts(tmp_path):
+    """Strategy A: ACP v2 server without steering receives tool_call/cancel + session/cancel + reprompt with reason."""
+    server_script = tmp_path / "fake_acp_v2_strategy_a.py"
+    server_script.write_text(
+        """
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+prompt_count = 0
+seen_tool_cancel = None
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "fake-v2-ext", "version": "1.0"},
+                "capabilities": {"session": {"prompt": {}, "mcp": {"stdio": {}}}},
+            },
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "v2-strat-a", "configOptions": []}})
+    elif method == "session/prompt":
+        prompt_count += 1
+        sid = params["sessionId"]
+        send({"jsonrpc": "2.0", "id": mid, "result": {"messageId": f"u-{prompt_count}"}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid, "update": {"sessionUpdate": "state_update", "state": "running"}
+        }})
+        if prompt_count == 1:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid, "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-cmd-1",
+                    "name": "run_command",
+                    "status": "in_progress",
+                    "rawInput": {"CommandLine": "sleep 999"},
+                    "capabilities": {"cancel": {}},
+                }
+            }})
+        else:
+            prompt_text = params["prompt"][0]["text"]
+            assert seen_tool_cancel == {"sessionId": sid, "toolCallId": "tc-cmd-1"}, seen_tool_cancel
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "asst-2",
+                    "content": {"type": "text", "text": f"ACK:{prompt_text}"},
+                }
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid, "update": {
+                    "sessionUpdate": "state_update",
+                    "state": "idle",
+                    "stopReason": "end_turn",
+                }
+            }})
+    elif method == "tool_call/cancel":
+        seen_tool_cancel = dict(params)
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params["sessionId"], "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": params["toolCallId"],
+                "status": "cancelled",
+                "rawOutput": "Cancelled",
+            }
+        }})
+    elif method == "session/cancel":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params["sessionId"], "update": {
+                "sessionUpdate": "state_update",
+                "state": "idle",
+                "stopReason": "cancelled",
+            }
+        }})
+""".strip(),
+        encoding="utf-8",
+    )
+
+    tool_started = threading.Event()
+
+    def on_event(ev: dict) -> None:
+        if ev.get("type") == "tool_call_start" and ev.get("call_id") == "tc-cmd-1":
+            tool_started.set()
+
+    config_path = str(tmp_path / "node" / "config.json")
+    client = AcpClient([sys.executable, "-u", str(server_script)], cwd=str(tmp_path), on_update=lambda _p: None)
+    try:
+        init_info = initialize(client)
+        assert init_info["protocolVersion"] == 2
+        assert client.tool_call_cancel_supported is True
+        assert client.tool_call_cancel_reason_supported is False
+        sid = client.request("session/new", {"cwd": str(tmp_path), "mcpServers": []})["sessionId"]
+
+        req = SimpleNamespace(instruction="", input_envelope=None, config_path=config_path)
+        events = HarnessEvents("acp_agent", "acp_agent:native", on_event)
+        turn_result: list[object] = []
+        turn_error: list[BaseException] = []
+
+        def run_worker():
+            try:
+                turn_result.append(
+                    run_acp_turn(
+                        client,
+                        sid,
+                        "build everything",
+                        req,
+                        events,
+                        protocol_version=2,
+                        config_path=config_path,
+                    )
+                )
+            except BaseException as exc:
+                turn_error.append(exc)
+
+        worker = threading.Thread(target=run_worker, daemon=True)
+        worker.start()
+        assert tool_started.wait(5), "ACP v2 tool_call_start was not observed"
+
+        info = AcpToolCancellationRegistry.instance().request_cancel(
+            config_path,
+            "tc-cmd-1",
+            reason="不要关闭编辑器，只编译 TS",
+        )
+        assert info["reason"] == "不要关闭编辑器，只编译 TS"
+
+        worker.join(8)
+        assert not worker.is_alive(), "Strategy A ACP v2 turn did not finish"
+        assert not turn_error, f"Unexpected turn error: {turn_error!r}"
+        assert len(turn_result) == 1
+        assert "run_command" in turn_result[0].text
+        assert "tc-cmd-1" in turn_result[0].text
+        assert "不要关闭编辑器，只编译 TS" in turn_result[0].text
+    finally:
+        client.close()
+
+
+def test_v2_tool_call_cancel_with_reason_uses_steering_when_supported(tmp_path):
+    """ACP v2 server advertising _session/steering receives tool_call/cancel + _session/steering without session/cancel."""
+    server_script = tmp_path / "fake_acp_v2_steer_reason.py"
+    server_script.write_text(
+        """
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+cancelled_tool = False
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "fake-v2-steer", "version": "1.0"},
+                "capabilities": {"session": {"prompt": {}, "mcp": {"stdio": {}}}},
+                "_meta": {"steering": {"supported": True}},
+            },
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "v2-steer", "configOptions": []}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        send({"jsonrpc": "2.0", "id": mid, "result": {"messageId": "u-1"}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid, "update": {"sessionUpdate": "state_update", "state": "running"}
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-steer-1",
+                "name": "run_command",
+                "status": "in_progress",
+                "capabilities": {"cancel": {}},
+            }
+        }})
+    elif method == "tool_call/cancel":
+        cancelled_tool = True
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params["sessionId"], "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": params["toolCallId"],
+                "status": "cancelled",
+            }
+        }})
+    elif method == "_session/steering":
+        sid = params["sessionId"]
+        steer_text = params["prompt"][0]["text"]
+        assert cancelled_tool is True
+        send({"jsonrpc": "2.0", "id": mid, "result": {"outcome": "injected"}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "asst-s1",
+                "content": {"type": "text", "text": f"STEERED:{steer_text}"},
+            }
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid, "update": {
+                "sessionUpdate": "state_update",
+                "state": "idle",
+                "stopReason": "end_turn",
+            }
+        }})
+    elif method == "session/cancel":
+        raise AssertionError("session/cancel must not be sent when steering is supported")
+""".strip(),
+        encoding="utf-8",
+    )
+
+    tool_started = threading.Event()
+
+    def on_event(ev: dict) -> None:
+        if ev.get("type") == "tool_call_start" and ev.get("call_id") == "tc-steer-1":
+            tool_started.set()
+
+    config_path = str(tmp_path / "node_steer" / "config.json")
+    client = AcpClient([sys.executable, "-u", str(server_script)], cwd=str(tmp_path), on_update=lambda _p: None)
+    try:
+        initialize(client)
+        sid = client.request("session/new", {"cwd": str(tmp_path), "mcpServers": []})["sessionId"]
+        req = SimpleNamespace(instruction="", input_envelope=None, config_path=config_path)
+        events = HarnessEvents("acp_agent", "acp_agent:native", on_event)
+        turn_result: list[object] = []
+        turn_error: list[BaseException] = []
+
+        def run_worker():
+            try:
+                turn_result.append(
+                    run_acp_turn(
+                        client,
+                        sid,
+                        "build",
+                        req,
+                        events,
+                        steering_supported=True,
+                        protocol_version=2,
+                        config_path=config_path,
+                    )
+                )
+            except BaseException as exc:
+                turn_error.append(exc)
+
+        worker = threading.Thread(target=run_worker, daemon=True)
+        worker.start()
+        assert tool_started.wait(5)
+
+        AcpToolCancellationRegistry.instance().request_cancel(
+            config_path,
+            "tc-steer-1",
+            reason="先跑单元测试",
+        )
+        worker.join(8)
+        assert not worker.is_alive()
+        assert not turn_error
+        assert "STEERED:" in turn_result[0].text
+        assert "先跑单元测试" in turn_result[0].text
+    finally:
+        client.close()

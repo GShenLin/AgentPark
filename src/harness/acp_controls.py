@@ -13,6 +13,8 @@ from .acp_protocol import (
     build_set_config_option_params,
     negotiate_initialize,
     supports_steering_meta,
+    supports_tool_call_cancel_meta,
+    supports_tool_call_cancel_reason_meta,
 )
 from .acp_targets import TARGETS, parse_config
 from .install_manager import command_argv, runtime_lease
@@ -259,6 +261,19 @@ def supports_steering(initialize_response: dict) -> bool:
     return supports_steering_meta(initialize_response)
 
 
+def supports_tool_call_cancel(initialize_response: dict) -> bool:
+    if not isinstance(initialize_response, dict):
+        return False
+    version = initialize_response.get('protocolVersion')
+    if isinstance(version, int) and not isinstance(version, bool) and version >= 2:
+        return True
+    return supports_tool_call_cancel_meta(initialize_response)
+
+
+def supports_tool_call_cancel_reason(initialize_response: dict) -> bool:
+    return supports_tool_call_cancel_reason_meta(initialize_response)
+
+
 def initialize(client, *, client_capabilities: dict | None = None):
     negotiated = negotiate_initialize(
         lambda params: client.request('initialize', params),
@@ -268,6 +283,10 @@ def initialize(client, *, client_capabilities: dict | None = None):
     )
     if hasattr(client, 'protocol_version'):
         client.protocol_version = negotiated.protocol_version
+    if hasattr(client, 'tool_call_cancel_supported'):
+        client.tool_call_cancel_supported = negotiated.tool_call_cancel_supported
+    if hasattr(client, 'tool_call_cancel_reason_supported'):
+        client.tool_call_cancel_reason_supported = negotiated.tool_call_cancel_reason_supported
     return negotiated.raw_response
 
 

@@ -41,6 +41,7 @@ class JsonlProcess:
         self._subscription = None
         self._broker_eof = threading.Event()
         self._broker_child_exited = threading.Event()
+        self.broker_close_reason: str = ""
         self._broker_superseded = threading.Event()
         self._broker_stream_lost = threading.Event()
         self.last_seq = int(_broker_after_seq or 0)
@@ -201,6 +202,10 @@ class JsonlProcess:
     @property
     def broker_child_exited(self) -> bool:
         return self._broker_child_exited.is_set()
+
+    @property
+    def expected_broker_exit(self) -> bool:
+        return self.broker_close_reason in {"idle_reap", "closed", "broker_shutdown"}
 
     @property
     def consumed_seq(self) -> int:
@@ -376,6 +381,7 @@ class JsonlProcess:
                         raise ValueError("Harness JSONL frame must be an object.")
                     self._put(("__broker_seq__", seq, value))
                 elif kind == "eof":
+                    self.broker_close_reason = str(event.get("close_reason") or "").strip()
                     self._broker_child_exited.set()
                     stderr_tail = str(event.get("stderr") or "")
                     if stderr_tail:
