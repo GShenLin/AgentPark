@@ -71,6 +71,14 @@ class AcpMuxSessionClient:
         return int(getattr(self.shared, "protocol_version", 1) or 1)
 
     @property
+    def tool_call_cancel_supported(self) -> bool:
+        return bool(getattr(self.shared, "tool_call_cancel_supported", self.protocol_version >= 2))
+
+    @property
+    def tool_call_cancel_reason_supported(self) -> bool:
+        return bool(getattr(self.shared, "tool_call_cancel_reason_supported", False))
+
+    @property
     def primary_request_active(self) -> bool:
         return self._primary_active
 
@@ -81,6 +89,10 @@ class AcpMuxSessionClient:
     @property
     def pid(self) -> int | None:
         return self.shared.pid
+
+    @property
+    def expected_broker_exit(self) -> bool:
+        return self.shared.expected_broker_exit
 
     def allow_tool_once(self, params: dict) -> bool:
         return False

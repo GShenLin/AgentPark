@@ -35,7 +35,7 @@ class ToolCallCancellationRegistry:
             if self._events.get(key) is event:
                 self._events.pop(key, None)
 
-    def request(self, config_path: str, call_id: str) -> bool:
+    def request(self, config_path: str, call_id: str, *, reason: str = "") -> bool:
         key = self._key(config_path, call_id)
         if not key[0] or not key[1]:
             return False
@@ -43,7 +43,7 @@ class ToolCallCancellationRegistry:
             event = self._events.get(key)
         if event is None:
             return False
-        event.set()
+        event.set(reason=str(reason or "").strip())
         return True
 
     def is_active(self, config_path: str, call_id: str) -> bool:

@@ -554,3 +554,178 @@ def test_process_api_lists_shared_process_stops_targeted_and_cleans_idle(tmp_pat
     assert cleaned.status_code == 200
     assert cleaned.json()["closed_count"] == 1
     assert cleaned.json()["processes"] == []
+
+
+def test_broker_idle_reap_transitions_shared_mux_sessions_to_stopped_without_zombie_errors(
+    tmp_path: Path, monkeypatch
+):
+    """Broker idle reap marks EOF with close_reason='idle_reap' so HarnessProcesses clears entries to stopped."""
+    import src.harness.acp_mux_pool as mux_pool_mod
+    import src.harness.broker_coordinator as broker_coord_mod
+    import src.harness.install_manager as install_mod
+    from src.harness.file_lock import file_lease
+
+    server, thread, broker = _start_test_broker(
+        tmp_path,
+        idle_attached_ttl=0.25,
+        idle_unattached_ttl=0.15,
+        reaper_interval=0.05,
+    )
+    pool = AcpSharedProcessPool()
+    manager = HarnessProcesses()
+    monkeypatch.setattr(AcpSharedProcessPool, "_instance", pool)
+    monkeypatch.setattr(HarnessProcesses, "_instance", manager)
+    monkeypatch.setattr(mux_pool_mod, "get_workspace_process_broker", lambda: broker)
+    monkeypatch.setattr(mux_pool_mod, "resolve_broker_workspace_root", lambda: str(tmp_path))
+    monkeypatch.setattr(broker_coord_mod, "peek_running_process_broker", lambda **_kw: broker)
+    monkeypatch.setattr(acp_agent_mod, "build_acp_mcp_servers", lambda _req, **_kw: [])
+    monkeypatch.setattr(install_mod, "get_workspace_root", lambda: str(tmp_path))
+
+    ws_a = tmp_path / "ws_a"
+    ws_b = tmp_path / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    argv = [sys.executable, "-u", "-c", _MULTIPLEX_FAKE_ACP_SCRIPT]
+
+    def make_node_ctx(node_id: str, session_id: str, ws: Path) -> HarnessContext:
+        node_dir = tmp_path / "memories" / "default" / node_id
+        sess_dir = node_dir / "sessions" / session_id
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        cfg_path = node_dir / "config.json"
+        cfg_path.write_text(
+            json.dumps({
+                "node_id": node_id,
+                "type_id": "acp_agent_node",
+                "working_path": str(ws),
+                "acp_config": {"target": "antigravity", "selections": {}},
+            }),
+            encoding="utf-8",
+        )
+        return HarnessContext(
+            str(cfg_path),
+            str(sess_dir),
+            {
+                "graph_id": "default",
+                "node_instance_id": node_id,
+                "session_id": session_id,
+                "access_role": "developer",
+            },
+        )
+
+    monkeypatch.setattr(
+        acp_agent_mod.Adapter,
+        "launch_config",
+        lambda self, req, ctx: (argv, ("antigravity", {})),
+    )
+
+    ctx_a = make_node_ctx("Antigravity1", "a" * 32, ws_a)
+    ctx_b = make_node_ctx("ACP Agent", "b" * 32, ws_b)
+    try:
+        res_a = manager.execute("acp_agent", ctx_a, "hello-a")
+        res_b = manager.execute("acp_agent", ctx_b, "hello-b")
+        assert "hello-a" in res_a.text and "hello-b" in res_b.text
+        listed_before = manager.list("antigravity")
+        assert len(listed_before) == 1 and listed_before[0]["shared"] is True
+        assert len(listed_before[0]["sessions"]) == 2
+
+        # Wait for Broker idle reaper to cleanly close the idle shared process.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if not broker.list_processes() and not pool.snapshot_processes("antigravity"):
+                break
+            time.sleep(0.05)
+        assert not broker.list_processes()
+
+        # Both sessions must reconcile cleanly to 'stopped' (NO zombie 'error' rows!).
+        assert manager.status(ctx_a.node_directory) == {"state": "stopped", "error": ""}
+        assert manager.status(ctx_b.node_directory) == {"state": "stopped", "error": ""}
+        assert manager.status_tree(tmp_path / "memories" / "default" / "Antigravity1") == {"state": "stopped", "error": ""}
+        assert manager.list("antigravity") == []
+
+        # Installation lease must be released after idle reap (exclusive lock succeeds).
+        lock_path = install_mod.install_root("antigravity").parent / "antigravity.lock"
+        with file_lease(lock_path, exclusive=True):
+            pass
+    finally:
+        manager.close_all()
+        pool.close_all()
+        _stop_test_broker(server, thread)
+
+
+def test_cleanup_idle_clears_dead_multiplexed_error_entries_even_without_idle_shared_host(
+    tmp_path: Path, monkeypatch
+):
+    """Dead/error multiplexed entries must be cleaned by cleanup_idle even when closed_shared == 0."""
+    import src.harness.broker_coordinator as broker_coord_mod
+    import src.harness.install_manager as install_mod
+    import src.harness.process_manager as pm_mod
+    from src.harness.file_lock import file_lease
+
+    manager = HarnessProcesses()
+    pool = AcpSharedProcessPool()
+    monkeypatch.setattr(HarnessProcesses, "_instance", manager)
+    monkeypatch.setattr(AcpSharedProcessPool, "_instance", pool)
+    monkeypatch.setattr(broker_coord_mod, "peek_running_process_broker", lambda **_kw: None)
+    monkeypatch.setattr(install_mod, "get_workspace_root", lambda: str(tmp_path))
+
+    class _FakeDeadMuxClient:
+        is_multiplexed = True
+        broker_process_id = "dead-shared-1"
+        expected_broker_exit = False
+        shared = SimpleNamespace(pool_key="pool-dead-1")
+
+        def __init__(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def close(self):
+            self.alive = False
+
+    class _FakeMuxAdapter:
+        def __init__(self):
+            self.client = _FakeDeadMuxClient()
+
+        def prepare(self, context):
+            self.client.alive = True
+
+        def is_alive(self):
+            return self.client.is_alive()
+
+        def close(self, **_kw):
+            self.client.close()
+
+    monkeypatch.setattr(pm_mod, "create_adapter", lambda _hid: _FakeMuxAdapter())
+    node_dir = tmp_path / "memories" / "default" / "Antigravity1"
+    sess_dir = node_dir / "sessions" / ("c" * 32)
+    sess_dir.mkdir(parents=True)
+    cfg = node_dir / "config.json"
+    cfg.write_text(json.dumps({"acp_config": {"target": "antigravity", "selections": {}}}), encoding="utf-8")
+    ctx = HarnessContext(
+        str(cfg),
+        str(sess_dir),
+        {"graph_id": "default", "node_instance_id": "Antigravity1", "session_id": "c" * 32},
+    )
+
+    manager.execute("acp_agent", ctx)
+    entry = manager._entry("acp_agent", sess_dir)
+    # Simulate an unexpected crash (expected_broker_exit=False).
+    entry.adapter.client.alive = False
+    status = manager.status(sess_dir)
+    assert status["state"] == "error"
+    assert "unexpectedly" in status["error"]
+    # Even on unexpected crash, installation lease must not stay leaked.
+    lock_path = install_mod.install_root("antigravity").parent / "antigravity.lock"
+    with file_lease(lock_path, exclusive=True):
+        pass
+
+    assert len(manager.list("antigravity")) == 1
+    # cleanup_idle for another harness must NOT touch antigravity.
+    assert manager.cleanup_idle("codex_acp") == 0
+    assert len(manager.list("antigravity")) == 1
+
+    # cleanup_idle for antigravity clears the dead multiplexed error entry even though closed_shared == 0.
+    assert manager.cleanup_idle("antigravity") == 1
+    assert manager.list("antigravity") == []
+    assert manager.status(sess_dir) == {"state": "stopped", "error": ""}

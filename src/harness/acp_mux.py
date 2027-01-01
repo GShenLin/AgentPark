@@ -82,6 +82,8 @@ class AcpSharedProcess:
         steering_supported: bool,
         prompt_capabilities: dict[str, Any],
         protocol_version: int = ACP_PROTOCOL_V1,
+        tool_call_cancel_supported: bool | None = None,
+        tool_call_cancel_reason_supported: bool = False,
         initial_sequence: int = 0,
         lease_stack: ExitStack | None = None,
         on_dead: Callable[[AcpSharedProcess], None] | None = None,
@@ -96,6 +98,12 @@ class AcpSharedProcess:
         self.protocol_version = int(protocol_version or ACP_PROTOCOL_V1)
         self.capabilities = dict(capabilities)
         self.steering_supported = bool(steering_supported)
+        self.tool_call_cancel_supported = (
+            bool(tool_call_cancel_supported)
+            if tool_call_cancel_supported is not None
+            else self.protocol_version >= 2
+        )
+        self.tool_call_cancel_reason_supported = bool(tool_call_cancel_reason_supported)
         self.prompt_capabilities = dict(prompt_capabilities)
         self.created_at = time.time()
         self.last_used_at = self.created_at
@@ -140,6 +148,10 @@ class AcpSharedProcess:
         if self.transport.process is not None:
             return int(self.transport.process.pid)
         return None
+
+    @property
+    def expected_broker_exit(self) -> bool:
+        return bool(getattr(self.transport, "expected_broker_exit", False))
 
     @property
     def supports_session_close(self) -> bool:
@@ -340,6 +352,7 @@ class AcpSharedProcess:
         finally:
             self._closed.set()
             self._fail_all_waiters(terminal_exc)
+            self._release_lease()
             if self._on_dead is not None:
                 try:
                     self._on_dead(self)

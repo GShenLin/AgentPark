@@ -15,7 +15,11 @@ from src.runtime_cancellation import raise_if_cancel_requested
 from .acp_content import build_acp_prompt_blocks
 from .acp_events import AcpEvents
 from .acp_protocol import ACP_PROTOCOL_V1
-from .acp_tool_cancellation import AcpToolCancelHandle, AcpToolCancellationRegistry
+from .acp_tool_cancellation import (
+    AcpToolCancelHandle,
+    AcpToolCancellationRegistry,
+    dispatch_tool_cancellations,
+)
 from .user_inputs import take_user_inputs
 
 logger = logging.getLogger(__name__)
@@ -82,9 +86,20 @@ def run_acp_turn(
     target_id: str | None = None, tool_calls: dict[str, dict] | None = None, resumed_tools: dict[str, dict] | None = None,
     on_commit_broker_state: Callable[[], None] | None = None, on_checkpoint_broker_state: Callable[[], None] | None = None,
     protocol_version: int | None = None, config_path: str | None = None,
+    tool_call_cancel_supported: bool | None = None, tool_call_cancel_reason_supported: bool | None = None,
 ):
     resolved_protocol_version = int(
         protocol_version if protocol_version is not None else getattr(client, "protocol_version", ACP_PROTOCOL_V1)
+    )
+    resolved_tool_call_cancel_supported = bool(
+        tool_call_cancel_supported
+        if tool_call_cancel_supported is not None
+        else (getattr(client, "tool_call_cancel_supported", False) or resolved_protocol_version >= 2)
+    )
+    resolved_tool_call_cancel_reason_supported = bool(
+        tool_call_cancel_reason_supported
+        if tool_call_cancel_reason_supported is not None
+        else getattr(client, "tool_call_cancel_reason_supported", False)
     )
     resolved_config_path = str(config_path or getattr(request, "config_path", "") or "").strip()
     prompt = f"{request.instruction}\n\n{text}" if request.instruction else text
@@ -149,36 +164,42 @@ def run_acp_turn(
         cancelling = False
         steer_queue: list[tuple[str, dict | None]] = []
         inflight_steer: list[tuple[str, dict | None]] | None = None
+        stopped_tool_reasons: dict[str, str] = {}
         cancel_handle = AcpToolCancelHandle.create(
             protocol_version=resolved_protocol_version,
             session_id=session_id,
+            tool_call_cancel_supported=resolved_tool_call_cancel_supported,
             is_tool_active=parser.is_tool_active,
             is_tool_cancellable=parser.is_tool_cancellable,
         )
         if resolved_config_path:
             AcpToolCancellationRegistry.instance().register(resolved_config_path, cancel_handle)
 
+        def _handle_tool_interrupt_reason(interrupt_text: str) -> None:
+            nonlocal cancelling
+            item = (interrupt_text, None)
+            if steering_supported:
+                (pending if steer_handle.expired else steer_queue).append(item)
+                _dispatch_steering()
+                return
+            pending.append(item)
+            if not cancelling:
+                steer_handle.expire()
+                client.notify("session/cancel", {"sessionId": session_id})
+                cancelling = True
+
         def _dispatch_tool_cancellations() -> None:
-            if resolved_protocol_version < 2:
-                return
-            if not getattr(client, "primary_request_active", True):
-                return
-            for call_id in cancel_handle.drain_pending():
-                if not parser.is_tool_cancellable(call_id):
-                    continue
-
-                def _on_cancel_error(err, cid=call_id) -> None:
-                    if getattr(err, "code", None) == -32602:
-                        logger.debug("ACP v2 tool_call/cancel raced with final tool status for %s: %s", cid, err)
-                    else:
-                        logger.warning("ACP v2 tool_call/cancel failed for %s: %s", cid, err)
-
-                client.start_side_request(
-                    ACP_TOOL_CALL_CANCEL_METHOD,
-                    {"sessionId": session_id, "toolCallId": call_id},
-                    lambda _res: None,
-                    on_error=_on_cancel_error,
-                )
+            dispatch_tool_cancellations(
+                cancel_handle=cancel_handle,
+                client=client,
+                parser=parser,
+                session_id=session_id,
+                method=ACP_TOOL_CALL_CANCEL_METHOD,
+                reason_supported=resolved_tool_call_cancel_reason_supported,
+                stopped_tool_reasons=stopped_tool_reasons,
+                on_interrupt_reason=_handle_tool_interrupt_reason,
+                logger=logger,
+            )
 
         def _dispatch_steering() -> None:
             nonlocal inflight_steer
@@ -226,7 +247,7 @@ def run_acp_turn(
                 raise HarnessDetachRequested("Control-plane detach requested during ACP turn.")
             _dispatch_tool_cancellations()
             if not has_live_inputs:
-                return False
+                return cancelling
             incoming = _take_pending_inputs(request)
             if steering_supported:
                 if incoming:
@@ -242,7 +263,7 @@ def run_acp_turn(
 
         prompt_blocks = build_acp_prompt_blocks(prompt, current_envelope, prompt_capabilities=prompt_capabilities)
         params = {"sessionId": session_id, "prompt": prompt_blocks}
-        need_poll = has_live_inputs or resolved_protocol_version >= 2
+        need_poll = has_live_inputs or resolved_protocol_version >= 2 or resolved_tool_call_cancel_supported
         options = {"on_poll": poll} if need_poll else {}
         if getattr(client, "is_broker_backed", False):
             last_checkpoint_at = time.monotonic()
@@ -377,8 +398,12 @@ def run_acp_turn(
             parser.commit_progress()
             events.reset_stream()
             for call_id in list(events.started):
-                events.tool(call_id=call_id, name=events.tools[call_id]["name"], phase="completed",
-                            value="Cancelled to apply additional user input.", error=True)
+                stop_reason = stopped_tool_reasons.get(call_id)
+                events.tool(
+                    call_id=call_id, name=events.tools[call_id]["name"], phase="completed",
+                    value=(f"Stopped by user: {stop_reason}" if stop_reason else "Cancelled to apply additional user input."),
+                    error=True,
+                )
             _publish_pending(parser.preserved_background_tools())
             _commit_broker_progress()
         prompt, current_envelope = _combine_pending(pending)

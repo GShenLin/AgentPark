@@ -28,6 +28,8 @@ def run_turn(
     additional_directories: tuple[str, ...] = (),
     consume_steering: Callable[[], list[list[dict]]] | None = None,
     cleanup: Callable[[str, dict], dict] | None = None,
+    begin_tool_call_cancellation: Callable[[str], CancellationSignal] | None = None,
+    end_tool_call_cancellation: Callable[[str, CancellationSignal], None] | None = None,
 ) -> dict:
     from nodes.agent_node import Node
 
@@ -77,6 +79,8 @@ def run_turn(
         "memory_path": memory, "messages_path": messages, "agent_host": host,
         "stream_callback": events.handle, "cancel_event": cancelled,
         "consume_pending_user_inputs": consume if consume_steering is not None else None,
+        "begin_tool_call_cancellation": begin_tool_call_cancellation,
+        "end_tool_call_cancellation": end_tool_call_cancellation,
     }
     try:
         raise_if_cancel_requested(cancelled)

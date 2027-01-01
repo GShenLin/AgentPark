@@ -657,10 +657,11 @@ class NodeInstanceRuntime(HostBoundService):
             return {"ok": True}
         if action == "stop_tool_call":
             call_id = str((payload or {}).get("call_id") or "").strip()
+            reason = str((payload or {}).get("reason") or "").strip()
             if not call_id:
                 raise HTTPException(status_code=400, detail="call_id is required")
             if type_id == "agent_node":
-                stopped = self.core.tool_call_cancellations.request(config_path, call_id)
+                stopped = self.core.tool_call_cancellations.request(config_path, call_id, reason=reason)
                 if not stopped:
                     raise HTTPException(status_code=409, detail="tool call is not active")
                 self.graph_runtime._log_graph_event(
@@ -669,6 +670,7 @@ class NodeInstanceRuntime(HostBoundService):
                     node_id=safe_node_id,
                     node_type_id=type_id,
                     call_id=call_id,
+                    reason=reason or None,
                 )
                 return {"ok": True, "state": parse_node_state(cfg.get("state")), "call_id": call_id}
             if type_id in {
@@ -685,7 +687,9 @@ class NodeInstanceRuntime(HostBoundService):
                 )
 
                 try:
-                    cancel_info = AcpToolCancellationRegistry.instance().request_cancel(config_path, call_id)
+                    cancel_info = AcpToolCancellationRegistry.instance().request_cancel(
+                        config_path, call_id, reason=reason,
+                    )
                 except AcpToolCancelUnsupportedError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
                 except AcpToolCancelNotActiveError as exc:
@@ -696,6 +700,7 @@ class NodeInstanceRuntime(HostBoundService):
                     node_id=safe_node_id,
                     node_type_id=type_id,
                     call_id=call_id,
+                    reason=reason or None,
                     protocol_version=cancel_info.get("protocol_version"),
                 )
                 return {"ok": True, "state": parse_node_state(cfg.get("state")), "call_id": call_id}

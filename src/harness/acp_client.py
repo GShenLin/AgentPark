@@ -38,6 +38,8 @@ class AcpClient(JsonlProcess):
         self.on_close = on_close
         self.sequence = int(initial_sequence or 0)
         self.protocol_version: int = 1
+        self.tool_call_cancel_supported: bool = False
+        self.tool_call_cancel_reason_supported: bool = False
         self._primary_active = False
         self.protocol_clean = True
         self._side_requests: dict[

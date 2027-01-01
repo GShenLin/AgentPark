@@ -87,6 +87,7 @@ class ManagedChild:
         self.exited_at: float | None = None
         self.stdout_error: str = ""
         self.closing = False
+        self.close_reason: str = ""
         self.close_failed = False
         self.close_error: str = ""
         self.disposed = False
@@ -176,6 +177,7 @@ class ManagedChild:
             "state_snapshot_id": self.state_snapshot_id,
             "subscriber_count": self._prune_dead_subscribers_locked(),
             "alive": alive,
+            "close_reason": self.close_reason,
             "close_failed": self.close_failed,
             "close_error": self.close_error,
             "exited": self.exited or (code is not None),
@@ -454,6 +456,7 @@ class ManagedChild:
         force_admin: bool = False,
         require_idle: bool = False,
         require_unattached: bool = False,
+        close_reason: str = "",
     ) -> bool:
         with self.lock:
             if self.closing or self.disposed:
@@ -487,6 +490,8 @@ class ManagedChild:
                     if self.metadata.get("harness_id") == "acp_agent" and self.metadata.get("acp_ready") is not True:
                         return False
             self.closing = True
+            if close_reason and not self.close_reason:
+                self.close_reason = str(close_reason)
             self._stdin_closed = True
             self._stdin_deque.append(None)
             self._stdin_cond.notify_all()
@@ -523,6 +528,7 @@ class ManagedChild:
         return {
             "event": "eof",
             "exit_code": self.exit_code,
+            "close_reason": self.close_reason,
             "error": self.stdout_error or self._stdin_error,
             "stderr": "".join(self.stderr_tail)[-STDERR_PREVIEW_CHARS:],
         }
@@ -627,11 +633,13 @@ class ManagedChild:
         except Exception:
             pass
 
-    def finish_close(self, *, graceful_timeout: float = 3.0) -> None:
+    def finish_close(self, *, graceful_timeout: float = 3.0, close_reason: str = "") -> None:
         """Complete process termination after try_begin_close() (or direct close)."""
         with self.lock:
             if self.disposed:
                 return
+            if close_reason and not self.close_reason:
+                self.close_reason = str(close_reason)
             if not self.closing:
                 self.closing = True
                 self._stdin_closed = True

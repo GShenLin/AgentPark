@@ -98,7 +98,10 @@ class AgentServer:
                 "promptCapabilities": {"image": True, "audio": True, "embeddedContext": True},
                 "mcpCapabilities": {"http": True, "sse": True},
             },
-            "_meta": {"steering": {"supported": True}},
+            "_meta": {
+                "steering": {"supported": True},
+                "toolCallCancel": {"supported": True, "reason": True},
+            },
         }
 
     def dispatch(self, rid: RequestId | None, method: str, params: dict) -> dict | None:
@@ -125,7 +128,8 @@ class AgentServer:
             if method in {"session/new", "session/load", "session/resume", "session/fork"}:
                 return self._open(method, params)
             if method not in {"session/close", "session/delete", "session/prompt", "session/set_title",
-                              "session/set_mode", "session/set_config_option", "_session/steering"}:
+                              "session/set_mode", "session/set_config_option", "_session/steering",
+                              "tool_call/cancel"}:
                 raise RpcError(-32601, f"Unknown method: {method}")
             sid = required_text(params, "sessionId")
             job = self.running.get(sid)
@@ -154,6 +158,18 @@ class AgentServer:
                 raise unknown_session(sid)
             if method in {"session/set_mode", "session/set_config_option"}:
                 return self._set(sid, method, params)
+            if method == "tool_call/cancel":
+                call_id = required_text(params, "toolCallId")
+                meta = params.get("_meta")
+                if meta is not None and not isinstance(meta, dict):
+                    raise ValueError("Expected object _meta for tool_call/cancel.")
+                raw_reason = meta.get("reason") if isinstance(meta, dict) else None
+                if raw_reason is not None and not isinstance(raw_reason, str):
+                    raise ValueError("Expected string _meta.reason for tool_call/cancel.")
+                reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
+                if not job or not job.cancel_tool_call(call_id, reason=reason):
+                    raise RpcError(-32602, f"Tool call is not active: {call_id}")
+                return {}
             blocks = params.get("prompt")
             validate_prompt(blocks)
             if method == "_session/steering":

@@ -99,6 +99,7 @@ class TurnEvents:
             "sessionUpdate": "tool_call", "toolCallId": call_id, "name": name,
             "title": name, "kind": _TOOL_KINDS.get(name, "other"),
             "status": status, "rawInput": event.get("arguments"),
+            "capabilities": {"cancel": {}},
         })
 
     def authorized(self, call: ToolCallEnvelope) -> None:

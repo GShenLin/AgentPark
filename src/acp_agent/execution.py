@@ -71,6 +71,39 @@ class Prompt:
     thread: Thread = field(init=False)
     _lock: Lock = field(default_factory=Lock)
     _pending: list[tuple[RequestId, list[dict]]] = field(default_factory=list)
+    _tool_cancels: dict[str, CancellationSignal] = field(default_factory=dict)
+
+    def begin_tool_call_cancellation(self, call_id: str) -> CancellationSignal:
+        clean = str(call_id or "").strip()
+        if not clean:
+            raise ValueError("tool call cancellation requires call_id")
+        signal = CancellationSignal()
+        with self._lock:
+            if clean in self._tool_cancels:
+                raise RuntimeError(f"tool call is already active: {clean}")
+            self._tool_cancels[clean] = signal
+        return signal
+
+    def end_tool_call_cancellation(self, call_id: str, signal: CancellationSignal) -> None:
+        clean = str(call_id or "").strip()
+        if not clean:
+            return
+        with self._lock:
+            if self._tool_cancels.get(clean) is signal:
+                self._tool_cancels.pop(clean, None)
+
+    def cancel_tool_call(self, call_id: str, *, reason: str = "") -> bool:
+        clean = str(call_id or "").strip()
+        if not clean:
+            return False
+        with self._lock:
+            if self.cancel.is_set():
+                return False
+            signal = self._tool_cancels.get(clean)
+        if signal is None:
+            return False
+        signal.set(reason=str(reason or "").strip())
+        return True
 
     def steer(self, rid: RequestId, prompt: list[dict]) -> None:
         with self._lock:
@@ -120,6 +153,8 @@ class Prompt:
                     request=partial(self.connection.request, self.cancel), cancelled=self.cancel,
                     client_capabilities=self.capabilities, consume_steering=self._consume,
                     cleanup=self.connection.cleanup,
+                    begin_tool_call_cancellation=self.begin_tool_call_cancellation,
+                    end_tool_call_cancellation=self.end_tool_call_cancellation,
                 )
             except (CancelledError, CancellationRequested):
                 return {"stopReason": "cancelled"}

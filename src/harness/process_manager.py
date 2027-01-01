@@ -88,6 +88,33 @@ class HarnessProcesses:
                 raise ValueError("Stop and remove the old Harness process before changing node type.")
             return entry
 
+    @staticmethod
+    def _release_installation_lease(entry: _Process) -> None:
+        if entry.installation_lease is not None:
+            lease = entry.installation_lease
+            entry.installation_lease = None
+            lease.close()
+
+    def _reconcile_dead_ready(self, entry: _Process) -> None:
+        with entry.guard:
+            if entry.state != "ready" or entry.adapter.is_alive():
+                return
+        if not entry.operation.acquire(blocking=False):
+            return
+        try:
+            with entry.guard:
+                if entry.state != "ready" or entry.adapter.is_alive():
+                    return
+                client = getattr(entry.adapter, "client", None)
+                if bool(getattr(client, "expected_broker_exit", False)):
+                    self._detach(entry, ack_cursor=False, clear_ownership=True)
+                    entry.state, entry.error = "stopped", ""
+                else:
+                    self._release_installation_lease(entry)
+                    entry.state, entry.error = "error", "Harness process exited unexpectedly."
+        finally:
+            entry.operation.release()
+
     def status(self, directory):
         target = Path(directory).resolve()
         with self.lock:
@@ -97,9 +124,8 @@ class HarnessProcesses:
                 if path == target:
                     return broker_status
             return {"state": "stopped", "error": ""}
+        self._reconcile_dead_ready(entry)
         with entry.guard:
-            if entry.state == "ready" and not entry.adapter.is_alive():
-                entry.state, entry.error = "error", "Harness process exited unexpectedly."
             if entry.state == "stopped":
                 for path, broker_status in broker_status_entries():
                     if path == target:
@@ -181,9 +207,8 @@ class HarnessProcesses:
         resolved_status: list[tuple[Path, dict]] = []
         active_local: set[Path] = set()
         for path, entry in snapshot:
+            self._reconcile_dead_ready(entry)
             with entry.guard:
-                if entry.state == "ready" and not entry.adapter.is_alive():
-                    entry.state, entry.error = "error", "Harness process exited unexpectedly."
                 current_status = {"state": entry.state, "error": entry.error}
                 if entry.state != "stopped":
                     active_local.add(path)
@@ -601,6 +626,7 @@ class HarnessProcesses:
             matched_paths = [
                 path for path, entry in self.processes.items()
                 if getattr(getattr(entry.adapter, "client", None), "broker_process_id", "") == target
+                or getattr(getattr(getattr(entry.adapter, "client", None), "shared", None), "pool_key", "") == target
             ]
         if matched_paths:
             for path in matched_paths:
@@ -612,31 +638,31 @@ class HarnessProcesses:
         closed = 0
         with self.lock:
             candidates = list(self.processes.items())
+        mux_alive_before = {
+            path for path, entry in candidates
+            if (harness_id is None or entry.installation == harness_id)
+            and getattr(getattr(entry.adapter, "client", None), "is_multiplexed", False)
+            and entry.adapter.is_alive()
+        }
+        closed_shared = AcpSharedProcessPool.instance().close_idle(harness_id)
+        closed += closed_shared
+
         for path, entry in candidates:
             if harness_id is not None and entry.installation != harness_id:
                 continue
             client = getattr(entry.adapter, "client", None)
-            if getattr(client, "is_multiplexed", False):
+            is_mux = bool(getattr(client, "is_multiplexed", False))
+            if is_mux and entry.adapter.is_alive():
                 continue
+            self._reconcile_dead_ready(entry)
             with entry.guard:
                 state = entry.state
                 stopping = entry.stopping
             if stopping or state in {"running", "starting", "stopping", "stopped"}:
                 continue
             self.stop(path)
-            closed += 1
-
-        closed_shared = AcpSharedProcessPool.instance().close_idle(harness_id)
-        if closed_shared:
-            closed += closed_shared
-            with self.lock:
-                stale_mux = [
-                    path for path, entry in self.processes.items()
-                    if getattr(getattr(entry.adapter, "client", None), "is_multiplexed", False)
-                    and not entry.adapter.is_alive()
-                ]
-            for path in stale_mux:
-                self.stop(path)
+            if path not in mux_alive_before:
+                closed += 1
 
         closed += close_idle_broker_processes(harness_id)
         return closed

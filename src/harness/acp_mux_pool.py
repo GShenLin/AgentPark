@@ -216,6 +216,8 @@ def _initialize_transport(
         "protocol_version": negotiated.protocol_version,
         "capabilities": negotiated.capabilities,
         "steering_supported": negotiated.steering_supported,
+        "tool_call_cancel_supported": negotiated.tool_call_cancel_supported,
+        "tool_call_cancel_reason_supported": negotiated.tool_call_cancel_reason_supported,
         "prompt_capabilities": negotiated.prompt_capabilities,
         "raw_response": negotiated.raw_response,
     }, completed_ids, seq
@@ -371,6 +373,8 @@ class AcpSharedProcessPool:
                 protocol_version = int(init_info.get("protocol_version") or ACP_PROTOCOL_V1)
                 capabilities = dict(init_info.get("capabilities") or {})
                 steering = bool(init_info.get("steering_supported", False))
+                tool_cancel = bool(init_info.get("tool_call_cancel_supported", protocol_version >= 2))
+                tool_cancel_reason = bool(init_info.get("tool_call_cancel_reason_supported", False))
                 prompt_caps = dict(init_info.get("prompt_capabilities") or {})
                 if transport.is_broker_backed:
                     transport.commit_broker_rpc(
@@ -382,6 +386,8 @@ class AcpSharedProcessPool:
                             "acp_protocol_version": protocol_version,
                             "acp_capabilities": capabilities,
                             "acp_steering_supported": steering,
+                            "acp_tool_call_cancel_supported": tool_cancel,
+                            "acp_tool_call_cancel_reason_supported": tool_cancel_reason,
                             "acp_prompt_capabilities": prompt_caps,
                         },
                     )
@@ -396,6 +402,8 @@ class AcpSharedProcessPool:
                     transport=transport,
                     capabilities=capabilities,
                     steering_supported=steering,
+                    tool_call_cancel_supported=tool_cancel,
+                    tool_call_cancel_reason_supported=tool_cancel_reason,
                     prompt_capabilities=prompt_caps,
                     protocol_version=protocol_version,
                     initial_sequence=init_seq,
@@ -501,6 +509,8 @@ class AcpSharedProcessPool:
             protocol_version = int(claimed_meta.get("acp_protocol_version") or ACP_PROTOCOL_V1)
             capabilities = dict(claimed_meta.get("acp_capabilities") or {})
             steering = bool(claimed_meta.get("acp_steering_supported", False))
+            tool_cancel = bool(claimed_meta.get("acp_tool_call_cancel_supported", protocol_version >= 2))
+            tool_cancel_reason = bool(claimed_meta.get("acp_tool_call_cancel_reason_supported", False))
             prompt_caps = dict(claimed_meta.get("acp_prompt_capabilities") or {})
             return AcpSharedProcess(
                 pool_key=pool_key,
@@ -512,6 +522,8 @@ class AcpSharedProcessPool:
                 transport=transport,
                 capabilities=capabilities,
                 steering_supported=steering,
+                tool_call_cancel_supported=tool_cancel,
+                tool_call_cancel_reason_supported=tool_cancel_reason,
                 prompt_capabilities=prompt_caps,
                 protocol_version=protocol_version,
                 initial_sequence=initial_sequence,

@@ -29,6 +29,8 @@ from ..acp_controls import (
     initialize,
     normalize_available_commands,
     supports_steering,
+    supports_tool_call_cancel,
+    supports_tool_call_cancel_reason,
 )
 from ..acp_events import AcpEvents
 from ..acp_host import AcpClientRpcError, AcpHostCapabilities
@@ -73,6 +75,8 @@ class Adapter(ResidentCliAdapter):
         self.protocol_version = ACP_PROTOCOL_V1
         self.prompt_capabilities = {}
         self.steering_supported = False
+        self.tool_call_cancel_supported = False
+        self.tool_call_cancel_reason_supported = False
         self.state_dir = None
         self.remote_directive = ''
         self._known_tool_calls: dict[str, dict] = {}
@@ -158,6 +162,8 @@ class Adapter(ResidentCliAdapter):
             self.protocol_version = int(getattr(shared, "protocol_version", ACP_PROTOCOL_V1) or ACP_PROTOCOL_V1)
             parser.protocol_version = self.protocol_version
             self.steering_supported = shared.steering_supported
+            self.tool_call_cancel_supported = bool(getattr(shared, "tool_call_cancel_supported", self.protocol_version >= 2))
+            self.tool_call_cancel_reason_supported = bool(getattr(shared, "tool_call_cancel_reason_supported", False))
             self.prompt_capabilities = dict(shared.prompt_capabilities)
         else:
             broker = get_workspace_process_broker()
@@ -285,6 +291,10 @@ class Adapter(ResidentCliAdapter):
             parser.protocol_version = self.protocol_version
             capabilities = dict(init_info.get('agentCapabilities') or {})
             self.steering_supported = supports_steering(init_info)
+            self.tool_call_cancel_supported = supports_tool_call_cancel(init_info)
+            self.tool_call_cancel_reason_supported = supports_tool_call_cancel_reason(init_info)
+            client.tool_call_cancel_supported = self.tool_call_cancel_supported
+            client.tool_call_cancel_reason_supported = self.tool_call_cancel_reason_supported
             self.prompt_capabilities = extract_prompt_capabilities(self.protocol_version, capabilities)
         state = request.state_dir / 'session.json'
         mcp_caps = extract_mcp_capabilities(self.protocol_version, capabilities)
@@ -402,6 +412,8 @@ class Adapter(ResidentCliAdapter):
                 target_id=target_id,
                 capabilities=capabilities,
                 steering_supported=self.steering_supported,
+                tool_call_cancel_supported=self.tool_call_cancel_supported,
+                tool_call_cancel_reason_supported=self.tool_call_cancel_reason_supported,
                 prompt_capabilities=self.prompt_capabilities,
                 protocol_version=self.protocol_version,
                 session_state=self.session_state,
@@ -543,6 +555,8 @@ class Adapter(ResidentCliAdapter):
             on_state_update=self._handle_state_update,
             host=self.host,
             steering_supported=self.steering_supported,
+            tool_call_cancel_supported=self.tool_call_cancel_supported,
+            tool_call_cancel_reason_supported=self.tool_call_cancel_reason_supported,
             target_id=self.session_state.target_id if self.session_state is not None else None,
             tool_calls=self._known_tool_calls,
             resumed_tools=self._known_resumed_tools,

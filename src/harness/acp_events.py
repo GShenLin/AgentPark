@@ -289,6 +289,11 @@ class AcpEvents:
     def is_tool_cancellable(self, call_id: str) -> bool:
         return call_id in self.cancellable_tool_calls and self.is_tool_active(call_id)
 
+    def tool_name(self, call_id: str) -> str:
+        tool = self.tools.get(call_id) or self.resumed_tools.get(call_id) or {}
+        name = tool.get("name")
+        return name.strip() if isinstance(name, str) and name.strip() else ""
+
     def _tool(self, update: dict, *, initial: bool) -> None:
         self._settled = False
         call_id = string_field(update, "toolCallId")

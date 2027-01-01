@@ -255,7 +255,8 @@ class BaseTool:
                     except CancellationRequested as exc:
                         tool_result = build_error_result("stopped", tool_name=effective_call.name, error=str(exc))
             if tool_result.status == "stopped" and is_cancel_requested(call_cancel_event) and not is_cancel_requested(node_cancel_source):
-                tool_result = build_user_stopped_result(tool_name=call.name)
+                stop_reason = getattr(call_cancel_event, "reason", "") or ""
+                tool_result = build_user_stopped_result(tool_name=call.name, reason=stop_reason)
             processed = process_tool_result_outcome(tool_result.model_output())
             materialized = materialize_tool_images(self.agent, tool_name=call.name, call_id=call.call_id, outcome=processed)
             cleaned_result = materialized.cleaned_result

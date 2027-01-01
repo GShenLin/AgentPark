@@ -92,7 +92,23 @@ def build_error_result(
     )
 
 
-def build_user_stopped_result(*, tool_name: str | None = None) -> ToolExecutionResult:
+def build_user_stopped_result(
+    *,
+    tool_name: str | None = None,
+    reason: str | None = None,
+) -> ToolExecutionResult:
+    clean_reason = str(reason or "").strip()
+    if clean_reason:
+        return ToolExecutionResult(
+            status="stopped",
+            result={
+                "status": "stopped",
+                "result": USER_STOPPED_TOOL_CALL_RESULT,
+                "user_reason": clean_reason,
+            },
+            error=f"User stopped this tool call: {clean_reason}",
+            tool_name=tool_name,
+        )
     return ToolExecutionResult(
         status="stopped",
         result=USER_STOPPED_TOOL_CALL_RESULT,
