@@ -6,6 +6,7 @@ import SelectionPromptEditor from '../src/components/SelectionPromptEditor.vue'
 import SelectionSideChatPanel from '../src/components/SelectionSideChatPanel.vue'
 import {
   composeSelectionMessage,
+  isMobileSelectionMenuEnvironment,
   isTouchInitiatedContextMenu,
   readSelectionFromContainer,
   SelectionSideChatOpenKey,
@@ -157,6 +158,28 @@ describe('selectionSend utilities', () => {
     expect(isTouchInitiatedContextMenu(plainEvent, { active: false, lastEndedAt: 1500 }, 2000)).toBe(true)
     expect(isTouchInitiatedContextMenu(plainEvent, { active: false, lastEndedAt: 500 }, 2000)).toBe(false)
     expect(isTouchInitiatedContextMenu(plainEvent, idle, 2000)).toBe(false)
+  })
+
+  it('detects mobile and touch-only environments where selection context menus must stay disabled', () => {
+    const fineHover = () => ({ matches: false })
+    const coarseNoHover = (query: string) => ({ matches: query === '(hover: none) and (pointer: coarse)' })
+
+    expect(isMobileSelectionMenuEnvironment({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 AgentParkAndroid/0.4.14',
+      matchMedia: fineHover,
+    })).toBe(true)
+    expect(isMobileSelectionMenuEnvironment({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+      matchMedia: fineHover,
+    })).toBe(true)
+    expect(isMobileSelectionMenuEnvironment({
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      matchMedia: coarseNoHover,
+    })).toBe(true)
+    expect(isMobileSelectionMenuEnvironment({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      matchMedia: fineHover,
+    })).toBe(false)
   })
 })
 
@@ -355,6 +378,35 @@ describe('Right-side independent SelectionSideChatPanel', () => {
 
     expect(event.defaultPrevented).toBe(false)
     expect(document.body.querySelector('.selection-menu')).toBeNull()
+  })
+
+  it('never hijacks contextmenu in Android WebView or touch-only coarse pointer devices even outside mobile workspace', async () => {
+    const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent')
+    Object.defineProperty(window.navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 AgentParkAndroid/0.4.14',
+    })
+    try {
+      const { feed } = mountWorkspaceWithSideChat({ mobile: false })
+      const range = document.createRange()
+      range.selectNodeContents(feed.firstChild!)
+      vi.spyOn(window, 'getSelection').mockReturnValue({
+        isCollapsed: false,
+        rangeCount: 1,
+        getRangeAt: () => range,
+        toString: () => 'agentpark',
+      } as unknown as Selection)
+
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+      feed.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.body.querySelector('.selection-menu')).toBeNull()
+    } finally {
+      if (originalUserAgent) Object.defineProperty(window.navigator, 'userAgent', originalUserAgent)
+      else delete (window.navigator as { userAgent?: string }).userAgent
+    }
   })
 
   it('ignores touch-initiated contextmenu on desktop/tablet layout and still allows subsequent mouse right-click', async () => {

@@ -51,6 +51,22 @@ type TouchAwareContextMenuEvent = MouseEvent & {
 }
 
 const RECENT_TOUCH_WINDOW_MS = 1000
+const MOBILE_SELECTION_UA_RE = /\b(?:AgentParkAndroid\/|Android|iPhone|iPod|Mobile)\b/i
+
+type SelectionMenuEnvironment = {
+  userAgent?: string
+  matchMedia?: (query: string) => { matches: boolean }
+}
+
+export function isMobileSelectionMenuEnvironment(env?: SelectionMenuEnvironment): boolean {
+  const userAgent = env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  if (MOBILE_SELECTION_UA_RE.test(userAgent)) return true
+  const matchMediaFn = env?.matchMedia
+    ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia.bind(window)
+      : undefined)
+  return Boolean(matchMediaFn?.('(hover: none) and (pointer: coarse)')?.matches)
+}
 
 export function isTouchInitiatedContextMenu(
   event: MouseEvent,

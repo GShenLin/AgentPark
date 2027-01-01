@@ -7,6 +7,7 @@ import { mobileWorkspaceKey } from '../mobile/mobileWorkspaceContext'
 import { memoryDeleteDisabled } from './memoryActionPolicy'
 import MessageSelectionMenu from './MessageSelectionMenu.vue'
 import {
+  isMobileSelectionMenuEnvironment,
   isTouchInitiatedContextMenu,
   readSelectionFromContainer,
   SelectionSideChatOpenKey,
@@ -27,6 +28,7 @@ const props = defineProps<{
 }>()
 
 const mobile = inject(mobileWorkspaceKey, false)
+const selectionMenuDisabled = mobile || isMobileSelectionMenuEnvironment()
 const deleteDisabled = inject(memoryDeleteDisabled, null)
 const openWorkspaceSideChat = inject(SelectionSideChatOpenKey, null)
 const { lastError } = useGlobalState()
@@ -63,7 +65,7 @@ function onPointerEnd(event: PointerEvent) {
 }
 
 function onContextMenu(event: MouseEvent) {
-  if (mobile || deleteDisabled?.value) return
+  if (selectionMenuDisabled || isMobileSelectionMenuEnvironment() || deleteDisabled?.value) return
   if (!props.allowEditable && isEditableTarget(event.target)) return
   if (isTouchInitiatedContextMenu(event, touchState)) return
   if (!props.container) return
@@ -124,10 +126,10 @@ watch(() => props.container, (el, _, onCleanup) => {
   menuState.value = null
   touchState.active = false
   touchState.lastEndedAt = 0
-  if (mobile || !el || typeof el.addEventListener !== 'function') return
+  if (selectionMenuDisabled || !el || typeof el.addEventListener !== 'function') return
   const capturePassive: AddEventListenerOptions = { capture: true, passive: true }
-  el.addEventListener('pointerdown', onPointerDown, capturePassive)
-  el.addEventListener('touchstart', onTouchStart, capturePassive)
+  window.addEventListener('pointerdown', onPointerDown, capturePassive)
+  window.addEventListener('touchstart', onTouchStart, capturePassive)
   window.addEventListener('pointerup', onPointerEnd, capturePassive)
   window.addEventListener('pointercancel', onPointerEnd, capturePassive)
   window.addEventListener('touchend', finishTouch, capturePassive)
@@ -136,8 +138,8 @@ watch(() => props.container, (el, _, onCleanup) => {
   onCleanup(() => {
     touchState.active = false
     touchState.lastEndedAt = 0
-    el.removeEventListener('pointerdown', onPointerDown, true)
-    el.removeEventListener('touchstart', onTouchStart, true)
+    window.removeEventListener('pointerdown', onPointerDown, true)
+    window.removeEventListener('touchstart', onTouchStart, true)
     window.removeEventListener('pointerup', onPointerEnd, true)
     window.removeEventListener('pointercancel', onPointerEnd, true)
     window.removeEventListener('touchend', finishTouch, true)
@@ -149,13 +151,13 @@ watch(() => props.container, (el, _, onCleanup) => {
 
 <template>
   <MessageSelectionMenu
-    v-if="menuState"
+    v-if="!selectionMenuDisabled && menuState"
     :anchor="menuState.anchor"
     @close="closeMenu"
     @send-to-agent="openSideChat"
     @copy="copySelectedText"
   />
-  <Teleport v-if="fallbackRequest" to="body">
+  <Teleport v-if="!selectionMenuDisabled && fallbackRequest" to="body">
     <SelectionSideChatPanel
       docked
       :request="fallbackRequest"

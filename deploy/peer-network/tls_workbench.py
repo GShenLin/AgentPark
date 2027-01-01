@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import shlex
 import subprocess
 import time
 from pathlib import Path
 
 WORKBENCH = Path(r'C:\Program Files\workbench\workbench.exe')
-INSTANCE = 'i-your-instance-id'
+INSTANCE = os.environ.get('AGENTPARK_WORKBENCH_INSTANCE', 'i-your-instance-id')
 REMOTE_PYTHON = '/opt/agentpark-coordinator/.venv/bin/python'
 REMOTE_HELPER = '/opt/agentpark-coordinator/deploy/peer-network/tls_server.py'
 
