@@ -4,15 +4,17 @@ from __future__ import annotations
 from collections import deque
 import json
 from time import perf_counter
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from src.providers.provider_errors import ProviderTransportError
 from src.runtime_cancellation import CancellationRequested, sleep_with_cancel
 from ..contracts import ComputerUseError
 from ..human_guard import HumanInterruptToken
 from ..realtime.contracts import LIVE_ALL_CONTROLS, LIVE_KEYS, LIVE_MOUSE_BUTTONS, LivePolicy
-from ..realtime.session import CapturedView, LiveGameSession
 from ..service import ComputerUseService
+
+if TYPE_CHECKING:
+    from ..realtime.session import CapturedView
 from .contracts import (
     FastActorConfig,
     FastActorResult,
@@ -187,6 +189,8 @@ def run_live_session(
                 'seq': view.seq,
             }],
         }
+
+    from ..realtime.session import LiveGameSession
 
     with LiveGameSession(
         service.backend,
