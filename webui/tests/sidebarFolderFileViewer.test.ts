@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { EditorView } from '@codemirror/view'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import NodeSessionsPanel from '../src/components/NodeSessionsPanel.vue'
@@ -197,19 +198,20 @@ test('switches sidebar between 会话 and 文件夹, opens files in right-side t
     expect(activeTab?.textContent).toContain('README.md')
   })
 
-  // Edit and save inside the right-side file viewer.
-  const editButton = Array.from(host.querySelectorAll<HTMLButtonElement>('.workspace-file-viewer button'))
-    .find(button => button.textContent?.trim() === '编辑')
-  expect(editButton).toBeDefined()
-  editButton!.click()
-  await nextTick()
-  const editor = host.querySelector<HTMLTextAreaElement>('textarea.file-viewer-editor')
-  expect(editor).not.toBeNull()
-  editor!.value = '# Updated Demo'
-  editor!.dispatchEvent(new Event('input'))
+  // Edit and save README.md directly inside the Markdown Live Preview editor (no Edit button needed).
+  await vi.waitFor(() => {
+    expect(host.querySelector('.workspace-file-viewer .cm-content')).not.toBeNull()
+  })
+  const cmContent = host.querySelector<HTMLElement>('.workspace-file-viewer .cm-content')!
+  const cmView = EditorView.findFromDOM(cmContent)
+  expect(cmView).not.toBeNull()
+  cmView!.dispatch({
+    changes: { from: 0, to: cmView!.state.doc.length, insert: '# Updated Demo' },
+  })
   await nextTick()
   const saveButton = Array.from(host.querySelectorAll<HTMLButtonElement>('.workspace-file-viewer button'))
     .find(button => button.textContent?.trim() === '保存')
+  expect(saveButton).toBeDefined()
   saveButton!.click()
   await vi.waitFor(() => {
     expect(saveFile).toHaveBeenCalledWith(readmePath, '# Updated Demo')

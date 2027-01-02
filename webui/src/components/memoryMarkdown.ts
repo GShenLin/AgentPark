@@ -95,6 +95,37 @@ export function resolveMarkdownImageHref(value: string, options: MarkdownFileCon
   return fileHref(options.documentPath ? documentFilePath(file.path, options.documentPath) : file.path, options.context)
 }
 
+function rewriteSrcsetValue(srcset: string, options: MarkdownFileContext): string {
+  return srcset
+    .split(',')
+    .map(entry => {
+      const trimmed = entry.trim()
+      if (!trimmed) return trimmed
+      const splitIndex = trimmed.search(/\s/)
+      if (splitIndex < 0) return resolveMarkdownImageHref(trimmed, options)
+      const url = trimmed.slice(0, splitIndex)
+      const descriptor = trimmed.slice(splitIndex)
+      return `${resolveMarkdownImageHref(url, options)}${descriptor}`
+    })
+    .join(', ')
+}
+
+export function rewriteHtmlMediaUrls(html: string, options: MarkdownFileContext = {}): string {
+  if (!html || !/<(?:img|source)\b/i.test(html)) return html
+  return html.replace(/<(img|source)\b([^>]*)>/gi, (_fullTag, tagName: string, attrs: string) => {
+    const rewrittenAttrs = attrs
+      .replace(/(\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (_, prefix: string, quote: string, url: string) => {
+        const resolved = resolveMarkdownImageHref(url, options)
+        return `${prefix}${quote}${escapeHtml(resolved)}${quote}`
+      })
+      .replace(/(\bsrcset\s*=\s*)(["'])([^"']+)\2/gi, (_, prefix: string, quote: string, srcset: string) => {
+        const resolved = rewriteSrcsetValue(srcset, options)
+        return `${prefix}${quote}${escapeHtml(resolved)}${quote}`
+      })
+    return `<${tagName}${rewrittenAttrs}>`
+  })
+}
+
 function renderImage({ href, title, text }: Tokens.Image, options: MarkdownFileContext) {
   const resolvedHref = resolveMarkdownImageHref(href, options)
   const titleAttribute = title ? ` title="${escapeHtml(title)}"` : ''
@@ -105,6 +136,7 @@ function createMarkdownRenderer(options: MarkdownFileContext = {}) {
   const renderer = new Renderer()
   renderer.code = renderCodeBlock
   renderer.image = image => renderImage(image, options)
+  renderer.html = token => rewriteHtmlMediaUrls(typeof token === 'string' ? token : token.text, options)
   return renderer
 }
 

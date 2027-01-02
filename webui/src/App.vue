@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { appErrorMessage } from './appErrorMessage'
-import { defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { cloudBoardSession } from './portal/boardSession'
 import { getAccessStatus, loadWorkspaceBootstrap, type AccessStatus, type WorkspaceBootstrap } from './api'
 import { setAccessUsername } from './accessIdentity'
@@ -26,6 +26,7 @@ import { createWorkspaceVoice, workspaceVoiceKey } from './voice/workspaceVoice'
 
 import { useGlobalState } from './composables/useGlobalState'
 import { useMemoryFilePreview } from './composables/useMemoryFilePreview'
+import { useTextFileEditor } from './composables/useTextFileEditor'
 const MemoryFilePreview = lazyComponent(() => import('./components/MemoryFilePreview.vue'))
 
 const selection = useGlobalState()
@@ -48,6 +49,9 @@ provide(workspaceVoiceKey, voice)
 const MOBILE_QUERY = '(max-width: 760px)'
 const isMobile = ref(window.matchMedia(MOBILE_QUERY).matches)
 const workspaceBootstrap = ref<WorkspaceBootstrap | null>(null)
+const filePreviewEditor = useTextFileEditor(filePreview, {
+  readOnly: computed(() => workspaceBootstrap.value?.access.is_developer !== true),
+})
 const accessStatus = ref<AccessStatus | null>(null)
 const accessReady = ref(false)
 const accessPromptOpen = ref(false)
@@ -185,6 +189,6 @@ onBeforeUnmount(() => {
     <Teleport v-if="voice.sessions.length" :to="voice.panelTarget.value ?? 'body'" :disabled="!voice.panelTarget.value">
       <WorkspaceVoiceHost />
     </Teleport>
-    <MemoryFilePreview v-if="filePreview.path.value" :preview="filePreview" />
+    <MemoryFilePreview v-if="filePreview.path.value" :preview="filePreview" :editor="filePreviewEditor" />
   </div>
 </template>

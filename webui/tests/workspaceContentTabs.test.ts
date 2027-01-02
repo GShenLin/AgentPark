@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { EditorView } from '@codemirror/view'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, provide, ref } from 'vue'
 import DesktopProjectConversation from '../src/components/DesktopProjectConversation.vue'
@@ -352,14 +353,16 @@ describe('Desktop separated sidebar and side-by-side independent cards', () => {
       expect(host.textContent).toContain('Hello Workspace')
     })
 
-    // Edit & save README.md directly inside the side-by-side File Card.
-    const editBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.workspace-file-tab-pane button'))
-      .find(btn => btn.textContent?.trim() === '编辑')!
-    editBtn.click()
-    await nextTick()
-    const editor = host.querySelector<HTMLTextAreaElement>('textarea.file-tab-editor')!
-    editor.value = '# Updated Side By Side'
-    editor.dispatchEvent(new Event('input'))
+    // Edit & save README.md directly inside the side-by-side File Card without switching to a plain textarea.
+    await vi.waitFor(() => {
+      expect(host.querySelector('.workspace-file-tab-pane .cm-content')).not.toBeNull()
+    })
+    const cmContent = host.querySelector<HTMLElement>('.workspace-file-tab-pane .cm-content')!
+    const cmView = EditorView.findFromDOM(cmContent)
+    expect(cmView).not.toBeNull()
+    cmView!.dispatch({
+      changes: { from: 0, to: cmView!.state.doc.length, insert: '# Updated Side By Side' },
+    })
     await nextTick()
     const saveBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.workspace-file-tab-pane button'))
       .find(btn => btn.textContent?.trim() === '保存')!

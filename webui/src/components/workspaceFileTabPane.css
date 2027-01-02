@@ -32,24 +32,3 @@
   color: var(--text-secondary);
   font-size: 13px;
 }
-
-.file-tab-save-error {
-  margin: 0 0 10px;
-  color: var(--ui-danger-text, var(--accent-red));
-  font-size: 12.5px;
-}
-
-.file-tab-editor {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font: inherit;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}

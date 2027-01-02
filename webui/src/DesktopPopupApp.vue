@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, provide, ref, shallowRef, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, type Component } from 'vue'
 import { getAccessStatus, loadWorkspaceBootstrap, type WorkspaceBootstrap } from './api'
 import { setAccessUsername } from './accessIdentity'
 import AccessUsernameDialog from './components/AccessUsernameDialog.vue'
@@ -10,6 +10,7 @@ import { startAppEventStream } from './composables/useAppEventStream'
 import { initializeWorkAlertAudio } from './composables/useWorkAlerts'
 import { useGlobalState } from './composables/useGlobalState'
 import { useMemoryFilePreview } from './composables/useMemoryFilePreview'
+import { useTextFileEditor } from './composables/useTextFileEditor'
 import MemoryFilePreview from './components/MemoryFilePreview.vue'
 import WorkspaceVoiceHost from './voice/WorkspaceVoiceHost.vue'
 import { createWorkspaceVoice, workspaceVoiceKey } from './voice/workspaceVoice'
@@ -29,6 +30,9 @@ const selection = useGlobalState()
 const filePreview = useMemoryFilePreview(() => selection.selectedNodeId.value ? {
   nodeId: selection.selectedNodeId.value, graphId,
 } : null)
+const filePreviewEditor = useTextFileEditor(filePreview, {
+  readOnly: computed(() => startup.value?.bootstrap.access.is_developer !== true),
+})
 const voice = createWorkspaceVoice()
 provide(workspaceVoiceKey, voice)
 let stopEvents: (() => void) | undefined
@@ -95,7 +99,7 @@ onBeforeUnmount(() => {
     </div>
     <template v-if="!requestId">
       <WorkspaceVoiceHost />
-      <MemoryFilePreview :preview="filePreview" />
+      <MemoryFilePreview :preview="filePreview" :editor="filePreviewEditor" />
     </template>
   </div>
 </template>

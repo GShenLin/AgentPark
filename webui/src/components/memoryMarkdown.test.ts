@@ -1,6 +1,6 @@
 import { marked } from 'marked'
 import { afterEach, expect, it, vi } from 'vitest'
-import { renderConversationMarkdown } from './memoryMarkdown'
+import { renderConversationMarkdown, renderMarkdownText } from './memoryMarkdown'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -25,4 +25,13 @@ it('renders mixed prose, links, and non-JSON brace-delimited text as Markdown', 
     expect(renderConversationMarkdown(text)).toContain('<strong>bold</strong>')
   }
   expect(renderConversationMarkdown('[docs](https://example.com)')).toContain('<a href="https://example.com">docs</a>')
+})
+
+it('rewrites relative HTML img and picture source paths against documentPath', () => {
+  const html = renderMarkdownText(
+    '<picture><source srcset="assets/dark.png" /><img src="assets/light.png" alt="Scorecard" /></picture>',
+    { documentPath: 'C:/Project/AgentPark/docs/ACKNOWLEDGMENTS.md' },
+  )
+  expect(html).toContain('/api/files/raw?path=C%3A%2FProject%2FAgentPark%2Fdocs%2Fassets%2Fdark.png')
+  expect(html).toContain('/api/files/raw?path=C%3A%2FProject%2FAgentPark%2Fdocs%2Fassets%2Flight.png')
 })

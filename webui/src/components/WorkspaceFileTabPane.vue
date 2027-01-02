@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { saveFile } from '../api'
+import { ref, watch } from 'vue'
 import { useMemoryFilePreview } from '../composables/useMemoryFilePreview'
+import { useTextFileEditor } from '../composables/useTextFileEditor'
 import type { WorkspaceFileTab } from '../composables/useWorkspaceContentTabs'
 import { t } from '../i18n'
 import ActionButton from './ActionButton.vue'
@@ -23,48 +23,15 @@ const emit = defineEmits<{
 }>()
 
 const preview = useMemoryFilePreview(() => null)
-const { path, content, kind, loading, error } = preview
+const editor = useTextFileEditor(preview)
+const { path } = preview
+const { dirty, saving, plainEditing, plainEditable } = editor
 
 const viewerBody = ref<HTMLElement | null>(null)
-const editing = ref(false)
-const draft = ref('')
-const saving = ref(false)
-const saveError = ref('')
-
-const dirty = computed(() => editing.value && draft.value !== content.value)
 
 watch(dirty, value => {
   emit('dirtyChange', value)
 }, { immediate: true })
-
-function confirmLeave(): boolean {
-  return !saving.value && (!dirty.value || window.confirm(t('settings.unsavedConfirm')))
-}
-
-function finishEditing() {
-  editing.value = false
-  saveError.value = ''
-}
-
-function startEditing() {
-  draft.value = content.value
-  editing.value = true
-}
-
-async function save() {
-  if (saving.value || !dirty.value || !path.value) return
-  saving.value = true
-  saveError.value = ''
-  try {
-    await saveFile(path.value, draft.value)
-    content.value = draft.value
-    finishEditing()
-  } catch (cause) {
-    saveError.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    saving.value = false
-  }
-}
 
 function onHeaderDragStart(event: DragEvent) {
   writeFileReferenceDragData(event.dataTransfer, { name: props.tab.name, path: props.tab.path })
@@ -73,14 +40,14 @@ function onHeaderDragStart(event: DragEvent) {
 watch(
   () => `${props.tab.path}\0${props.tab.context?.graphId || ''}\0${props.tab.context?.nodeId || ''}`,
   () => {
-    finishEditing()
+    editor.finishPlainEditing()
     void preview.open(props.tab.path, props.tab.context ?? null)
   },
   { immediate: true },
 )
 
 defineExpose({
-  confirmLeave,
+  confirmLeave: editor.confirmLeave,
   dirty,
 })
 </script>
@@ -99,31 +66,20 @@ defineExpose({
       @dragstart="onHeaderDragStart"
     >
       <template #actions>
-        <template v-if="editing">
-          <ActionButton compact :disabled="saving" @click.stop="finishEditing">{{ t('common.cancel') }}</ActionButton>
-          <ActionButton compact variant="primary" :disabled="saving || !dirty" @click.stop="save">
+        <template v-if="plainEditing">
+          <ActionButton compact :disabled="saving" @click.stop="editor.finishPlainEditing">{{ t('common.cancel') }}</ActionButton>
+          <ActionButton compact variant="primary" :disabled="saving || !dirty" @click.stop="editor.save">
             {{ t(saving ? 'common.saving' : 'common.save') }}
           </ActionButton>
         </template>
-        <ActionButton v-else-if="kind === 'text' && !loading && !error" compact @click.stop="startEditing">
+        <ActionButton v-else-if="plainEditable" compact @click.stop="editor.startPlainEditing">
           {{ t('common.edit') }}
         </ActionButton>
       </template>
     </WorkspacePaneCardHeader>
 
     <div ref="viewerBody" class="file-tab-body">
-      <MemoryFilePreview v-if="path" :preview="preview" embedded :editing="editing">
-        <template #editor>
-          <p v-if="saveError" role="alert" class="file-tab-save-error">{{ saveError }}</p>
-          <textarea
-            v-model="draft"
-            class="file-tab-editor"
-            :aria-label="t('common.edit')"
-            :disabled="saving"
-            spellcheck="false"
-          />
-        </template>
-      </MemoryFilePreview>
+      <MemoryFilePreview v-if="path" :preview="preview" :editor="editor" embedded />
       <p v-else class="file-tab-empty">{{ t('workspace.selectFile') }}</p>
     </div>
 

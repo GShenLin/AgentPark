@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { saveFile } from '../api'
 import { useMemoryFilePreview } from '../composables/useMemoryFilePreview'
+import { useTextFileEditor } from '../composables/useTextFileEditor'
 import { t } from '../i18n'
 import ActionButton from './ActionButton.vue'
 import DialogCloseButton from './DialogCloseButton.vue'
@@ -26,67 +26,35 @@ const emit = defineEmits<{
 }>()
 
 const preview = useMemoryFilePreview(() => null)
-const { path, content, kind, loading, error } = preview
+const editor = useTextFileEditor(preview)
+const { path } = preview
+const { dirty, saving, plainEditing, plainEditable } = editor
 
 const viewerBody = ref<HTMLElement | null>(null)
-const editing = ref(false)
-const draft = ref('')
-const saving = ref(false)
-const saveError = ref('')
 
 const activeTab = computed(() =>
   props.tabs.find(item => sameWorkspaceFilePath(item.path, props.activePath))
   ?? props.tabs[0]
   ?? null,
 )
-const dirty = computed(() => editing.value && draft.value !== content.value)
-
-function confirmLeave() {
-  return !saving.value && (!dirty.value || window.confirm(t('settings.unsavedConfirm')))
-}
-
-function finishEditing() {
-  editing.value = false
-  saveError.value = ''
-}
-
-function startEditing() {
-  draft.value = content.value
-  editing.value = true
-}
-
-async function save() {
-  if (saving.value || !dirty.value || !path.value) return
-  saving.value = true
-  saveError.value = ''
-  try {
-    await saveFile(path.value, draft.value)
-    content.value = draft.value
-    finishEditing()
-  } catch (cause) {
-    saveError.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    saving.value = false
-  }
-}
 
 function selectTab(tabPath: string) {
   if (activeTab.value && sameWorkspaceFilePath(activeTab.value.path, tabPath)) return
-  if (!confirmLeave()) return
-  finishEditing()
+  if (!editor.confirmLeave()) return
+  editor.finishPlainEditing()
   emit('select', tabPath)
 }
 
 function closeTab(tabPath: string) {
   const isCurrent = !!activeTab.value && sameWorkspaceFilePath(activeTab.value.path, tabPath)
-  if (isCurrent && !confirmLeave()) return
-  if (isCurrent) finishEditing()
+  if (isCurrent && !editor.confirmLeave()) return
+  if (isCurrent) editor.finishPlainEditing()
   emit('closeTab', tabPath)
 }
 
 function closePane() {
-  if (!confirmLeave()) return
-  finishEditing()
+  if (!editor.confirmLeave()) return
+  editor.finishPlainEditing()
   preview.close()
   emit('close')
 }
@@ -99,7 +67,7 @@ watch(
   () => activeTab.value ? `${activeTab.value.path}\0${activeTab.value.context?.graphId || ''}\0${activeTab.value.context?.nodeId || ''}` : '',
   () => {
     const tab = activeTab.value
-    finishEditing()
+    editor.finishPlainEditing()
     if (!tab) {
       preview.close()
       return
@@ -157,27 +125,17 @@ watch(
     </header>
 
     <div ref="viewerBody" class="file-viewer-body">
-      <MemoryFilePreview v-if="path" :preview="preview" embedded :editing="editing">
+      <MemoryFilePreview v-if="path" :preview="preview" :editor="editor" embedded>
         <template #actions>
-          <template v-if="editing">
-            <ActionButton compact :disabled="saving" @click="finishEditing">{{ t('common.cancel') }}</ActionButton>
-            <ActionButton compact variant="primary" :disabled="saving || !dirty" @click="save">
+          <template v-if="plainEditing">
+            <ActionButton compact :disabled="saving" @click="editor.finishPlainEditing">{{ t('common.cancel') }}</ActionButton>
+            <ActionButton compact variant="primary" :disabled="saving || !dirty" @click="editor.save">
               {{ t(saving ? 'common.saving' : 'common.save') }}
             </ActionButton>
           </template>
-          <ActionButton v-else-if="kind === 'text' && !loading && !error" compact @click="startEditing">
+          <ActionButton v-else-if="plainEditable" compact @click="editor.startPlainEditing">
             {{ t('common.edit') }}
           </ActionButton>
-        </template>
-        <template #editor>
-          <p v-if="saveError" role="alert" class="file-viewer-save-error">{{ saveError }}</p>
-          <textarea
-            v-model="draft"
-            class="file-viewer-editor"
-            :aria-label="t('common.edit')"
-            :disabled="saving"
-            spellcheck="false"
-          />
         </template>
       </MemoryFilePreview>
       <p v-else class="file-viewer-empty">{{ t('workspace.selectFile') }}</p>

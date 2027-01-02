@@ -85,7 +85,7 @@ test('lists the agent folder in FileExplorer and previews and saves a selected t
   editButton!.click()
   await nextTick()
 
-  const editor = document.body.querySelector<HTMLTextAreaElement>('textarea.node-folder-editor')
+  const editor = document.body.querySelector<HTMLTextAreaElement>('textarea.file-preview-plain-editor')
   expect(editor).not.toBeNull()
   editor!.value = '{"name":"Updated"}'
   editor!.dispatchEvent(new Event('input'))

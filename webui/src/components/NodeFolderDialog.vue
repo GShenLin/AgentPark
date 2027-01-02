@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { saveFile, type FileItem } from '../api'
+import { ref, watch } from 'vue'
+import type { FileItem } from '../api'
 import { getNodeInstancePath } from '../nodePathsApi'
 import { useDialogGeometry } from '../composables/useDialogGeometry'
 import { useDialogLifecycle } from '../composables/useDialogLifecycle'
 import { useMemoryFilePreview } from '../composables/useMemoryFilePreview'
+import { useTextFileEditor } from '../composables/useTextFileEditor'
 import { t } from '../i18n'
 import ActionButton from './ActionButton.vue'
 import DialogCloseButton from './DialogCloseButton.vue'
@@ -23,61 +24,28 @@ const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLElement | null>(null)
 const geometry = useDialogGeometry(dialog)
 const preview = useMemoryFilePreview(() => null)
-const { path, content, kind, loading, error } = preview
+const editor = useTextFileEditor(preview)
+const { path } = preview
+const { dirty, saving, plainEditing, plainEditable } = editor
 
 const resolvedPath = ref('')
 const loadingPath = ref(false)
 const pathError = ref('')
-const editing = ref(false)
-const draft = ref('')
-const saving = ref(false)
-const saveError = ref('')
 let pathRequestVersion = 0
 
-const dirty = computed(() => editing.value && draft.value !== content.value)
-
-function confirmLeave() {
-  return !saving.value && (!dirty.value || window.confirm(t('settings.unsavedConfirm')))
-}
-
-function finishEditing() {
-  editing.value = false
-  saveError.value = ''
-}
-
 function selectFile(file: FileItem) {
-  if (file.type !== 'file' || file.path === path.value || !confirmLeave()) return
-  finishEditing()
+  if (file.type !== 'file' || file.path === path.value || !editor.confirmLeave()) return
+  editor.finishPlainEditing()
   void preview.open(file.path)
 }
 
 function close() {
-  if (confirmLeave()) emit('close')
-}
-
-function startEditing() {
-  draft.value = content.value
-  editing.value = true
-}
-
-async function save() {
-  if (saving.value || !dirty.value) return
-  saving.value = true
-  saveError.value = ''
-  try {
-    await saveFile(path.value, draft.value)
-    content.value = draft.value
-    finishEditing()
-  } catch (cause) {
-    saveError.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    saving.value = false
-  }
+  if (editor.confirmLeave()) emit('close')
 }
 
 async function resolveRootPath() {
   const version = ++pathRequestVersion
-  finishEditing()
+  editor.finishPlainEditing()
   preview.close()
   pathError.value = ''
 
@@ -151,27 +119,17 @@ useDialogLifecycle(dialog, ref(true), close)
             />
           </aside>
           <div class="node-folder-preview">
-            <MemoryFilePreview v-if="path" :preview="preview" embedded :editing="editing">
+            <MemoryFilePreview v-if="path" :preview="preview" :editor="editor" embedded>
               <template #actions>
-                <template v-if="editing">
-                  <ActionButton compact :disabled="saving" @click="finishEditing">{{ t('common.cancel') }}</ActionButton>
-                  <ActionButton compact variant="primary" :disabled="saving || !dirty" @click="save">
+                <template v-if="plainEditing">
+                  <ActionButton compact :disabled="saving" @click="editor.finishPlainEditing">{{ t('common.cancel') }}</ActionButton>
+                  <ActionButton compact variant="primary" :disabled="saving || !dirty" @click="editor.save">
                     {{ t(saving ? 'common.saving' : 'common.save') }}
                   </ActionButton>
                 </template>
-                <ActionButton v-else-if="kind === 'text' && !loading && !error" compact @click="startEditing">
+                <ActionButton v-else-if="plainEditable" compact @click="editor.startPlainEditing">
                   {{ t('common.edit') }}
                 </ActionButton>
-              </template>
-              <template #editor>
-                <p v-if="saveError" role="alert" class="node-folder-save-error">{{ saveError }}</p>
-                <textarea
-                  v-model="draft"
-                  class="node-folder-editor"
-                  :aria-label="t('common.edit')"
-                  :disabled="saving"
-                  spellcheck="false"
-                />
               </template>
             </MemoryFilePreview>
             <p v-else class="node-folder-empty">{{ t('workspace.selectFile') }}</p>
@@ -313,26 +271,6 @@ useDialogLifecycle(dialog, ref(true), close)
   margin: auto;
   padding: 16px;
   color: var(--text-secondary);
-}
-
-.node-folder-editor {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font: inherit;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-.node-folder-save-error {
-  margin: 0 0 10px;
-  color: var(--ui-danger-text, var(--accent-red));
 }
 
 @media (max-width: 720px) {
