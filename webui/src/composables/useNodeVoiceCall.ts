@@ -10,10 +10,12 @@ import { syncVoiceContext } from '../voice/voiceContextSync'
 import type { VoiceComposerEdit, VoiceComposerSnapshot } from '../voice/voiceComposer'
 import type { AnnotationDrawing } from '../voice/screenAnnotations'
 import type { VoiceDesktopController } from '../voice/useVoiceDesktopTools'
+import type { ScreenImageDelivery } from '../voice/RealtimeDialogue'
 import type { VoiceToolEvent } from '../voice/voiceTools'
 import { captureVoiceMicrophone, microphoneDiagnostic } from '../voice/voiceMicrophone'
 
-type Line = { role: 'user' | 'assistant'; text: string }
+export type VoiceTranscriptLine = { id: number; role: 'user' | 'assistant'; text: string }
+type Line = VoiceTranscriptLine
 export type VoiceMedia = {
   acquire: () => Promise<MediaStream>
   receive: (stream: MediaStream) => void
@@ -41,6 +43,8 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
   const stage = ref(''), error = ref(''), taskStatus = ref('')
   const lines = ref<Line[]>([])
   const userCaption = ref(''), assistantCaption = ref('')
+  const userPartial = ref(''), assistantPartial = ref('')
+  let nextLineId = 1
   const recordSaving = ref(false), recordError = ref('')
   const contextStatus = ref(''), feedbackStatus = ref('')
   let pendingRecord: { target: VoiceTarget; session: string; payload: VoiceFinish } | undefined
@@ -152,7 +156,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
       if (!isCurrent(candidate)) return
       const message = e instanceof Error ? e.message : String(e)
       error.value = `本次工具操作失败，通话继续：${message}`
-      taskStatus.value = error.value
+      taskStatus.value = ''
       const protocol = candidate.protocol!
       await deliverVoiceToolResult({ target: candidate.target, session: candidate.session, protocol, signal: candidate.controller.signal },
         event.id, { status: 'failed', text: `工具执行失败：${message}。未确认执行成功。` })
@@ -180,8 +184,8 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
       if (event.kind === 'task-status') { taskStatus.value = event.text; return }
       if (event.kind === 'interrupted') {
         candidate.transcript.interrupt(event.role)
-        if (!event.role || event.role === 'user') { candidate.partial.user = ''; userCaption.value = '' }
-        if (!event.role || event.role === 'assistant') { candidate.partial.assistant = ''; assistantCaption.value = '' }
+        if (!event.role || event.role === 'user') { candidate.partial.user = ''; userCaption.value = ''; userPartial.value = '' }
+        if (!event.role || event.role === 'assistant') { candidate.partial.assistant = ''; assistantCaption.value = ''; assistantPartial.value = '' }
         return
       }
       if (event.kind === 'ready') {
@@ -199,13 +203,19 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
       } else if (event.kind === 'transcript') {
         candidate.transcript.add(event)
         const caption = event.role === 'user' ? userCaption : assistantCaption
+        const partial = event.role === 'user' ? userPartial : assistantPartial
         if (event.done) {
           caption.value = event.text
-          lines.value = [...lines.value.slice(-29), { role: event.role, text: event.text }]
+          partial.value = ''
+          if (event.text.trim()) {
+            lines.value = [...lines.value.slice(-499), { id: nextLineId++, role: event.role, text: event.text }]
+          }
           candidate.partial[event.role] = ''
         } else {
           candidate.partial[event.role] = (event.replace ? '' : candidate.partial[event.role] || '') + event.text
-          caption.value = candidate.partial[event.role] || ''
+          const text = candidate.partial[event.role] || ''
+          caption.value = text
+          partial.value = text
         }
       } else if (event.kind === 'delegation' || event.kind === 'composer' || event.kind === 'composer-edit' || event.kind === 'annotation' || event.kind === 'screenshot' || event.kind === 'desktop-operate' || event.kind === 'desktop-steer' || event.kind === 'desktop-stop' || event.kind === 'tool-error') {
         void delegate(candidate, event).catch(e => operationFailed(candidate, `工具反馈失败，通话继续：${e instanceof Error ? e.message : String(e)}`))
@@ -221,7 +231,7 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     }
     error.value = ''; stage.value = '正在请求麦克风权限…'; lines.value = []
     contextStatus.value = ''; feedbackStatus.value = ''
-    userCaption.value = ''; assistantCaption.value = ''; taskStatus.value = ''
+    userCaption.value = ''; assistantCaption.value = ''; userPartial.value = ''; assistantPartial.value = ''; taskStatus.value = ''
     if (!supported.value) {
       error.value = '当前页面无法使用麦克风。请通过 localhost 或 HTTPS 打开，并允许浏览器访问麦克风。'
       return
@@ -320,8 +330,15 @@ export function useNodeVoiceCall(options: { media?: VoiceMedia; readComposer?: (
     if (!call?.session || !connected.value) throw new Error('请先接通语音。')
     return { target: call.target, session: call.session }
   }
+  function publishScreenImage(frame: ScreenImageDelivery): Promise<void> {
+    if (!call || !connected.value) return Promise.reject(new Error('请先接通语音。'))
+    if (call.protocol?.resultDelivery !== 'data-channel') {
+      return Promise.reject(new Error('当前通话协议不支持通过数据通道发送画面。'))
+    }
+    return call.protocol.dialogue.publishScreenImage(frame)
+  }
   return { active, connected, muted, stage, error, taskStatus, lines, userCaption, assistantCaption,
-    contextStatus, feedbackStatus,
+    userPartial, assistantPartial, contextStatus, feedbackStatus,
     supported, start, hangup, toggleMute, playbackMuted, togglePlayback, recordSaving, recordError, saveRecord,
-    desktopSession }
+    desktopSession, publishScreenImage }
 }

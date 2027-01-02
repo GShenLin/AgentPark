@@ -52,15 +52,15 @@ def gateway(tmp_path, monkeypatch):
         return CurlResponse(ANSWER, 201, {"location": "/v1/realtime/calls/rtc_private"})
 
     def publish(self, session_id, frame, current):
-        assert self.call_id == "rtc_private" and self.authorization == "Bearer vendor-secret"
         assert current()
         images.append((session_id, frame))
         return ITEM_ID
 
     monkeypatch.setattr("src.providers.openai_realtime_voice.resolve_provider_request_credentials", authorize)
     monkeypatch.setattr("src.providers.openai_realtime_voice.CurlHttpTransport.request_async", upstream)
-    monkeypatch.setattr("src.providers.openai_realtime_screen.OpenAIRealtimeScreen.publish", publish)
-    monkeypatch.setattr("src.providers.openai_realtime_screen.OpenAIRealtimeScreen.close", lambda _: closed.set())
+    monkeypatch.setattr("src.providers.openai_realtime_screen.DataChannelVoiceScreen.delivery_mode", "server")
+    monkeypatch.setattr("src.providers.openai_realtime_screen.DataChannelVoiceScreen.publish", publish)
+    monkeypatch.setattr("src.providers.openai_realtime_screen.DataChannelVoiceScreen.close", lambda _: closed.set())
     app = FastAPI()
     register_public_gateway_routes(app, service)
     with TestClient(app) as client:
@@ -163,7 +163,7 @@ def test_close_failure_is_reported_and_handle_still_retired(gateway, monkeypatch
     def fail(self):
         raise RuntimeError("vendor-secret")
 
-    monkeypatch.setattr("src.providers.openai_realtime_screen.OpenAIRealtimeScreen.close", fail)
+    monkeypatch.setattr("src.providers.openai_realtime_screen.DataChannelVoiceScreen.close", fail)
     session = start(gateway)
     response = gateway.client.post(END, json=session)
     assert response.status_code == 502 and response.json()["error"]["reason"] == "realtime_close_failed"

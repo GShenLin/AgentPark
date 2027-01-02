@@ -47,7 +47,7 @@ button:hover { background: var(--bg-hover); }
 .voice-toggle svg { flex: none; }
 .active { color: var(--accent-green, #16804a); }
 .stop-all { color: var(--ui-danger-text, var(--accent-red)); }
-.workspace-voice-details { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.workspace-voice-details { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
 
 @media (min-width: 761px) {
   .workspace-voice.is-collapsed { width: 46px; }

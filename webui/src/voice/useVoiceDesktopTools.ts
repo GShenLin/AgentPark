@@ -1,6 +1,8 @@
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { voiceRequest, type VoiceTarget } from '../voiceApi'
 import type { AnnotationDrawing } from './screenAnnotations'
+import type { ScreenImageDelivery } from './RealtimeDialogue'
+import { voiceDelay } from './voiceRetry'
 
 type DesktopSession = { target: VoiceTarget; session: string }
 
@@ -23,9 +25,49 @@ export type VoiceDesktopController = {
   pollStatus: () => Promise<{ watching: boolean; pushed_frames: number; operation: VoiceDesktopOperationSnapshot | null }>
 }
 
-/** Pixels travel from the execution host to the model; this page receives only metadata. */
-export function useVoiceDesktopTools(session: () => DesktopSession, connected: Ref<boolean>) {
+/** Server-side transports deliver pixels directly; DataChannel transports forward frames via oai-events. */
+export function useVoiceDesktopTools(
+  session: () => DesktopSession,
+  connected: Ref<boolean>,
+  publishScreenImage?: (frame: ScreenImageDelivery) => Promise<void>,
+) {
   const drawn = ref(false), watching = ref(false), operating = ref(false), error = ref('')
+  let watchPump: AbortController | undefined
+
+  function stopWatchPump() {
+    watchPump?.abort()
+    watchPump = undefined
+  }
+
+  function startWatchPump() {
+    stopWatchPump()
+    if (!publishScreenImage) return
+    const controller = new AbortController()
+    watchPump = controller
+    const signal = controller.signal
+    void (async () => {
+      while (!signal.aborted && watching.value && connected.value) {
+        try {
+          const result = await request('desktop', { action: 'pull_frame' })
+          if (signal.aborted) return
+          if (!result.watching) {
+            watching.value = false
+            return
+          }
+          if (result.frame && typeof result.frame.frame_id === 'string' && typeof result.frame.image_url === 'string') {
+            await publishScreenImage(result.frame as ScreenImageDelivery)
+            error.value = ''
+          }
+          await voiceDelay(signal, 400)
+        } catch (cause) {
+          if (signal.aborted) return
+          error.value = `实时看屏发送失败：${cause instanceof Error ? cause.message : String(cause)}`
+          try { await voiceDelay(signal, 1500) } catch { return }
+        }
+      }
+    })()
+  }
+
   async function request(path: string, payload?: object, method: 'POST' | 'GET' = 'POST') {
     const owner = session()
     const init: RequestInit = { method, signal: AbortSignal.timeout(45000) }
@@ -36,6 +78,21 @@ export function useVoiceDesktopTools(session: () => DesktopSession, connected: R
   }
   async function capture(id: string, displayId: string) {
     const result = await request('screenshot', { request_id: id, display_id: displayId })
+    if (result.delivery_channel === 'data_channel') {
+      const delivery = result.image_delivery as ScreenImageDelivery | undefined
+      if (!delivery || typeof delivery.frame_id !== 'string' || !delivery.frame_id || typeof delivery.image_url !== 'string' || !delivery.image_url) {
+        throw new Error('截图数据缺少画面内容。')
+      }
+      if (!publishScreenImage) throw new Error('当前通话未绑定画面数据通道。')
+      await publishScreenImage(delivery)
+      const { image_delivery: _ignoredImage, delivery_channel: _ignoredChannel, ...receipt } = result
+      const confirmed = { ...receipt, delivered: true }
+      if (typeof confirmed.frame_id !== 'string' || !confirmed.frame_id
+          || typeof confirmed.width !== 'number' || typeof confirmed.height !== 'number') {
+        throw new Error('截图未确认送达语音模型。')
+      }
+      return JSON.stringify(confirmed)
+    }
     if (result.delivered !== true || typeof result.frame_id !== 'string' || !result.frame_id
         || typeof result.width !== 'number' || typeof result.height !== 'number') throw new Error('截图未确认送达语音模型。')
     return JSON.stringify(result)
@@ -83,6 +140,8 @@ export function useVoiceDesktopTools(session: () => DesktopSession, connected: R
       const result = await request('desktop', { action, display_id: '' })
       watching.value = Boolean(result.watching)
       error.value = ''
+      if (watching.value && result.delivery_channel === 'data_channel') startWatchPump()
+      else stopWatchPump()
     } catch (cause) {
       error.value = `切换实时看屏失败：${cause instanceof Error ? cause.message : String(cause)}`
     }
@@ -92,6 +151,12 @@ export function useVoiceDesktopTools(session: () => DesktopSession, connected: R
     catch (cause) { error.value = `停止桌面操控失败：${cause instanceof Error ? cause.message : String(cause)}` }
   }
   const desktopControl: VoiceDesktopController = { operate, steer, stop, pollStatus }
-  watch(connected, value => { if (!value) { drawn.value = false; watching.value = false; operating.value = false; error.value = '' } })
+  watch(connected, value => {
+    if (!value) {
+      stopWatchPump()
+      drawn.value = false; watching.value = false; operating.value = false; error.value = ''
+    }
+  })
+  onScopeDispose(stopWatchPump)
   return { capture, draw, clear, toggleWatch, stopNow, desktopControl, drawn, watching, operating, error }
 }

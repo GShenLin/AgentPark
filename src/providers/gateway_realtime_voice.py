@@ -3,14 +3,12 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.desktop_capture.contracts import CapturedFrame
 from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.voice_settings import VOICE_MODEL, VoiceSettings, gateway_voice_candidate
 from .curl_transport import CurlHttpTransport
@@ -29,11 +27,6 @@ class _Answer(BaseModel):
     model: Literal[VOICE_MODEL]
     session_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     sdp: str = Field(pattern=r"^v=0", max_length=256_000)
-
-
-class _ScreenItem(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-    item_id: str = Field(pattern=r"^exec_[a-f0-9]{24}$")
 
 
 def _result(response: CurlResponse, status: int) -> dict:

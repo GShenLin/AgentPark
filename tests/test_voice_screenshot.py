@@ -180,3 +180,37 @@ def test_dense_screen_is_resized_to_the_actual_channel_budget():
     frame = encode_frame(image, 'monitor', 61952)
     assert len(frame.image) <= 61952
     assert 640 <= frame.width < 1600
+
+
+def test_data_channel_screen_returns_image_delivery_and_registers_frame_id(api):
+    from src.providers.openai_realtime_screen import DataChannelVoiceScreen
+    app, voice, _, _ = api
+    lease = voice._leases['a']
+    lease.call = VoiceCall('sdp', 'voice', 'openai-realtime-v4', screen=DataChannelVoiceScreen())
+    with TestClient(app, client=('127.0.0.1', 123)) as client:
+        response = client.post('/voice/a/a/screenshot', json={'request_id': 'dc-tool', 'display_id': ''})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['ok'] is True
+    assert body['delivered'] is False
+    assert body['delivery_channel'] == 'data_channel'
+    delivery = body['image_delivery']
+    assert delivery['frame_id'] == body['frame_id']
+    assert delivery['image_url'] == FRAME.image
+    assert body['frame_id'] in lease.screenshots
+
+
+def test_desktop_pull_frame_drains_latest_data_channel_watch_frame(api):
+    from src.providers.openai_realtime_screen import DataChannelVoiceScreen
+    app, voice, _, _ = api
+    lease = voice._leases['a']
+    sink = DataChannelVoiceScreen()
+    lease.call = VoiceCall('sdp', 'voice', 'openai-realtime-v4', screen=sink)
+    app.post('/voice/{node_id}/{session_id}/desktop')(voice.desktop.apply)
+    frame_id = sink.publish('a', FRAME, lambda: True)
+    with TestClient(app, client=('127.0.0.1', 123)) as client:
+        first = client.post('/voice/a/a/desktop', json={'action': 'pull_frame'})
+        second = client.post('/voice/a/a/desktop', json={'action': 'pull_frame'})
+    assert first.status_code == 200 and first.json()['frame']['frame_id'] == frame_id
+    assert first.json()['frame']['image_url'] == FRAME.image
+    assert second.status_code == 200 and second.json()['frame'] is None

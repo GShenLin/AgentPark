@@ -122,10 +122,12 @@ def test_actual_curl_gateway_discovery_negotiation_screen_and_revocation(local_g
     assert g.sent == [(OFFER, "node-context")]
     frame = CapturedFrame(display_id="primary", captured_at="2026-12-16T10:00:00",
                           width=1200, height=600, image="data:image/jpeg;base64,YWJj")
+    assert call.screen.delivery_mode == "data_channel"
     with pytest.raises(RuntimeError, match="截图未发送"):
         call.screen.publish("local", frame, lambda: False)
-    assert call.screen.publish("local", frame, lambda: True) == "exec_" + "b" * 24
-    assert g.sent[-1] == "primary"
+    frame_id = call.screen.publish("local", frame, lambda: True)
+    assert frame_id.startswith("exec_")
+    assert call.screen.pop_latest()["frame_id"] == frame_id
     call.screen.close()
     call.screen.close()
     assert g.closed.wait(1)
@@ -137,7 +139,7 @@ def test_actual_curl_gateway_discovery_negotiation_screen_and_revocation(local_g
     with pytest.raises(HTTPException) as exc:
         asyncio.run(discover_gateway_voice(discovery))
     assert "401" in exc.value.detail
-    assert len(g.sent) == 2
+    assert len(g.sent) == 1
 
 
 def test_text_model_refresh_does_not_promote_voice_routes_to_chat():

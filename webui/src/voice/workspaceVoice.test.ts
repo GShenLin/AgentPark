@@ -26,6 +26,8 @@ vi.mock('../composables/useNodeVoiceCall', async () => {
       stage: ref('通话中'), error: ref(''), playbackMuted: ref(false), togglePlayback: vi.fn(),
       contextStatus: ref(''), feedbackStatus: ref(''),
       desktopSession: () => ({ target: { base: '', node: 'Agent', graph: 'graph' }, session: 'voice' }),
+      publishScreenImage: vi.fn(async () => {}),
+      lines: ref([]), userPartial: ref(''), assistantPartial: ref(''),
       recordSaving: ref(false), recordError: ref(''), userCaption: ref(''), assistantCaption: ref(''), taskStatus: ref('') }
     onBeforeUnmount(hangup)
     connections.push(call)
@@ -195,4 +197,29 @@ it('keeps unsaved transcripts available after navigation and disallows dismiss u
   expect(closeButton(root)!.props.disabled).toBe(false)
   closeButton(root)!.props.onClick(); await flush()
   expect(voice.sessions).toHaveLength(0)
+})
+
+it('renders continuous transcript lines above bottom-pinned voice controls', async () => {
+  const { voice, root } = mountWorkspace()
+  voice.start('graph', 'Agent'); await flush()
+  connections[0].lines.value = [
+    { id: 1, role: 'user', text: '第一句问题' },
+    { id: 2, role: 'assistant', text: '第一句回答' },
+  ]
+  connections[0].assistantPartial.value = '正在说第二句'
+  await flush()
+  const order: string[] = []
+  function walk(node: Element) {
+    if (node.props.class === 'voice-transcript') order.push('transcript')
+    if (node.props.class === 'actions') order.push('participant-actions')
+    if (node.type === 'footer' && node.props.class === 'voice-footer') order.push('room-footer')
+    node.children.forEach(walk)
+  }
+  walk(root)
+  expect(order).toEqual(['transcript', 'participant-actions', 'room-footer'])
+  const texts = (node: Element): string[] => [node.text, ...node.children.flatMap(texts)]
+  const content = texts(root).join(' ')
+  expect(content).toContain('第一句问题')
+  expect(content).toContain('第一句回答')
+  expect(content).toContain('正在说第二句')
 })
