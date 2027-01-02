@@ -13,6 +13,7 @@ import MentionPicker from './MentionPicker.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import GroupMemberMentionPicker from '../groups/GroupMemberMentionPicker.vue'
 import { composerTextInput } from '../composables/composerTextInput'
+import { hasFileReferenceDragData } from './workspaceFileViewer'
 import type { AcpSlashCommand } from '../acpSessionApi'
 import type { GroupMentionOption } from '../groups/groupMentions'
 import type { SkillTarget } from '../skillMentions'
@@ -92,6 +93,9 @@ function onInputKeyDown(event: KeyboardEvent) {
 
 function onInputDragOver(event: DragEvent) {
   event.preventDefault()
+  if (event.dataTransfer && hasFileReferenceDragData(event.dataTransfer)) {
+    event.dataTransfer.dropEffect = 'copy'
+  }
 }
 
 function onInputDrop(event: DragEvent) {
@@ -104,7 +108,7 @@ function onInputDrop(event: DragEvent) {
 
 <template>
   <MessageComposerLayout :mobile="mobile" :send-label="sendLabel || t('nodeUi.send')"
-    :send-icon="sendIcon || !sendLabel" :send-disabled="!canSend || isUploadingFiles || sendLocked" @send="emit('send')" :aria-busy="sending" @dragover.prevent @drop.prevent.stop="!disabled && emit('drop-input', $event)">
+    :send-icon="sendIcon || !sendLabel" :send-disabled="!canSend || isUploadingFiles || sendLocked" @send="emit('send')" :aria-busy="sending" @dragover="onInputDragOver" @drop.prevent.stop="!disabled && emit('drop-input', $event)">
     <template #attachments>
       <div v-if="attachments.length > 0" class="attachment-list">
         <div

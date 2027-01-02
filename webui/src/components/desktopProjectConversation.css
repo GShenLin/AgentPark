@@ -1,0 +1,194 @@
+.project-conversation {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+}
+
+.project-conversation-split {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: var(--desktop-workspace-gutter, 12px);
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace-panes-deck {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--desktop-workspace-gutter, 12px);
+  min-width: 0;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.workspace-pane-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 380px;
+  min-width: min(360px, 100%);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius, 14px);
+  box-shadow: var(--desktop-workspace-panel-shadow, 0 2px 5px rgb(0 0 0 / 8%));
+  transition: border-color 140ms ease;
+}
+
+.workspace-pane-card.is-focused {
+  border-color: color-mix(in srgb, var(--text-accent, #3b82f6) 42%, var(--border-subtle));
+}
+
+.workspace-content-empty-card {
+  min-width: 0;
+}
+
+.workspace-content-empty {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px;
+  text-align: center;
+}
+
+.workspace-content-empty h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.workspace-content-empty p {
+  margin: 0;
+  max-width: 44ch;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.workspace-card-views {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--desktop-control-radius, 10px);
+  background: var(--bg-tertiary);
+  --ui-selection-radius: 7px;
+  --ui-selection-height: 26px;
+  --ui-selection-hover-background: var(--bg-hover);
+  --ui-selection-hover-border: transparent;
+  --ui-selection-active-background: var(--bg-primary);
+  --ui-selection-active-border: transparent;
+  --ui-selection-active-text: var(--text-primary);
+}
+
+.workspace-card-views :deep(button) {
+  width: auto;
+  white-space: nowrap;
+}
+
+.workspace-card-views :deep(button:focus:not(:focus-visible)) {
+  outline: none;
+}
+
+.workspace-card-views :deep(.active) {
+  box-shadow: var(--shadow-sm);
+}
+
+.project-node-settings {
+  position: relative;
+  flex: 0 0 clamp(300px, 34%, 400px);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius, 14px);
+  box-shadow: var(--desktop-workspace-panel-shadow, 0 2px 5px rgb(0 0 0 / 8%));
+}
+
+.project-node-settings :deep(.node-config-dock) {
+  min-width: 0;
+  width: 100% !important;
+  border: 0;
+}
+
+.project-node-settings :deep(.config-dock-resize-handle) {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .project-node-settings {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(360px, 100%);
+    z-index: 90;
+  }
+}
+
+.project-conversation-empty-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--desktop-panel-radius, 14px);
+  box-shadow: var(--desktop-workspace-panel-shadow, 0 2px 5px rgb(0 0 0 / 8%));
+}
+
+.empty-card-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: linear-gradient(to bottom, var(--bg-primary), color-mix(in srgb, var(--bg-secondary) 70%, var(--bg-primary)));
+}
+
+.empty-card-head h1 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: var(--desktop-title-weight, 700);
+}
+
+.project-conversation-empty {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.project-conversation-empty p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.project-linked-folder {
+  max-width: min(100%, 56ch);
+  overflow-wrap: anywhere;
+}
+
+.project-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}

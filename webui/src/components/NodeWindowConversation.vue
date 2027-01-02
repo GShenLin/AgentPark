@@ -14,8 +14,10 @@ import PersistentGoalBanner from './PersistentGoalBanner.vue'
 import { AgentBoardKey } from './agent-board/context'
 import { useNodeGoal } from './agent-board/useNodeGoal'
 import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from './selectionSend'
+import { useWorkspaceFileViewer, WorkspaceFileViewerOpenKey } from './workspaceFileViewer'
 
 const SelectionSideChatPanel = defineAsyncComponent(() => import('./SelectionSideChatPanel.vue'))
+const WorkspaceFileViewerPane = defineAsyncComponent(() => import('./WorkspaceFileViewerPane.vue'))
 
 const props = defineProps<{
   graphs: GraphInfo[]
@@ -24,6 +26,7 @@ const props = defineProps<{
   graphId: string
   nodeId: string
   nodeType?: string
+  workingPath?: string
   sessionSupported: boolean
   sessionRequest?: { id: string }
   voiceEnabled: boolean
@@ -61,6 +64,8 @@ if (!parentSideChat) {
     localSideChat.value = { ...request, nonce: ++localSideChatNonce }
   })
 }
+const parentFileViewer = inject(WorkspaceFileViewerOpenKey, null)
+const localFileViewer = !parentFileViewer ? useWorkspaceFileViewer() : null
 useWorkAlertPresence(() => props.settingsOpen ? null : {
   graphId: props.graphId, nodeId: props.nodeId,
   sessionId: props.sessionSupported ? selectedSessionId.value ?? null : undefined,
@@ -72,7 +77,7 @@ useWorkAlertPresence(() => props.settingsOpen ? null : {
     @pointerdown.stop @click.stop @contextmenu.stop @dragover.stop @drop.stop>
     <div class="node-window-conversation-main">
       <NodeSessionsPanel v-if="sessionSupported" ref="sessions" :key="JSON.stringify([graphId, nodeId])"
-        :graph-id="graphId" :node-id="nodeId" :node-type="nodeType" :session-request="sessionRequest"
+        :graph-id="graphId" :node-id="nodeId" :node-type="nodeType" :working-path="workingPath" :session-request="sessionRequest"
         :session-actions-target="sessionActionsTarget"
         :active="!settingsOpen" :voice-enabled="voiceEnabled" window-paste />
       <template v-else>
@@ -93,6 +98,14 @@ useWorkAlertPresence(() => props.settingsOpen ? null : {
         <NodeInputDock ref="inputDock" :window-paste="!settingsOpen" />
       </template>
     </div>
+    <WorkspaceFileViewerPane
+      v-if="localFileViewer && localFileViewer.tabs.value.length"
+      :tabs="localFileViewer.tabs.value"
+      :active-path="localFileViewer.activePath.value"
+      @select="localFileViewer.selectTab"
+      @close-tab="localFileViewer.closeTab"
+      @close="localFileViewer.closeAll"
+    />
     <SelectionSideChatPanel
       v-if="localSideChat"
       :request="localSideChat"

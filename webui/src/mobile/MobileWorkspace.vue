@@ -813,6 +813,7 @@ onMounted(async () => {
       <NodeSessionsPanel v-else-if="workspace.view.value === 'sessions' && workspace.selectedGraph.value && workspace.selectedNode.value"
         :key="JSON.stringify([workspace.selectedPc.value?.id, workspace.selectedGraph.value.id, workspace.selectedNode.value.id])"
         ref="sessionsPanel" mobile :scroll-scope="scrollScope" :read-only="!isDeveloper" :graph-id="workspace.selectedGraph.value.id" :node-id="workspace.selectedNode.value.id"
+        :working-path="String(workspace.selectedConfig.value?.working_path || workspace.graphConfig.value?.working_path || '')"
         :session-request="workspace.sessionRequest.value"
         :node-type="workspace.selectedNode.value.type_id" :voice-enabled="audioInputEnabled"
         :on-history="offlineHistory ? rememberSessionHistory : undefined"

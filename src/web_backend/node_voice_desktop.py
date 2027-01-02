@@ -27,6 +27,7 @@ from src.computer_use.fast_actor.runtime import (
 from src.computer_use.runtime import get_service
 from src.desktop_capture.adaptive_pusher import AdaptiveFramePusher, grab_windows_display_with_luma
 from src.desktop_capture.contracts import CaptureRequest
+from src.providers.openai_realtime_screen import DataChannelVoiceScreen
 from .request_access import has_owner_access
 
 LOGGER = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ LOGGER = logging.getLogger(__name__)
 
 class VoiceDesktopCommand(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    action: Literal['operate', 'steer', 'stop', 'watch_start', 'watch_stop', 'status']
+    action: Literal['operate', 'steer', 'stop', 'watch_start', 'watch_stop', 'status', 'pull_frame']
     goal: str = Field(default='', max_length=1000)
     window_hint: str = Field(default='', max_length=200)
     instruction: str = Field(default='', max_length=500)
@@ -115,11 +116,18 @@ class VoiceDesktopControl:
                 raise HTTPException(400, '转向纠偏需要提供非空 instruction。')
             steered = steer_active_run(self._lease_key(session_id), payload.instruction.strip())
             return {'ok': True, 'steered': steered, 'notice': '已将新方向注入正在执行的桌面任务。' if steered else '当前没有正在运行的桌面操作，可直接发起新任务。', **self._snapshot(session_id)}
+        if payload.action == 'pull_frame':
+            frame = None
+            if lease.call is not None and isinstance(lease.call.screen, DataChannelVoiceScreen):
+                frame = lease.call.screen.pop_latest()
+            return {'ok': True, 'frame': frame, **self._snapshot(session_id)}
         if payload.action == 'watch_stop':
             with self._lock:
                 pusher = self._pushers.pop(session_id, None)
             if pusher is not None:
                 pusher.stop()
+            if lease.call is not None and isinstance(lease.call.screen, DataChannelVoiceScreen):
+                lease.call.screen.clear_pending()
             return {'ok': True, 'watching': False, 'notice': '已关闭实时看屏同步。', **self._snapshot(session_id)}
         if payload.action == 'watch_start':
             return self._start_watch(node_id, session_id, graph_id, lease, payload.display_id)
@@ -160,7 +168,11 @@ class VoiceDesktopControl:
         if old is not None:
             old.stop()
         pusher.start()
-        return {'ok': True, 'watching': True, 'display_id': selected.id, 'notice': '已开启变化驱动实时看屏。', **self._snapshot(session_id)}
+        return {
+            'ok': True, 'watching': True, 'display_id': selected.id,
+            'delivery_channel': getattr(lease.call.screen, 'delivery_mode', 'server'),
+            'notice': '已开启变化驱动实时看屏。', **self._snapshot(session_id),
+        }
 
     def _start_operation(self, session_id: str, lease, payload: VoiceDesktopCommand):
         key = self._lease_key(session_id)

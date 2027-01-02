@@ -1,0 +1,55 @@
+.workspace-file-tab-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.file-tab-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.file-tab-body :deep(.file-preview-title) {
+  display: none;
+}
+
+.file-tab-body :deep(.file-preview-header) {
+  justify-content: flex-end;
+  padding: 4px 10px;
+}
+
+.file-tab-empty {
+  margin: auto;
+  padding: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.file-tab-save-error {
+  margin: 0 0 10px;
+  color: var(--ui-danger-text, var(--accent-red));
+  font-size: 12.5px;
+}
+
+.file-tab-editor {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

@@ -16,7 +16,6 @@ const ProjectCreateDialog = defineAsyncComponent(() => import('./components/Proj
 import type ScheduledTasksPanelType from './components/ScheduledTasksPanel.vue'
 const ScheduledTasksPanel = defineAsyncComponent(() => import('./components/ScheduledTasksPanel.vue'))
 import SelectionButton from './components/SelectionButton.vue'
-import ActionButton from './components/ActionButton.vue'
 import { useNewGraph } from './components/graph-browser/useNewGraph'
 import WorkspaceConversationContent from './components/WorkspaceConversationContent.vue'
 import ConversationWindow from './components/ConversationWindow.vue'
@@ -42,6 +41,7 @@ import { canSignInToWorkspace } from './workspaceAccountsApi'
 import { saveProjectConversationNode } from './projectConversationSelection'
 import { SelectionSideChatOpenKey, type SelectionSideChatRequest } from './components/selectionSend'
 const SelectionSideChatPanel = defineAsyncComponent(() => import('./components/SelectionSideChatPanel.vue'))
+import { useWorkspaceContentTabs, type WorkspaceContentTab } from './composables/useWorkspaceContentTabs'
 const StartGroupChatDialog = defineAsyncComponent(() => import('./groups/StartGroupChatDialog.vue'))
 const GroupBoardPanel = defineAsyncComponent(() => import('./groups/GroupBoardPanel.vue'))
 import type { AgentGroupChat } from './groups/groupApi'
@@ -62,7 +62,7 @@ const workspaceMounted = ref(false)
 const workspaceReady = ref(false)
 const projectView = ref<'board' | 'conversation'>('board')
 const conversationSettingsOpen = ref(false)
-const conversationActionsTarget = ref<HTMLElement | null>(null)
+const nodeFocusNonce = ref(0)
 watch([currentGraphId, selectedNodeId, projectView], () => { conversationSettingsOpen.value = false })
 const homeOpen = ref(new URL(window.location.href).searchParams.get('desktop_action') !== 'new-node')
 const projectPanelOpen = ref(false)
@@ -149,7 +149,6 @@ const agentBoard = useAgentBoard({
   clipboardShortcuts: () => !homeOpen.value && !activeGroupChat.value && projectView.value === 'board' && !projectFormOpen.value
     && !workspacePanelOpen.value && !activeFeature.value,
 })
-const selectedConversationNode = computed(() => agentBoard.nodes.value.find(node => node.id === selectedNodeId.value))
 
 const nav = useDesktopProjectNavigation({
   agentBoard, isDeveloper, workspaceReady, homeOpen, activeFeature, projectView,
@@ -211,12 +210,16 @@ provide(AgentBoardKey, {
   },
 })
 
-function toggleConversationSettings() {
-  const node = selectedConversationNode.value
-  if (!node) return
-  conversationSettingsOpen.value = !conversationSettingsOpen.value
+function openCardNodeSettings(nodeId: string) {
+  if (!isDeveloper.value) return
+  if (selectedNodeId.value !== nodeId) {
+    agentBoard.selectNode(nodeId)
+    conversationSettingsOpen.value = true
+  } else {
+    conversationSettingsOpen.value = !conversationSettingsOpen.value
+  }
   if (conversationSettingsOpen.value) {
-    void agentBoard.refreshNodeConfig(node.id).catch((error: unknown) => {
+    void agentBoard.refreshNodeConfig(nodeId).catch((error: unknown) => {
       lastError.value = error instanceof Error ? error.message : String(error)
     })
   }
@@ -238,6 +241,47 @@ let stopNavigationShortcuts: (() => void) | undefined
 
 const agentPanelSettings = ref(props.bootstrap.agent_panel)
 provide(conversationWindowSettings, agentPanelSettings)
+const contentTabs = useWorkspaceContentTabs({
+  graphId: currentGraphId,
+  onFileOpened: () => {
+    if (!activeFeature.value && !homeOpen.value && !activeGroupChat.value && projectView.value !== 'conversation') {
+      projectPanelOpen.value = false
+      agentBoard.openGraphPanel()
+      projectView.value = 'conversation'
+    }
+  },
+})
+const splitConversationLayout = computed(() =>
+  !activeFeature.value && !homeOpen.value && !activeGroupChat.value && projectView.value === 'conversation',
+)
+
+function confirmCloseContentTab(tab: WorkspaceContentTab): boolean {
+  return tab.kind !== 'file' || !tab.dirty || window.confirm(t('settings.unsavedConfirm'))
+}
+
+function focusContentTab(tabId: string) {
+  if (!contentTabs.selectTab(tabId)) return
+  const tab = contentTabs.activeTab.value
+  if (tab?.kind === 'agent' && tab.nodeId !== selectedNodeId.value) {
+    agentBoard.selectNode(tab.nodeId)
+  }
+}
+
+function closeContentTab(tabId: string) {
+  contentTabs.closeTab(tabId, { confirmClose: confirmCloseContentTab })
+}
+
+function openDirectoryNodeAndFocus(graphId: string, nodeId: string, settings: boolean) {
+  activeGroupChat.value = null
+  if (!settings) nodeFocusNonce.value += 1
+  nav.openDirectoryNode(graphId, nodeId, settings)
+}
+
+async function deleteWorkspaceProject(project: GraphInfo) {
+  await actions.deleteDirectoryProject(project)
+  contentTabs.clearProjectTabs(project.id)
+}
+
 const selectionSideChat = ref<SelectionSideChatRequest | null>(null)
 let selectionSideChatNonce = 0
 provide(SelectionSideChatOpenKey, request => {
@@ -303,7 +347,7 @@ onBeforeUnmount(() => {
       @navigate-back="actions.navigateBack" @navigate-forward="actions.navigateForward" />
     <div class="content">
       <DesktopWorkspaceDirectory
-        ref="directory" :arrangement-scope="arrangementScope" :delete-project="actions.deleteDirectoryProject"
+        ref="directory" :arrangement-scope="arrangementScope" :delete-project="deleteWorkspaceProject"
         :rename-node="renameDirectoryNode" :rename-project="actions.renameDirectoryProject"
         :open-project-folder="actions.openDirectoryProjectFolder" :toggle-project-privacy="actions.toggleDirectoryProjectPrivacy"
         :clear-project-memory="actions.clearDirectoryProjectMemory" :activate-node-board="nav.activateDirectoryNodeBoard"
@@ -319,7 +363,7 @@ onBeforeUnmount(() => {
         :can-manage="isDeveloper"
         :creating-project="projectFormOpen && !projectFormExistingId" :busy="creatingProject"
         @open-home="activeGroupChat = null; nav.openHome()" @new-node="activeGroupChat = null; nav.openNodePalette()"
-        @open-node="(graphId, nodeId, settings) => { activeGroupChat = null; nav.openDirectoryNode(graphId, nodeId, settings) }"
+        @open-node="openDirectoryNodeAndFocus"
         @start-group-chat="(graphId, nodeId) => groupChatSource = { graphId, nodeId }"
         @open-group-chat="openGroupChat"
         @open-project="id => { activeGroupChat = null; nav.openProjectFromDirectory(id) }"
@@ -332,7 +376,7 @@ onBeforeUnmount(() => {
             @open-settings="nav.openDirectoryFeature('peer-network')" />
         </template>
       </DesktopWorkspaceDirectory>
-      <div class="center">
+      <div class="center" :class="{ 'is-split-conversation': splitConversationLayout }">
         <ScheduledTasksPanel v-if="activeFeature === 'schedule'" ref="scheduledTasks" :projects="projectCatalog"
           :current-project-id="currentGraphId" :current-node-id="selectedNodeId" @close="activeFeature = undefined" />
         <SettingsPage v-else-if="activeFeature" :key="activeFeature" ref="featureSettings"
@@ -341,7 +385,7 @@ onBeforeUnmount(() => {
           @tools-updated="availableTools = $event" @defaults-updated="applyDefaultSettings" @open-node="nav.openNodeFromSettings" />
         <WorkspaceHome v-else-if="homeOpen" :can-manage="isDeveloper" :current-project-id="currentGraphId"
           :projects="projectCatalog" :nodes="directoryNodes" :node-directory-error="directoryError"
-          @new-project="nav.openProjectForm()" @open-project="nav.openProjectFromDirectory" @open-node="(graphId, nodeId) => nav.openDirectoryNode(graphId, nodeId, false)" />
+          @new-project="nav.openProjectForm()" @open-project="nav.openProjectFromDirectory" @open-node="(graphId, nodeId) => openDirectoryNodeAndFocus(graphId, nodeId, false)" />
         <GroupBoardPanel v-else-if="activeGroupChat"
           :key="JSON.stringify([activeGroupChat.graphId, activeGroupChat.chat.id])"
           embedded
@@ -349,17 +393,13 @@ onBeforeUnmount(() => {
           :node-configs="activeGroupChatNodeConfigs"
           :project-name="projectCatalog.find(project => project.id === activeGroupChat?.graphId)?.name"
           @close="activeGroupChat = null" @updated="groupChats.refresh()" />
-        <header v-show="!activeFeature && !homeOpen && !activeGroupChat" class="project-workspace-head">
+        <header v-show="!activeFeature && !homeOpen && !activeGroupChat && projectView === 'board'" class="project-workspace-head">
           <h1 :title="currentGraphName || ''">{{ currentGraphName }}</h1>
           <div class="project-workspace-actions">
             <div class="project-workspace-views" role="group" :aria-label="t('workspace.projectView')">
               <SelectionButton :active="projectView === 'conversation'" @click="nav.switchProjectView('conversation')">{{ t('workspace.projectConversation') }}</SelectionButton>
               <SelectionButton :active="projectView === 'board'" @click="nav.switchProjectView('board')">{{ t('workspace.canvas') }}</SelectionButton>
             </div>
-            <div ref="conversationActionsTarget" class="project-session-actions" />
-            <ActionButton v-if="projectView === 'conversation' && isDeveloper && workspaceReady && selectedConversationNode"
-              compact class="project-settings-button" :aria-expanded="conversationSettingsOpen"
-              @click="toggleConversationSettings">{{ t('nodeUi.nodeSettings') }}</ActionButton>
           </div>
         </header>
         <main v-show="!activeFeature && !homeOpen && !activeGroupChat && projectView === 'board'" class="agent-stage">
@@ -369,9 +409,12 @@ onBeforeUnmount(() => {
         </main>
         <DesktopProjectConversation
           v-if="!activeFeature && !homeOpen && !activeGroupChat && projectView === 'conversation' && workspaceReady && currentGraphId"
-          :key="currentGraphId" :graph-id="currentGraphId" :graphs="projectCatalog" :graph-profiles="props.bootstrap.graph_profiles"
+          :key="currentGraphId" :graph-id="currentGraphId" :project-name="currentGraphName || currentGraphId"
+          :graphs="projectCatalog" :graph-profiles="props.bootstrap.graph_profiles"
           :can-configure="isDeveloper" :sessions-enabled="sessionsEnabled" :working-path="currentGraphWorkingPath"
-          :settings-open="conversationSettingsOpen" :session-actions-target="conversationActionsTarget"
+          :settings-open="conversationSettingsOpen"
+          :content-tabs="contentTabs" :node-focus-nonce="nodeFocusNonce"
+          @focus-tab="focusContentTab" @close-tab="closeContentTab" @open-node-settings="openCardNodeSettings"
           @open-board="nav.switchProjectView('board')" @attach-folder="nav.openProjectForm(currentGraphId)" @new-node="nav.openNodePalette(currentGraphId)" />
         <AppErrorToast :message="lastError" placement="desktop" @dismiss="lastError = null" />
         <ConversationWindow v-if="workspacePanelOpen" :size="memoryMode === 'graph' ? 'utility' : 'conversation'"

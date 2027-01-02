@@ -16,8 +16,13 @@ const LIVE_WAKE_EVENTS = new Set([
   'stream_gap',
 ])
 
-export function useNodeSessionChat(target: SessionTarget, sessionId: string, report: (message: string) => void,
-  onHistory?: (messages: MessageEnvelope[]) => void) {
+export function useNodeSessionChat(
+  target: SessionTarget,
+  sessionId: string,
+  report: (message: string) => void,
+  onHistory?: (messages: MessageEnvelope[]) => void,
+  isActive?: () => boolean,
+) {
   // History is replaced as a snapshot and is never edited in place while the
   // composer is active. Avoid proxying every nested metadata/tool payload: a
   // large history otherwise makes unrelated draft keystrokes pay the deep
@@ -37,9 +42,10 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
 
   const isDocumentHidden = () =>
     typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden')
+  const isPaused = () => isDocumentHidden() || (isActive ? !isActive() : false)
 
   function refresh() {
-    if (isDocumentHidden()) return
+    if (isPaused()) return
     if (polling) {
       refreshRequested = true
       return
@@ -50,7 +56,7 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
   }
 
   async function poll() {
-    if (controller.signal.aborted || isDocumentHidden()) return
+    if (controller.signal.aborted || isPaused()) return
     polling = true
     const signal = controller.signal
     try {
@@ -90,7 +96,7 @@ export function useNodeSessionChat(target: SessionTarget, sessionId: string, rep
       polling = false
       if (!signal.aborted) {
         loading.value = false
-        if (!isDocumentHidden()) {
+        if (!isPaused()) {
           const snapshot = live.value
           const active = !!snapshot?.active_turn_id || snapshot?.node_state === 'working'
           const delay = refreshRequested

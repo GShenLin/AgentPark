@@ -181,8 +181,8 @@ class _Calls:
         provider_id, _ = await self.resolve(lease.model, auth, fields)
         if provider_id != lease.provider or not lease.current():
             raise GatewayRouteError(404, "session_unavailable", "Realtime session not found or expired.")
-        if lease.screen is None:
-            raise GatewayRouteError(409, "screen_unavailable", "This Realtime session has no screen channel.")
+        if lease.screen is None or getattr(lease.screen, "delivery_mode", "server") != "server":
+            raise GatewayRouteError(409, "screen_unavailable", "This Realtime session delivers screens via client DataChannel.")
         fields.update(stage="upstream")
         item_id = await asyncio.to_thread(lease.screen.publish, handle, payload.frame, lease.current)
         return {"item_id": item_id}

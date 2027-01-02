@@ -7,7 +7,7 @@ from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.providers.curl_transport import CurlHttpTransport
 from src.voice_settings import VOICE_MODEL, VoiceSettings, supports_openai_voice, voice_catalog
 from .voice_provider import VoiceCall, VoiceModel, VoiceOption, VoiceProvider
-from .openai_realtime_screen import OpenAIRealtimeScreen
+from .openai_realtime_screen import DataChannelVoiceScreen
 
 
 class RealtimeCallError(ValueError):
@@ -90,4 +90,4 @@ class OpenAIRealtimeVoiceProvider(VoiceProvider):
         if not response.body.startswith("v=0") or "m=audio" not in response.body:
             raise ValueError("Realtime 未返回有效的 WebRTC 音频连接信息。")
         return VoiceCall(sdp=response.body, model=settings.model, protocol=self.protocol,
-                         screen=OpenAIRealtimeScreen(response.headers.get('location', ''), credentials.headers['Authorization']))
+                         screen=DataChannelVoiceScreen())

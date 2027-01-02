@@ -2,6 +2,8 @@ import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { resolveDroppedPaths } from './droppedPaths'
 import { uploadFiles } from '../uploadApi'
 import { hasBoardClipboardMarker } from '../components/agent-board/boardClipboardProtocol'
+import { readFileReferenceDragData } from '../components/workspaceFileViewer'
+import { fileMentionText } from '../fileMentions'
 import type { MessageAttachment } from './messageAttachments'
 import { composerTextInput } from './composerTextInput'
 import { MESSAGE_CLIPBOARD_TYPE, readClipboardMessage } from '../messageClipboard'
@@ -33,11 +35,36 @@ export function useMessageAttachments(options: {
     } finally { if (captured === generation) uploads.value-- }
   }
 
+  function insertFileReference(path: string, target: EventTarget | null = null) {
+    const safePath = String(path || '').trim()
+    if (!safePath) return
+    const snippet = fileMentionText(safePath)
+    const input = composerTextInput(target)
+    if (input) {
+      input.focus()
+      const start = input.selectionStart
+      const end = input.selectionEnd
+      const needsSpace = start > 0 && !/\s/.test(input.value[start - 1] ?? '')
+      const insertion = (needsSpace ? ' ' : '') + snippet
+      input.replaceRange(insertion, start, end)
+      input.setSelectionRange(start + insertion.length, start + insertion.length)
+      return
+    }
+    const current = options.text.value
+    const needsSpace = current.length > 0 && !/\s$/.test(current)
+    options.text.value = current + (needsSpace ? ' ' : '') + snippet
+  }
+
   function addFiles(files: File[]) {
     return receive(async () => (await uploadFiles(files, 'message-composer')).files)
   }
   function drop(event: DragEvent) {
     event.preventDefault(); event.stopPropagation()
+    const fileReference = readFileReferenceDragData(event.dataTransfer)
+    if (fileReference) {
+      insertFileReference(fileReference.path, event.target)
+      return Promise.resolve()
+    }
     return receive(() => resolveDroppedPaths(event, 'message-composer-drop'))
   }
   function insertText(text: string, target: EventTarget | null) {
@@ -76,6 +103,6 @@ export function useMessageAttachments(options: {
     insertText(data?.getData('text/plain') || '', event.target)
     return addFiles(files as File[])
   }
-  return { isUploading: computed(() => uploads.value > 0), addFiles, drop, paste,
+  return { isUploading: computed(() => uploads.value > 0), addFiles, drop, paste, insertFileReference,
     remove: (index: number) => options.attachments.value.splice(index, 1) }
 }

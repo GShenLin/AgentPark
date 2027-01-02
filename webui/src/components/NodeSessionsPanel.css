@@ -1,0 +1,53 @@
+.node-sessions { display: grid; grid-template-columns: clamp(120px, var(--session-sidebar-width, 160px), min(420px, 50%)) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+.session-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-secondary); border-right: 1px solid var(--border-color); }
+.session-sidebar-resize-handle { position: absolute; z-index: 15; top: 0; right: -5px; bottom: 0; width: 10px; cursor: col-resize; touch-action: none; }
+.session-sidebar-resize-handle::before { content: ''; position: absolute; top: 8px; left: 4px; bottom: 8px; width: 2px; border-radius: 1px; background: transparent; transition: background 0.12s ease; }
+.session-sidebar-resize-handle:hover::before,
+.session-sidebar-resize-handle:focus-visible::before,
+.is-resizing-sidebar .session-sidebar-resize-handle::before { background: var(--text-accent, #4269c7); }
+.session-sidebar-resize-handle:focus-visible { outline: none; }
+.session-sidebar-header { container-type: inline-size; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 8px; }
+.session-sidebar h2 { margin: 0; font-size: 14px; color: var(--text-primary); }
+.session-sidebar-views {
+  display: inline-flex; flex: 0 0 auto; gap: 2px; padding: 3px; border-radius: var(--desktop-control-radius, 10px);
+  background: var(--bg-tertiary);
+  --ui-selection-radius: 7px;
+  --ui-selection-height: 28px;
+  --ui-selection-font-size: 12.5px;
+  --ui-selection-hover-background: var(--bg-hover);
+  --ui-selection-hover-border: transparent;
+  --ui-selection-active-background: var(--bg-primary);
+  --ui-selection-active-border: transparent;
+  --ui-selection-active-text: var(--text-primary);
+}
+.session-sidebar-views :deep(button) { width: auto; padding: 0 10px; white-space: nowrap; }
+.session-sidebar-views :deep(button:focus:not(:focus-visible)) { outline: none; }
+.session-sidebar-views :deep(.active) { box-shadow: var(--shadow-sm); }
+.session-list { overflow-y: auto; padding: 0 6px 10px; }
+.session-list[hidden], .session-folder-view[hidden] { display: none; }
+.session-folder-view { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.session-folder-view > :deep(.file-explorer) { flex: 1; min-width: 0; }
+.session-list summary:focus-visible { outline: 2px solid var(--text-accent, #4269c7); outline-offset: -2px; }
+.session-list summary { cursor: pointer; padding: 10px 7px 5px; color: var(--text-secondary); font-size: 12px; }
+.session-section-meta { float: right; display: inline-flex; align-items: center; gap: 6px; }
+.session-summary-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: #3b82f6; }
+.session-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.session-main.is-file-reference-drop { outline: 2px dashed var(--text-accent, #3b82f6); outline-offset: -4px; }
+.session-file-drop-hint {
+  position: absolute; z-index: 20; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none;
+  padding: 6px 14px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--text-accent, #3b82f6);
+  color: var(--text-primary); font-size: 12.5px; font-weight: 600; box-shadow: var(--shadow-md, 0 6px 18px rgb(0 0 0 / 16%));
+}
+.sessions-toolbar, .session-rename { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
+.session-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.sessions-toolbar.is-external { flex: none; padding: 0; border: 0; }
+.is-external .session-actions { flex-wrap: nowrap; --ui-control-radius: 999px; --ui-control-height-compact: 30px; }
+.session-rename input { flex: 1; min-width: 0; padding: 5px; font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 5px; }
+.session-error, .session-status { margin: 8px; overflow-wrap: anywhere; }
+.session-error { color: var(--danger-color, #b91c1c); }
+.mobile-sessions { display: flex; flex-direction: column; }
+.mobile-sessions > .session-sidebar, .mobile-sessions > .session-main { flex: 1; }
+.mobile-sessions .session-sidebar { border-right: 0; }
+.mobile-sessions .session-sidebar-header { padding: 8px 10px; }
+.mobile-sessions .session-list :deep(.session-row) { min-height: 48px; padding: 8px 10px; font-size: 14px; font-weight: 400; }
+.mobile-sessions .session-actions { flex-basis: 100%; }

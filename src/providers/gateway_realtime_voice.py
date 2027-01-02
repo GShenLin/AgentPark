@@ -15,9 +15,9 @@ from src.provider_auth_contracts import resolve_provider_request_credentials
 from src.voice_settings import VOICE_MODEL, VoiceSettings, gateway_voice_candidate
 from .curl_transport import CurlHttpTransport
 from .curl_types import CurlResponse, CurlTransportError
+from .openai_realtime_screen import DataChannelVoiceScreen
 from .openai_realtime_voice import OpenAIRealtimeVoiceProvider
 from .voice_provider import VoiceCall, VoiceProvider
-from .voice_screen import VoiceScreenSink
 
 
 LOGGER = logging.getLogger(__name__)
@@ -139,29 +139,17 @@ class GatewayVoiceEndpoint:
         return _published_voice(_result(response, 200))
 
 
-class GatewayScreen(VoiceScreenSink):
-    """The per-call handle never reaches the browser. Only requested frames cross the gateway."""
+class GatewayScreen(DataChannelVoiceScreen):
+    """Frames travel directly over the browser's WebRTC DataChannel; close still retires the gateway lease."""
     def __init__(self, endpoint: GatewayVoiceEndpoint, handle: str):
+        super().__init__()
         self._endpoint = endpoint
         self._handle = handle
-        self._lock = threading.Lock()
-
-    def publish(self, session_id: str, frame: CapturedFrame, current: Callable[[], bool]) -> str:
-        with self._lock:
-            endpoint, handle = self._endpoint, self._handle
-        if not handle or not current():
-            raise RuntimeError("通话已结束，截图未发送。")
-        payload = {"session_id": handle, "frame": frame.model_dump()}
-        try:
-            response = CurlHttpTransport().request(**endpoint.request_options("/realtime/screen", 40, payload))
-            return _ScreenItem.model_validate(_result(response, 200)).item_id
-        except (CurlTransportError, ValidationError):
-            raise RuntimeError("网关未确认接收截图，请检查连接和网关版本。") from None
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from None
+        self._close_lock = threading.Lock()
 
     def close(self) -> None:
-        with self._lock:
+        super().close()
+        with self._close_lock:
             if not self._handle:
                 return
             handle, self._handle = self._handle, ""

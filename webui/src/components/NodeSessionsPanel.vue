@@ -1,31 +1,64 @@
 <script setup lang="ts">
-import type { MessageEnvelope } from '../api'
-import { computed, ref, watch } from 'vue'
+import type { FileItem, MessageEnvelope } from '../api'
+import { computed, inject, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { listNodeSessions, type NodeSession, type SessionTarget } from '../nodeSessionsApi'
+import { useGlobalState } from '../composables/useGlobalState'
+import { memoryFilePreviewKey } from '../composables/useMemoryFilePreview'
 import { useNodeSessionUpdates } from '../composables/useNodeSessionUpdates'
 import { useNodeSessionsActions } from '../composables/useNodeSessionsActions'
 import { useSessionSidebarWidth } from '../composables/useSessionSidebarWidth'
 import { getNodeSessionScrollPosition } from '../composables/nodeSessionScrollPositions'
 import { isGroupSession, partitionNodeSessions, pickFallbackSession, pickInitialSession } from '../composables/nodeSessionPartitions'
+import { AgentBoardKey } from './agent-board/context'
 import ActionButton from './ActionButton.vue'
+import FileExplorer from './FileExplorer.vue'
 import NodeSessionChat from './NodeSessionChat.vue'
 import NodeSessionContextMenu from './NodeSessionContextMenu.vue'
 import NodeSessionDepositDialog from './NodeSessionDepositDialog.vue'
 import NodeSessionList from './NodeSessionList.vue'
 import NodeSessionListActions from './NodeSessionListActions.vue'
 import ProcessingSpinner from './ProcessingSpinner.vue'
+import SelectionButton from './SelectionButton.vue'
 import TurnCheckpointsModal from './TurnCheckpointsModal.vue'
+import {
+  hasFileReferenceDragData,
+  readFileReferenceDragData,
+  WorkspaceFileViewerActivePathKey,
+  WorkspaceFileViewerOpenKey,
+} from './workspaceFileViewer'
 
 const props = withDefaults(defineProps<{
   graphId: string; nodeId: string; active?: boolean; voiceEnabled?: boolean; windowPaste?: boolean
-  mobile?: boolean; scrollScope?: string; nodeType?: string; readOnly?: boolean
+  mobile?: boolean; scrollScope?: string; nodeType?: string; readOnly?: boolean; workingPath?: string
   onHistory?: (target: SessionTarget, session: NodeSession, messages: MessageEnvelope[]) => void
   sessionRequest?: { id: string | null }
   sessionActionsTarget?: HTMLElement | null
 }>(), {
   active: true, voiceEnabled: false, windowPaste: false, mobile: false,
 })
+const board = inject(AgentBoardKey, null)
+const { currentGraphId, currentGraphWorkingPath } = useGlobalState()
+const openWorkspaceFileViewer = inject(WorkspaceFileViewerOpenKey, null)
+const activeViewerPath = inject(WorkspaceFileViewerActivePathKey, null)
+const openMemoryFilePreview = inject(memoryFilePreviewKey, null)
+const sidebarView = ref<'sessions' | 'files'>('sessions')
+const folderViewMounted = ref(false)
+const fileTabDragOver = ref(false)
+const folderRootPath = computed(() => {
+  const fromConfig = String((board?.nodeConfigs.value?.[props.nodeId] as Record<string, unknown> | undefined)?.working_path ?? '').trim()
+  if (fromConfig) return fromConfig
+  const fromNode = String(board?.nodes.value.find(item => item.id === props.nodeId)?.workingPath ?? '').trim()
+  if (fromNode) return fromNode
+  const direct = String(props.workingPath || '').trim()
+  if (direct) return direct
+  if (currentGraphId.value === props.graphId) {
+    const fromGraph = String(currentGraphWorkingPath.value || '').trim()
+    if (fromGraph) return fromGraph
+  }
+  return ''
+})
+const selectedFolderPaths = computed(() => activeViewerPath?.value ? [activeViewerPath.value] : [])
 const target = computed(() => ({ graphId: props.graphId, nodeId: props.nodeId }))
 const storageKey = computed(() => `agentpark:last-session:${JSON.stringify([props.graphId, props.nodeId])}`)
 const sessions = ref<NodeSession[]>([])
@@ -182,7 +215,58 @@ watch([target, retry, () => props.sessionRequest], async ([nodeTarget, , request
 }, { immediate: true })
 
 watch(target, () => { sessionMenu.value?.close() })
-watch([target, selectedId], () => { depositOpen.value = false; checkpointsOpen.value = false })
+watch([target, selectedId], () => { depositOpen.value = false; checkpointsOpen.value = false; fileTabDragOver.value = false })
+watch(() => props.readOnly, readOnly => { if (readOnly) sidebarView.value = 'sessions' })
+
+function setSidebarView(view: 'sessions' | 'files') {
+  if (props.readOnly && view === 'files') return
+  if (view === 'files') folderViewMounted.value = true
+  sidebarView.value = view
+}
+
+function addSession() {
+  sidebarView.value = 'sessions'
+  return add()
+}
+
+function openSidebarFile(file: FileItem) {
+  if (file.type !== 'file') return
+  const context = { graphId: props.graphId, nodeId: props.nodeId }
+  if (!props.mobile && openWorkspaceFileViewer) {
+    openWorkspaceFileViewer({ path: file.path, name: file.name, context })
+    return
+  }
+  if (openMemoryFilePreview) void openMemoryFilePreview(file.path, context)
+}
+
+function canDropFileReference(event: DragEvent) {
+  return !props.readOnly && props.active && !!session.value && !session.value.archived
+    && hasFileReferenceDragData(event.dataTransfer)
+}
+
+function onMainDragOver(event: DragEvent) {
+  if (!canDropFileReference(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  fileTabDragOver.value = true
+}
+
+function onMainDragLeave(event: DragEvent) {
+  const current = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  fileTabDragOver.value = false
+}
+
+function onMainDrop(event: DragEvent) {
+  fileTabDragOver.value = false
+  if (!canDropFileReference(event)) return
+  const file = readFileReferenceDragData(event.dataTransfer)
+  if (!file) return
+  event.preventDefault()
+  event.stopPropagation()
+  chat.value?.insertFileReference(file.path)
+}
 
 function openSessionMenu(event: MouseEvent, item: NodeSession) {
   sessionMenu.value?.openAt(event, item)
@@ -207,14 +291,22 @@ function openCheckpoints() {
     :style="mobile ? undefined : { '--session-sidebar-width': `${sidebarWidth}px` }"
     aria-label="智能体会话"
   >
-    <nav v-if="!mobile || !session" ref="sidebarRef" class="session-sidebar" aria-label="会话列表">
+    <nav v-if="!mobile || !session" ref="sidebarRef" class="session-sidebar" :aria-label="sidebarView === 'files' ? t('workspace.folderView') : '会话列表'">
       <header class="session-sidebar-header">
-        <h2>会话</h2>
+        <div v-if="!readOnly" class="session-sidebar-views" role="group" :aria-label="t('workspace.sidebarView')">
+          <SelectionButton :active="sidebarView === 'sessions'" @click="setSidebarView('sessions')">
+            {{ t('workspace.sessionsView') }}
+          </SelectionButton>
+          <SelectionButton :active="sidebarView === 'files'" @click="setSidebarView('files')">
+            {{ t('workspace.folderView') }}
+          </SelectionButton>
+        </div>
+        <h2 v-else>{{ t('workspace.sessionsView') }}</h2>
         <slot name="list-actions" />
         <NodeSessionListActions v-if="!readOnly" :group="partitions.group" :disabled="!active || loading || busy"
-          @read="readGroupTasks" @add="add" />
+          @read="readGroupTasks" @add="addSession" />
       </header>
-      <div class="session-list">
+      <div class="session-list" :hidden="sidebarView !== 'sessions'">
         <template v-if="mobile">
           <p v-if="loading" class="session-status" role="status">正在加载会话列表…</p>
           <p v-else-if="error" class="session-error" role="alert">{{ error }} <button type="button" @click="retry++">重试</button></p>
@@ -245,6 +337,14 @@ function openCheckpoints() {
         </details>
         <p v-if="statusProblem" class="session-error" role="alert">会话状态更新失败：{{ statusProblem }} <button type="button" @click="refresh()">重试</button></p>
       </div>
+      <div v-if="!readOnly && folderViewMounted" class="session-folder-view" :hidden="sidebarView !== 'files'">
+        <FileExplorer
+          :root-path="folderRootPath"
+          selectable
+          :selected-paths="selectedFolderPaths"
+          @file-selected="openSidebarFile"
+        />
+      </div>
       <div
         v-if="!mobile"
         class="session-sidebar-resize-handle"
@@ -261,7 +361,17 @@ function openCheckpoints() {
         @keydown="handleResizeKeydown"
       />
     </nav>
-    <div v-if="!mobile || session" class="session-main">
+    <div
+      v-if="!mobile || session"
+      class="session-main"
+      :class="{ 'is-file-reference-drop': fileTabDragOver }"
+      @dragover="onMainDragOver"
+      @dragleave="onMainDragLeave"
+      @drop="onMainDrop"
+    >
+      <div v-if="fileTabDragOver" class="session-file-drop-hint" aria-hidden="true">
+        {{ t('workspace.fileViewer.dropToReference') }}
+      </div>
       <Teleport :to="sessionActionsTarget || 'body'" :disabled="mobile || !sessionActionsTarget">
       <div v-if="!readOnly && (!mobile || (sessionActionsOpen && active))" class="sessions-toolbar" :class="{ 'is-external': !mobile && sessionActionsTarget }">
         <div class="session-actions">
@@ -301,34 +411,4 @@ function openCheckpoints() {
   </section>
 </template>
 
-<style scoped>
-.node-sessions { display: grid; grid-template-columns: clamp(120px, var(--session-sidebar-width, 160px), min(420px, 50%)) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
-.session-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-secondary); border-right: 1px solid var(--border-color); }
-.session-sidebar-resize-handle { position: absolute; z-index: 15; top: 0; right: -5px; bottom: 0; width: 10px; cursor: col-resize; touch-action: none; }
-.session-sidebar-resize-handle::before { content: ''; position: absolute; top: 8px; left: 4px; bottom: 8px; width: 2px; border-radius: 1px; background: transparent; transition: background 0.12s ease; }
-.session-sidebar-resize-handle:hover::before,
-.session-sidebar-resize-handle:focus-visible::before,
-.is-resizing-sidebar .session-sidebar-resize-handle::before { background: var(--text-accent, #4269c7); }
-.session-sidebar-resize-handle:focus-visible { outline: none; }
-.session-sidebar-header { container-type: inline-size; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 8px; }
-.session-sidebar h2 { margin: 0; font-size: 14px; color: var(--text-primary); }
-.session-list { overflow-y: auto; padding: 0 6px 10px; }
-.session-list summary:focus-visible { outline: 2px solid var(--text-accent, #4269c7); outline-offset: -2px; }
-.session-list summary { cursor: pointer; padding: 10px 7px 5px; color: var(--text-secondary); font-size: 12px; }
-.session-section-meta { float: right; display: inline-flex; align-items: center; gap: 6px; }
-.session-summary-unread-dot { width: 7px; height: 7px; border-radius: 50%; background: #3b82f6; }
-.session-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.sessions-toolbar, .session-rename { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
-.session-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; }
-.sessions-toolbar.is-external { flex: none; padding: 0; border: 0; }
-.is-external .session-actions { flex-wrap: nowrap; --ui-control-radius: 999px; --ui-control-height-compact: 30px; }
-.session-rename input { flex: 1; min-width: 0; padding: 5px; font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 5px; }
-.session-error, .session-status { margin: 8px; overflow-wrap: anywhere; }
-.session-error { color: var(--danger-color, #b91c1c); }
-.mobile-sessions { display: flex; flex-direction: column; }
-.mobile-sessions > .session-sidebar, .mobile-sessions > .session-main { flex: 1; }
-.mobile-sessions .session-sidebar { border-right: 0; }
-.mobile-sessions .session-sidebar-header { padding: 8px 10px; }
-.mobile-sessions .session-list :deep(.session-row) { min-height: 48px; padding: 8px 10px; font-size: 14px; font-weight: 400; }
-.mobile-sessions .session-actions { flex-basis: 100%; }
-</style>
+<style scoped src="./NodeSessionsPanel.css"></style>

@@ -160,7 +160,7 @@ test.each([false, true])('marks only completed group tasks read in one click (mo
   app.mount(root)
   unmount = () => app.unmount()
   await flush()
-  const buttons = () => walk(walk(root).find(node => node.type === 'header')!).filter(node => node.type === 'button')
+  const buttons = () => walk(walk(root).find(node => node.props.class === 'list-actions')!).filter(node => node.type === 'button')
   expect(buttons().map(node => node.props['aria-label'])).toEqual(['将 2 个组任务标为已读', '新建会话'])
   const selected = () => walk(root).find(node => node.props['aria-current'] === 'true')?.props['aria-label']
   const before = selected()

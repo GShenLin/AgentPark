@@ -49,9 +49,13 @@ const emit = defineEmits<{ completionRead: []; openSession: [id: string]; branch
 const { lastError } = useGlobalState()
 const isDefaultSession = props.session.id === 'default'
 const report = (message: string) => { lastError.value = message }
-const { messages, renderedCompletionId, live, loading, problem, loadTurnDetails, stop, stopping, invalidateHistory } = useNodeSessionChat(
+const { messages, renderedCompletionId, live, loading, problem, loadTurnDetails, stop, stopping, invalidateHistory, refresh: refreshChat } = useNodeSessionChat(
   props.target, props.session.id, report, history => props.onHistory?.(props.target, props.session, history),
+  () => props.active,
 )
+watch(() => props.active, active => {
+  if (active) refreshChat()
+})
 const { requestRenderedCompletionRead } = useSessionReadReceipt({
   target: props.target, sessionId: props.session.id, renderedCompletionId,
   requestedCompletionId: () => props.requestedReadCompletionId,
@@ -108,7 +112,12 @@ watch([composer, canCompose, () => props.active], ([instance, readyToCompose, ac
   if (!active) focusPending = false
   else if (instance && readyToCompose && focusPending) focusInput()
 }, { flush: 'post' })
-defineExpose({ focusInput })
+function insertFileReference(path: string) {
+  if (!canCompose.value) return
+  attachments.insertFileReference(path)
+  focusInput()
+}
+defineExpose({ focusInput, insertFileReference })
 
 useComposerWindowPaste({ active: () => props.windowPaste && canCompose.value, text, paste: attachments.paste })
 useVoiceComposer(() => props.voiceEnabled && canCompose.value ? {

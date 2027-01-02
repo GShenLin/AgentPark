@@ -19,7 +19,7 @@ defineEmits<{ close: []; graphsUpdated: [graphs: GraphInfo[]]; createProject: []
 const inputDock = ref<InstanceType<typeof NodeInputDock> | null>(null)
 const sessionsPanel = ref<InstanceType<typeof NodeSessionsPanel> | null>(null)
 const board = inject(AgentBoardKey, null)
-const { selectedNodeId, currentGraphId, memoryMode } = useGlobalState()
+const { selectedNodeId, currentGraphId, currentGraphWorkingPath, memoryMode } = useGlobalState()
 const visibleNode = computed(() => props.floating && memoryMode.value === 'agent'
   ? board?.nodes.value.find(item => item.id === selectedNodeId.value)
   : undefined)
@@ -54,6 +54,7 @@ useDesktopConversationLocation(() => !!props.skillSelectionEnabled && (!sessionT
       <NodeSessionsPanel v-if="sessionTarget && sessionsEnabled" :key="JSON.stringify(sessionTarget)" ref="sessionsPanel"
         window-paste
         :graph-id="sessionTarget.graphId" :node-id="sessionTarget.nodeId" :node-type="sessionTarget.nodeType" :voice-enabled="sessionTarget.voiceEnabled"
+        :working-path="visibleNode?.workingPath || currentGraphWorkingPath"
         :session-request="sessionRequest">
         <template #actions>
           <ActionButton compact @click="$emit('close')">关闭</ActionButton>

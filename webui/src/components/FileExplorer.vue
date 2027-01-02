@@ -376,6 +376,7 @@ watch(
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -383,6 +384,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .input-label {
@@ -395,6 +397,7 @@ watch(
 .path-input,
 .search-input {
   flex: 1;
+  min-width: 0;
   font-size: 12px;
 }
 
